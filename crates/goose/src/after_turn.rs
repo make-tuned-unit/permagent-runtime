@@ -32,7 +32,11 @@ pub enum AfterTurnAction {
     Allow,
     /// Do not end the turn. Inject this text as a user message and re-enter the
     /// model loop — deepagents' `can_jump_to=["model"]`.
-    Continue { inject: String },
+    ///
+    /// `note` is the short line the USER sees about this continuation (the
+    /// `inject` is addressed to the model and is persisted hidden). `None`
+    /// means no notice: a hook only supplies one it can state honestly.
+    Continue { inject: String, note: Option<String> },
     /// Stop, but say why. The reason is surfaced to the user; the turn ends.
     Park { reason: String },
 }
@@ -267,7 +271,7 @@ pub fn scan_verify_positions(messages: &[Message]) -> VerifyPositions {
                 // "verify" is never miscounted as an edit.
                 if is_verify_tool_name(name) {
                     Some((id, Kind::Verify))
-                } else if is_mutating_tool_name(name) {
+                } else if is_code_mutation(name, req.tool_call.as_ref().ok()?.arguments.as_ref()) {
                     Some((id, Kind::Mutation))
                 } else {
                     None
@@ -333,6 +337,80 @@ pub fn is_mutating_tool_name(name: &str) -> bool {
     )
 }
 
+/// The one predicate for "this tool call changed code": a writing tool whose
+/// target is inside a git work tree outside the data root. Shared by
+/// `scan_verify_positions` and `ReviewerMandate`'s mutation tracking so the two
+/// hooks can never disagree about whether a turn mutated code.
+pub(crate) fn is_code_mutation(
+    name: &str,
+    args: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> bool {
+    is_mutating_tool_name(name) && mutation_targets_code(args)
+}
+
+/// Whether a mutating call's target is CODE the hold should demand a verify
+/// for. A write to a note, report, debug log or memory file in the Permagent
+/// data root is not code; neither is a file outside any git work tree. Only a
+/// path that is inside a git work tree and outside the data root arms the hold.
+///
+/// A call whose path cannot be read (no `path`/`file_path` argument) or is
+/// relative stays a mutation: the transcript carries no working directory to
+/// resolve it against, and the old behaviour (count it) is the safe side.
+fn mutation_targets_code(args: Option<&serde_json::Map<String, serde_json::Value>>) -> bool {
+    mutation_targets_code_in(args, &crate::config::paths::Paths::data_dir())
+}
+
+fn mutation_targets_code_in(
+    args: Option<&serde_json::Map<String, serde_json::Value>>,
+    data_root: &std::path::Path,
+) -> bool {
+    let Some(raw) = args
+        .and_then(|a| a.get("path").or_else(|| a.get("file_path")))
+        .and_then(|v| v.as_str())
+    else {
+        return true;
+    };
+    let expanded;
+    let path = match raw.strip_prefix("~/").or((raw == "~").then_some("")) {
+        Some(rest) => match dirs::home_dir() {
+            Some(home) => {
+                expanded = home.join(rest);
+                expanded.as_path()
+            }
+            None => return true,
+        },
+        None => std::path::Path::new(raw),
+    };
+    if !path.is_absolute() {
+        return true;
+    }
+    let path = canonical_best_effort(path);
+    if path.starts_with(canonical_best_effort(data_root)) {
+        return false;
+    }
+    path.ancestors().skip(1).any(|dir| dir.join(".git").exists())
+}
+
+/// Canonicalise the deepest existing ancestor and re-append the rest, so a
+/// file that does not exist yet (or a `/tmp` -> `/private/tmp` symlink) still
+/// compares correctly.
+fn canonical_best_effort(path: &std::path::Path) -> std::path::PathBuf {
+    let mut tail = Vec::new();
+    let mut cur = path;
+    loop {
+        if let Ok(real) = cur.canonicalize() {
+            return tail.iter().rev().fold(real, |acc, part| acc.join(part));
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name.to_os_string());
+                cur = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
 #[async_trait]
 impl AfterTurn for PrematureDoneGuard {
     fn name(&self) -> &'static str {
@@ -388,7 +466,11 @@ impl AfterTurn for PrematureDoneGuard {
                     inject_plan
                 };
                 let inject = with_closing_reply_note(inject);
-                AfterTurnAction::Continue { inject }
+                let note = crate::cost_router::hold_user_note(&crate::cost_router::HoldState {
+                    count: ctx.prior_holds.saturating_add(1),
+                    last_plan: Some(inject.clone()),
+                });
+                AfterTurnAction::Continue { inject, note }
             }
             crate::cost_router::HoldOutcome::Park { reason } => {
                 let reason = if positions.vacuous_pass {
@@ -1174,7 +1256,7 @@ fn reviewer_verdict_history(messages: &[Message]) -> Vec<ReviewerVerdictEvent> {
                         pending_reviewer.insert(req.id.clone());
                     } else {
                         let base = call.name.rsplit("__").next().unwrap_or(call.name.as_ref());
-                        if is_mutating_tool_name(base) {
+                        if is_code_mutation(base, call.arguments.as_ref()) {
                             pending_mutation.insert(req.id.clone());
                         }
                     }
@@ -1426,6 +1508,7 @@ fn decide(
         },
         AskState::NotAsked => match availability {
             ReviewerAvailability::Ready(pick, actual) => AfterTurnAction::Continue {
+                note: None,
                 inject: reviewer_inject_text(pick, actual),
             },
             ReviewerAvailability::SpendRefused { reason } => AfterTurnAction::Park {
@@ -1513,6 +1596,7 @@ impl AfterTurn for ReviewerMandate {
             ReviewerLastOutcome::Void(paths) => {
                 return if ctx.prior_holds < crate::cost_router::MAX_HOLDS {
                     AfterTurnAction::Continue {
+                        note: None,
                         inject: reviewer_mutation_void_retry_text(&paths),
                     }
                 } else {
@@ -1533,6 +1617,7 @@ impl AfterTurn for ReviewerMandate {
             ReviewerLastOutcome::Empty => {
                 return if ctx.prior_holds < crate::cost_router::MAX_HOLDS {
                     AfterTurnAction::Continue {
+                        note: None,
                         inject: REVIEWER_EMPTY_RETRY_TEXT.to_string(),
                     }
                 } else {
@@ -1775,7 +1860,7 @@ impl AfterTurn for RoadmapDispatchGuard {
         if let Ok(Some(goal)) = Self::undispatched_goal_for(&pool, ctx.session_id).await {
             let message = Self::message(ctx.session_id, &goal);
             return if ctx.prior_holds < crate::cost_router::MAX_HOLDS {
-                AfterTurnAction::Continue { inject: message }
+                AfterTurnAction::Continue { note: None, inject: message }
             } else {
                 AfterTurnAction::Park { reason: message }
             };
@@ -1791,7 +1876,7 @@ impl AfterTurn for RoadmapDispatchGuard {
         if !turn_called_escalate(ctx.messages) {
             if let Ok(Some(reason)) = Self::undecomposed_roadmap_for(&pool, ctx.session_id).await {
                 return if ctx.prior_holds < crate::cost_router::MAX_HOLDS {
-                    AfterTurnAction::Continue { inject: reason }
+                    AfterTurnAction::Continue { note: None, inject: reason }
                 } else {
                     AfterTurnAction::Park { reason }
                 };
@@ -2024,6 +2109,7 @@ impl NoRoadmapGuard {
         }
         if prior_holds < crate::cost_router::MAX_HOLDS {
             AfterTurnAction::Continue {
+                note: None,
                 inject: NO_ROADMAP_INJECT_TEXT.to_string(),
             }
         } else {
@@ -2116,6 +2202,7 @@ impl AfterTurn for NoRoadmapGuard {
         if has_roadmap_cards && !Self::already_nudged_stranded_ready(ctx.messages) {
             if let Some(goal_id) = Self::stranded_ready_goal_id(&pool, &roadmap_cards).await {
                 return AfterTurnAction::Continue {
+                    note: None,
                     inject: format!(
                         "goal {goal_id} is Ready with unlanded work; call goal_advance(dispatch) \
                          or let the run-end sweep land it"
@@ -2325,6 +2412,7 @@ impl AfterTurn for VerifiedGoalAwaitingLandGuard {
         }
 
         AfterTurnAction::Continue {
+            note: None,
             inject: verified_landing_nudge_text(&goal_id, &action),
         }
     }
@@ -2663,6 +2751,7 @@ impl Rule5HonestFailureGuard {
             consecutive_free_text_turns >= 2 || prior_holds >= crate::cost_router::MAX_HOLDS;
         if !second_strike {
             AfterTurnAction::Continue {
+                note: None,
                 inject: if mid_session_question {
                     RULE5_MIDSESSION_INJECT_TEXT
                 } else {
@@ -2724,6 +2813,7 @@ impl Rule5HonestFailureGuard {
             }
         } else {
             AfterTurnAction::Continue {
+                note: None,
                 inject: RULE5_READY_GOAL_INJECT_TEXT.to_string(),
             }
         }
@@ -3114,6 +3204,7 @@ impl AfterTurn for Rule5HonestFailureGuard {
                                          information question; continuing the coordinator's turn"
                                     );
                                     return AfterTurnAction::Continue {
+                                        note: None,
                                         inject: format!(
                                             "Your question has been answered automatically (headless \
                                              policy, decision {}): {}",
@@ -3467,6 +3558,124 @@ mod tests {
         )]));
     }
 
+    // ── H1: the gate is scoped to code ──────────────────────────────────────
+
+    fn args_with(key: &str, path: &std::path::Path) -> serde_json::Map<String, serde_json::Value> {
+        let mut m = serde_json::Map::new();
+        m.insert(key.to_string(), serde_json::json!(path.to_string_lossy()));
+        m
+    }
+
+    #[test]
+    fn mutation_gate_counts_only_paths_inside_a_git_work_tree() {
+        let root = tempfile::tempdir().unwrap();
+        let data_root = root.path().join("data");
+        let repo = root.path().join("repo");
+        std::fs::create_dir_all(data_root.join("debug-logs")).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        // A data root that itself sits inside a repo is still not code.
+        std::fs::create_dir_all(root.path().join(".git")).unwrap();
+
+        for key in ["path", "file_path"] {
+            let in_data = args_with(key, &data_root.join("debug-logs/x.md"));
+            assert!(!mutation_targets_code_in(Some(&in_data), &data_root), "{key}: data root");
+            let in_repo = args_with(key, &repo.join("src/new.rs"));
+            assert!(mutation_targets_code_in(Some(&in_repo), &data_root), "{key}: git work tree");
+        }
+        assert!(mutation_targets_code_in(None, &data_root), "no path: stays a mutation");
+        let mut rel = serde_json::Map::new();
+        rel.insert("path".into(), serde_json::json!("src/lib.rs"));
+        assert!(mutation_targets_code_in(Some(&rel), &data_root), "relative: stays a mutation");
+    }
+
+    #[test]
+    fn mutation_gate_ignores_a_directory_with_no_git_ancestor() {
+        // A fresh tempdir has no .git ancestor on a normal machine; skip
+        // rather than lie if this one does.
+        let plain = tempfile::tempdir().unwrap();
+        if plain.path().ancestors().any(|d| d.join(".git").exists()) {
+            return;
+        }
+        let data_root = plain.path().join("data");
+        for key in ["path", "file_path"] {
+            let args = args_with(key, &plain.path().join("notes.md"));
+            assert!(!mutation_targets_code_in(Some(&args), &data_root), "{key}: non-repo dir");
+        }
+    }
+
+    fn write_exchange_at(name: &str, id: &str, path: &std::path::Path) -> Message {
+        Message::new(
+            Role::Assistant,
+            0,
+            vec![
+                MessageContent::tool_request(
+                    id,
+                    Ok(CallToolRequestParams::new(name.to_string())
+                        .with_arguments(args_with("path", path))),
+                ),
+                MessageContent::tool_response(
+                    id,
+                    Ok(CallToolResult::success(vec![Content::text("out")])),
+                ),
+            ],
+        )
+    }
+
+    /// Session 20261019_6: a debug-log note written under the data root armed
+    /// the hold, and the chat was told to run a build it never needed.
+    /// Sync on purpose: `scan_verify_positions` is what decides the gate, and
+    /// the env lock is held only across it.
+    #[test]
+    fn write_to_data_root_then_explain_does_not_hold_20261019() {
+        let root = tempfile::tempdir().unwrap();
+        let _g = env_lock::lock_env([(
+            "PERMAGENT_PATH_ROOT",
+            Some(root.path().to_string_lossy().to_string()),
+        )]);
+        let log = crate::config::paths::Paths::data_dir().join("debug-logs/x.md");
+        for tool in ["developer__write", "developer__edit"] {
+            let turn = vec![
+                Message::user().with_text("examine why you failed and add it to the logs"),
+                write_exchange_at(tool, "w1", &log),
+                Message::assistant().with_text("I added the analysis to the debug log."),
+            ];
+            assert!(
+                !conversation_mutated_files(&turn),
+                "{tool} to the data root must not arm the hold (no mutation => Allow)"
+            );
+        }
+    }
+
+    /// ReviewerMandate's history uses the same predicate as the verify scan: a
+    /// write to a note between two reviewer verdicts is not a code mutation.
+    #[test]
+    fn reviewer_history_ignores_writes_outside_a_git_work_tree() {
+        let root = tempfile::tempdir().unwrap();
+        let _g = env_lock::lock_env([(
+            "PERMAGENT_PATH_ROOT",
+            Some(root.path().to_string_lossy().to_string()),
+        )]);
+        let note = crate::config::paths::Paths::data_dir().join("notes.md");
+        let turn = vec![
+            delegate_exchange("r1", "reviewer"),
+            write_exchange_at("developer__write", "w1", &note),
+            delegate_exchange("r2", "reviewer"),
+        ];
+        let history = reviewer_verdict_history(&turn);
+        assert_eq!(history.len(), 2);
+        assert!(!history[1].mutated_since_previous);
+    }
+
+    #[test]
+    fn tilde_paths_expand_before_the_data_root_check() {
+        let Some(home) = dirs::home_dir() else { return };
+        let data_root = home.join(".permagent");
+        let mut args = serde_json::Map::new();
+        args.insert("path".into(), serde_json::json!("~/.permagent/debug-logs/x.md"));
+        assert!(!mutation_targets_code_in(Some(&args), &data_root));
+    }
+
     // ── the hold itself ─────────────────────────────────────────────────────
 
     #[tokio::test]
@@ -3474,7 +3683,7 @@ mod tests {
         let guard = PrematureDoneGuard::new();
         let edited = vec![tool_exchange("developer__edit", "e1", true)];
         match guard.after_turn(&ctx(&edited, 0)).await {
-            AfterTurnAction::Continue { inject } => {
+            AfterTurnAction::Continue { inject, .. } => {
                 assert!(inject.contains("verify"), "inject was {inject:?}");
                 assert!(
                     inject.starts_with("Do not declare this done."),
@@ -3685,7 +3894,7 @@ mod tests {
             tool_exchange_vacuous_pass("v1", "only a syntax-only smoke check ran"),
         ];
         match guard.after_turn(&ctx(&turn, 0)).await {
-            AfterTurnAction::Continue { inject } => {
+            AfterTurnAction::Continue { inject, .. } => {
                 assert!(inject.contains("PASSED"), "inject was {inject:?}");
                 assert!(
                     inject.contains("only a syntax-only smoke check ran"),
@@ -3803,6 +4012,7 @@ mod tests {
         let mut m = AfterTurnManager::new();
         m.add_hook(Box::new(Fixed(
             AfterTurnAction::Continue {
+                note: None,
                 inject: "rule 5".into(),
             },
             "rule5_like",
@@ -3866,6 +4076,7 @@ mod tests {
             reason: "stop".into(),
         };
         let cont = || AfterTurnAction::Continue {
+            note: None,
             inject: "more".into(),
         };
 
@@ -4070,7 +4281,7 @@ mod tests {
         let route = cross_family_route(&pick);
         let availability = ReviewerAvailability::Ready(pick, route);
         match decide(true, false, AskState::NotAsked, true, &availability) {
-            AfterTurnAction::Continue { inject } => {
+            AfterTurnAction::Continue { inject, .. } => {
                 assert!(inject.contains("delegate"), "inject was {inject:?}");
                 let lower = inject.to_ascii_lowercase();
                 assert!(lower.contains("worker_persona"), "{inject:?}");
@@ -4282,7 +4493,7 @@ mod tests {
                 empty,
             ];
             match mandate.after_turn(&ctx(&turn, 0)).await {
-                AfterTurnAction::Continue { inject } => {
+                AfterTurnAction::Continue { inject, .. } => {
                     assert!(
                         inject.to_ascii_lowercase().contains("no answer")
                             || inject.to_ascii_lowercase().contains("empty"),
@@ -4395,7 +4606,7 @@ mod tests {
             delegate_exchange_voided("d1", &paths, "APPROVE"),
         ];
         match mandate.after_turn(&ctx(&turn, 0)).await {
-            AfterTurnAction::Continue { inject } => {
+            AfterTurnAction::Continue { inject, .. } => {
                 assert!(inject.contains("src/cache.rs"), "inject was {inject:?}");
                 assert!(
                     inject.to_ascii_lowercase().contains("read-only")
@@ -5295,7 +5506,7 @@ mod tests {
             })
             .await
         {
-            AfterTurnAction::Continue { inject } => {
+            AfterTurnAction::Continue { inject, .. } => {
                 assert_eq!(
                     inject,
                     format!(
@@ -5471,7 +5682,7 @@ mod tests {
             })
             .await
         {
-            AfterTurnAction::Continue { inject } => {
+            AfterTurnAction::Continue { inject, .. } => {
                 assert!(inject.contains("create_roadmap"), "{inject}");
                 assert!(inject.contains(&session_id), "{inject}");
             }
@@ -5602,7 +5813,7 @@ mod tests {
             NoRoadmapGuard::already_nudged(&prose),
             0,
         ) {
-            AfterTurnAction::Continue { inject } => {
+            AfterTurnAction::Continue { inject, .. } => {
                 assert!(
                     inject.starts_with(NO_ROADMAP_INJECT_OPENING),
                     "the nudge must be recognisable to `already_nudged`: {inject}"
@@ -5714,7 +5925,7 @@ mod tests {
     /// `NO_ROADMAP_INJECT_OPENING`).
     #[test]
     fn no_roadmap_does_not_fire_a_second_time() {
-        let AfterTurnAction::Continue { inject } =
+        let AfterTurnAction::Continue { inject, .. } =
             NoRoadmapGuard::decide(true, false, false, false, false, 0)
         else {
             panic!("the first pass must hold");
@@ -6523,7 +6734,7 @@ mod tests {
             1,     // first consecutive free-text turn
             0,
         ) {
-            AfterTurnAction::Continue { inject } => {
+            AfterTurnAction::Continue { inject, .. } => {
                 assert_eq!(inject, RULE5_MIDSESSION_INJECT_TEXT);
                 assert!(inject.contains("escalate"));
             }
@@ -6573,7 +6784,7 @@ mod tests {
     #[test]
     fn rule5_decide_fires_a_nudge_not_a_park_on_the_first_bare_session_free_text_turn() {
         match Rule5HonestFailureGuard::decide(true, false, false, false, false, 1, 0) {
-            AfterTurnAction::Continue { inject } => assert_eq!(inject, RULE5_INJECT_TEXT),
+            AfterTurnAction::Continue { inject, .. } => assert_eq!(inject, RULE5_INJECT_TEXT),
             other => panic!("expected Continue, got {other:?}"),
         }
     }
@@ -6766,6 +6977,7 @@ mod tests {
             reason: "x".to_string(),
         };
         let cont = AfterTurnAction::Continue {
+            note: None,
             inject: "x".to_string(),
         };
         assert!(
@@ -7021,7 +7233,7 @@ mod tests {
             consecutive_free_text_coordinator_turns(&messages),
             0,
         ) {
-            AfterTurnAction::Continue { inject } => {
+            AfterTurnAction::Continue { inject, .. } => {
                 assert_eq!(inject, RULE5_READY_GOAL_INJECT_TEXT);
                 assert!(inject.contains("no user will answer"));
                 assert!(inject.contains("goal_advance"));
@@ -7171,6 +7383,7 @@ mod tests {
         // An existing non-Allow decision from `decide` is passed through
         // unchanged — the shapes never compete.
         let mid_session = AfterTurnAction::Continue {
+            note: None,
             inject: RULE5_MIDSESSION_INJECT_TEXT.to_string(),
         };
         assert_eq!(
