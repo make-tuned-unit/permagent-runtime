@@ -443,7 +443,7 @@ impl ShellTool {
         // Each shell call runs in a fresh process, so a `cd` inside the command
         // is silently lost. Saying where the next call will actually start turns
         // a would-be wrong-directory failure into a recoverable one.
-        if command_changes_dir(&params.command) {
+        if cd_would_be_lost(&params.command) {
             let next_dir = working_dir
                 .map(|p| p.display().to_string())
                 .or_else(|| {
@@ -764,6 +764,25 @@ fn command_changes_dir(command_line: &str) -> bool {
         .any(|word| DIR_CHANGERS.contains(&word.to_ascii_lowercase().as_str()))
 }
 
+/// Does a directory change in this command leave the caller expecting a new
+/// directory that the next call will not have? A `cd` followed by more work in
+/// the same command (`cd a && b`, `cd a; b`, `(cd a && b)`, `cd a\nb`) did its
+/// job already, so only a `cd` in the final statement (a bare `cd dir`, or
+/// `ls; cd dir`) is lost.
+fn cd_would_be_lost(command_line: &str) -> bool {
+    if !command_changes_dir(command_line) {
+        return false;
+    }
+    command_line
+        .split(['\n', ';', '&', '|', '('])
+        .filter_map(|segment| segment.split_whitespace().next())
+        .next_back()
+        .is_some_and(|word| {
+            ["cd", "pushd", "popd", "set-location", "sl"]
+                .contains(&word.to_ascii_lowercase().as_str())
+        })
+}
+
 /// Build a human-readable truncation notice with platform-appropriate commands.
 fn truncation_notice(info: &TruncationInfo) -> String {
     let path = info.path.display();
@@ -1081,7 +1100,7 @@ mod tests {
         let result = tool
             .shell_with_cwd(
                 ShellParams {
-                    command: "cd / && echo moved".to_string(),
+                    command: "echo moved; cd /".to_string(),
                     timeout_secs: None,
                 },
                 Some(dir.path()),
@@ -1099,6 +1118,36 @@ mod tests {
             text.contains(&dir.path().display().to_string()),
             "the note must name the directory the next call starts in"
         );
+    }
+
+    #[test]
+    fn cd_would_be_lost_only_for_trailing_cd() {
+        assert!(cd_would_be_lost("cd /tmp"));
+        assert!(cd_would_be_lost("ls; cd src"));
+        assert!(cd_would_be_lost("make && cd out"));
+        assert!(!cd_would_be_lost("cd /x && git status"));
+        assert!(!cd_would_be_lost("cd a; b"));
+        assert!(!cd_would_be_lost("(cd a && b)"));
+        assert!(!cd_would_be_lost("cd a\nb"));
+        assert!(!cd_would_be_lost("echo plain"));
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn shell_omits_cwd_note_for_cd_then_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = ShellTool::new_for_test().unwrap();
+        let result = tool
+            .shell_with_cwd(
+                ShellParams {
+                    command: "cd / && echo moved".to_string(),
+                    timeout_secs: None,
+                },
+                Some(dir.path()),
+            )
+            .await;
+        assert_eq!(result.is_error, Some(false));
+        assert!(!extract_text(&result).contains("directory changes do not persist"));
     }
 
     #[cfg(not(windows))]
