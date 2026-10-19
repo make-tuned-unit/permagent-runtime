@@ -243,23 +243,48 @@ impl TaskLogger {
         // fixed seven-day horizon cannot honor repetition_window_days, and legacy
         // databases may still have its original lifetime-total definition.
         let window_modifier = format!("-{} days", config.repetition_window_days);
+        //
+        // Occurrences are counted per USER TURN, not per tool call: this detector
+        // exists to notice what the user keeps asking for, but every tool call is
+        // a task, so the agent's own consecutive calls (and its retries of a call
+        // that just failed) used to qualify. A task's turn is its session plus the
+        // number of real user messages (role 'user' that are not tool results)
+        // persisted up to the task's completion time; calls with no user message
+        // between them share a turn and count once. A task with no session cannot
+        // be placed in a turn, so it counts as its own. Failed tasks never count
+        // (status = 'completed'). Message time uses `created_timestamp` (unix
+        // seconds, the conversation's own clock), not `created_at`, which a
+        // conversation rewrite re-stamps.
         let rows = match sqlx::query(
-            "SELECT tool_used, argument_shape_hash, COUNT(*) AS occurrence_count,
+            "WITH turns AS (
+                 SELECT user_id, tool_used, argument_shape_hash,
+                        CASE WHEN session_id IS NULL THEN 'task:' || id
+                             ELSE session_id || ':' || CAST((
+                                 SELECT COUNT(*) FROM messages m
+                                 WHERE m.session_id = tasks.session_id
+                                   AND m.role = 'user'
+                                   AND m.content_json NOT LIKE '%\"type\":\"toolResponse\"%'
+                                   AND m.created_timestamp <= CAST(strftime('%s', tasks.completed_at) AS INTEGER)
+                             ) AS TEXT)
+                        END AS turn_key
+                 FROM tasks
+                 WHERE user_id = 'default'
+                   AND status = 'completed'
+                   AND tool_used IS NOT NULL
+                   AND argument_shape_hash IS NOT NULL
+                   AND completed_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)
+             )
+             SELECT tool_used, argument_shape_hash, COUNT(DISTINCT turn_key) AS occurrence_count,
                     (SELECT t2.description FROM tasks t2
-                     WHERE t2.user_id = tasks.user_id
-                       AND t2.tool_used = tasks.tool_used
-                       AND t2.argument_shape_hash = tasks.argument_shape_hash
+                     WHERE t2.user_id = turns.user_id
+                       AND t2.tool_used = turns.tool_used
+                       AND t2.argument_shape_hash = turns.argument_shape_hash
                        AND t2.status = 'completed'
                        AND t2.completed_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)
                      ORDER BY t2.completed_at DESC LIMIT 1) AS latest_description
-             FROM tasks
-             WHERE user_id = 'default'
-               AND status = 'completed'
-               AND tool_used IS NOT NULL
-               AND argument_shape_hash IS NOT NULL
-               AND completed_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)
+             FROM turns
              GROUP BY user_id, tool_used, argument_shape_hash
-             HAVING COUNT(*) >= ? AND COUNT(*) <= ?",
+             HAVING COUNT(DISTINCT turn_key) >= ? AND COUNT(DISTINCT turn_key) <= ?",
         )
         .bind(&window_modifier)
         .bind(&window_modifier)
@@ -402,11 +427,14 @@ impl TaskLogger {
             return None;
         }
 
-        // Build prompt fragment for the agent — IMPERATIVE language
+        // Build prompt fragment for the agent. Deliberately NOT imperative: this
+        // text is offered to one reply only (the agent drops it after that
+        // reply), and an order to "begin your response with" it made the agent
+        // open replies with the proposal while the user's request was unfinished.
         let mut lines = vec![
-            "## Skill Proposal — YOU MUST SURFACE THIS".to_string(),
-            "You have detected a repeating pattern. When the user's next message arrives, \
-             you MUST begin your response by surfacing this proposal. Do not skip it."
+            "## Skill Proposal".to_string(),
+            "You have detected a repeating pattern. You may mention this once at a natural \
+             point; never open a reply with it while the user's request is unfinished."
                 .to_string(),
             String::new(),
         ];
@@ -798,5 +826,208 @@ mod tests {
             .await
             .expect("two recent occurrences must cross the threshold");
         assert!(prompt.contains("2 times recently"), "{prompt}");
+    }
+
+    // ── Repetition counts user turns, not agent tool calls ──────────────────
+
+    const OLD_IMPERATIVE_HEADING: &str = "Skill Proposal — YOU MUST SURFACE THIS";
+
+    async fn repetition_pool() -> Pool<Sqlite> {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let pool = SqlitePoolOptions::new()
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
+        pool
+    }
+
+    async fn seed_session(pool: &Pool<Sqlite>, session_id: &str) {
+        sqlx::query("INSERT INTO sessions (id, working_dir) VALUES (?, '/tmp')")
+            .bind(session_id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// A message `secs_ago` seconds in the past. `content_json` is the same
+    /// serialized `Vec<MessageContent>` the session store writes.
+    async fn seed_message(pool: &Pool<Sqlite>, session_id: &str, role: &str, content_json: &str, secs_ago: i64) {
+        sqlx::query(
+            "INSERT INTO messages (message_id, session_id, role, content_json, created_timestamp)
+             VALUES (?, ?, ?, ?, CAST(strftime('%s','now') AS INTEGER) - ?)",
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(session_id)
+        .bind(role)
+        .bind(content_json)
+        .bind(secs_ago)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn seed_user_text(pool: &Pool<Sqlite>, session_id: &str, secs_ago: i64) {
+        seed_message(
+            pool,
+            session_id,
+            "user",
+            r#"[{"type":"text","text":"please do the thing"}]"#,
+            secs_ago,
+        )
+        .await;
+    }
+
+    async fn seed_tool_result(pool: &Pool<Sqlite>, session_id: &str, secs_ago: i64) {
+        seed_message(
+            pool,
+            session_id,
+            "user",
+            r#"[{"type":"toolResponse","id":"call_1","toolResult":{"status":"success","value":[]}}]"#,
+            secs_ago,
+        )
+        .await;
+    }
+
+    async fn seed_call(pool: &Pool<Sqlite>, session_id: &str, status: &str, secs_ago: i64) {
+        sqlx::query(
+            "INSERT INTO tasks (id, user_id, session_id, description, tool_used, argument_shape_hash, status, completed_at)
+             VALUES (?, 'default', ?, 'list the goals', 'orchestrator__goal_list', 'shape-s1', ?,
+                     strftime('%Y-%m-%dT%H:%M:%fZ','now', ?))",
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(session_id)
+        .bind(status)
+        .bind(format!("-{secs_ago} seconds"))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn two_calls_in_one_agent_turn_are_not_a_candidate() {
+        let pool = repetition_pool().await;
+        seed_session(&pool, "s-one-turn").await;
+        seed_user_text(&pool, "s-one-turn", 100).await;
+        seed_call(&pool, "s-one-turn", "completed", 60).await;
+        // Tool results are role 'user' rows too; they must not open a new turn.
+        seed_tool_result(&pool, "s-one-turn", 55).await;
+        seed_call(&pool, "s-one-turn", "completed", 50).await;
+
+        let logger = TaskLogger::new(pool);
+        assert!(
+            logger
+                .check_repetition_candidates(&SkillsConfig::default())
+                .await
+                .is_none(),
+            "two calls with no real user message between them are one turn"
+        );
+    }
+
+    #[tokio::test]
+    async fn calls_in_two_user_turns_of_one_session_are_a_candidate() {
+        let pool = repetition_pool().await;
+        seed_session(&pool, "s-two-turns").await;
+        seed_user_text(&pool, "s-two-turns", 200).await;
+        seed_call(&pool, "s-two-turns", "completed", 150).await;
+        seed_user_text(&pool, "s-two-turns", 100).await;
+        seed_call(&pool, "s-two-turns", "completed", 50).await;
+
+        let logger = TaskLogger::new(pool);
+        let prompt = logger
+            .check_repetition_candidates(&SkillsConfig::default())
+            .await
+            .expect("the user asked in two turns");
+        assert!(prompt.contains("2 times recently"), "{prompt}");
+    }
+
+    #[tokio::test]
+    async fn two_calls_in_two_sessions_are_a_candidate() {
+        let pool = repetition_pool().await;
+        for sid in ["s-a", "s-b"] {
+            seed_session(&pool, sid).await;
+            seed_user_text(&pool, sid, 100).await;
+            seed_call(&pool, sid, "completed", 50).await;
+        }
+
+        let logger = TaskLogger::new(pool);
+        let prompt = logger
+            .check_repetition_candidates(&SkillsConfig::default())
+            .await
+            .expect("two sessions are two separate asks");
+        assert!(prompt.contains("orchestrator__goal_list"), "{prompt}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_call_plus_one_success_is_not_a_candidate() {
+        let pool = repetition_pool().await;
+        seed_session(&pool, "s-fail").await;
+        seed_user_text(&pool, "s-fail", 300).await;
+        seed_call(&pool, "s-fail", "failed", 200).await;
+        seed_user_text(&pool, "s-fail", 150).await;
+        seed_call(&pool, "s-fail", "completed", 50).await;
+
+        let logger = TaskLogger::new(pool);
+        assert!(
+            logger
+                .check_repetition_candidates(&SkillsConfig::default())
+                .await
+                .is_none(),
+            "a failed attempt is not an occurrence"
+        );
+    }
+
+    #[tokio::test]
+    async fn skill_proposal_prompt_is_not_imperative() {
+        let pool = repetition_pool().await;
+        for sid in ["s-p1", "s-p2"] {
+            seed_session(&pool, sid).await;
+            seed_user_text(&pool, sid, 100).await;
+            seed_call(&pool, sid, "completed", 50).await;
+        }
+
+        let logger = TaskLogger::new(pool);
+        let prompt = logger
+            .check_repetition_candidates(&SkillsConfig::default())
+            .await
+            .expect("two sessions produce a proposal");
+        assert!(!prompt.contains("YOU MUST"), "{prompt}");
+        assert!(!prompt.contains("MUST begin your response"), "{prompt}");
+        assert!(!prompt.contains(OLD_IMPERATIVE_HEADING), "{prompt}");
+        assert!(prompt.contains("You may mention this once"), "{prompt}");
+    }
+
+    /// The 2026-10-19 incident (session 20261019_6): the agent called
+    /// `orchestrator__goal_list` twice inside one turn — once as a retry of a
+    /// call that had just failed — and was then told to open its reply with
+    /// "I've noticed you've asked me to do something similar 2 times".
+    #[tokio::test]
+    async fn agent_retries_are_not_user_repetition_20261019() {
+        let pool = repetition_pool().await;
+        seed_session(&pool, "20261019_6").await;
+        seed_user_text(&pool, "20261019_6", 100).await;
+        seed_call(&pool, "20261019_6", "failed", 70).await;
+        seed_tool_result(&pool, "20261019_6", 65).await;
+        seed_call(&pool, "20261019_6", "completed", 60).await;
+        seed_tool_result(&pool, "20261019_6", 55).await;
+        seed_call(&pool, "20261019_6", "completed", 50).await;
+
+        let logger = TaskLogger::new(pool.clone());
+        assert!(
+            logger
+                .check_repetition_candidates(&SkillsConfig::default())
+                .await
+                .is_none(),
+            "the agent's own retries are not the user asking twice"
+        );
+        let surfaced: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM skill_dismissals WHERE tool_used = '__agent_surfaced'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(surfaced, 0, "nothing was proposed, so nothing was surfaced");
     }
 }

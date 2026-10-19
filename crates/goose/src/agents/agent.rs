@@ -249,6 +249,9 @@ fn decide_empty_turn(
     EmptyTurnDecision::Continue { prompt }
 }
 
+/// Prompt-extra key under which an auto-skill proposal is offered for one reply.
+pub(crate) const SKILL_PROPOSALS_EXTENSION_KEY: &str = "skill_proposals";
+
 /// Context needed for the reply function
 pub struct ReplyContext {
     pub conversation: Conversation,
@@ -1949,8 +1952,11 @@ impl Agent {
                 if let Some(proposal_prompt) =
                     logger.check_repetition_candidates(&skills_config).await
                 {
-                    self.extend_system_prompt("skill_proposals".to_string(), proposal_prompt)
-                        .await;
+                    self.extend_system_prompt(
+                        SKILL_PROPOSALS_EXTENSION_KEY.to_string(),
+                        proposal_prompt,
+                    )
+                    .await;
                 }
             }
         }
@@ -3523,6 +3529,13 @@ impl Agent {
 
                                 yield AgentEvent::Message(filtered_response.clone());
                                 tokio::task::yield_now().await;
+
+                                // A skill proposal is offered to exactly one model
+                                // reply: it was in the prompt this reply was built
+                                // from, so retire it now rather than let it ride
+                                // every later turn of the session.
+                                self.remove_system_prompt_extension(SKILL_PROPOSALS_EXTENSION_KEY)
+                                    .await;
 
                                 let num_tool_requests = frontend_requests.len() + remaining_requests.len();
                                 if num_tool_requests == 0 {
@@ -5235,6 +5248,13 @@ impl Agent {
         Ok(inner)
     }
 
+    /// Remove a prompt extra installed with [`Self::extend_system_prompt`].
+    /// Returns whether one was present.
+    pub async fn remove_system_prompt_extension(&self, key: &str) -> bool {
+        let mut prompt_manager = self.prompt_manager.lock().await;
+        prompt_manager.remove_system_prompt_extra(key)
+    }
+
     pub async fn extend_system_prompt(&self, key: String, instruction: String) {
         let mut prompt_manager = self.prompt_manager.lock().await;
         prompt_manager.add_system_prompt_extra(key, instruction);
@@ -6159,6 +6179,50 @@ mod tests {
                 ),
             ))
         }
+    }
+
+    #[tokio::test]
+    async fn skill_proposal_extension_is_removed_after_one_reply() {
+        let agent = Agent::new();
+        agent
+            .extend_system_prompt(
+                SKILL_PROPOSALS_EXTENSION_KEY.to_string(),
+                "## Skill Proposal marker-s1".to_string(),
+            )
+            .await;
+        assert!(
+            agent
+                .prompt_manager
+                .lock()
+                .await
+                .builder()
+                .build()
+                .contains("marker-s1"),
+            "the proposal is in the prompt for the reply that follows it"
+        );
+
+        // This is the call the reply loop makes once that reply has been yielded.
+        assert!(
+            agent
+                .remove_system_prompt_extension(SKILL_PROPOSALS_EXTENSION_KEY)
+                .await
+        );
+        assert!(
+            !agent
+                .prompt_manager
+                .lock()
+                .await
+                .builder()
+                .build()
+                .contains("marker-s1"),
+            "a one-shot proposal must not ride later turns"
+        );
+        assert!(
+            !agent
+                .remove_system_prompt_extension(SKILL_PROPOSALS_EXTENSION_KEY)
+                .await,
+            "removing twice is a no-op"
+        );
     }
 
     #[tokio::test]

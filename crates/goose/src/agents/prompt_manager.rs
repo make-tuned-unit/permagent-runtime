@@ -648,6 +648,12 @@ impl PromptManager {
         self.worker_key.as_deref()
     }
 
+    /// Remove an additional instruction by key; true if it was present.
+    pub fn remove_system_prompt_extra(&mut self, key: &str) -> bool {
+        self.context_contributions.shift_remove(key);
+        self.system_prompt_extras.shift_remove(key).is_some()
+    }
+
     /// Add an additional instruction to the system prompt with a key
     /// Using the same key will replace the previous instruction
     pub fn add_system_prompt_extra(&mut self, key: String, instruction: String) {
