@@ -37,12 +37,6 @@ export interface SearchProvider {
   keyPageUrl: string;
   /** Short label for the key-page link/button. */
   keyPageLabel: string;
-  /** Default tool allowlist written to the extension's `available_tools`. Each
-   *  server ships a large tool set (Brave: 8 tools, ~33 KB of schema; Tavily: 5)
-   *  and every schema rides in every chat request, so by default only the tools
-   *  the chat actually uses are exposed. A starting point, not a cap: edit the
-   *  extension's `available_tools` in config (empty = every tool) to change it. */
-  defaultAvailableTools: string[];
   /** Entry JS relative to the bundled mcp-runtime dir (direct-node launch). */
   entryPath: string;
   /** npx args used only in browser dev (no bundled runtime). */
@@ -62,7 +56,6 @@ export const SEARCH_PROVIDERS: SearchProvider[] = [
     keyName: 'BRAVE_API_KEY',
     keyPageUrl: 'https://api-dashboard.search.brave.com/app/keys',
     keyPageLabel: 'Brave Search API keys',
-    defaultAvailableTools: ['brave_web_search', 'brave_news_search'],
     entryPath: 'node_modules/@brave/brave-search-mcp-server/dist/index.js',
     npxArgs: ['-y', '@brave/brave-search-mcp-server'],
     freeTierNote: 'Free plan: 2,000 searches/month. Brave asks for a card at signup but the free plan is not charged.',
@@ -80,7 +73,6 @@ export const SEARCH_PROVIDERS: SearchProvider[] = [
     keyName: 'TAVILY_API_KEY',
     keyPageUrl: 'https://app.tavily.com/',
     keyPageLabel: 'Tavily API keys',
-    defaultAvailableTools: ['tavily_search', 'tavily_extract'],
     entryPath: 'node_modules/tavily-mcp/build/index.js',
     npxArgs: ['-y', 'tavily-mcp'],
     freeTierNote: 'Free plan: 1,000 searches/month. No card needed — sign in with Google or GitHub in one click.',
@@ -138,7 +130,6 @@ export async function buildSearchExtensionQuery(
       cmd,
       args,
       env_keys: [p.keyName],
-      available_tools: p.defaultAvailableTools,
       timeout: 300,
     },
   };
