@@ -1199,3 +1199,35 @@ async fn prepared_worktree_head_mismatch_error_is_unchanged() {
         .to_string();
     assert_eq!(err, "Prepared worktree does not start at the native input head");
 }
+
+#[tokio::test]
+async fn marker_dir_alone_does_not_block_seal_or_resolve_20261019() {
+    let f = Fixture::new().await;
+    let (_, worker) = f.start("goal", "claim-1", "worker-1").await;
+    commit(&worker, "edit.txt");
+    write_marker(&worker);
+    // inspect() path at seal time.
+    assert!(matches!(
+        f.seal("goal", "claim-1", "worker-1", TerminalState::Failed)
+            .await,
+        TerminalObservation::Sealed(CandidateResolution::Verified(_))
+    ));
+    // Sealed-candidate check at resolve time.
+    verified(resolve_candidate(&f.pool, "goal").await.unwrap());
+}
+
+#[tokio::test]
+async fn stray_file_beside_marker_still_blocks_seal_and_is_named_by_dirty_paths() {
+    let f = Fixture::new().await;
+    let (_, worker) = f.start("goal", "claim-1", "worker-1").await;
+    commit(&worker, "edit.txt");
+    write_marker(&worker);
+    std::fs::write(worker.join("stray.txt"), "x").unwrap();
+    let lines = dirty_paths(&worker).await.unwrap();
+    assert_eq!(lines, vec!["?? stray.txt".to_string()]);
+    assert!(matches!(
+        f.seal("goal", "claim-1", "worker-1", TerminalState::Failed)
+            .await,
+        TerminalObservation::Sealed(CandidateResolution::Unverifiable(_))
+    ));
+}
