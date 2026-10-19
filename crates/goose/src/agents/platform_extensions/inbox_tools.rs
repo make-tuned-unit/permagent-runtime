@@ -126,6 +126,22 @@ struct AnswerDecisionsParams {
     note: Option<String>,
 }
 
+/// Optional arguments of `list_pending_decisions`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+struct ListDecisionsParams {
+    /// Exact decision id: return only that decision.
+    id: Option<String>,
+    /// Only decisions on this goal id.
+    goal_id: Option<String>,
+    /// Only decisions in this project id.
+    project: Option<String>,
+    /// Most decisions to show (default 10, max 50).
+    limit: Option<usize>,
+}
+
+const LIST_DEFAULT_LIMIT: usize = 10;
+const LIST_MAX_LIMIT: usize = 50;
+
 pub struct InboxClient {
     info: InitializeResult,
     context: PlatformExtensionContext,
@@ -167,7 +183,12 @@ impl InboxClient {
         Ok(Self { info, context })
     }
 
-    async fn handle_list(&self) -> Result<Vec<Content>, String> {
+    async fn handle_list(&self, arguments: Option<JsonObject>) -> Result<Vec<Content>, String> {
+        let params: ListDecisionsParams = match arguments {
+            Some(args) => serde_json::from_value(serde_json::Value::Object(args))
+                .map_err(|e| format!("list_pending_decisions arguments were not valid: {e}"))?,
+            None => ListDecisionsParams::default(),
+        };
         let pool = self
             .context
             .session_manager
@@ -175,56 +196,7 @@ impl InboxClient {
             .await
             .map_err(|e| e.to_string())?;
         let items = decisions::list_open_decisions(&pool).await?;
-        if items.is_empty() {
-            return Ok(vec![Content::text(
-                "The Decision Inbox is empty — nothing is waiting on the user.",
-            )]);
-        }
-        let mut lines = vec![format!(
-            "{} open decision{} (newest first). Bundle related ones when offering them:",
-            items.len(),
-            if items.len() == 1 { "" } else { "s" }
-        )];
-        for item in &items {
-            let d = &item.decision;
-            let bulkable = decisions::effect_outbox_claim_key(&d.id, &d.kind).is_some();
-            // What approve and reject really do for THIS decision (the same
-            // sentences the Inbox shows), so what the agent reads back before
-            // answering is the effect, not a guess.
-            let effects = ["approve", "reject"]
-                .iter()
-                .filter_map(|answer| {
-                    item.presentation
-                        .effects
-                        .get(*answer)
-                        .map(|sentence| format!("{answer}: {sentence}"))
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            lines.push(format!(
-                "- id: {} · kind: {} · tier {} · {}{}{}\n  {}{}",
-                d.id,
-                d.kind,
-                d.tier,
-                d.headline,
-                item.goal_title
-                    .as_deref()
-                    .map(|g| format!(" · goal: {g}"))
-                    .unwrap_or_default(),
-                if bulkable {
-                    ""
-                } else {
-                    " · [tap Approve in this chat or say yes — cannot be answered by this tool]"
-                },
-                d.detail.chars().take(200).collect::<String>(),
-                if effects.is_empty() {
-                    String::new()
-                } else {
-                    format!("\n  effects — {effects}")
-                },
-            ));
-        }
-        Ok(vec![Content::text(lines.join("\n"))])
+        Ok(vec![Content::text(render_open_decisions(&items, &params))])
     }
 
     /// Resolve the answering session's capability. Fails CLOSED: an
@@ -399,12 +371,99 @@ impl InboxClient {
     }
 }
 
+fn render_open_decisions(
+    items: &[decisions::OpenDecisionItem],
+    params: &ListDecisionsParams,
+) -> String {
+    if items.is_empty() {
+        return "The Decision Inbox is empty — nothing is waiting on the user.".to_string();
+    }
+    let matching: Vec<&decisions::OpenDecisionItem> = items
+        .iter()
+        .filter(|i| params.id.as_deref().is_none_or(|id| i.decision.id == id))
+        .filter(|i| {
+            params
+                .goal_id
+                .as_deref()
+                .is_none_or(|g| i.decision.goal_id.as_deref() == Some(g))
+        })
+        .filter(|i| {
+            params
+                .project
+                .as_deref()
+                .is_none_or(|p| i.decision.project_id.as_deref() == Some(p))
+        })
+        .collect();
+    if matching.is_empty() {
+        return format!(
+            "No open decision matches that filter ({} open in total).",
+            items.len()
+        );
+    }
+    let limit = params
+        .limit
+        .unwrap_or(LIST_DEFAULT_LIMIT)
+        .clamp(1, LIST_MAX_LIMIT);
+    let mut lines = vec![format!(
+        "{} open decision{} (newest first). Bundle related ones when offering them:",
+        matching.len(),
+        if matching.len() == 1 { "" } else { "s" }
+    )];
+    for item in matching.iter().take(limit) {
+        let d = &item.decision;
+        let bulkable = decisions::effect_outbox_claim_key(&d.id, &d.kind).is_some();
+        // What approve and reject really do for THIS decision (the same
+        // sentences the Inbox shows), so what the agent reads back before
+        // answering is the effect, not a guess.
+        let effects = ["approve", "reject"]
+            .iter()
+            .filter_map(|answer| {
+                item.presentation
+                    .effects
+                    .get(*answer)
+                    .map(|sentence| format!("{answer}: {sentence}"))
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        lines.push(format!(
+            "- id: {} · kind: {} · tier {} · {}{}{}\n  {}{}",
+            d.id,
+            d.kind,
+            d.tier,
+            d.headline,
+            item.goal_title
+                .as_deref()
+                .map(|g| format!(" · goal: {g}"))
+                .unwrap_or_default(),
+            if bulkable {
+                ""
+            } else {
+                " · [tap Approve in this chat or say yes — cannot be answered by this tool]"
+            },
+            d.detail.chars().take(200).collect::<String>(),
+            if effects.is_empty() {
+                String::new()
+            } else {
+                format!("\n  effects — {effects}")
+            },
+        ));
+    }
+    if matching.len() > limit {
+        lines.push(format!(
+            "{} more not shown; narrow with goal_id/project or raise limit",
+            matching.len() - limit
+        ));
+    }
+    lines.join("\n")
+}
+
 impl InboxClient {
     pub(crate) fn get_tools() -> Vec<Tool> {
-        let empty: JsonObject = serde_json::from_value(serde_json::json!({
-            "type": "object", "properties": {}, "required": []
-        }))
-        .expect("static schema");
+        let list_schema: JsonObject = serde_json::to_value(schema_for!(ListDecisionsParams))
+            .expect("static schema")
+            .as_object()
+            .expect("schema is an object")
+            .clone();
         let answer_schema: JsonObject = serde_json::to_value(schema_for!(AnswerDecisionsParams))
             .expect("static schema")
             .as_object()
@@ -418,9 +477,11 @@ impl InboxClient {
                  (goal reviews, unblocks, proposals). Use when they ask what needs them, or to \
                  surface approvals right here in chat instead of sending them away. \
                  Group related items into bundles they can approve in one breath. \
-                 Never tell them to open the Inbox when they can approve here."
+                 Never tell them to open the Inbox when they can approve here. \
+                 Shows 10 by default: pass `id` for one known decision, `goal_id` or `project` \
+                 to narrow, `limit` (max 50) for more."
                     .to_string(),
-                empty,
+                list_schema,
             ),
             Tool::new(
                 ANSWER_TOOL.to_string(),
@@ -476,7 +537,7 @@ impl McpClientTrait for InboxClient {
         _cancel_token: CancellationToken,
     ) -> Result<CallToolResult, Error> {
         let result = match name {
-            "list_pending_decisions" => self.handle_list().await,
+            "list_pending_decisions" => self.handle_list(arguments).await,
             ANSWER_TOOL => self.handle_answer(&ctx.session_id, arguments).await,
             _ => Err(format!("Unknown tool: {name}")),
         };
@@ -570,5 +631,84 @@ mod tests {
         }
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name.as_ref(), "list_pending_decisions");
+    }
+
+    fn open_item(id: &str, goal_id: &str) -> decisions::OpenDecisionItem {
+        let decision = decisions::Decision {
+            id: id.to_string(),
+            kind: "approve_review".to_string(),
+            goal_id: Some(goal_id.to_string()),
+            project_id: None,
+            tier: 1,
+            headline: format!("headline {id}"),
+            detail: String::new(),
+            payload: serde_json::json!({}),
+            rank: None,
+            status: "open".to_string(),
+            answer: None,
+            answer_note: None,
+            answer_choice_id: None,
+            answer_input: None,
+            acted_by: None,
+            created_at: "2026-10-19T00:00:00Z".to_string(),
+            resolved_at: None,
+            staged_answer: None,
+        };
+        let presentation = decisions::present_decision(&decision);
+        decisions::OpenDecisionItem {
+            decision,
+            goal_title: None,
+            presentation,
+        }
+    }
+
+    fn many(n: usize) -> Vec<decisions::OpenDecisionItem> {
+        (0..n)
+            .map(|i| open_item(&format!("d{i:02}"), if i % 2 == 0 { "g-even" } else { "g-odd" }))
+            .collect()
+    }
+
+    #[test]
+    fn listing_defaults_to_ten_and_says_how_many_are_hidden() {
+        let text = render_open_decisions(&many(53), &ListDecisionsParams::default());
+        assert_eq!(text.matches("- id: ").count(), 10);
+        assert!(text.starts_with("53 open decisions"), "got: {text}");
+        assert!(text.ends_with("43 more not shown; narrow with goal_id/project or raise limit"));
+    }
+
+    #[test]
+    fn listing_limit_is_capped_at_fifty() {
+        let params = ListDecisionsParams {
+            limit: Some(500),
+            ..Default::default()
+        };
+        let text = render_open_decisions(&many(60), &params);
+        assert_eq!(text.matches("- id: ").count(), 50);
+        assert!(text.contains("10 more not shown"));
+    }
+
+    #[test]
+    fn listing_by_id_returns_exactly_one() {
+        let params = ListDecisionsParams {
+            id: Some("d07".to_string()),
+            ..Default::default()
+        };
+        let text = render_open_decisions(&many(53), &params);
+        assert_eq!(text.matches("- id: ").count(), 1);
+        assert!(text.contains("- id: d07 "));
+        assert!(!text.contains("more not shown"));
+    }
+
+    #[test]
+    fn listing_filters_by_goal() {
+        let params = ListDecisionsParams {
+            goal_id: Some("g-odd".to_string()),
+            limit: Some(50),
+            ..Default::default()
+        };
+        let text = render_open_decisions(&many(10), &params);
+        assert_eq!(text.matches("- id: ").count(), 5);
+        assert!(text.starts_with("5 open decisions"));
+        assert!(!text.contains("- id: d00 "));
     }
 }
