@@ -98,6 +98,22 @@ pub fn inspect_html(html: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Is the served snippet the current (versioned) one? The current snippet sets
+/// `window.permagent.v`; older copies do not, and lack the double-load, bfcache,
+/// prerender, same-host-referrer and query-string guards.
+pub fn inspect_snippet_version(html: &str) -> Result<(), String> {
+    if html.contains("window.permagent.v") {
+        Ok(())
+    } else {
+        Err(
+            "the site runs an older snippet without `window.permagent.v`. Re-run the install \
+             brief: the current snippet guards double loads, bfcache and prerender, drops \
+             same-host referrers and filters the query string in the browser."
+                .to_string(),
+        )
+    }
+}
+
 /// Would this CSP block an inline script?
 ///
 /// Returns Ok when there is no policy at all, when `unsafe-inline` is present,
@@ -227,6 +243,7 @@ pub fn build_checks(
     pageview_delta: Option<i64>,
     drain: Option<(u16, bool)>,
     wrong_key_status: Option<u16>,
+    bot_row: Option<Option<bool>>,
 ) -> Vec<Check> {
     let mut checks = Vec::new();
 
@@ -312,6 +329,56 @@ pub fn build_checks(
         None => Check::fail("drain_auth", "Drain rejects a wrong key", "not attempted"),
     });
 
+    // Every fetched page must carry the current, versioned snippet.
+    let mut version_ok = true;
+    let mut version_detail = String::new();
+    for (route, html) in html_by_route {
+        if let Ok(body) = html {
+            if let Err(e) = inspect_snippet_version(body) {
+                version_ok = false;
+                version_detail.push_str(&format!("{route}: {e} "));
+            }
+        }
+    }
+    checks.push(if version_ok {
+        Check::pass(
+            "snippet_version",
+            "Served snippet is the current version",
+            "window.permagent.v present",
+        )
+    } else {
+        Check::fail(
+            "snippet_version",
+            "Served snippet is the current version",
+            version_detail,
+        )
+    });
+
+    checks.push(match bot_row {
+        Some(Some(true)) => Check::pass(
+            "bot_flag",
+            "A beacon flagged b:1 is stored as a bot",
+            "isBot true",
+        ),
+        Some(Some(false)) => Check::fail(
+            "bot_flag",
+            "A beacon flagged b:1 is stored as a bot",
+            "the collector ignores `b`: set is_bot = true when the beacon carries b:1, \
+             regardless of the user agent.",
+        ),
+        Some(None) => Check::fail(
+            "bot_flag",
+            "A beacon flagged b:1 is stored as a bot",
+            "the drain returned no row for the bot beacon, or the row has no isBot field, so the \
+             relay cannot report bots. Add isBot to the drain rows and honour `b` in the collector.",
+        ),
+        None => Check::fail(
+            "bot_flag",
+            "A beacon flagged b:1 is stored as a bot",
+            "not attempted",
+        ),
+    });
+
     checks
 }
 
@@ -320,7 +387,7 @@ mod tests {
     use super::*;
 
     fn html_with_snippet() -> String {
-        format!("<html><head><script>var E=\"{COLLECT_PATH}\";</script></head></html>")
+        format!("<html><head><script>window.permagent.v = 2;var E=\"{COLLECT_PATH}\";</script></head></html>")
     }
 
     #[test]
@@ -455,6 +522,7 @@ mod tests {
             Some(1),
             Some((200, true)),
             Some(401),
+            Some(Some(true)),
         );
         assert!(verdict(&checks), "{}", summarize(&checks));
     }
@@ -473,6 +541,7 @@ mod tests {
             Some(2), // and it was double-counting too
             Some((401, false)),
             Some(401),
+            Some(Some(true)),
         );
         assert!(!verdict(&checks));
         let summary = summarize(&checks);
@@ -492,10 +561,82 @@ mod tests {
             Some(1),
             Some((200, true)),
             Some(401),
+            Some(Some(true)),
         );
         // Passes the assertions it could make, but says so.
         let snippet = checks.iter().find(|c| c.id == "snippet").unwrap();
         assert!(snippet.detail.contains('1'), "{}", snippet.detail);
+    }
+
+    fn good_pages() -> Vec<(String, Result<String, String>)> {
+        vec![
+            ("/".into(), Ok(html_with_snippet())),
+            ("/about".into(), Ok(html_with_snippet())),
+        ]
+    }
+
+    fn checks_with(
+        pages: &[(String, Result<String, String>)],
+        bot_row: Option<Option<bool>>,
+    ) -> Vec<Check> {
+        build_checks(
+            pages,
+            None,
+            Some(202),
+            Some(1),
+            Some((200, true)),
+            Some(401),
+            bot_row,
+        )
+    }
+
+    fn failed_ids(checks: &[Check]) -> Vec<&'static str> {
+        checks.iter().filter(|c| !c.passed).map(|c| c.id).collect()
+    }
+
+    #[test]
+    fn a_missing_snippet_version_fails_only_the_version_check() {
+        let old = format!("<script>var E=\"{COLLECT_PATH}\";</script>");
+        let pages = vec![
+            ("/".into(), Ok(html_with_snippet())),
+            ("/about".into(), Ok(old)),
+        ];
+        let checks = checks_with(&pages, Some(Some(true)));
+        assert_eq!(failed_ids(&checks), vec!["snippet_version"]);
+        let c = checks.iter().find(|c| c.id == "snippet_version").unwrap();
+        assert!(c.detail.contains("/about"), "{}", c.detail);
+        assert!(c.detail.contains("window.permagent.v"), "{}", c.detail);
+    }
+
+    #[test]
+    fn a_bot_beacon_stored_as_human_fails_the_bot_check() {
+        let checks = checks_with(&good_pages(), Some(Some(false)));
+        assert_eq!(failed_ids(&checks), vec!["bot_flag"]);
+        let c = checks.iter().find(|c| c.id == "bot_flag").unwrap();
+        assert!(c.detail.contains("ignores `b`"), "{}", c.detail);
+    }
+
+    #[test]
+    fn a_missing_bot_row_fails_the_bot_check() {
+        let checks = checks_with(&good_pages(), Some(None));
+        assert_eq!(failed_ids(&checks), vec!["bot_flag"]);
+        let c = checks.iter().find(|c| c.id == "bot_flag").unwrap();
+        assert!(c.detail.contains("isBot"), "{}", c.detail);
+    }
+
+    #[test]
+    fn a_bot_check_not_attempted_fails() {
+        let checks = checks_with(&good_pages(), None);
+        assert_eq!(failed_ids(&checks), vec!["bot_flag"]);
+        let c = checks.iter().find(|c| c.id == "bot_flag").unwrap();
+        assert_eq!(c.detail, "not attempted");
+    }
+
+    #[test]
+    fn snippet_version_is_detected_only_by_the_literal() {
+        assert!(inspect_snippet_version("<script>window.permagent.v = 2;</script>").is_ok());
+        assert!(inspect_snippet_version("<script>window.permagent = {};</script>").is_err());
+        assert!(inspect_snippet_version("").is_err());
     }
 
     #[test]

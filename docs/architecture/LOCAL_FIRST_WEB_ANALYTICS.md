@@ -230,7 +230,8 @@ over every tunnel variant.
 Traffic sources must not require `utm_*`. Organic search, social, and answer
 engines usually arrive with empty campaign params.
 
-**Emitter contract** (optional; recommended for every drained project):
+**Emitter contract (legacy)** -- still honoured, no longer requested by the
+install brief, which now tells the site not to emit these:
 
 - `session_attribution` once per browser session (ideally before the first
   pageview): flat scalars `source`, `medium`, `referrer_raw`, `landing_path`,
@@ -239,13 +240,18 @@ engines usually arrive with empty campaign params.
 
 **Permagent behaviour** (all projects, default on):
 
-1. Traffic sources prefer the first `session_attribution` in a session;
-   otherwise derive source/medium from pageview `referrer` via the shared
-   hostname map (`google/organic`, `chatgpt/aeo`, `reddit/social`, …).
+1. Traffic sources prefer the first `session_attribution` in a session (a site
+   that already emits it keeps precedence); otherwise Permagent derives
+   source/medium from the session's FIRST pageview (earliest row): its
+   `utm_source` / `utm_medium` when present, with the `referrer` and the shared
+   hostname map (`google/organic`, `chatgpt/aeo`, `reddit/social`, ...) filling
+   whichever half is missing. Both utm fields given win as given; neither falls
+   back to the referrer alone.
 2. AEO is counted from `answer_engine_visit` and/or first-touch `medium=aeo`.
 3. Funnels accept optional `source` / `medium` query filters against that
    first-touch map.
 
-See `analytics_classify::attribute_from_referrer` and
+See `analytics_classify::attribute_from_first_pageview` (built on
+`attribute_from_parts` / `attribute_from_referrer`) and
 `analytics_attribution::rollup_traffic_sources`.
 
