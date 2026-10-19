@@ -32,7 +32,11 @@ pub enum AfterTurnAction {
     Allow,
     /// Do not end the turn. Inject this text as a user message and re-enter the
     /// model loop — deepagents' `can_jump_to=["model"]`.
-    Continue { inject: String },
+    ///
+    /// `note` is the short line the USER sees about this continuation (the
+    /// `inject` is addressed to the model and is persisted hidden). `None`
+    /// means no notice: a hook only supplies one it can state honestly.
+    Continue { note: None, inject: String, note: Option<String> },
     /// Stop, but say why. The reason is surfaced to the user; the turn ends.
     Park { reason: String },
 }
@@ -443,7 +447,11 @@ impl AfterTurn for PrematureDoneGuard {
                     inject_plan
                 };
                 let inject = with_closing_reply_note(inject);
-                AfterTurnAction::Continue { inject }
+                let note = crate::cost_router::hold_user_note(&crate::cost_router::HoldState {
+                    count: ctx.prior_holds.saturating_add(1),
+                    last_plan: Some(inject.clone()),
+                });
+                AfterTurnAction::Continue { inject, note }
             }
             crate::cost_router::HoldOutcome::Park { reason } => {
                 let reason = if positions.vacuous_pass {
@@ -1481,6 +1489,7 @@ fn decide(
         },
         AskState::NotAsked => match availability {
             ReviewerAvailability::Ready(pick, actual) => AfterTurnAction::Continue {
+                note: None,
                 inject: reviewer_inject_text(pick, actual),
             },
             ReviewerAvailability::SpendRefused { reason } => AfterTurnAction::Park {
@@ -1568,6 +1577,7 @@ impl AfterTurn for ReviewerMandate {
             ReviewerLastOutcome::Void(paths) => {
                 return if ctx.prior_holds < crate::cost_router::MAX_HOLDS {
                     AfterTurnAction::Continue {
+                        note: None,
                         inject: reviewer_mutation_void_retry_text(&paths),
                     }
                 } else {
@@ -1588,6 +1598,7 @@ impl AfterTurn for ReviewerMandate {
             ReviewerLastOutcome::Empty => {
                 return if ctx.prior_holds < crate::cost_router::MAX_HOLDS {
                     AfterTurnAction::Continue {
+                        note: None,
                         inject: REVIEWER_EMPTY_RETRY_TEXT.to_string(),
                     }
                 } else {
@@ -1830,7 +1841,7 @@ impl AfterTurn for RoadmapDispatchGuard {
         if let Ok(Some(goal)) = Self::undispatched_goal_for(&pool, ctx.session_id).await {
             let message = Self::message(ctx.session_id, &goal);
             return if ctx.prior_holds < crate::cost_router::MAX_HOLDS {
-                AfterTurnAction::Continue { inject: message }
+                AfterTurnAction::Continue { note: None, inject: message }
             } else {
                 AfterTurnAction::Park { reason: message }
             };
@@ -1846,7 +1857,7 @@ impl AfterTurn for RoadmapDispatchGuard {
         if !turn_called_escalate(ctx.messages) {
             if let Ok(Some(reason)) = Self::undecomposed_roadmap_for(&pool, ctx.session_id).await {
                 return if ctx.prior_holds < crate::cost_router::MAX_HOLDS {
-                    AfterTurnAction::Continue { inject: reason }
+                    AfterTurnAction::Continue { note: None, inject: reason }
                 } else {
                     AfterTurnAction::Park { reason }
                 };
@@ -2079,6 +2090,7 @@ impl NoRoadmapGuard {
         }
         if prior_holds < crate::cost_router::MAX_HOLDS {
             AfterTurnAction::Continue {
+                note: None,
                 inject: NO_ROADMAP_INJECT_TEXT.to_string(),
             }
         } else {
@@ -2171,6 +2183,7 @@ impl AfterTurn for NoRoadmapGuard {
         if has_roadmap_cards && !Self::already_nudged_stranded_ready(ctx.messages) {
             if let Some(goal_id) = Self::stranded_ready_goal_id(&pool, &roadmap_cards).await {
                 return AfterTurnAction::Continue {
+                    note: None,
                     inject: format!(
                         "goal {goal_id} is Ready with unlanded work; call goal_advance(dispatch) \
                          or let the run-end sweep land it"
@@ -2380,6 +2393,7 @@ impl AfterTurn for VerifiedGoalAwaitingLandGuard {
         }
 
         AfterTurnAction::Continue {
+            note: None,
             inject: verified_landing_nudge_text(&goal_id, &action),
         }
     }
@@ -2718,6 +2732,7 @@ impl Rule5HonestFailureGuard {
             consecutive_free_text_turns >= 2 || prior_holds >= crate::cost_router::MAX_HOLDS;
         if !second_strike {
             AfterTurnAction::Continue {
+                note: None,
                 inject: if mid_session_question {
                     RULE5_MIDSESSION_INJECT_TEXT
                 } else {
@@ -2779,6 +2794,7 @@ impl Rule5HonestFailureGuard {
             }
         } else {
             AfterTurnAction::Continue {
+                note: None,
                 inject: RULE5_READY_GOAL_INJECT_TEXT.to_string(),
             }
         }
@@ -3169,6 +3185,7 @@ impl AfterTurn for Rule5HonestFailureGuard {
                                          information question; continuing the coordinator's turn"
                                     );
                                     return AfterTurnAction::Continue {
+                                        note: None,
                                         inject: format!(
                                             "Your question has been answered automatically (headless \
                                              policy, decision {}): {}",
@@ -3605,6 +3622,24 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn premature_done_hold_carries_the_user_facing_note() {
+        let turn = vec![
+            tool_exchange("developer__write", "w", true),
+            Message::assistant().with_text("done"),
+        ];
+        match PrematureDoneGuard::new().after_turn(&ctx(&turn, 0)).await {
+            AfterTurnAction::Continue { note, .. } => assert_eq!(
+                note,
+                Some(format!(
+                    "held 1/{}: done claimed before verify passed",
+                    crate::cost_router::MAX_HOLDS
+                ))
+            ),
+            other => panic!("expected a hold, got {other:?}"),
+        }
+    }
+
     // ── the hold itself ─────────────────────────────────────────────────────
 
     #[tokio::test]
@@ -3612,7 +3647,7 @@ mod tests {
         let guard = PrematureDoneGuard::new();
         let edited = vec![tool_exchange("developer__edit", "e1", true)];
         match guard.after_turn(&ctx(&edited, 0)).await {
-            AfterTurnAction::Continue { inject } => {
+            AfterTurnAction::Continue { inject, .. } => {
                 assert!(inject.contains("verify"), "inject was {inject:?}");
                 assert!(
                     inject.starts_with("Do not declare this done."),
@@ -3823,7 +3858,7 @@ mod tests {
             tool_exchange_vacuous_pass("v1", "only a syntax-only smoke check ran"),
         ];
         match guard.after_turn(&ctx(&turn, 0)).await {
-            AfterTurnAction::Continue { inject } => {
+            AfterTurnAction::Continue { inject, .. } => {
                 assert!(inject.contains("PASSED"), "inject was {inject:?}");
                 assert!(
                     inject.contains("only a syntax-only smoke check ran"),
@@ -3941,6 +3976,7 @@ mod tests {
         let mut m = AfterTurnManager::new();
         m.add_hook(Box::new(Fixed(
             AfterTurnAction::Continue {
+                note: None,
                 inject: "rule 5".into(),
             },
             "rule5_like",
@@ -4004,6 +4040,7 @@ mod tests {
             reason: "stop".into(),
         };
         let cont = || AfterTurnAction::Continue {
+            note: None,
             inject: "more".into(),
         };
 
@@ -4208,7 +4245,7 @@ mod tests {
         let route = cross_family_route(&pick);
         let availability = ReviewerAvailability::Ready(pick, route);
         match decide(true, false, AskState::NotAsked, true, &availability) {
-            AfterTurnAction::Continue { inject } => {
+            AfterTurnAction::Continue { inject, .. } => {
                 assert!(inject.contains("delegate"), "inject was {inject:?}");
                 let lower = inject.to_ascii_lowercase();
                 assert!(lower.contains("worker_persona"), "{inject:?}");
@@ -4420,7 +4457,7 @@ mod tests {
                 empty,
             ];
             match mandate.after_turn(&ctx(&turn, 0)).await {
-                AfterTurnAction::Continue { inject } => {
+                AfterTurnAction::Continue { inject, .. } => {
                     assert!(
                         inject.to_ascii_lowercase().contains("no answer")
                             || inject.to_ascii_lowercase().contains("empty"),
@@ -4533,7 +4570,7 @@ mod tests {
             delegate_exchange_voided("d1", &paths, "APPROVE"),
         ];
         match mandate.after_turn(&ctx(&turn, 0)).await {
-            AfterTurnAction::Continue { inject } => {
+            AfterTurnAction::Continue { inject, .. } => {
                 assert!(inject.contains("src/cache.rs"), "inject was {inject:?}");
                 assert!(
                     inject.to_ascii_lowercase().contains("read-only")
@@ -5433,7 +5470,7 @@ mod tests {
             })
             .await
         {
-            AfterTurnAction::Continue { inject } => {
+            AfterTurnAction::Continue { inject, .. } => {
                 assert_eq!(
                     inject,
                     format!(
@@ -5609,7 +5646,7 @@ mod tests {
             })
             .await
         {
-            AfterTurnAction::Continue { inject } => {
+            AfterTurnAction::Continue { inject, .. } => {
                 assert!(inject.contains("create_roadmap"), "{inject}");
                 assert!(inject.contains(&session_id), "{inject}");
             }
@@ -5740,7 +5777,7 @@ mod tests {
             NoRoadmapGuard::already_nudged(&prose),
             0,
         ) {
-            AfterTurnAction::Continue { inject } => {
+            AfterTurnAction::Continue { inject, .. } => {
                 assert!(
                     inject.starts_with(NO_ROADMAP_INJECT_OPENING),
                     "the nudge must be recognisable to `already_nudged`: {inject}"
@@ -5852,7 +5889,7 @@ mod tests {
     /// `NO_ROADMAP_INJECT_OPENING`).
     #[test]
     fn no_roadmap_does_not_fire_a_second_time() {
-        let AfterTurnAction::Continue { inject } =
+        let AfterTurnAction::Continue { inject, .. } =
             NoRoadmapGuard::decide(true, false, false, false, false, 0)
         else {
             panic!("the first pass must hold");
@@ -6661,7 +6698,7 @@ mod tests {
             1,     // first consecutive free-text turn
             0,
         ) {
-            AfterTurnAction::Continue { inject } => {
+            AfterTurnAction::Continue { inject, .. } => {
                 assert_eq!(inject, RULE5_MIDSESSION_INJECT_TEXT);
                 assert!(inject.contains("escalate"));
             }
@@ -6711,7 +6748,7 @@ mod tests {
     #[test]
     fn rule5_decide_fires_a_nudge_not_a_park_on_the_first_bare_session_free_text_turn() {
         match Rule5HonestFailureGuard::decide(true, false, false, false, false, 1, 0) {
-            AfterTurnAction::Continue { inject } => assert_eq!(inject, RULE5_INJECT_TEXT),
+            AfterTurnAction::Continue { inject, .. } => assert_eq!(inject, RULE5_INJECT_TEXT),
             other => panic!("expected Continue, got {other:?}"),
         }
     }
@@ -6904,6 +6941,7 @@ mod tests {
             reason: "x".to_string(),
         };
         let cont = AfterTurnAction::Continue {
+            note: None,
             inject: "x".to_string(),
         };
         assert!(
@@ -7159,7 +7197,7 @@ mod tests {
             consecutive_free_text_coordinator_turns(&messages),
             0,
         ) {
-            AfterTurnAction::Continue { inject } => {
+            AfterTurnAction::Continue { inject, .. } => {
                 assert_eq!(inject, RULE5_READY_GOAL_INJECT_TEXT);
                 assert!(inject.contains("no user will answer"));
                 assert!(inject.contains("goal_advance"));
@@ -7309,6 +7347,7 @@ mod tests {
         // An existing non-Allow decision from `decide` is passed through
         // unchanged — the shapes never compete.
         let mid_session = AfterTurnAction::Continue {
+            note: None,
             inject: RULE5_MIDSESSION_INJECT_TEXT.to_string(),
         };
         assert_eq!(

@@ -1229,20 +1229,17 @@ fn format_compact_resume_notice(
     lines.join("\n")
 }
 
-/// The two messages an after-turn `Continue { inject }` produces.
+/// The messages an after-turn `Continue { inject, note }` produces.
 ///
 /// The injected instruction is addressed to the model ("Do not declare this
 /// done. Run verify ..."), so it is persisted `agent_only`: the UI filters
 /// `userVisible === false`, and a hold that used to render as the user's own
-/// words ("I didnt ask you to verify the build") no longer does. The user
-/// still learns a hold happened from a separate `user_only` notice carrying
-/// `hold_user_note`'s wording, the same line the Build cost bar shows.
-fn after_turn_continue_messages(inject: String, holds: u8) -> (Message, Option<Message>) {
-    let notice = crate::cost_router::hold_user_note(&crate::cost_router::HoldState {
-        count: holds,
-        last_plan: Some(inject.clone()),
-    })
-    .map(|note| Message::assistant().with_text(note).user_only());
+/// words ("I didnt ask you to verify the build") no longer does. The hook that
+/// produced the `Continue` supplies its own honest `note` for the user (the
+/// premature-done guard uses `hold_user_note`); `None` means no notice. The
+/// notice is `user_only`, so the model never reads it back.
+fn after_turn_continue_messages(inject: String, note: Option<String>) -> (Message, Option<Message>) {
+    let notice = note.map(|note| Message::assistant().with_text(note).user_only());
     (Message::user().with_text(inject).agent_only(), notice)
 }
 
@@ -5175,11 +5172,11 @@ impl Agent {
                         .await;
                     match action {
                         crate::after_turn::AfterTurnAction::Allow => {}
-                        crate::after_turn::AfterTurnAction::Continue { inject } => {
+                        crate::after_turn::AfterTurnAction::Continue { inject, note } => {
                             after_turn_holds = after_turn_holds.saturating_add(1);
                             exit_chat = false;
                             let (message, notice) =
-                                after_turn_continue_messages(inject, after_turn_holds);
+                                after_turn_continue_messages(inject, note);
                             if let Some(notice) = notice {
                                 // Saved BEFORE the instruction so the saved
                                 // order is the order the user saw. user_only:
@@ -6127,7 +6124,13 @@ mod tests {
     #[test]
     fn after_turn_hold_is_hidden_from_the_user_and_announced_by_a_notice() {
         let plan = "Do not declare this done. Run verify, read the errors, make one focused fix, and run verify again.";
-        let (instruction, notice) = after_turn_continue_messages(plan.to_string(), 1);
+        let (instruction, notice) = after_turn_continue_messages(
+            plan.to_string(),
+            crate::cost_router::hold_user_note(&crate::cost_router::HoldState {
+                count: 1,
+                last_plan: Some(plan.to_string()),
+            }),
+        );
         assert_eq!(instruction.role, rmcp::model::Role::User);
         assert!(!instruction.metadata.user_visible, "instruction must be hidden from the UI");
         assert!(instruction.metadata.agent_visible, "the model must still receive it");
@@ -6144,6 +6147,15 @@ mod tests {
             )
         );
         assert!(!notice.as_concat_text().contains("Do not declare"));
+    }
+
+    #[test]
+    fn after_turn_continue_without_a_note_persists_only_the_hidden_instruction() {
+        let (instruction, notice) =
+            after_turn_continue_messages("call goal_advance(dispatch)".to_string(), None);
+        assert!(!instruction.metadata.user_visible);
+        assert!(instruction.metadata.agent_visible);
+        assert!(notice.is_none(), "a hook with no honest note shows the user nothing");
     }
 
     use super::*;
