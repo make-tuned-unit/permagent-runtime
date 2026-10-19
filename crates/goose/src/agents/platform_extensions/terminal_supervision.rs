@@ -315,6 +315,12 @@ struct SessionState {
     pending: Vec<PendingGate>,
     scanner: NdjsonScanner,
     last_summary: Option<String>,
+    /// When the session was registered (L1: lets chat report "started").
+    started_at: DateTime<Utc>,
+    /// When the last non-empty PTY chunk was ingested (L1: output age).
+    last_output_at: Option<DateTime<Utc>>,
+    /// When the session reached Completed/Failed (L1: recently-ended listing).
+    ended_at: Option<DateTime<Utc>>,
 }
 
 // ── Live harness-run projection ───────────────────────────────────────────
@@ -791,6 +797,9 @@ pub struct SessionSnapshot {
     pub status: SupervisedStatus,
     pub pending_gates: Vec<PendingGate>,
     pub last_summary: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub last_output_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
 }
 
 /// A gate cleared during one ingest call: the request id plus why it cleared
@@ -865,6 +874,9 @@ pub fn register_session(
                 pending: Vec::new(),
                 scanner: NdjsonScanner::new(),
                 last_summary: None,
+                started_at: Utc::now(),
+                last_output_at: None,
+                ended_at: None,
             },
         );
     });
@@ -964,6 +976,9 @@ pub fn ingest_output(session_id: &str, data: &str, eof: bool) -> Option<IngestRe
             state.status,
             SupervisedStatus::Completed | SupervisedStatus::Failed
         );
+        if !data.is_empty() {
+            state.last_output_at = Some(Utc::now());
+        }
         for ev in state.scanner.feed(data) {
             match ev {
                 StreamJsonEvent::Gate {
@@ -1038,6 +1053,7 @@ pub fn ingest_output(session_id: &str, data: &str, eof: bool) -> Option<IngestRe
         // A finished session's remaining gates are moot — clear them so the
         // registry never shows a dead session as "blocked".
         if acts.outcome.is_some() {
+            state.ended_at = Some(Utc::now());
             for g in state.pending.drain(..) {
                 acts.cleared.push((g.request_id, "session_ended"));
                 acts.report.gates_cleared += 1;
@@ -1096,6 +1112,9 @@ pub fn session_snapshot(session_id: &str) -> Option<SessionSnapshot> {
             status: s.status,
             pending_gates: s.pending.clone(),
             last_summary: s.last_summary.clone(),
+            started_at: s.started_at,
+            last_output_at: s.last_output_at,
+            ended_at: s.ended_at,
         })
     })
 }
@@ -1115,6 +1134,9 @@ pub fn list_sessions() -> Vec<SessionSnapshot> {
                 status: s.status,
                 pending_gates: s.pending.clone(),
                 last_summary: s.last_summary.clone(),
+                started_at: s.started_at,
+                last_output_at: s.last_output_at,
+                ended_at: s.ended_at,
             })
             .collect()
     })

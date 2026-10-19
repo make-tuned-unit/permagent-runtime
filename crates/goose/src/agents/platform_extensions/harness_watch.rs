@@ -22,6 +22,7 @@ use crate::harness_runs::{
     self, human_duration, AttentionKind, AttentionReport, GoalStatusRow, RunChoice, RunSelection,
     RunStatus, RunSummary,
 };
+use super::terminal_supervision::{self, SupervisedSessionKind, SupervisedStatus};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rmcp::model::{
@@ -76,8 +77,11 @@ impl HarnessWatchClient {
                  terminal stopped heartbeating (LOST — probably crashed or was killed), and runs \
                  that finished in the last 30 minutes. One line each: repo and worktree, phase, \
                  age, goals done/total, how many goals are waiting on the user, and spend so far \
-                 including workers. Use this first when the user asks how the work in their \
-                 terminals is going. Read-only; never changes a goal."
+                 including workers. Also lists supervised terminals (Claude Code sessions \
+                 started by project_launch, `sup-…` ids) that are live or ended in the last 30 \
+                 minutes, with project, start time, last output age and whether one is waiting \
+                 on the user. Use this first when the user asks how the work in their terminals \
+                 is going. Read-only; never changes a goal."
                     .to_string(),
                 empty.clone(),
             ),
@@ -160,12 +164,129 @@ fn run_line(run: &RunSummary) -> String {
     line
 }
 
-/// Render the listing.
+/// A live supervised terminal (`sup-…`, launched by `project_launch`): a
+/// Claude Code session the daemon watches, which is NOT a harness run and so
+/// has no lease row. L1 (2026-10-19): chat read "no runs" and concluded such a
+/// terminal was dead while it was waiting on the user's approval.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SupervisedTerminal {
+    pub session_id: String,
+    pub project: String,
+    pub started_age_secs: i64,
+    pub output_age_secs: Option<i64>,
+    /// `running`, or `waiting on you: decision <id> (<kind>)`.
+    pub state: String,
+}
+
+fn supervised_line(t: &SupervisedTerminal) -> String {
+    format!(
+        "- {} · {} · started {} ago · last output {} · {}",
+        t.session_id,
+        t.project,
+        human_duration(t.started_age_secs),
+        t.output_age_secs
+            .map(|s| format!("{} ago", human_duration(s)))
+            .unwrap_or_else(|| "none yet".to_string()),
+        t.state
+    )
+}
+
+/// How long an ended supervised terminal stays listed.
+const RECENTLY_ENDED_SECS: i64 = 30 * 60;
+
+/// Supervised terminals from the in-process registry: live ones, plus ones
+/// that finished or failed in the last 30 minutes. Only user-launched
+/// (`Watched`) sessions; a `DispatchedGoal` session is a goal worker and is
+/// reported by goal_status. An escalated gate is joined to its open Decision
+/// Inbox card.
+pub async fn live_supervised_terminals(
+    pool: &Pool<Sqlite>,
+    now: DateTime<Utc>,
+) -> Vec<SupervisedTerminal> {
+    let mut out = Vec::new();
+    for s in terminal_supervision::list_sessions() {
+        if s.kind != SupervisedSessionKind::Watched {
+            continue;
+        }
+        let age = |t: DateTime<Utc>| (now - t).num_seconds().max(0);
+        let state = match s.status {
+            SupervisedStatus::Completed | SupervisedStatus::Failed => {
+                let Some(ended) = s.ended_at.map(age).filter(|a| *a <= RECENTLY_ENDED_SECS)
+                else {
+                    continue;
+                };
+                let word = if s.status == SupervisedStatus::Completed {
+                    "finished"
+                } else {
+                    "failed"
+                };
+                format!("{word} {} ago", human_duration(ended))
+            }
+            _ => match s.pending_gates.first() {
+                None => "running".to_string(),
+                Some(gate) => {
+                    match crate::decisions::find_open_session_gate(
+                        pool,
+                        &s.session_id,
+                        &gate.request_id,
+                    )
+                    .await
+                    {
+                        Ok(Some(d)) => {
+                            format!("waiting on you: decision {} ({})", d.id, d.kind)
+                        }
+                        _ => format!("waiting on you: approval for {}", gate.tool_name),
+                    }
+                }
+            },
+        };
+        out.push(SupervisedTerminal {
+            project: s.project_slug.clone(),
+            started_age_secs: age(s.started_at),
+            output_age_secs: s.last_output_at.map(age),
+            session_id: s.session_id,
+            state,
+        });
+    }
+    out.sort_by(|a, b| a.started_age_secs.cmp(&b.started_age_secs));
+    out
+}
+
+/// Decision Inbox hint, only when a listed terminal is waiting on the user.
+fn supervised_hint(terminals: &[SupervisedTerminal]) -> Option<String> {
+    terminals
+        .iter()
+        .any(|t| t.state.starts_with("waiting on you"))
+        .then(|| {
+            "A waiting terminal is answered from its Decision Inbox card; send_message cannot \
+             reach a terminal."
+                .to_string()
+        })
+}
+
+/// Render the listing (harness runs only).
 pub fn render_runs(runs: &[RunSummary]) -> String {
-    if runs.is_empty() {
+    render_listing(runs, &[])
+}
+
+/// Render harness runs plus live supervised terminals. The "none" sentence is
+/// used only when there are neither.
+pub fn render_listing(runs: &[RunSummary], terminals: &[SupervisedTerminal]) -> String {
+    if runs.is_empty() && terminals.is_empty() {
         return "No coding-harness runs are live in the user's terminals, and none finished in \
                 the last 30 minutes."
             .to_string();
+    }
+    if runs.is_empty() {
+        let mut lines = vec![format!(
+            "No harness runs, but {} supervised terminal{} listed below (Claude Code sessions \
+             launched by project_launch; they are not harness runs).",
+            terminals.len(),
+            if terminals.len() == 1 { " is" } else { "s are" }
+        )];
+        lines.extend(terminals.iter().map(supervised_line));
+        lines.extend(supervised_hint(terminals));
+        return lines.join("\n");
     }
     let count = |l: harness_runs::RunLiveness| runs.iter().filter(|r| r.liveness == l).count();
     let mut lines = vec![format!(
@@ -179,6 +300,11 @@ pub fn render_runs(runs: &[RunSummary]) -> String {
         "Call {RUN_STATUS_TOOL} with a run handle for per-goal detail, or {ATTENTION_TOOL} for \
          what is waiting on the user."
     ));
+    if !terminals.is_empty() {
+        lines.push("Supervised terminals (Claude Code sessions from project_launch):".to_string());
+        lines.extend(terminals.iter().map(supervised_line));
+        lines.extend(supervised_hint(terminals));
+    }
     lines.join("\n")
 }
 
@@ -423,9 +549,13 @@ pub async fn handle_runs(
     now: DateTime<Utc>,
 ) -> Result<CallToolResult, String> {
     let runs = harness_runs::list_runs(pool, now, harness_runs::DEFAULT_RECENT_ENDED).await?;
+    let terminals = live_supervised_terminals(pool, now).await;
     Ok(structured(
-        render_runs(&runs),
-        serde_json::json!({ "runs": to_payload(&runs) }),
+        render_listing(&runs, &terminals),
+        serde_json::json!({
+            "runs": to_payload(&runs),
+            "supervised_terminals": to_payload(&terminals),
+        }),
     ))
 }
 
@@ -693,7 +823,120 @@ mod tests {
         let eval_root = seeded_pool().await;
         let own_root = empty_pool().await;
         assert!(text_of(&handle_runs(&eval_root, now()).await.unwrap()).contains("1 live"));
-        assert!(text_of(&handle_runs(&own_root, now()).await.unwrap())
-            .contains("No coding-harness runs are live"));
+        // The supervised-terminal registry is process-global, so assert on the
+        // pool-derived `runs` payload rather than the rendered sentence.
+        let own = handle_runs(&own_root, now()).await.unwrap();
+        assert!(own.structured_content.as_ref().unwrap()["runs"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+    }
+
+    use super::terminal_supervision as ts;
+
+    const SID: &str = "sup-700c21d2-0f32-47f9-b0e6-38ba1769c4d5";
+    // Copied from terminal_supervision's own tests (the daemon's real format).
+    const GATE_LINE: &str = r#"{"type":"control_request","request_id":"perm_1","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"path":"foo.txt","content":"hello"},"tool_use_id":"tu_1"}}"#;
+
+    fn terminal(state: &str) -> SupervisedTerminal {
+        SupervisedTerminal {
+            session_id: SID.to_string(),
+            project: "citycircle".to_string(),
+            started_age_secs: 300,
+            output_age_secs: Some(5),
+            state: state.to_string(),
+        }
+    }
+
+    #[test]
+    fn zero_runs_and_one_supervised_terminal_is_not_the_empty_state() {
+        let text = render_listing(&[], &[terminal("running")]);
+        assert!(text.contains(SID), "{text}");
+        assert!(text.contains("citycircle"), "{text}");
+        assert!(text.contains("last output 5s ago"), "{text}");
+        assert!(text.contains("· running"), "{text}");
+        assert!(!text.contains("No coding-harness runs are live"), "{text}");
+        assert!(!text.contains("Decision Inbox"), "no hint unless waiting: {text}");
+        // The sentence is still used when there is truly nothing.
+        assert!(render_listing(&[], &[]).contains("No coding-harness runs are live"));
+    }
+
+    #[test]
+    fn a_waiting_terminal_gets_the_inbox_hint() {
+        let waiting = "waiting on you: decision 01a15545-c3aa (session_gate)";
+        let text = render_listing(&[], &[terminal(waiting)]);
+        assert!(text.contains(waiting), "{text}");
+        assert!(text.contains("Decision Inbox"), "{text}");
+    }
+
+    /// The daemon route files gates with `session_manager().pool_clone()` and
+    /// this tool reads the same pool, so the real wiring is exercised here.
+    #[tokio::test]
+    async fn an_escalated_gate_lists_the_real_decision_id() {
+        let sid = "sup-l1-gate-path-20261019";
+        let pool = empty_pool().await;
+        ts::register_session(sid, ts::SupervisedSessionKind::Watched, "alpha", "/work/alpha");
+        ts::attach_pty(sid, "pty-l1-gate");
+        let report = ts::ingest_output(sid, &format!("{GATE_LINE}\r\n"), false).unwrap();
+        let outcome = ts::bridge_report_to_inbox(&pool, sid, &report).await;
+        let text = text_of(&handle_runs(&pool, now()).await.unwrap());
+        ts::remove_session(sid);
+        assert_eq!(outcome.decisions_filed, 1, "{:?}", outcome.errors);
+        let id: String = sqlx::query_scalar(
+            "SELECT id FROM decisions WHERE kind = 'session_gate' \
+             AND json_extract(payload_json, '$.target_session_id') = ?",
+        )
+        .bind(sid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let want = format!("waiting on you: decision {id} (session_gate)");
+        assert!(text.contains(&want), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_just_finished_terminal_is_listed_not_denied() {
+        let sid = "sup-l1-finished-20261019";
+        let result_line =
+            r#"{"type":"result","result":"Done","usage":{"input_tokens":10,"output_tokens":5}}"#;
+        ts::register_session(sid, ts::SupervisedSessionKind::Watched, "l1fin", "/tmp/l1fin");
+        ts::ingest_output(sid, &format!("{result_line}\r\n"), false).unwrap();
+        let pool = empty_pool().await;
+        let text = text_of(&handle_runs(&pool, now()).await.unwrap());
+        ts::remove_session(sid);
+        assert!(text.contains(sid), "{text}");
+        assert!(text.contains("finished "), "{text}");
+        assert!(!text.contains("No coding-harness runs are live"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_dispatched_goal_session_is_not_a_supervised_terminal() {
+        let sid = "sup-l1-goal-worker-20261019";
+        ts::register_session(sid, ts::SupervisedSessionKind::DispatchedGoal, "g", "/tmp/g");
+        let pool = empty_pool().await;
+        let text = text_of(&handle_runs(&pool, now()).await.unwrap());
+        ts::remove_session(sid);
+        assert!(!text.contains(sid), "{text}");
+    }
+
+    #[tokio::test]
+    async fn supervised_terminal_is_visible_to_chat_20261019() {
+        let sid = "sup-l1-regression-20261019";
+        ts::register_session(sid, ts::SupervisedSessionKind::Watched, "l1proj", "/tmp/l1proj");
+        assert!(ts::attach_pty(sid, "pty-l1-regression"));
+        let pool = empty_pool().await;
+        let result = handle_runs(&pool, now()).await.unwrap();
+        let text = text_of(&result);
+        ts::remove_session(sid);
+        assert!(text.contains(sid), "{text}");
+        assert!(text.contains("l1proj"), "{text}");
+        assert!(text.contains("running"), "{text}");
+        assert!(!text.contains("No coding-harness runs are live"), "{text}");
+        let listed = result.structured_content.as_ref().unwrap()["supervised_terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["session_id"] == sid);
+        assert!(listed);
     }
 }

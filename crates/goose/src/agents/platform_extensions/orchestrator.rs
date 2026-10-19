@@ -10262,6 +10262,45 @@ impl CheckWorkerOutcome {
     }
 }
 
+/// L1: the actionable refusal `send_message` returns for a `sup-` id (live,
+/// finished, or unknown to this daemon). `None` for any other id.
+fn supervised_terminal_refusal(session_id: &str) -> Option<String> {
+    use super::terminal_supervision::{self as ts, SupervisedStatus};
+    if !session_id.starts_with("sup-") {
+        return None;
+    }
+    let Some(snap) = ts::session_snapshot(session_id) else {
+        return Some(format!(
+            "'{session_id}' is a supervised terminal id, not an agent session, and this daemon \
+             has no live record of it (it ended or the daemon restarted). send_message cannot \
+             reach a terminal. Use harness_runs to see which supervised terminals are live."
+        ));
+    };
+    // A dispatched goal's worker also has a `sup-` id; the goal-worker
+    // refusal below gives it the right advice (goal_status / inbox / Kanban).
+    if snap.kind == ts::SupervisedSessionKind::DispatchedGoal {
+        return None;
+    }
+    let state = match (snap.status, snap.pending_gates.first()) {
+        (SupervisedStatus::Completed, _) => "finished".to_string(),
+        (SupervisedStatus::Failed, _) => "ended with a failure".to_string(),
+        (_, Some(gate)) => format!("waiting on the user to approve {}", gate.tool_name),
+        _ => "running".to_string(),
+    };
+    let action = if snap.pending_gates.is_empty() {
+        "send_message cannot type into it; use harness_runs to watch its state, and ask the \
+         user to type in its terminal tab"
+    } else {
+        "send_message cannot answer it; the approval is a Decision Inbox card (harness_runs \
+         shows its decision id) that the user answers"
+    };
+    Some(format!(
+        "{session_id} is a supervised terminal (Claude Code in '{}'), not an agent session; it is \
+         {state}. {action}.",
+        snap.project_slug
+    ))
+}
+
 impl OrchestratorClient {
     async fn handle_list_sessions(
         &self,
@@ -10818,6 +10857,16 @@ impl OrchestratorClient {
 
         if session_id == parent_session_id {
             return Err("Cannot send a message to the orchestrator's own session".into());
+        }
+
+        // L1 (2026-10-19): a supervised Claude Code terminal (`sup-…`, from
+        // project_launch) lives in terminal_supervision's registry, not in the
+        // agent session store, so this used to fail with "Session not found"
+        // while the terminal was alive and waiting on the user. The registry
+        // has no follow-up-prompt channel (the PTY is owned by the frontend
+        // tab), so name the right action instead.
+        if let Some(err) = supervised_terminal_refusal(&session_id) {
+            return Err(err);
         }
 
         // Y8b (harness loop 2026-09-10, from Lane A14's M14 forensics): a goal
@@ -14483,7 +14532,7 @@ impl OrchestratorClient {
         vec![
             Tool::new(
                 "list_sessions".to_string(),
-                "List agent sessions with their status (loaded, busy, idle). Returns the most recent 10 by default. Optionally filter by session type."
+                "List agent sessions with their status (loaded, busy, idle). Returns the most recent 10 by default. Optionally filter by session type. Supervised Claude Code terminals (`sup-…` ids from project_launch) are not agent sessions; harness_runs lists them."
                     .to_string(),
                 schema::<ListSessionsParams>(),
             ),
@@ -59937,6 +59986,52 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             !err.contains("message_goal"),
             "message_goal needs a card on BOTH sides, which a coordinator does not have: {err}"
         );
+    }
+
+    /// L1 regression: a supervised terminal id must get an actionable refusal,
+    /// never "Session not found" / "Failed to start reply".
+    #[tokio::test]
+    async fn send_message_to_a_supervised_terminal_names_the_right_action_20261019() {
+        use crate::agents::platform_extensions::terminal_supervision as ts;
+        let sid = "sup-l1-send-message-20261019";
+        ts::register_session(
+            sid,
+            ts::SupervisedSessionKind::Watched,
+            "l1send",
+            "/tmp/l1send",
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let sm = Arc::new(SessionManager::new(tmp.path().to_path_buf()));
+        let context = PlatformExtensionContext {
+            extension_manager: None,
+            session_manager: sm,
+            session: None,
+        };
+        let client = OrchestratorClient::new(context).unwrap();
+        let mut args = JsonObject::new();
+        args.insert("session_id".to_string(), serde_json::json!(sid));
+        args.insert("message".to_string(), serde_json::json!("status?"));
+        let cancel = CancellationToken::new();
+        let err = client
+            .handle_send_message("20261019_chat", &cancel, Some(args))
+            .await
+            .expect_err("a supervised terminal is not an agent session");
+        ts::remove_session(sid);
+        assert!(err.contains("is a supervised terminal"), "{err}");
+        assert!(err.contains("it is running"), "{err}");
+        assert!(err.contains("harness_runs"), "{err}");
+        assert!(!err.contains("Session not found"), "{err}");
+        assert!(!err.contains("Failed to start reply"), "{err}");
+    }
+
+    #[test]
+    fn a_dispatched_goal_sup_id_falls_through_to_the_goal_worker_refusal() {
+        use crate::agents::platform_extensions::terminal_supervision as ts;
+        let sid = "sup-l1-dispatched-20261019";
+        ts::register_session(sid, ts::SupervisedSessionKind::DispatchedGoal, "g", "/tmp/g");
+        let refusal = supervised_terminal_refusal(sid);
+        ts::remove_session(sid);
+        assert!(refusal.is_none(), "{refusal:?}");
     }
 
     /// The inline drain's wall-clock budget: default, explicit, and disabled.
