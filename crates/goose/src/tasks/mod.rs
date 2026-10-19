@@ -878,7 +878,13 @@ mod tests {
 
     /// A message `secs_ago` seconds in the past. `content_json` is the same
     /// serialized `Vec<MessageContent>` the session store writes.
-    async fn seed_message(pool: &Pool<Sqlite>, session_id: &str, role: &str, content_json: &str, secs_ago: i64) {
+    async fn seed_message(
+        pool: &Pool<Sqlite>,
+        session_id: &str,
+        role: &str,
+        content_json: &str,
+        secs_ago: i64,
+    ) {
         sqlx::query(
             "INSERT INTO messages (message_id, session_id, role, content_json, created_timestamp)
              VALUES (?, ?, ?, ?, CAST(strftime('%s','now') AS INTEGER) - ?)",
@@ -1083,7 +1089,10 @@ mod tests {
             "a hidden agent-only row is not the user asking again"
         );
         // The UI banner shares the definition.
-        assert!(crate::skills::list_proposals(&pool, 2).await.unwrap().is_empty());
+        assert!(crate::skills::list_proposals(&pool, 2)
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
@@ -1103,7 +1112,10 @@ mod tests {
         seed_call(&pool2, "s-ui-one", "completed", 60).await;
         seed_call(&pool2, "s-ui-one", "completed", 50).await;
         assert!(
-            crate::skills::list_proposals(&pool2, 2).await.unwrap().is_empty(),
+            crate::skills::list_proposals(&pool2, 2)
+                .await
+                .unwrap()
+                .is_empty(),
             "the banner must not count the agent's own consecutive calls"
         );
     }

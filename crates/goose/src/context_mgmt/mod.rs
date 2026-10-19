@@ -716,9 +716,11 @@ fn tool_pair_failure(messages: &[&Message]) -> Option<(String, String)> {
         .iter()
         .flat_map(|m| m.content.iter())
         .find_map(|c| match c {
-            MessageContent::ToolRequest(req) => {
-                req.tool_call.as_ref().ok().map(|call| call.name.to_string())
-            }
+            MessageContent::ToolRequest(req) => req
+                .tool_call
+                .as_ref()
+                .ok()
+                .map(|call| call.name.to_string()),
             _ => None,
         })
         .unwrap_or_else(|| "tool".to_string());
@@ -766,9 +768,11 @@ fn tool_error_result_text(messages: &[&Message]) -> Option<String> {
         .iter()
         .flat_map(|m| m.content.iter())
         .find_map(|c| match c {
-            MessageContent::ToolResponse(res) => {
-                res.tool_result.as_ref().err().map(|e| e.message.to_string())
-            }
+            MessageContent::ToolResponse(res) => res
+                .tool_result
+                .as_ref()
+                .err()
+                .map(|e| e.message.to_string()),
             _ => None,
         })
 }
@@ -844,8 +848,8 @@ async fn summarize_tool_call_inner(
     // literal is not in the summary, replace it with a deterministic one.
     if let Some((tool_name, error_literal)) = failure {
         if !normalize_whitespace(&response.as_concat_text()).contains(error_literal.as_str()) {
-            response = Message::assistant()
-                .with_text(format!("{} failed: {}", tool_name, error_literal));
+            response =
+                Message::assistant().with_text(format!("{} failed: {}", tool_name, error_literal));
         }
     }
 
@@ -1091,22 +1095,20 @@ mod tests {
             1000,
         ));
 
-        let results = maybe_summarize_tool_pairs_inner(
-            provider,
-            conversation,
-            0,
-            0,
-            completer.clone(),
-        )
-        .await
-        .unwrap();
+        let results =
+            maybe_summarize_tool_pairs_inner(provider, conversation, 0, 0, completer.clone())
+                .await
+                .unwrap();
 
         assert_eq!(results.len(), 10);
         let ids: Vec<&str> = results.iter().map(|(_, id)| id.as_str()).collect();
         let expected: Vec<String> = (0..10).map(|i| format!("call_{i}")).collect();
         assert_eq!(ids, expected.iter().map(String::as_str).collect::<Vec<_>>());
         let peak = completer.peak.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(peak > 1 && peak <= TOOL_PAIR_SUMMARY_CONCURRENCY, "peak {peak}");
+        assert!(
+            peak > 1 && peak <= TOOL_PAIR_SUMMARY_CONCURRENCY,
+            "peak {peak}"
+        );
     }
 
     fn error_pair(tool_name: &str, error_text: &str) -> Conversation {
@@ -1115,9 +1117,10 @@ mod tests {
         messages[1] = Message::user()
             .with_tool_response(
                 "call_e",
-                Ok(rmcp::model::CallToolResult::error(vec![
-                    RawContent::text(error_text).no_annotation(),
-                ])),
+                Ok(rmcp::model::CallToolResult::error(vec![RawContent::text(
+                    error_text,
+                )
+                .no_annotation()])),
             )
             .with_id("resp_e");
         Conversation::new_unvalidated(messages)

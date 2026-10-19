@@ -1153,7 +1153,11 @@ fn prepared_repo() -> (tempfile::TempDir, PathBuf, String) {
 fn write_marker(root: &Path) {
     let dir = root.join(WORKER_MARKER_DIR);
     std::fs::create_dir_all(&dir).unwrap();
-    for name in ["mcp-bridge.json", "worker-policy.sh", "worker-settings.json"] {
+    for name in [
+        "mcp-bridge.json",
+        "worker-policy.sh",
+        "worker-settings.json",
+    ] {
         std::fs::write(dir.join(name), "{}").unwrap();
     }
 }
@@ -1199,7 +1203,10 @@ async fn prepared_worktree_head_mismatch_error_is_unchanged() {
         .await
         .unwrap_err()
         .to_string();
-    assert_eq!(err, "Prepared worktree does not start at the native input head");
+    assert_eq!(
+        err,
+        "Prepared worktree does not start at the native input head"
+    );
 }
 
 #[tokio::test]
@@ -1240,7 +1247,10 @@ async fn prepare_worker_succeeds_with_the_marker_it_wrote_20261019() {
     // the order that failed in session 20261019_6.
     let f = Fixture::new().await;
     let (_, worker) = f.start("goal", "claim-1", "worker-1").await;
-    assert!(worker.join(WORKER_MARKER_DIR).join("worker-policy.sh").exists());
+    assert!(worker
+        .join(WORKER_MARKER_DIR)
+        .join("worker-policy.sh")
+        .exists());
     let state: String =
         sqlx::query_scalar("SELECT execution_state FROM goal_attempts WHERE goal_id='goal'")
             .fetch_one(&f.pool)

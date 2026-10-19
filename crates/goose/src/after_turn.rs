@@ -36,7 +36,10 @@ pub enum AfterTurnAction {
     /// `note` is the short line the USER sees about this continuation (the
     /// `inject` is addressed to the model and is persisted hidden). `None`
     /// means no notice: a hook only supplies one it can state honestly.
-    Continue { inject: String, note: Option<String> },
+    Continue {
+        inject: String,
+        note: Option<String>,
+    },
     /// Stop, but say why. The reason is surfaced to the user; the turn ends.
     Park { reason: String },
 }
@@ -388,7 +391,9 @@ fn mutation_targets_code_in(
     if path.starts_with(canonical_best_effort(data_root)) {
         return false;
     }
-    path.ancestors().skip(1).any(|dir| dir.join(".git").exists())
+    path.ancestors()
+        .skip(1)
+        .any(|dir| dir.join(".git").exists())
 }
 
 /// Canonicalise the deepest existing ancestor and re-append the rest, so a
@@ -1860,7 +1865,10 @@ impl AfterTurn for RoadmapDispatchGuard {
         if let Ok(Some(goal)) = Self::undispatched_goal_for(&pool, ctx.session_id).await {
             let message = Self::message(ctx.session_id, &goal);
             return if ctx.prior_holds < crate::cost_router::MAX_HOLDS {
-                AfterTurnAction::Continue { note: None, inject: message }
+                AfterTurnAction::Continue {
+                    note: None,
+                    inject: message,
+                }
             } else {
                 AfterTurnAction::Park { reason: message }
             };
@@ -1876,7 +1884,10 @@ impl AfterTurn for RoadmapDispatchGuard {
         if !turn_called_escalate(ctx.messages) {
             if let Ok(Some(reason)) = Self::undecomposed_roadmap_for(&pool, ctx.session_id).await {
                 return if ctx.prior_holds < crate::cost_router::MAX_HOLDS {
-                    AfterTurnAction::Continue { note: None, inject: reason }
+                    AfterTurnAction::Continue {
+                        note: None,
+                        inject: reason,
+                    }
                 } else {
                     AfterTurnAction::Park { reason }
                 };
@@ -3579,14 +3590,26 @@ mod tests {
 
         for key in ["path", "file_path"] {
             let in_data = args_with(key, &data_root.join("debug-logs/x.md"));
-            assert!(!mutation_targets_code_in(Some(&in_data), &data_root), "{key}: data root");
+            assert!(
+                !mutation_targets_code_in(Some(&in_data), &data_root),
+                "{key}: data root"
+            );
             let in_repo = args_with(key, &repo.join("src/new.rs"));
-            assert!(mutation_targets_code_in(Some(&in_repo), &data_root), "{key}: git work tree");
+            assert!(
+                mutation_targets_code_in(Some(&in_repo), &data_root),
+                "{key}: git work tree"
+            );
         }
-        assert!(mutation_targets_code_in(None, &data_root), "no path: stays a mutation");
+        assert!(
+            mutation_targets_code_in(None, &data_root),
+            "no path: stays a mutation"
+        );
         let mut rel = serde_json::Map::new();
         rel.insert("path".into(), serde_json::json!("src/lib.rs"));
-        assert!(mutation_targets_code_in(Some(&rel), &data_root), "relative: stays a mutation");
+        assert!(
+            mutation_targets_code_in(Some(&rel), &data_root),
+            "relative: stays a mutation"
+        );
     }
 
     #[test]
@@ -3600,7 +3623,10 @@ mod tests {
         let data_root = plain.path().join("data");
         for key in ["path", "file_path"] {
             let args = args_with(key, &plain.path().join("notes.md"));
-            assert!(!mutation_targets_code_in(Some(&args), &data_root), "{key}: non-repo dir");
+            assert!(
+                !mutation_targets_code_in(Some(&args), &data_root),
+                "{key}: non-repo dir"
+            );
         }
     }
 
@@ -3672,7 +3698,10 @@ mod tests {
         let Some(home) = dirs::home_dir() else { return };
         let data_root = home.join(".permagent");
         let mut args = serde_json::Map::new();
-        args.insert("path".into(), serde_json::json!("~/.permagent/debug-logs/x.md"));
+        args.insert(
+            "path".into(),
+            serde_json::json!("~/.permagent/debug-logs/x.md"),
+        );
         assert!(!mutation_targets_code_in(Some(&args), &data_root));
     }
 

@@ -15,6 +15,7 @@
 //! extensions explicitly and does not list this one, so harness sessions do
 //! not carry it.
 
+use super::terminal_supervision::{self, SupervisedSessionKind, SupervisedStatus};
 use crate::agents::extension::PlatformExtensionContext;
 use crate::agents::mcp_client::{Error, McpClientTrait};
 use crate::agents::tool_execution::ToolCallContext;
@@ -22,7 +23,6 @@ use crate::harness_runs::{
     self, human_duration, AttentionKind, AttentionReport, GoalStatusRow, RunChoice, RunSelection,
     RunStatus, RunSummary,
 };
-use super::terminal_supervision::{self, SupervisedSessionKind, SupervisedStatus};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rmcp::model::{
@@ -211,8 +211,7 @@ pub async fn live_supervised_terminals(
         let age = |t: DateTime<Utc>| (now - t).num_seconds().max(0);
         let state = match s.status {
             SupervisedStatus::Completed | SupervisedStatus::Failed => {
-                let Some(ended) = s.ended_at.map(age).filter(|a| *a <= RECENTLY_ENDED_SECS)
-                else {
+                let Some(ended) = s.ended_at.map(age).filter(|a| *a <= RECENTLY_ENDED_SECS) else {
                     continue;
                 };
                 let word = if s.status == SupervisedStatus::Completed {
@@ -856,7 +855,10 @@ mod tests {
         assert!(text.contains("last output 5s ago"), "{text}");
         assert!(text.contains("· running"), "{text}");
         assert!(!text.contains("No coding-harness runs are live"), "{text}");
-        assert!(!text.contains("Decision Inbox"), "no hint unless waiting: {text}");
+        assert!(
+            !text.contains("Decision Inbox"),
+            "no hint unless waiting: {text}"
+        );
         // The sentence is still used when there is truly nothing.
         assert!(render_listing(&[], &[]).contains("No coding-harness runs are live"));
     }
@@ -875,7 +877,12 @@ mod tests {
     async fn an_escalated_gate_lists_the_real_decision_id() {
         let sid = "sup-l1-gate-path-20261019";
         let pool = empty_pool().await;
-        ts::register_session(sid, ts::SupervisedSessionKind::Watched, "alpha", "/work/alpha");
+        ts::register_session(
+            sid,
+            ts::SupervisedSessionKind::Watched,
+            "alpha",
+            "/work/alpha",
+        );
         ts::attach_pty(sid, "pty-l1-gate");
         let report = ts::ingest_output(sid, &format!("{GATE_LINE}\r\n"), false).unwrap();
         let outcome = ts::bridge_report_to_inbox(&pool, sid, &report).await;
@@ -899,7 +906,12 @@ mod tests {
         let sid = "sup-l1-finished-20261019";
         let result_line =
             r#"{"type":"result","result":"Done","usage":{"input_tokens":10,"output_tokens":5}}"#;
-        ts::register_session(sid, ts::SupervisedSessionKind::Watched, "l1fin", "/tmp/l1fin");
+        ts::register_session(
+            sid,
+            ts::SupervisedSessionKind::Watched,
+            "l1fin",
+            "/tmp/l1fin",
+        );
         ts::ingest_output(sid, &format!("{result_line}\r\n"), false).unwrap();
         let pool = empty_pool().await;
         let text = text_of(&handle_runs(&pool, now()).await.unwrap());
@@ -912,7 +924,12 @@ mod tests {
     #[tokio::test]
     async fn a_dispatched_goal_session_is_not_a_supervised_terminal() {
         let sid = "sup-l1-goal-worker-20261019";
-        ts::register_session(sid, ts::SupervisedSessionKind::DispatchedGoal, "g", "/tmp/g");
+        ts::register_session(
+            sid,
+            ts::SupervisedSessionKind::DispatchedGoal,
+            "g",
+            "/tmp/g",
+        );
         let pool = empty_pool().await;
         let text = text_of(&handle_runs(&pool, now()).await.unwrap());
         ts::remove_session(sid);
@@ -922,7 +939,12 @@ mod tests {
     #[tokio::test]
     async fn supervised_terminal_is_visible_to_chat_20261019() {
         let sid = "sup-l1-regression-20261019";
-        ts::register_session(sid, ts::SupervisedSessionKind::Watched, "l1proj", "/tmp/l1proj");
+        ts::register_session(
+            sid,
+            ts::SupervisedSessionKind::Watched,
+            "l1proj",
+            "/tmp/l1proj",
+        );
         assert!(ts::attach_pty(sid, "pty-l1-regression"));
         let pool = empty_pool().await;
         let result = handle_runs(&pool, now()).await.unwrap();

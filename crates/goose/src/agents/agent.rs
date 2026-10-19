@@ -1246,7 +1246,10 @@ fn format_compact_resume_notice(
 /// produced the `Continue` supplies its own honest `note` for the user (the
 /// premature-done guard uses `hold_user_note`); `None` means no notice. The
 /// notice is `user_only`, so the model never reads it back.
-fn after_turn_continue_messages(inject: String, note: Option<String>) -> (Message, Option<Message>) {
+fn after_turn_continue_messages(
+    inject: String,
+    note: Option<String>,
+) -> (Message, Option<Message>) {
     let notice = note.map(|note| Message::assistant().with_text(note).user_only());
     (Message::user().with_text(inject).agent_only(), notice)
 }
@@ -6172,13 +6175,22 @@ mod tests {
             }),
         );
         assert_eq!(instruction.role, rmcp::model::Role::User);
-        assert!(!instruction.metadata.user_visible, "instruction must be hidden from the UI");
-        assert!(instruction.metadata.agent_visible, "the model must still receive it");
+        assert!(
+            !instruction.metadata.user_visible,
+            "instruction must be hidden from the UI"
+        );
+        assert!(
+            instruction.metadata.agent_visible,
+            "the model must still receive it"
+        );
         assert_eq!(instruction.as_concat_text(), plan);
 
         let notice = notice.expect("a hold must tell the user it happened");
         assert!(notice.metadata.user_visible);
-        assert!(!notice.metadata.agent_visible, "the model must not read the notice back");
+        assert!(
+            !notice.metadata.agent_visible,
+            "the model must not read the notice back"
+        );
         assert_eq!(
             notice.as_concat_text(),
             format!(
@@ -6195,7 +6207,10 @@ mod tests {
             after_turn_continue_messages("call goal_advance(dispatch)".to_string(), None);
         assert!(!instruction.metadata.user_visible);
         assert!(instruction.metadata.agent_visible);
-        assert!(notice.is_none(), "a hook with no honest note shows the user nothing");
+        assert!(
+            notice.is_none(),
+            "a hook with no honest note shows the user nothing"
+        );
     }
 
     use super::*;

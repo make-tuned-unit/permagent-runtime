@@ -60028,7 +60028,12 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     fn a_dispatched_goal_sup_id_falls_through_to_the_goal_worker_refusal() {
         use crate::agents::platform_extensions::terminal_supervision as ts;
         let sid = "sup-l1-dispatched-20261019";
-        ts::register_session(sid, ts::SupervisedSessionKind::DispatchedGoal, "g", "/tmp/g");
+        ts::register_session(
+            sid,
+            ts::SupervisedSessionKind::DispatchedGoal,
+            "g",
+            "/tmp/g",
+        );
         let refusal = supervised_terminal_refusal(sid);
         ts::remove_session(sid);
         assert!(refusal.is_none(), "{refusal:?}");

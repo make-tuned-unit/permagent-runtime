@@ -725,7 +725,12 @@ mod tests {
             .into_iter()
             .find(|t| t.name.as_ref() == "report_failure")
             .expect("report_failure is declared");
-        let required = tool.input_schema.get("required").unwrap().as_array().unwrap();
+        let required = tool
+            .input_schema
+            .get("required")
+            .unwrap()
+            .as_array()
+            .unwrap();
         assert!(!required.iter().any(|r| r == "artifact_ref"));
         assert!(tool
             .input_schema

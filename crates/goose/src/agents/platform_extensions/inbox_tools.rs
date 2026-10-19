@@ -664,7 +664,12 @@ mod tests {
 
     fn many(n: usize) -> Vec<decisions::OpenDecisionItem> {
         (0..n)
-            .map(|i| open_item(&format!("d{i:02}"), if i % 2 == 0 { "g-even" } else { "g-odd" }))
+            .map(|i| {
+                open_item(
+                    &format!("d{i:02}"),
+                    if i % 2 == 0 { "g-even" } else { "g-odd" },
+                )
+            })
             .collect()
     }
 

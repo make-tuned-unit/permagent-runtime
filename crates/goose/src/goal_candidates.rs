@@ -197,13 +197,7 @@ pub(crate) async fn dirty_paths(worktree: &Path) -> Result<Vec<String>> {
     let exclude = format!(":(exclude){WORKER_MARKER_DIR}");
     let status = git(
         worktree,
-        &[
-            "status",
-            "--porcelain",
-            "--",
-            ".",
-            exclude.as_str(),
-        ],
+        &["status", "--porcelain", "--", ".", exclude.as_str()],
     )
     .await?;
     if !status.status.success() {
@@ -220,7 +214,12 @@ pub(crate) async fn dirty_paths(worktree: &Path) -> Result<Vec<String>> {
 
 /// First 10 dirty lines, capped at ~600 characters (the text is persisted).
 fn dirty_detail(lines: &[String]) -> String {
-    let joined = lines.iter().take(10).cloned().collect::<Vec<_>>().join("; ");
+    let joined = lines
+        .iter()
+        .take(10)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("; ");
     if joined.chars().count() > 600 {
         let cut: String = joined.chars().take(600).collect();
         format!("{cut}…")
@@ -247,7 +246,11 @@ pub(crate) async fn validate_prepared_head(worktree: &Path, expected: Option<&st
         };
         if !dirty.is_empty() {
             let detail = dirty_detail(&dirty);
-            warn_dirty(worktree, &detail, "Prepared worktree is not pristine before execution");
+            warn_dirty(
+                worktree,
+                &detail,
+                "Prepared worktree is not pristine before execution",
+            );
             bail!("Prepared worktree is not pristine before execution: {detail}");
         }
     }
@@ -281,7 +284,11 @@ async fn inspect(row: &sqlx::sqlite::SqliteRow) -> Result<CandidateResolution> {
             bail!("Candidate worktree is dirty or cannot be inspected: {detail}");
         }
         Err(error) => {
-            warn_dirty(&worktree, &error.to_string(), "Candidate worktree cannot be inspected");
+            warn_dirty(
+                &worktree,
+                &error.to_string(),
+                "Candidate worktree cannot be inspected",
+            );
             bail!("Candidate worktree is dirty or cannot be inspected: {error}")
         }
     }
@@ -581,11 +588,19 @@ async fn resolve_candidate_inner(
         Ok(lines) if lines.is_empty() => {}
         Ok(lines) => {
             let detail = dirty_detail(&lines);
-            warn_dirty(&candidate.worktree, &detail, "Sealed candidate worktree is dirty");
+            warn_dirty(
+                &candidate.worktree,
+                &detail,
+                "Sealed candidate worktree is dirty",
+            );
             bail!("Sealed candidate worktree is dirty: {detail}");
         }
         Err(error) => {
-            warn_dirty(&candidate.worktree, &error.to_string(), "Sealed candidate check failed");
+            warn_dirty(
+                &candidate.worktree,
+                &error.to_string(),
+                "Sealed candidate check failed",
+            );
             bail!("Sealed candidate worktree is dirty: {error}")
         }
     }
