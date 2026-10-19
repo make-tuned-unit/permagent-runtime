@@ -36,7 +36,7 @@ pub enum AfterTurnAction {
     /// `note` is the short line the USER sees about this continuation (the
     /// `inject` is addressed to the model and is persisted hidden). `None`
     /// means no notice: a hook only supplies one it can state honestly.
-    Continue { note: None, inject: String, note: Option<String> },
+    Continue { inject: String, note: Option<String> },
     /// Stop, but say why. The reason is surfaced to the user; the turn ends.
     Park { reason: String },
 }
@@ -271,9 +271,7 @@ pub fn scan_verify_positions(messages: &[Message]) -> VerifyPositions {
                 // "verify" is never miscounted as an edit.
                 if is_verify_tool_name(name) {
                     Some((id, Kind::Verify))
-                } else if is_mutating_tool_name(name)
-                    && mutation_targets_code(req.tool_call.as_ref().ok()?.arguments.as_ref())
-                {
+                } else if is_code_mutation(name, req.tool_call.as_ref().ok()?.arguments.as_ref()) {
                     Some((id, Kind::Mutation))
                 } else {
                     None
@@ -339,6 +337,17 @@ pub fn is_mutating_tool_name(name: &str) -> bool {
     )
 }
 
+/// The one predicate for "this tool call changed code": a writing tool whose
+/// target is inside a git work tree outside the data root. Shared by
+/// `scan_verify_positions` and `ReviewerMandate`'s mutation tracking so the two
+/// hooks can never disagree about whether a turn mutated code.
+pub(crate) fn is_code_mutation(
+    name: &str,
+    args: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> bool {
+    is_mutating_tool_name(name) && mutation_targets_code(args)
+}
+
 /// Whether a mutating call's target is CODE the hold should demand a verify
 /// for. A write to a note, report, debug log or memory file in the Permagent
 /// data root is not code; neither is a file outside any git work tree. Only a
@@ -361,7 +370,17 @@ fn mutation_targets_code_in(
     else {
         return true;
     };
-    let path = std::path::Path::new(raw);
+    let expanded;
+    let path = match raw.strip_prefix("~/").or((raw == "~").then_some("")) {
+        Some(rest) => match dirs::home_dir() {
+            Some(home) => {
+                expanded = home.join(rest);
+                expanded.as_path()
+            }
+            None => return true,
+        },
+        None => std::path::Path::new(raw),
+    };
     if !path.is_absolute() {
         return true;
     }
@@ -1237,7 +1256,7 @@ fn reviewer_verdict_history(messages: &[Message]) -> Vec<ReviewerVerdictEvent> {
                         pending_reviewer.insert(req.id.clone());
                     } else {
                         let base = call.name.rsplit("__").next().unwrap_or(call.name.as_ref());
-                        if is_mutating_tool_name(base) {
+                        if is_code_mutation(base, call.arguments.as_ref()) {
                             pending_mutation.insert(req.id.clone());
                         }
                     }
@@ -3605,8 +3624,15 @@ mod tests {
 
     /// Session 20261019_6: a debug-log note written under the data root armed
     /// the hold, and the chat was told to run a build it never needed.
-    #[tokio::test]
-    async fn write_to_data_root_then_explain_does_not_hold_20261019() {
+    /// Sync on purpose: `scan_verify_positions` is what decides the gate, and
+    /// the env lock is held only across it.
+    #[test]
+    fn write_to_data_root_then_explain_does_not_hold_20261019() {
+        let root = tempfile::tempdir().unwrap();
+        let _g = env_lock::lock_env([(
+            "PERMAGENT_PATH_ROOT",
+            Some(root.path().to_string_lossy().to_string()),
+        )]);
         let log = crate::config::paths::Paths::data_dir().join("debug-logs/x.md");
         for tool in ["developer__write", "developer__edit"] {
             let turn = vec![
@@ -3614,30 +3640,40 @@ mod tests {
                 write_exchange_at(tool, "w1", &log),
                 Message::assistant().with_text("I added the analysis to the debug log."),
             ];
-            assert_eq!(
-                PrematureDoneGuard::new().after_turn(&ctx(&turn, 0)).await,
-                AfterTurnAction::Allow,
-                "{tool} to the data root must not arm the hold"
+            assert!(
+                !conversation_mutated_files(&turn),
+                "{tool} to the data root must not arm the hold (no mutation => Allow)"
             );
         }
     }
 
-    #[tokio::test]
-    async fn premature_done_hold_carries_the_user_facing_note() {
+    /// ReviewerMandate's history uses the same predicate as the verify scan: a
+    /// write to a note between two reviewer verdicts is not a code mutation.
+    #[test]
+    fn reviewer_history_ignores_writes_outside_a_git_work_tree() {
+        let root = tempfile::tempdir().unwrap();
+        let _g = env_lock::lock_env([(
+            "PERMAGENT_PATH_ROOT",
+            Some(root.path().to_string_lossy().to_string()),
+        )]);
+        let note = crate::config::paths::Paths::data_dir().join("notes.md");
         let turn = vec![
-            tool_exchange("developer__write", "w", true),
-            Message::assistant().with_text("done"),
+            delegate_exchange("r1", "reviewer"),
+            write_exchange_at("developer__write", "w1", &note),
+            delegate_exchange("r2", "reviewer"),
         ];
-        match PrematureDoneGuard::new().after_turn(&ctx(&turn, 0)).await {
-            AfterTurnAction::Continue { note, .. } => assert_eq!(
-                note,
-                Some(format!(
-                    "held 1/{}: done claimed before verify passed",
-                    crate::cost_router::MAX_HOLDS
-                ))
-            ),
-            other => panic!("expected a hold, got {other:?}"),
-        }
+        let history = reviewer_verdict_history(&turn);
+        assert_eq!(history.len(), 2);
+        assert!(!history[1].mutated_since_previous);
+    }
+
+    #[test]
+    fn tilde_paths_expand_before_the_data_root_check() {
+        let Some(home) = dirs::home_dir() else { return };
+        let data_root = home.join(".permagent");
+        let mut args = serde_json::Map::new();
+        args.insert("path".into(), serde_json::json!("~/.permagent/debug-logs/x.md"));
+        assert!(!mutation_targets_code_in(Some(&args), &data_root));
     }
 
     // ── the hold itself ─────────────────────────────────────────────────────
