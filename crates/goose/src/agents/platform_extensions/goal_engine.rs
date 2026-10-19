@@ -6084,7 +6084,11 @@ mod tests {
             .map(|d| d.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();
         assert!(left.is_empty(), "no worktree dir left behind: {left:?}");
-        assert_eq!(goal_branches(&root), "", "the goal/<session> branch is gone");
+        assert_eq!(
+            goal_branches(&root),
+            "",
+            "the goal/<session> branch is gone"
+        );
         let listed = String::from_utf8_lossy(&git(&root, &["worktree", "list"]).stdout)
             .lines()
             .count();
