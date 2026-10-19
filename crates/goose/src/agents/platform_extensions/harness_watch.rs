@@ -247,7 +247,7 @@ pub async fn live_supervised_terminals(
             state,
         });
     }
-    out.sort_by(|a, b| a.started_age_secs.cmp(&b.started_age_secs));
+    out.sort_by_key(|a| a.started_age_secs);
     out
 }
 
