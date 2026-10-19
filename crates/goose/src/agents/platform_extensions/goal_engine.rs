@@ -5281,7 +5281,9 @@ mod tests {
     /// worktree — never at `task.working_dir` (the primary checkout) — even
     /// though session creation necessarily precedes worktree resolution.
     /// Before the fix this failed: the session stayed pointed at `repo`
-    /// through to the (later, unrelated) provider-creation error.
+    /// through to the (later, unrelated) provider-creation error. Since D2
+    /// that failed prepare also cleans up after itself, so the test now
+    /// asserts the cleanup rather than a surviving session.
     #[tokio::test]
     async fn internal_subagent_engine_points_child_session_at_worktree_not_primary_checkout() {
         let tmp = tempfile::tempdir().unwrap();
@@ -5318,29 +5320,46 @@ mod tests {
             "the failure must come from provider creation, not something earlier: {error}"
         );
 
-        // Exactly one subagent session was created for this dispatch — find it
-        // and assert its persisted working_dir is the worktree, not `repo`.
+        // D2 (2026-10-19): a prepare that fails after the worktree exists now
+        // releases everything it created — the worktree, its goal/<id> branch
+        // and the empty worker session — and says so in the error. The session
+        // row's repointing at the worktree is covered directly by
+        // `point_session_at_worktree_repoints_the_session_row`.
+        assert!(
+            error.contains("worktree removed"),
+            "the failed prepare must report its cleanup: {error}"
+        );
         let sessions = manager
             .list_sessions_by_types(&[SessionType::SubAgent])
             .await
             .expect("list subagent sessions");
-        assert_eq!(sessions.len(), 1, "exactly one worker session was created");
-        let session = &sessions[0];
-        // `create_goal_worktree` places the worktree at
-        // `<repo>/../.permagent-goal-worktrees/<run_id>` — a sibling of the
-        // repo, not of the session storage directory.
-        let expected_worktree = tmp.path().join(GOAL_WORKTREES_DIR).join(&session.id);
         assert_eq!(
-            session.working_dir, expected_worktree,
-            "the worker session must be pointed at its own goal worktree"
+            sessions.len(),
+            0,
+            "a failed prepare must not leave a worker session behind"
         );
-        assert_ne!(
-            session.working_dir, repo,
-            "the worker session must NOT still be pointed at the primary checkout"
-        );
+        let worktrees = tmp.path().join(GOAL_WORKTREES_DIR);
+        let leftover: Vec<std::path::PathBuf> = std::fs::read_dir(&worktrees)
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
         assert!(
-            session.working_dir.is_dir(),
-            "the worktree the session now points at must actually exist on disk"
+            leftover.is_empty(),
+            "a failed prepare must remove the worktree it created: {leftover:?}"
+        );
+        let branches = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args([
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads/goal/",
+            ])
+            .output()
+            .unwrap();
+        let branches = String::from_utf8_lossy(&branches.stdout);
+        assert!(
+            branches.trim().is_empty(),
+            "a failed prepare must delete its goal branch: {branches}"
         );
     }
 

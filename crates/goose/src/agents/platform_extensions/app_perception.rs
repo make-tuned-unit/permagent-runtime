@@ -2724,7 +2724,10 @@ mod tests {
             .unwrap();
         sqlx::query("CREATE TABLE repetition_candidates (tool_used TEXT, argument_shape_hash TEXT, occurrence_count INTEGER, latest_description TEXT, user_id TEXT)").execute(&pool).await.unwrap();
         sqlx::query("CREATE TABLE skill_dismissals (user_id TEXT, argument_shape_hash TEXT, tool_used TEXT, dismissed_at TEXT)").execute(&pool).await.unwrap();
-        sqlx::query("CREATE TABLE tasks (id TEXT, user_id TEXT, tool_used TEXT, argument_shape_hash TEXT, status TEXT, completed_at TEXT)").execute(&pool).await.unwrap();
+        // S1 (2026-10-19): proposals are counted per user turn, so the shared
+        // query also reads tasks.session_id / description and the messages table.
+        sqlx::query("CREATE TABLE tasks (id TEXT, user_id TEXT, session_id TEXT, tool_used TEXT, argument_shape_hash TEXT, description TEXT, status TEXT, completed_at TEXT)").execute(&pool).await.unwrap();
+        sqlx::query("CREATE TABLE messages (message_id TEXT, session_id TEXT, role TEXT, content_json TEXT, created_timestamp INTEGER, metadata_json TEXT)").execute(&pool).await.unwrap();
         for i in 0..(LIST_LIMIT + 1) {
             sqlx::query("INSERT INTO skills VALUES (?, 'default', ?, 'aggregate only', '{}', 'active', '2026-08-14T00:00:00Z')")
                 .bind(format!("s{i}")).bind(format!("Skill {i}"))

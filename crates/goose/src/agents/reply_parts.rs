@@ -5383,6 +5383,16 @@ mod tests {
                 GooseMode::default(),
             )
             .await?;
+        // Prompt preparation reads the session's provider (model limits), so
+        // give the agent the same mock the other tests here use.
+        agent
+            .update_provider(
+                std::sync::Arc::new(MockProvider {
+                    model_config: ModelConfig::new("mock-model").unwrap(),
+                }),
+                &chat.id,
+            )
+            .await?;
         // The extensions this test loads itself; every one must load.
         for name in [
             "developer",
