@@ -3705,6 +3705,34 @@ mod tests {
         assert!(!mutation_targets_code_in(Some(&args), &data_root));
     }
 
+    #[tokio::test]
+    async fn premature_done_hold_carries_the_user_facing_note() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(repo.path().join(".git")).unwrap();
+        let turn = vec![
+            write_exchange_at("developer__write", "w", &repo.path().join("src.rs")),
+            Message::assistant().with_text("done"),
+        ];
+        match PrematureDoneGuard::new().after_turn(&ctx(&turn, 0)).await {
+            AfterTurnAction::Continue { inject, note } => {
+                let expected = crate::cost_router::hold_user_note(&crate::cost_router::HoldState {
+                    count: 1,
+                    last_plan: Some(inject),
+                });
+                assert!(expected.is_some());
+                assert_eq!(note, expected);
+                assert_eq!(
+                    note.unwrap(),
+                    format!(
+                        "held 1/{}: done claimed before verify passed",
+                        crate::cost_router::MAX_HOLDS
+                    )
+                );
+            }
+            other => panic!("expected a hold, got {other:?}"),
+        }
+    }
+
     // ── the hold itself ─────────────────────────────────────────────────────
 
     #[tokio::test]
