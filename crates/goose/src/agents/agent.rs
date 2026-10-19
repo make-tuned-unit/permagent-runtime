@@ -21,7 +21,9 @@ use crate::agents::extension_manager::{
     get_parameter_names, ExtensionManager, ExtensionManagerCapabilities,
 };
 use crate::agents::final_output_tool::{FINAL_OUTPUT_CONTINUATION_MESSAGE, FINAL_OUTPUT_TOOL_NAME};
-use crate::agents::platform_extensions::MANAGE_EXTENSIONS_TOOL_NAME_COMPLETE;
+use crate::agents::platform_extensions::{
+    ENABLE_TOOLS_TOOL_NAME_COMPLETE, MANAGE_EXTENSIONS_TOOL_NAME_COMPLETE,
+};
 use crate::agents::platform_tools::PLATFORM_LOAD_FEATURE_LESSON_TOOL_NAME;
 use crate::agents::platform_tools::PLATFORM_MANAGE_SCHEDULE_TOOL_NAME;
 use crate::agents::prompt_manager::PromptManager;
@@ -1539,7 +1541,7 @@ impl Agent {
         let goose_mode = *self.current_goose_mode.lock().await;
 
         if goose_mode == GooseMode::SmartApprove {
-            self.tool_inspection_manager.apply_tool_annotations(&tools);
+            self.apply_permission_annotations(session_id, &tools).await;
         }
 
         let tool_call_cut_off = match Config::global().get_param::<usize>("GOOSE_TOOL_CALL_CUTOFF")
@@ -2442,6 +2444,19 @@ impl Agent {
         }
 
         Ok(())
+    }
+
+    /// Applies tool annotations (read-only hints) for the permission inspector.
+    /// In a tiered text-chat session the sent list is a slim subset, so the
+    /// annotations come from the whole catalog: a deferred tool called by name,
+    /// or one enabled later, must not look like an unknown tool.
+    pub(crate) async fn apply_permission_annotations(&self, session_id: &str, sent: &[Tool]) {
+        if crate::agents::tool_tiering::is_active(session_id) {
+            let catalog = self.list_tools(session_id, None).await;
+            self.tool_inspection_manager.apply_tool_annotations(&catalog);
+        } else {
+            self.tool_inspection_manager.apply_tool_annotations(sent);
+        }
     }
 
     pub async fn list_tools(&self, session_id: &str, extension_name: Option<String>) -> Vec<Tool> {
@@ -3625,7 +3640,9 @@ impl Agent {
                                     let mut enable_extension_request_ids = vec![];
                                     for request in &remaining_requests {
                                         if let Ok(tool_call) = &request.tool_call {
-                                            if tool_call.name == MANAGE_EXTENSIONS_TOOL_NAME_COMPLETE {
+                                            if tool_call.name == MANAGE_EXTENSIONS_TOOL_NAME_COMPLETE
+                                                || tool_call.name == ENABLE_TOOLS_TOOL_NAME_COMPLETE
+                                            {
                                                 enable_extension_request_ids.push(request.id.clone());
                                             }
                                         }

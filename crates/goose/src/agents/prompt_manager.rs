@@ -661,6 +661,12 @@ impl PromptManager {
         self.system_prompt_extras.insert(key, instruction);
     }
 
+    /// Drops a prompt extra (and its attribution) if present.
+    pub fn remove_system_prompt_extra(&mut self, key: &str) {
+        self.system_prompt_extras.shift_remove(key);
+        self.context_contributions.shift_remove(key);
+    }
+
     /// Add a prompt extra and its typed request-boundary attribution.
     pub fn add_system_prompt_extra_with_context(
         &mut self,

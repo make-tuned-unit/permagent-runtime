@@ -120,6 +120,21 @@ pub struct ManageExtensionsParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FindToolsParams {
+    /// Keywords describing what you need, e.g. "stock quote" or "merge people".
+    /// Empty lists deferred tools alphabetically.
+    #[serde(default)]
+    pub query: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct EnableToolsParams {
+    /// Exact tool names from find_tools. `name__*` enables every tool of one
+    /// extension (capped per call).
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ReadResourceParams {
     pub uri: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -137,6 +152,9 @@ pub const LIST_RESOURCES_TOOL_NAME: &str = "list_resources";
 pub const SEARCH_AVAILABLE_EXTENSIONS_TOOL_NAME: &str = "search_available_extensions";
 pub const MANAGE_EXTENSIONS_TOOL_NAME: &str = "manage_extensions";
 pub const MANAGE_EXTENSIONS_TOOL_NAME_COMPLETE: &str = "extensionmanager__manage_extensions";
+pub const FIND_TOOLS_TOOL_NAME: &str = "find_tools";
+pub const ENABLE_TOOLS_TOOL_NAME: &str = "enable_tools";
+pub const ENABLE_TOOLS_TOOL_NAME_COMPLETE: &str = "extensionmanager__enable_tools";
 pub const SEARCH_MEMORY_TOOL_NAME: &str = "search_memory";
 pub const GET_MEMORY_TOOL_NAME: &str = "get_memory";
 
@@ -160,6 +178,8 @@ impl ExtensionManagerClient {
             Available tools:
             - search_available_extensions: Find extensions available to enable/disable
             - manage_extensions: Enable or disable extensions
+            - find_tools: Find a tool that is not in your tool list yet, by keyword
+            - enable_tools: Add found tools to your tool list for this session
             - list_resources: List resources from extensions
             - read_resource: Read specific resources from extensions
 
@@ -272,6 +292,83 @@ impl ExtensionManagerClient {
             &extension_name,
             &key,
         ))
+    }
+
+    /// Every tool the session could be shown, before text-chat tiering, with the
+    /// plan that says which are core: the catalog `find_tools` searches and
+    /// `enable_tools` resolves against.
+    async fn tier_catalog(
+        &self,
+        session_id: &str,
+    ) -> Result<(Vec<Tool>, crate::agents::tool_tiering::TierPlan), ExtensionManagerToolError> {
+        let manager = self
+            .context
+            .extension_manager
+            .as_ref()
+            .and_then(|weak| weak.upgrade())
+            .ok_or(ExtensionManagerToolError::ManagerUnavailable)?;
+        let tools: Vec<Tool> = manager
+            .get_prefixed_tools(session_id, None)
+            .await
+            .map_err(|e| ExtensionManagerToolError::OperationFailed {
+                message: format!("Failed to list tools: {e}"),
+            })?
+            .into_iter()
+            .filter(crate::agents::reply_parts::is_tool_visible_to_model)
+            .collect();
+        let plan = crate::agents::tool_tiering::plan_for(
+            session_id,
+            &manager,
+            &crate::agents::tool_tiering::TierConfig::from_global(),
+        )
+        .await;
+        Ok((tools, plan))
+    }
+
+    async fn handle_find_tools(
+        &self,
+        session_id: &str,
+        arguments: Option<JsonObject>,
+    ) -> Result<Vec<Content>, ExtensionManagerToolError> {
+        use crate::agents::tool_tiering as tiering;
+        if !tiering::is_active(session_id) {
+            return Ok(vec![Content::text(tiering::NOT_TIERED_MESSAGE)]);
+        }
+        let params: FindToolsParams = match arguments {
+            Some(arguments) => serde_json::from_value(serde_json::Value::Object(arguments))?,
+            None => FindToolsParams { query: String::new() },
+        };
+        let (all, plan) = self.tier_catalog(session_id).await?;
+        let text = if params.query.trim().is_empty() {
+            tiering::render_overview(&tiering::find_deferred(&all, &plan, "", usize::MAX))
+        } else {
+            let matches =
+                tiering::find_deferred(&all, &plan, &params.query, tiering::MAX_FIND_RESULTS);
+            tiering::render_find_result(&matches, &params.query)
+        };
+        Ok(vec![Content::text(text)])
+    }
+
+    async fn handle_enable_tools(
+        &self,
+        session_id: &str,
+        arguments: Option<JsonObject>,
+    ) -> Result<Vec<Content>, ExtensionManagerToolError> {
+        use crate::agents::tool_tiering as tiering;
+        if !tiering::is_active(session_id) {
+            return Ok(vec![Content::text(tiering::NOT_TIERED_MESSAGE)]);
+        }
+        let arguments = arguments.ok_or(ExtensionManagerToolError::MissingParameter {
+            param_name: "names".to_string(),
+        })?;
+        let params: EnableToolsParams =
+            serde_json::from_value(serde_json::Value::Object(arguments))?;
+        let (all, plan) = self.tier_catalog(session_id).await?;
+        let (enabled, unknown, truncated) = tiering::resolve_enable(&all, &plan, &params.names);
+        tiering::enable_for_session(session_id, enabled.iter().cloned());
+        Ok(vec![Content::text(tiering::render_enable_result(
+            &enabled, &unknown, truncated,
+        ))])
     }
 
     async fn handle_list_resources(
@@ -393,6 +490,46 @@ impl ExtensionManagerClient {
                 Some(false),
                 Some(false),
                 Some(false),
+                Some(false),
+            )),
+            Tool::new(
+                FIND_TOOLS_TOOL_NAME.to_string(),
+                "Find a tool that is not in your tool list yet. Your tool list is a core set; \
+                 many more tools exist. Give keywords for what you need and get back matching \
+                 tool names with a one-line description. Then call enable_tools with the exact name."
+                    .to_string(),
+                Arc::new(
+                    serde_json::to_value(schema_for!(FindToolsParams))
+                        .expect("Failed to serialize schema")
+                        .as_object()
+                        .expect("Schema must be an object")
+                        .clone()
+                ),
+            ).annotate(ToolAnnotations::from_raw(
+                Some("Find tools".to_string()),
+                Some(true),
+                Some(false),
+                Some(true),
+                Some(false),
+            )),
+            Tool::new(
+                ENABLE_TOOLS_TOOL_NAME.to_string(),
+                "Add tools found with find_tools to your tool list for the rest of this session. \
+                 Pass exact tool names (or `extension__*` for one extension). Their schemas appear \
+                 in your tool list from your next step on."
+                    .to_string(),
+                Arc::new(
+                    serde_json::to_value(schema_for!(EnableToolsParams))
+                        .expect("Failed to serialize schema")
+                        .as_object()
+                        .expect("Schema must be an object")
+                        .clone()
+                ),
+            ).annotate(ToolAnnotations::from_raw(
+                Some("Enable tools".to_string()),
+                Some(true),
+                Some(false),
+                Some(true),
                 Some(false),
             )),
             Tool::new(
@@ -535,6 +672,8 @@ impl ExtensionManagerClient {
         let mut names = vec![
             SEARCH_AVAILABLE_EXTENSIONS_TOOL_NAME,
             MANAGE_EXTENSIONS_TOOL_NAME,
+            FIND_TOOLS_TOOL_NAME,
+            ENABLE_TOOLS_TOOL_NAME,
         ];
 
         if let Some(weak_ref) = &self.context.extension_manager {
@@ -606,6 +745,8 @@ impl McpClientTrait for ExtensionManagerClient {
                 self.handle_search_available_extensions().await
             }
             MANAGE_EXTENSIONS_TOOL_NAME => self.handle_manage_extensions(arguments).await,
+            FIND_TOOLS_TOOL_NAME => self.handle_find_tools(session_id, arguments).await,
+            ENABLE_TOOLS_TOOL_NAME => self.handle_enable_tools(session_id, arguments).await,
             LIST_RESOURCES_TOOL_NAME => self.handle_list_resources(session_id, arguments).await,
             READ_RESOURCE_TOOL_NAME => self.handle_read_resource(session_id, arguments).await,
             SEARCH_MEMORY_TOOL_NAME => handle_search_memory(session_id, arguments).await,

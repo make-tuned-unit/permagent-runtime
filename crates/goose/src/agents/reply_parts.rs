@@ -1101,8 +1101,75 @@ impl Agent {
         session_id: &str,
         working_dir: &std::path::Path,
     ) -> Result<(Vec<Tool>, Vec<Tool>, SystemPromptParts)> {
+        self.prepare_tools_and_prompt_with(
+            session_id,
+            working_dir,
+            &crate::agents::tool_tiering::TierConfig::from_global(),
+        )
+        .await
+    }
+
+    /// [`Self::prepare_tools_and_prompt`] with the text-chat tiering settings
+    /// supplied explicitly (tests pass the shipped defaults).
+    pub(crate) async fn prepare_tools_and_prompt_with(
+        &self,
+        session_id: &str,
+        working_dir: &std::path::Path,
+        tier_cfg: &crate::agents::tool_tiering::TierConfig,
+    ) -> Result<(Vec<Tool>, Vec<Tool>, SystemPromptParts)> {
         // Get tools from extension manager
         let mut tools = self.list_tools(session_id, None).await;
+
+        // CHATFIX C3: an interactive text chat sees a core tool set plus what it
+        // enabled this session (`find_tools` / `enable_tools`), not all ~177
+        // schemas, and the tools of connected (external) extensions are deferred
+        // unless the user opted them in. Config-driven; voice, goal workers,
+        // scheduled jobs, recipe sessions and the CLI are untouched unless
+        // configured. Dispatch is not gated, so a deferred tool called by name
+        // still runs. Fails open: an unreadable session means no tiering.
+        match self.config.session_manager.get_session(session_id, false).await {
+            Ok(session) => {
+                let has_recipe =
+                    session.recipe.is_some() || self.final_output_tool.lock().await.is_some();
+                let applies = crate::agents::tool_tiering::tiering_applies(
+                    session.session_type,
+                    &self.config.goose_platform,
+                    self.config.headless_coding_coordinator,
+                    self.config.compact_worker_profile,
+                    crate::events::voice_origin::is_voice_turn(session_id),
+                    has_recipe,
+                    tier_cfg.override_flag,
+                );
+                crate::agents::tool_tiering::set_active(session_id, applies);
+                if applies {
+                    // Annotations (read-only etc.) for the whole catalog, so a
+                    // tool enabled later or called while deferred is not
+                    // treated as an unknown tool by the permission inspector.
+                    if *self.current_goose_mode.lock().await == GooseMode::SmartApprove {
+                        self.tool_inspection_manager.apply_tool_annotations(&tools);
+                    }
+                    let plan = crate::agents::tool_tiering::plan_for(
+                        session_id,
+                        &self.extension_manager,
+                        tier_cfg,
+                    )
+                    .await;
+                    tools = plan.filter(tools);
+                    self.prompt_manager.lock().await.add_system_prompt_extra(
+                        crate::agents::tool_tiering::TIERING_PROMPT_KEY.to_string(),
+                        crate::agents::tool_tiering::TIERING_PROMPT.to_string(),
+                    );
+                } else {
+                    // Not (or no longer) tiered: never tell this session its
+                    // tool list is partial.
+                    self.prompt_manager
+                        .lock()
+                        .await
+                        .remove_system_prompt_extra(crate::agents::tool_tiering::TIERING_PROMPT_KEY);
+                }
+            }
+            Err(e) => debug!("tool tiering skipped, session unreadable: {e}"),
+        }
 
         // Add frontend tools
         let frontend_tools = self.frontend_tools.lock().await;
@@ -5274,6 +5341,149 @@ mod tests {
             !parts.render().contains("qwen38_split"),
             "the pre-failover identity survived the switch: {}",
             parts.render()
+        );
+        Ok(())
+    }
+
+    /// Byte budget for the serialized tool list a default text-chat session
+    /// sends (name + description + input schema of every tool). Stated, not
+    /// derived: it is the measured core set (about 48 KB of schema in M1's
+    /// per-tool sizes) plus ~40 percent headroom. The unfiltered catalog is
+    /// ~170 KB. Tighten it from the printed size once a gate has run.
+    const TEXT_CHAT_TOOL_BYTE_BUDGET: usize = 70_000;
+
+    /// CHATFIX C3 regression: the REAL tool list `prepare_tools_and_prompt`
+    /// builds for a default desktop chat session is slim, holds only core
+    /// tools, and is far smaller than the same agent's full catalog; a session
+    /// that is not interactive chat keeps the full catalog.
+    #[tokio::test]
+    async fn text_chat_prefix_is_slim_by_default_20261019() -> anyhow::Result<()> {
+        use crate::agents::{AgentRunnerConfig, ExtensionConfig, GoosePlatform};
+        use crate::agents::tool_tiering::{self, TierPlan};
+
+        let agent = crate::agents::Agent::with_config(AgentRunnerConfig::new(
+            std::sync::Arc::new(crate::session::SessionManager::instance()),
+            crate::config::permission::PermissionManager::instance(),
+            None,
+            GooseMode::default(),
+            true,
+            GoosePlatform::GooseDesktop,
+        ));
+        let chat = agent
+            .config
+            .session_manager
+            .create_session(
+                std::env::current_dir().unwrap(),
+                "test-text-chat-tiering".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await?;
+        // The extensions this test loads itself; every one must load.
+        for name in ["developer", "extensionmanager", "projectmanager", "orchestrator"] {
+            let cfg = ExtensionConfig::Platform {
+                name: name.to_string(),
+                description: name.to_string(),
+                display_name: None,
+                bundled: Some(true),
+                available_tools: vec![],
+            };
+            agent.add_extension(cfg, &chat.id).await?;
+        }
+
+        let full = agent.list_tools(&chat.id, None).await;
+        // Hermetic: the shipped defaults, not this machine's config.
+        let tier_cfg = tool_tiering::TierConfig::defaults();
+        let (tools, _, parts) = agent
+            .prepare_tools_and_prompt_with(&chat.id, chat.working_dir.as_path(), &tier_cfg)
+            .await?;
+        let slim_bytes = serde_json::to_string(&tools)?.len();
+        let full_bytes = serde_json::to_string(&full)?.len();
+        println!("text-chat tool list: {} tools, {slim_bytes} bytes (full {} tools, {full_bytes} bytes)", tools.len(), full.len());
+
+        let plan = TierPlan {
+            allowlist: tier_cfg.allowlist.clone(),
+            ..Default::default()
+        };
+        for t in &tools {
+            assert!(plan.is_core(t), "{} is not a core tool", t.name);
+        }
+        assert!(tools.iter().any(|t| t.name == "find_tools"));
+        assert!(tools.iter().any(|t| t.name == "enable_tools"));
+        assert!(tools.len() < full.len(), "tiering removed nothing");
+        assert!(
+            slim_bytes <= TEXT_CHAT_TOOL_BYTE_BUDGET,
+            "default chat tool list is {slim_bytes} bytes, budget {TEXT_CHAT_TOOL_BYTE_BUDGET}"
+        );
+        assert!(
+            parts.render().contains("# Your tool list"),
+            "a tiered session must be told its tool list is a core set"
+        );
+        assert!(tool_tiering::is_active(&chat.id));
+
+        // A hidden (non-chat) session on the same agent keeps the full catalog
+        // and is not told its list is partial.
+        let hidden = agent
+            .config
+            .session_manager
+            .create_session(
+                std::env::current_dir().unwrap(),
+                "test-text-chat-not-tiered".to_string(),
+                SessionType::Hidden,
+                GooseMode::default(),
+            )
+            .await?;
+        let (hidden_tools, _, hidden_parts) = agent
+            .prepare_tools_and_prompt_with(&hidden.id, hidden.working_dir.as_path(), &tier_cfg)
+            .await?;
+        assert_eq!(hidden_tools.len(), agent.list_tools(&hidden.id, None).await.len());
+        assert!(!tool_tiering::is_active(&hidden.id));
+        assert!(
+            !hidden_parts.render().contains("# Your tool list"),
+            "a session that is not tiered must not be told its tool list is partial"
+        );
+
+        // R1: the permission inspector's annotations cover the whole catalog
+        // in a tiered session, not the slim list that was sent.
+        let sm = AgentRunnerConfig::new(
+            std::sync::Arc::new(crate::session::SessionManager::instance()),
+            crate::config::permission::PermissionManager::instance(),
+            None,
+            GooseMode::SmartApprove,
+            true,
+            GoosePlatform::GooseDesktop,
+        );
+        let smart = crate::agents::Agent::with_config(sm);
+        for name in ["developer", "extensionmanager", "projectmanager", "orchestrator"] {
+            let cfg = ExtensionConfig::Platform {
+                name: name.to_string(),
+                description: name.to_string(),
+                display_name: None,
+                bundled: Some(true),
+                available_tools: vec![],
+            };
+            smart.add_extension(cfg, &chat.id).await?;
+        }
+        let (sent, _, _) = smart
+            .prepare_tools_and_prompt_with(&chat.id, chat.working_dir.as_path(), &tier_cfg)
+            .await?;
+        smart.apply_permission_annotations(&chat.id, &sent).await;
+        let catalog = smart.list_tools(&chat.id, None).await;
+        let deferred_readonly = catalog
+            .iter()
+            .find(|t| {
+                !sent.iter().any(|s| s.name == t.name)
+                    && t.annotations.as_ref().and_then(|a| a.read_only_hint) == Some(true)
+            })
+            .expect("the test catalog has a deferred read-only tool");
+        let inspector = smart
+            .tool_inspection_manager
+            .get_permission_inspector()
+            .expect("permission inspector");
+        assert!(
+            inspector.is_readonly_annotated_tool(&deferred_readonly.name),
+            "{} lost its read-only annotation to the tiered list",
+            deferred_readonly.name
         );
         Ok(())
     }

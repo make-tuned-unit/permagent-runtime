@@ -123,7 +123,7 @@ pub fn parse_frontmatter<T: for<'de> Deserialize<'de>>(
     Ok(Some((metadata, body)))
 }
 
-pub use ext_manager::MANAGE_EXTENSIONS_TOOL_NAME_COMPLETE;
+pub use ext_manager::{ENABLE_TOOLS_TOOL_NAME_COMPLETE, MANAGE_EXTENSIONS_TOOL_NAME_COMPLETE};
 
 // These are used by integration tests in crates/goose/tests/
 #[allow(unused_imports)]
@@ -454,7 +454,7 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
                 name: ext_manager::EXTENSION_NAME,
                 display_name: "Extension Manager",
                 description:
-                    "Search your long-term Brain memory to recall facts and context (search_memory), load one exact memory by stable id/key (get_memory), discover other extensions you can turn on (search_available_extensions), enable or disable them (manage_extensions), and list or read the resources an extension exposes (list_resources, read_resource)",
+                    "Search your long-term Brain memory to recall facts and context (search_memory), load one exact memory by stable id/key (get_memory), discover other extensions you can turn on (search_available_extensions), enable or disable them (manage_extensions), find a tool that is not in your tool list by keyword (find_tools) and add it for this session (enable_tools), and list or read the resources an extension exposes (list_resources, read_resource)",
                 default_enabled: true,
                 unprefixed_tools: false,
                 hidden: false,
