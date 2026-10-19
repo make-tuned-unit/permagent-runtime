@@ -10276,6 +10276,11 @@ fn supervised_terminal_refusal(session_id: &str) -> Option<String> {
              reach a terminal. Use harness_runs to see which supervised terminals are live."
         ));
     };
+    // A dispatched goal's worker also has a `sup-` id; the goal-worker
+    // refusal below gives it the right advice (goal_status / inbox / Kanban).
+    if snap.kind == ts::SupervisedSessionKind::DispatchedGoal {
+        return None;
+    }
     let state = match (snap.status, snap.pending_gates.first()) {
         (SupervisedStatus::Completed, _) => "finished".to_string(),
         (SupervisedStatus::Failed, _) => "ended with a failure".to_string(),
@@ -59989,7 +59994,12 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     async fn send_message_to_a_supervised_terminal_names_the_right_action_20261019() {
         use crate::agents::platform_extensions::terminal_supervision as ts;
         let sid = "sup-l1-send-message-20261019";
-        ts::register_session(sid, ts::SupervisedSessionKind::Watched, "l1send", "/tmp/l1send");
+        ts::register_session(
+            sid,
+            ts::SupervisedSessionKind::Watched,
+            "l1send",
+            "/tmp/l1send",
+        );
         let tmp = tempfile::tempdir().unwrap();
         let sm = Arc::new(SessionManager::new(tmp.path().to_path_buf()));
         let context = PlatformExtensionContext {
@@ -60012,6 +60022,16 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert!(err.contains("harness_runs"), "{err}");
         assert!(!err.contains("Session not found"), "{err}");
         assert!(!err.contains("Failed to start reply"), "{err}");
+    }
+
+    #[test]
+    fn a_dispatched_goal_sup_id_falls_through_to_the_goal_worker_refusal() {
+        use crate::agents::platform_extensions::terminal_supervision as ts;
+        let sid = "sup-l1-dispatched-20261019";
+        ts::register_session(sid, ts::SupervisedSessionKind::DispatchedGoal, "g", "/tmp/g");
+        let refusal = supervised_terminal_refusal(sid);
+        ts::remove_session(sid);
+        assert!(refusal.is_none(), "{refusal:?}");
     }
 
     /// The inline drain's wall-clock budget: default, explicit, and disabled.
