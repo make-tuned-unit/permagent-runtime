@@ -456,6 +456,21 @@ impl PreparedCleanup {
         }
     }
     async fn discard(self, cancelled: bool) {
+        self.discard_with(cancelled, false).await;
+    }
+
+    /// D2 (2026-10-19): the prepare step bailed AFTER this attempt created
+    /// its worktree. No worker ran, so nothing in the worktree is work
+    /// product (the pristine-only guard in [`Self::discard`] exists to protect
+    /// a candidate, and there is none): remove the worktree and its
+    /// `goal/<session>` branch, and nothing else. Returns the sentence
+    /// appended to the attempt's error.
+    async fn discard_failed_prepare(self) -> Option<String> {
+        self.discard_with(false, true).await
+    }
+
+    async fn discard_with(self, cancelled: bool, failed_prepare: bool) -> Option<String> {
+        let mut note: Option<String> = None;
         let mut started = self.crossed.load(std::sync::atomic::Ordering::SeqCst);
         if let Some(permit) = &self.permit {
             if let Ok(mut tx) = permit.pool.begin_with("BEGIN IMMEDIATE").await {
@@ -494,9 +509,16 @@ impl PreparedCleanup {
         }
         if started {
             self.kill_owned();
-            return;
+            return None;
         }
-        if let (Some(worktree), Some(baseline)) = (&self.worktree, &self.baseline) {
+        if failed_prepare {
+            if let Some(worktree) = &self.worktree {
+                note = remove_failed_prepare_worktree(&self.repo, worktree, &self.session_id).await;
+                if note.as_deref().is_some_and(|n| n.contains("could not")) {
+                    return note;
+                }
+            }
+        } else if let (Some(worktree), Some(baseline)) = (&self.worktree, &self.baseline) {
             let clean = Command::new("git")
                 .arg("-C")
                 .arg(worktree)
@@ -514,7 +536,7 @@ impl PreparedCleanup {
                     o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == baseline
                 });
             if !clean || !unchanged || worktree == &self.repo {
-                return;
+                return None;
             }
             let removed = Command::new("git")
                 .arg("-C")
@@ -524,7 +546,7 @@ impl PreparedCleanup {
                 .output()
                 .await;
             if !removed.is_ok_and(|o| o.status.success()) {
-                return;
+                return None;
             }
         }
         // No execution occurred and no changed work is discarded. The native
@@ -532,6 +554,53 @@ impl PreparedCleanup {
         if let Some(manager) = self.manager {
             let _ = manager.delete_session(&self.session_id).await;
         }
+        note
+    }
+}
+
+/// D2: remove the worktree a failed prepare created, plus its
+/// `goal/<session>` branch. Refuses anything that is not exactly
+/// `<repo parent>/.permagent-goal-worktrees/<session>` (so the primary
+/// checkout and every other worktree are untouchable), and deletes the
+/// branch only when the directory existed, i.e. this attempt's own
+/// `git worktree add -b` ran. Returns the note to append to the error, or
+/// `None` when there was nothing on disk to clean.
+async fn remove_failed_prepare_worktree(
+    repo: &Path,
+    worktree: &Path,
+    session_id: &str,
+) -> Option<String> {
+    let expected = goal_worktrees_dir(repo).join(session_id);
+    if worktree != expected || worktree == repo || !worktree.exists() {
+        return None;
+    }
+    match remove_worktree_dir(repo, worktree).await {
+        ReapOutcome::RemovedTracked | ReapOutcome::RemovedOrphaned => {
+            let branch = goal_branch_name(session_id);
+            let _ = crate::steward::hygiene::git_checked(repo, &["branch", "-D", &branch]).await;
+            Some("worktree removed".to_string())
+        }
+        _ => Some(format!(
+            "worktree could not be removed: {}",
+            worktree.display()
+        )),
+    }
+}
+
+/// D2: finish a prepare that returned an error. Releases the attempt, removes
+/// what the attempt created, and returns the error with the cleanup recorded
+/// (`… (worktree removed)`). Taking the cleanup out of the work also stops
+/// its `Drop` from running a second, weaker discard.
+pub(crate) async fn finish_failed_prepare(prepared: Option<PreparedWork>, error: String) -> String {
+    let Some(mut prepared) = prepared else {
+        return error;
+    };
+    let Some(cleanup) = prepared.cleanup.take() else {
+        return error;
+    };
+    match cleanup.discard_failed_prepare().await {
+        Some(note) => format!("{error} ({note})"),
+        None => error,
     }
 }
 
@@ -810,6 +879,21 @@ impl GoalEngine for InternalSubagentEngine {
         self.prepare(task).await?.start().await
     }
     async fn prepare(&self, task: GoalTask) -> Result<PreparedWork, String> {
+        reap_dead_attempt_worktrees_before_dispatch(&task).await;
+        let mut slot: Option<PreparedWork> = None;
+        match self.prepare_into(task, &mut slot).await {
+            Ok(prepared) => Ok(prepared),
+            Err(error) => Err(finish_failed_prepare(slot.take(), error).await),
+        }
+    }
+}
+
+impl InternalSubagentEngine {
+    async fn prepare_into(
+        &self,
+        task: GoalTask,
+        slot: &mut Option<PreparedWork>,
+    ) -> Result<PreparedWork, String> {
         let subagent_session = self
             .session_manager
             .create_session_with_parent(
@@ -823,7 +907,7 @@ impl GoalEngine for InternalSubagentEngine {
             .map_err(|e| format!("Failed to create subagent session: {}", e))?;
 
         let session_id = subagent_session.id.clone();
-        let mut prepared = PreparedWork {
+        let prepared = slot.insert(PreparedWork {
             run_id: session_id.clone(),
             start: None,
             cleanup: Some(PreparedCleanup::new(
@@ -832,7 +916,7 @@ impl GoalEngine for InternalSubagentEngine {
                 Some(self.session_manager.clone()),
                 task.start_permit.clone(),
             )),
-        };
+        });
 
         inherit_worker_metadata(
             &self.session_manager,
@@ -1049,7 +1133,7 @@ impl GoalEngine for InternalSubagentEngine {
                 })
             })
         }));
-        Ok(prepared)
+        Ok(slot.take().expect("prepared work was just inserted"))
     }
 }
 
@@ -1270,6 +1354,21 @@ impl GoalEngine for ExternalCliEngine {
         self.prepare(task).await?.start().await
     }
     async fn prepare(&self, task: GoalTask) -> Result<PreparedWork, String> {
+        reap_dead_attempt_worktrees_before_dispatch(&task).await;
+        let mut slot: Option<PreparedWork> = None;
+        match self.prepare_into(task, &mut slot).await {
+            Ok(prepared) => Ok(prepared),
+            Err(error) => Err(finish_failed_prepare(slot.take(), error).await),
+        }
+    }
+}
+
+impl ExternalCliEngine {
+    async fn prepare_into(
+        &self,
+        task: GoalTask,
+        slot: &mut Option<PreparedWork>,
+    ) -> Result<PreparedWork, String> {
         self.validate_adapter()?;
         let baseline = task.baseline_commit.clone().ok_or_else(|| {
             "External-CLI dispatch requires a git baseline commit, but the project root is not a \
@@ -1283,7 +1382,7 @@ impl GoalEngine for ExternalCliEngine {
         // SessionManager-owned id, and goal accounting can resolve it after a
         // restart instead of losing the external worker's spend.
         let run_id = self.create_worker_session(&task).await?;
-        let mut prepared = PreparedWork {
+        let prepared = slot.insert(PreparedWork {
             run_id: run_id.clone(),
             start: None,
             cleanup: Some(PreparedCleanup::new(
@@ -1292,7 +1391,7 @@ impl GoalEngine for ExternalCliEngine {
                 Some(self.session_manager.clone()),
                 task.start_permit.clone(),
             )),
-        };
+        });
 
         inherit_worker_metadata(
             &self.session_manager,
@@ -1520,7 +1619,7 @@ impl GoalEngine for ExternalCliEngine {
                 })
             })
         }));
-        Ok(prepared)
+        Ok(slot.take().expect("prepared work was just inserted"))
     }
 }
 
@@ -2271,6 +2370,176 @@ pub async fn sweep_orphaned_worktrees(repo: &Path, active_run_ids: &[String]) ->
         );
     }
     reclaimed
+}
+
+/// Most stranded worktrees one dispatch will reap, so the reap stays a small
+/// fixed cost at the front of a dispatch.
+const PRE_DISPATCH_REAP_MAX: usize = 8;
+
+/// A worktree younger than this is never reaped: it may belong to a dispatch
+/// that is mid-prepare in another process.
+const PRE_DISPATCH_REAP_MIN_AGE: Duration = Duration::from_secs(10 * 60);
+
+/// D2: reap at the start of a dispatch. See [`reap_dead_attempt_worktrees`].
+/// Best-effort: it never fails or delays the dispatch beyond the reap itself.
+pub(crate) async fn reap_dead_attempt_worktrees_before_dispatch(task: &GoalTask) {
+    let Some(permit) = &task.start_permit else {
+        return;
+    };
+    let reaped = reap_dead_attempt_worktrees(
+        &permit.pool,
+        &task.working_dir,
+        &permit.claim_id,
+        PRE_DISPATCH_REAP_MIN_AGE,
+    )
+    .await;
+    if reaped > 0 {
+        tracing::info!(
+            target: "permagentd::brain",
+            "pre-dispatch reap: removed {reaped} stranded goal worktree(s) beside {}",
+            task.working_dir.display()
+        );
+    }
+}
+
+/// D2 (2026-10-19): four failed dispatches left `.permagent-goal-worktrees/*`
+/// and `goal/*` branches behind, and neither existing reaper reaches them: the
+/// terminal reap fires on a goal state change (the goal was still alive), and
+/// the boot sweep runs once per daemon start. Remove, for the repo beside
+/// which `repo` sits, every goal worktree that no live attempt owns:
+///
+/// - skipped wholesale while ANY other attempt is `claimed` (it may be
+///   mid-prepare with a worktree not yet bound to a session id);
+/// - skipped when owned by an attempt in `claimed`/`prepared`/`started`;
+/// - a directory with no attempt row at all (a prepare that bailed before
+///   binding its session) is skipped when a non-terminal goal card still names
+///   it;
+/// - skipped when younger than `min_age`, not a git worktree, dirty (logged),
+///   or carrying commits no other branch or remote has (logged).
+///
+/// Returns the number removed (at most [`PRE_DISPATCH_REAP_MAX`]). The
+/// `goal/<name>` branch goes with the worktree, and only then.
+pub(crate) async fn reap_dead_attempt_worktrees(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    repo: &Path,
+    own_claim: &str,
+    min_age: Duration,
+) -> usize {
+    use crate::steward::hygiene::git_checked;
+    let other_claimed = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM goal_attempts WHERE execution_state='claimed' AND claim_id != ?",
+    )
+    .bind(own_claim)
+    .fetch_one(pool)
+    .await;
+    if !matches!(other_claimed, Ok(0)) {
+        return 0;
+    }
+    let dir = goal_worktrees_dir(repo);
+    let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
+        return 0;
+    };
+    let mut reaped = 0usize;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if reaped >= PRE_DISPATCH_REAP_MAX {
+            break;
+        }
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+            continue;
+        };
+        if !path.is_dir() || !path.join(".git").exists() {
+            continue;
+        }
+        let old_enough = entry
+            .metadata()
+            .await
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age >= min_age);
+        if !old_enough {
+            continue;
+        }
+        let canonical = std::fs::canonicalize(&path)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| path.to_string_lossy().into_owned());
+        let states = sqlx::query_scalar::<_, String>(
+            "SELECT execution_state FROM goal_attempts WHERE worker_session_id=? OR worktree_path=?",
+        )
+        .bind(&name)
+        .bind(&canonical)
+        .fetch_all(pool)
+        .await;
+        let Ok(states) = states else {
+            continue;
+        };
+        if states
+            .iter()
+            .any(|s| matches!(s.as_str(), "claimed" | "prepared" | "started"))
+        {
+            continue;
+        }
+        if states.is_empty() {
+            let named = sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM cards c JOIN board_columns bc ON c.column_id = bc.id
+                 WHERE c.card_type = 'goal' AND c.archived_at IS NULL
+                   AND bc.state_binding NOT IN ('complete', 'cancelled')
+                   AND instr(c.metadata_json, ?) > 0",
+            )
+            .bind(&name)
+            .fetch_one(pool)
+            .await;
+            if !matches!(named, Ok(0)) {
+                continue;
+            }
+        }
+        match git_checked(&path, &["status", "--porcelain"]).await {
+            Some(status) if status.is_empty() => {}
+            Some(_) => {
+                tracing::info!(
+                    target: "permagentd::brain",
+                    "pre-dispatch reap: keeping stranded worktree {} — it has uncommitted changes",
+                    path.display()
+                );
+                continue;
+            }
+            None => continue,
+        }
+        match git_checked(
+            &path,
+            &[
+                "rev-list",
+                "HEAD",
+                "--not",
+                "--remotes",
+                "--exclude=goal/*",
+                "--branches",
+            ],
+        )
+        .await
+        {
+            Some(unique) if unique.is_empty() => {}
+            Some(_) => {
+                tracing::info!(
+                    target: "permagentd::brain",
+                    "pre-dispatch reap: keeping stranded worktree {} — it holds commits no other \
+                     branch or remote has",
+                    path.display()
+                );
+                continue;
+            }
+            None => continue,
+        }
+        if matches!(
+            remove_worktree_dir(repo, &path).await,
+            ReapOutcome::RemovedTracked | ReapOutcome::RemovedOrphaned
+        ) {
+            let _ = git_checked(repo, &["branch", "-D", &goal_branch_name(&name)]).await;
+            reaped += 1;
+        }
+    }
+    reaped
 }
 
 /// Build the external-CLI command. The worker runs in its own process group
@@ -5889,6 +6158,188 @@ mod tests {
         let prepared = engine.prepare(task).await.unwrap();
         let worktree = goal_worktrees_dir(&repo).join(&prepared.run_id);
         (tmp, pool, goal, permit, prepared, marker, worktree)
+    }
+
+    /// D2: an external engine whose prepare will fail inside `prepare_worker`
+    /// (the card never recorded `dispatch_claim_id`, so "Native claim no longer
+    /// owns this goal"), AFTER the engine created the worktree and branch.
+    async fn failing_prepare_fixture() -> (
+        tempfile::TempDir,
+        sqlx::Pool<sqlx::Sqlite>,
+        String,
+        PathBuf,
+        String,
+        ExternalCliEngine,
+        GoalTask,
+    ) {
+        let (tmp, pool, goal, _) = stalled_watchdog_fixture().await;
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let root = std::fs::canonicalize(&repo).unwrap();
+        let claim = "failing-prepare-claim";
+        let mut tx = pool.begin().await.unwrap();
+        crate::goal_attempts::claim_tx(
+            &mut tx,
+            &goal,
+            crate::projects::PERSONAL_PROJECT_ID,
+            &crate::goal_attempts::ClaimInput {
+                claim_id: claim.into(),
+                lifecycle_id: "test-lifecycle".into(),
+                worker_key: "test-shell".into(),
+                execution_root: Some(root.to_string_lossy().into_owned()),
+                input_head: Some(baseline.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let engine = ExternalCliEngine {
+            bin: "/bin/sh".into(),
+            args: vec!["-c".into(), "true".into()],
+            persona_override: None,
+            session_manager: Arc::new(SessionManager::new(tmp.path().to_path_buf())),
+        };
+        let mut task = billing_gate_task(&root, "local_free");
+        task.goal_id = Some(goal.clone());
+        task.baseline_commit = Some(baseline.clone());
+        task.start_permit = Some(crate::goal_attempts::StartPermit {
+            pool: pool.clone(),
+            goal_id: goal.clone(),
+            claim_id: claim.into(),
+        });
+        (tmp, pool, goal, root, baseline, engine, task)
+    }
+
+    fn goal_branches(repo: &Path) -> String {
+        String::from_utf8_lossy(&git(repo, &["branch", "--list", "goal/*"]).stdout)
+            .trim()
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn failed_prepare_leaves_nothing_behind_20261019() {
+        let (tmp, pool, goal, root, baseline, engine, task) = failing_prepare_fixture().await;
+        let error = match engine.prepare(task).await {
+            Ok(_) => panic!("prepare must fail without a recorded dispatch claim"),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains("Native claim no longer owns this goal"),
+            "the original cause stays visible: {error}"
+        );
+        assert!(
+            error.ends_with("(worktree removed)"),
+            "the cleanup is recorded in the error: {error}"
+        );
+        let worktrees = tmp.path().join(GOAL_WORKTREES_DIR);
+        let left: Vec<_> = std::fs::read_dir(&worktrees)
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        assert!(left.is_empty(), "no worktree dir left behind: {left:?}");
+        assert_eq!(goal_branches(&root), "", "the goal/<session> branch is gone");
+        let listed = String::from_utf8_lossy(&git(&root, &["worktree", "list"]).stdout)
+            .lines()
+            .count();
+        assert_eq!(listed, 1, "git no longer lists the worktree");
+        // The primary checkout is untouched.
+        assert!(root.join("README.md").exists());
+        assert!(git(&root, &["status", "--porcelain"]).stdout.is_empty());
+        let head = String::from_utf8_lossy(&git(&root, &["rev-parse", "HEAD"]).stdout)
+            .trim()
+            .to_string();
+        assert_eq!(head, baseline);
+        let state: String =
+            sqlx::query_scalar("SELECT execution_state FROM goal_attempts WHERE goal_id=?")
+                .bind(goal)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(state, "spawn_failed");
+    }
+
+    #[tokio::test]
+    async fn failed_prepare_removes_even_a_dirty_worktree_it_created() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let worktree = create_goal_worktree(&repo, &baseline, "dirty-prepare")
+            .await
+            .unwrap();
+        std::fs::write(worktree.join("scratch.txt"), "x").unwrap();
+        let note = remove_failed_prepare_worktree(&repo, &worktree, "dirty-prepare").await;
+        assert_eq!(note.as_deref(), Some("worktree removed"));
+        assert!(!worktree.exists());
+        assert_eq!(goal_branches(&repo), "");
+    }
+
+    #[tokio::test]
+    async fn failed_prepare_cleanup_refuses_paths_it_did_not_create() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let other = create_goal_worktree(&repo, &baseline, "someone-else")
+            .await
+            .unwrap();
+        // The primary checkout, and another attempt's worktree, are both
+        // refused for a session id that does not name them.
+        assert_eq!(
+            remove_failed_prepare_worktree(&repo, &repo, "mine").await,
+            None
+        );
+        assert_eq!(
+            remove_failed_prepare_worktree(&repo, &other, "mine").await,
+            None
+        );
+        assert!(repo.join("README.md").exists());
+        assert!(other.exists());
+        assert_eq!(goal_branches(&repo), "goal/someone-else");
+    }
+
+    #[tokio::test]
+    async fn pre_dispatch_reap_removes_a_pristine_stranded_worktree_and_its_branch() {
+        let (tmp, pool, _goal, _) = stalled_watchdog_fixture().await;
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let stranded = create_goal_worktree(&repo, &baseline, "20261019_7")
+            .await
+            .unwrap();
+        let reaped = reap_dead_attempt_worktrees(&pool, &repo, "own", Duration::ZERO).await;
+        assert_eq!(reaped, 1);
+        assert!(!stranded.exists());
+        assert_eq!(goal_branches(&repo), "");
+        assert!(repo.join("README.md").exists());
+    }
+
+    #[tokio::test]
+    async fn pre_dispatch_reap_skips_uncommitted_and_committed_work() {
+        let (tmp, pool, _goal, _) = stalled_watchdog_fixture().await;
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let dirty = create_goal_worktree(&repo, &baseline, "20261019_8")
+            .await
+            .unwrap();
+        std::fs::write(dirty.join("wip.txt"), "uncommitted").unwrap();
+        let committed = create_goal_worktree(&repo, &baseline, "20261019_9")
+            .await
+            .unwrap();
+        commit_in_worktree(&committed, "candidate.txt");
+        let pristine = create_goal_worktree(&repo, &baseline, "20261019_10")
+            .await
+            .unwrap();
+
+        let reaped = reap_dead_attempt_worktrees(&pool, &repo, "own", Duration::ZERO).await;
+        assert_eq!(reaped, 1, "only the pristine one is removed");
+        assert!(dirty.join("wip.txt").exists(), "uncommitted work kept");
+        assert!(committed.join("candidate.txt").exists(), "commits kept");
+        assert!(!pristine.exists());
+        let branches = goal_branches(&repo);
+        assert!(branches.contains("goal/20261019_8"));
+        assert!(branches.contains("goal/20261019_9"));
+        assert!(!branches.contains("goal/20261019_10"));
+
+        // A worktree younger than the minimum age is left for its dispatcher.
+        let fresh = create_goal_worktree(&repo, &baseline, "20261019_11")
+            .await
+            .unwrap();
+        let reaped =
+            reap_dead_attempt_worktrees(&pool, &repo, "own", Duration::from_secs(3600)).await;
+        assert_eq!(reaped, 0);
+        assert!(fresh.exists());
     }
 
     #[tokio::test]
