@@ -1104,6 +1104,29 @@ impl Agent {
         // Get tools from extension manager
         let mut tools = self.list_tools(session_id, None).await;
 
+        // CHATFIX C3: an interactive text chat sees a core tool set plus what it
+        // enabled this session (`find_tools` / `enable_tools`), not all ~177
+        // schemas. Config-driven (`text_chat_tool_allowlist`); voice, goal
+        // workers, scheduled jobs and the CLI are untouched unless configured.
+        // Dispatch is not gated, so a deferred tool called by name still runs.
+        // Fails open: an unreadable session means no tiering.
+        if let Ok(session) = self.config.session_manager.get_session(session_id, false).await {
+            if crate::agents::tool_tiering::tiering_applies(
+                session.session_type,
+                &self.config.goose_platform,
+                self.config.headless_coding_coordinator,
+                self.config.compact_worker_profile,
+                crate::events::voice_origin::is_voice_turn(session_id),
+                crate::agents::tool_tiering::configured_tiering_override(),
+            ) {
+                tools = crate::agents::tool_tiering::visible_tools(
+                    session_id,
+                    tools,
+                    &crate::agents::tool_tiering::configured_allowlist(),
+                );
+            }
+        }
+
         // Add frontend tools
         let frontend_tools = self.frontend_tools.lock().await;
         for frontend_tool in frontend_tools.values() {

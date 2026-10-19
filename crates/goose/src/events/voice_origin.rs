@@ -258,7 +258,7 @@ pub const VOICE_TOOL_ALLOWLIST: &[&str] = &[
 /// The most tools a voice turn should ever expose.
 pub const VOICE_MAX_TOOLS: usize = 25;
 
-fn pattern_matches(pattern: &str, name: &str) -> bool {
+pub(crate) fn pattern_matches(pattern: &str, name: &str) -> bool {
     match pattern.strip_suffix('*') {
         Some(prefix) => name.starts_with(prefix),
         // A bare name matches itself or `<any extension>__<name>`.
