@@ -39,6 +39,7 @@ function makeStore() {
     sessionLoadError: string | null;
     chatSessionId: string | null;
     chatHistoryLoaded: boolean;
+    chatSendNonce: number;
     loadSessionMessages: () => void;
   }>(() => ({
     chatMessages: [],
@@ -47,6 +48,7 @@ function makeStore() {
     sessionLoadError: null,
     chatSessionId: 's1',
     chatHistoryLoaded: true,
+    chatSendNonce: 0,
     loadSessionMessages: () => {},
   }));
 }
@@ -73,7 +75,7 @@ vi.mock('./MarkdownContent', () => ({
   },
 }));
 
-import { MessageList, isAtBottom, isSelfScroll } from './MessageList';
+import { MessageList, isAtBottom, isSelfScroll, isLayoutDrivenScroll } from './MessageList';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -217,6 +219,135 @@ describe('autoscroll pins without animating', () => {
     expect(s.writes).toHaveLength(0);
     expect(s.scrollTop).toBe(200);
     expect(container.textContent).toContain('Jump to latest');
+  });
+});
+
+/** The reader has scrolled up mid-reply (pill showing, pin off). */
+async function scrollReaderUp(s: typeof scroller) {
+  act(() => { s.el.dispatchEvent(new Event('scroll')); });
+  s.scrollTop = 200;
+  act(() => { s.el.dispatchEvent(new Event('scroll')); });
+  expect(container.textContent).toContain('Jump to latest');
+}
+
+describe('autoscroll re-engages on the reader\'s own acts', () => {
+  it('reader scrolled up, then sends: pins to the bottom and the pill is gone', async () => {
+    await mountWithStream();
+    const s = instrumentScroller();
+    flushFrames();
+    await scrollReaderUp(s);
+
+    await act(async () => {
+      hoisted.store.setState(st => ({
+        chatMessages: [...st.chatMessages, { id: 'u2', role: 'user', content: 'next question', timestamp: new Date(2026, 0, 1, 2).toISOString() }],
+        chatSendNonce: st.chatSendNonce + 1,
+      }));
+    });
+    flushFrames();
+    expect(s.scrollTop).toBe(s.scrollHeight - s.clientHeight);
+    expect(container.textContent).not.toContain('Jump to latest');
+  });
+
+  it('reader scrolled up, then a new turn starts streaming: pinned again', async () => {
+    await mountWithStream();
+    const s = instrumentScroller();
+    flushFrames();
+    await act(async () => { hoisted.store.setState({ isStreaming: false }); });
+    await scrollReaderUp(s);
+
+    await act(async () => { hoisted.store.setState({ isStreaming: true }); });
+    flushFrames();
+    expect(s.scrollTop).toBe(s.scrollHeight - s.clientHeight);
+    expect(container.textContent).not.toContain('Jump to latest');
+  });
+
+  it('a scroll event caused by a container resize does not disengage', async () => {
+    await mountWithStream();
+    const s = instrumentScroller();
+    flushFrames();
+    act(() => { s.el.dispatchEvent(new Event('scroll')); });
+
+    // The composer grows: the scroller gets shorter and the browser shifts scrollTop.
+    s.clientHeight = 380;
+    s.scrollTop = 1500;
+    act(() => { s.el.dispatchEvent(new Event('scroll')); });
+    expect(container.textContent).not.toContain('Jump to latest');
+
+    s.writes.length = 0;
+    await streamDelta('lo');
+    flushFrames();
+    expect(s.writes.length).toBeGreaterThan(0); // still following the stream
+    expect(s.scrollTop).toBe(s.scrollHeight - s.clientHeight);
+  });
+
+  it('reply_after_user_send_is_visible_without_jump_20261019', async () => {
+    // Incident: one browser-generated scroll event (layout) switched the pin off,
+    // and the next send + long reply stayed below the fold until "Jump to latest".
+    await mountWithStream();
+    const s = instrumentScroller();
+    flushFrames();
+    s.clientHeight = 420; // layout change, then a stray scroll event
+    s.scrollTop = 1000;
+    act(() => { s.el.dispatchEvent(new Event('scroll')); });
+    await scrollReaderUp(s); // and the reader browses up for a while
+
+    await act(async () => {
+      hoisted.store.setState(st => ({
+        isStreaming: false,
+        chatMessages: [...st.chatMessages, { id: 'u3', role: 'user', content: 'again', timestamp: new Date(2026, 0, 1, 3).toISOString() }],
+        chatSendNonce: st.chatSendNonce + 1,
+      }));
+    });
+    await act(async () => { hoisted.store.setState({ isStreaming: true }); });
+    for (let i = 0; i < 5; i++) await streamDelta(' more text', 300);
+    flushFrames();
+    expect(s.scrollTop).toBe(s.scrollHeight - s.clientHeight);
+    expect(container.textContent).not.toContain('Jump to latest');
+  });
+});
+
+describe('layout-driven scroll rule', () => {
+  it('a shrinking scrollHeight while engaged does not disengage (fails without the rule)', async () => {
+    await mountWithStream();
+    const s = instrumentScroller();
+    flushFrames();
+    act(() => { s.el.dispatchEvent(new Event('scroll')); });
+    // Indicator unmounts: content shrinks 300px, browser leaves us 100px short.
+    s.scrollHeight = 1700;
+    s.scrollTop = 1100;
+    act(() => { s.el.dispatchEvent(new Event('scroll')); });
+    expect(container.textContent).not.toContain('Jump to latest');
+  });
+
+  it('a resize followed by a genuine reader scroll-up DOES disengage', async () => {
+    const observers: Array<() => void> = [];
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { observers.push(cb); } observe() {} disconnect() {} });
+    await mountWithStream();
+    const s = instrumentScroller();
+    flushFrames();
+    act(() => { s.el.dispatchEvent(new Event('scroll')); });
+    s.clientHeight = 380; // composer grows while the reader is idle
+    observers.forEach(cb => cb());
+    s.scrollTop = 200; // then the reader's first scroll-up
+    act(() => { s.el.dispatchEvent(new Event('scroll')); });
+    expect(container.textContent).toContain('Jump to latest');
+  });
+
+  it('isLayoutDrivenScroll: far from the bottom is the reader, not layout', () => {
+    const pinned = { scrollHeight: 2000, clientHeight: 500 };
+    expect(isLayoutDrivenScroll(pinned, { scrollHeight: 2000, scrollTop: 1500, clientHeight: 380 })).toBe(true);
+    expect(isLayoutDrivenScroll(pinned, { scrollHeight: 2000, scrollTop: 200, clientHeight: 380 })).toBe(false);
+    expect(isLayoutDrivenScroll(pinned, { scrollHeight: 2400, scrollTop: 200, clientHeight: 500 })).toBe(false);
+  });
+});
+
+describe('autoscroll engages on mount with history', () => {
+  it('pins to the bottom on mount without any scroll event', async () => {
+    await mountWithStream();
+    const s = instrumentScroller();
+    flushFrames();
+    expect(s.scrollTop).toBe(s.scrollHeight - s.clientHeight);
+    expect(container.textContent).not.toContain('Jump to latest');
   });
 });
 
