@@ -6177,6 +6177,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_prepare_on_id_collision_leaves_the_existing_dir_alone_20261019() {
+        let (_tmp, pool, _goal, root, _baseline, engine, task) = failing_prepare_fixture().await;
+        // Session ids are `<YYYYMMDD>_<max+1>`; predict the one the engine's
+        // `create_worker_session` is about to mint and occupy its worktree path.
+        let today = chrono::Utc::now().format("%Y%m%d").to_string();
+        let max: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX(CAST(SUBSTR(id, 10) AS INTEGER)) FROM sessions WHERE id LIKE ? || '_%'",
+        )
+        .bind(&today)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let predicted = format!("{today}_{}", max.unwrap_or(0) + 1);
+        let occupied = goal_worktrees_dir(&root).join(&predicted);
+        std::fs::create_dir_all(&occupied).unwrap();
+        std::fs::write(occupied.join("theirs.txt"), "not ours").unwrap();
+
+        let error = match engine.prepare(task).await {
+            Ok(_) => panic!("git cannot add a worktree into a non-empty directory"),
+            Err(error) => error,
+        };
+        assert!(error.contains("`git worktree add` failed"), "{error}");
+        assert!(!error.contains("worktree removed"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(occupied.join("theirs.txt")).unwrap(),
+            "not ours"
+        );
+        assert_eq!(goal_branches(&root), "");
+    }
+
+    #[tokio::test]
     async fn failed_prepare_keeps_a_branch_git_will_not_delete_with_dash_d() {
         let tmp = tempfile::tempdir().unwrap();
         let (repo, baseline) = init_repo_with_remote(tmp.path());
