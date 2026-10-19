@@ -313,6 +313,10 @@ interface CommandCenterStore {
    *  history fetch races the identity fetch and the greeting fired over an
    *  existing conversation every time. */
   chatHistoryLoaded: boolean;
+  /** Bumped each time the user sends a message. The message list observes it to
+   *  re-pin to the live end (a reader who scrolled up earlier has just spoken,
+   *  so they want the reply), identically in the dock and the pop-out. */
+  chatSendNonce: number;
   /** Files dropped on the app shell, awaiting the dock chat's composer. The
    *  shell drop handler queues here when the DOCK is the open chat surface —
    *  popping a whole window out over the app was the old (wrong) behavior. */
@@ -1213,6 +1217,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   sessionLoadError: null,
   daemonAuthError: getDaemonTokenError(),
   chatHistoryLoaded: true,
+  chatSendNonce: 0,
   pendingChatFiles: null,
   queueChatFiles: (files) => set({ pendingChatFiles: files }),
   takeChatFiles: () => {
@@ -1618,7 +1623,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       timestamp: new Date().toISOString(),
       images: images?.map(img => ({ data: img.data, mimeType: img.mime_type })),
     };
-    set(s => ({ chatMessages: [...s.chatMessages, userMsg] }));
+    set(s => ({ chatMessages: [...s.chatMessages, userMsg], chatSendNonce: s.chatSendNonce + 1 }));
 
     console.log('[send] before api.sendReply — text length:', outgoingText.length, 'images count:', images?.length ?? 0, 'digests:', digests.length);
 

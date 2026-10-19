@@ -55,6 +55,17 @@ export function isSelfScroll(observedTop: number, lastWrittenTop: number | null)
   return lastWrittenTop !== null && Math.abs(observedTop - lastWrittenTop) <= 1;
 }
 
+/** True when the scroller's box was resized (or its content shrank) since the
+ *  last pin, so a scroll event arriving now is the browser re-clamping, not the
+ *  reader moving. Content GROWING is deliberately not layout-driven: a stream
+ *  grows the transcript between every pin and the reader's drag. */
+export function isLayoutDrivenScroll(
+  pinned: { scrollHeight: number; clientHeight: number },
+  now: { scrollHeight: number; clientHeight: number },
+): boolean {
+  return now.clientHeight !== pinned.clientHeight || now.scrollHeight < pinned.scrollHeight;
+}
+
 export function MessageList() {
   const { colors } = useTheme();
   const chatMessages = useCommandCenter(s => s.chatMessages);
@@ -83,6 +94,7 @@ export function MessageList() {
   // the (much cheaper) identity fetch, so a freshly popped-out window showed —
   // and SPOKE — the greeting over an existing conversation every time.
   const chatHistoryLoaded = useCommandCenter(s => s.chatHistoryLoaded);
+  const chatSendNonce = useCommandCenter(s => s.chatSendNonce);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const [autoScroll, setAutoScroll] = useState(true);
@@ -92,12 +104,37 @@ export function MessageList() {
   const selfScrollTop = useRef<number | null>(null);
   const pinFrame = useRef<number | null>(null);
 
+  // Mirror of `autoScroll` for the scroll handler, and the scroller's box sizes
+  // at our last pin: a scroll event arriving after the box itself changed size
+  // (composer growing, indicator unmounting, dock width animating) is layout's
+  // doing, not the reader's, and must not disengage the pin.
+  const autoScrollRef = useRef(true);
+  const pinnedSize = useRef<{ scrollHeight: number; clientHeight: number } | null>(null);
+
   const pinToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight - el.clientHeight;
     selfScrollTop.current = el.scrollTop; // read back: the assignment clamps
+    pinnedSize.current = { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
   }, []);
+
+  const schedulePin = useCallback(() => {
+    if (pinFrame.current !== null) return; // a write is already queued this frame
+    pinFrame.current = requestAnimationFrame(() => {
+      pinFrame.current = null;
+      pinToBottom();
+    });
+  }, [pinToBottom]);
+
+  /** Follow the live end again: the reader has just acted (sent, or a reply
+   *  began) or the list has just loaded. */
+  const engage = useCallback(() => {
+    autoScrollRef.current = true;
+    setAutoScroll(true);
+    setShowJump(false);
+    schedulePin();
+  }, [schedulePin]);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -107,10 +144,19 @@ export function MessageList() {
       return;
     }
     selfScrollTop.current = null;
+    const prev = pinnedSize.current;
+    if (prev && autoScrollRef.current && isLayoutDrivenScroll(prev, el)) {
+      // The box changed under us; the browser clamped or shifted scrollTop.
+      // Not evidence of the reader — re-baseline and re-pin.
+      pinnedSize.current = { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
+      schedulePin();
+      return;
+    }
     const atBottom = isAtBottom(el);
+    autoScrollRef.current = atBottom;
     setAutoScroll(atBottom);
     setShowJump(!atBottom);
-  }, []);
+  }, [schedulePin]);
 
   const timeline = useMemo(() => {
     return [...chatMessages].sort((a, b) =>
@@ -130,12 +176,22 @@ export function MessageList() {
   // the same frame the new text paints, so nothing is delayed to buy this.
   useEffect(() => {
     if (!autoScroll) return;
-    if (pinFrame.current !== null) return; // a write is already queued this frame
-    pinFrame.current = requestAnimationFrame(() => {
-      pinFrame.current = null;
-      pinToBottom();
-    });
-  }, [chatMessages, autoScroll, isStreaming, pinToBottom]);
+    schedulePin();
+  }, [chatMessages, autoScroll, isStreaming, schedulePin]);
+
+  // Re-engage on the reader's own acts: sending a message, a new assistant turn
+  // starting (isStreaming false -> true), and the list mounting with history.
+  // Before this, only scrolling back to the bottom or the pill re-armed the pin,
+  // so one stray scroll event left every later reply below the fold.
+  useEffect(() => { engage(); }, [chatSendNonce, engage]);
+  const wasStreaming = useRef(isStreaming);
+  useEffect(() => {
+    if (isStreaming && !wasStreaming.current) engage();
+    wasStreaming.current = isStreaming;
+  }, [isStreaming, engage]);
+  useEffect(() => {
+    if (chatHistoryLoaded) engage();
+  }, [chatHistoryLoaded, chatSessionId, engage]);
 
   useEffect(() => () => {
     if (pinFrame.current !== null) cancelAnimationFrame(pinFrame.current);
@@ -146,6 +202,7 @@ export function MessageList() {
     // would report intermediate positions through onScroll and immediately
     // flip the pill it was pressed to dismiss back on.
     pinToBottom();
+    autoScrollRef.current = true;
     setAutoScroll(true);
     setShowJump(false);
   };
