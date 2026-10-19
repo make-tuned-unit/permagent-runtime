@@ -394,7 +394,7 @@ impl ToolInspectionManager {
         self.inspectors.iter().map(|i| i.name()).collect()
     }
 
-    fn get_permission_inspector(&self) -> Option<&PermissionInspector> {
+    pub(crate) fn get_permission_inspector(&self) -> Option<&PermissionInspector> {
         self.inspectors
             .iter()
             .find(|i| i.name() == "permission")

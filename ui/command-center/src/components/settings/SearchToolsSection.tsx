@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback, type CSSProperties } from 'react';
 import { FiCheck, FiExternalLink } from 'react-icons/fi';
 import { api } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
-import { SEARCH_PROVIDERS, buildSearchExtensionQuery, saveAndEnableSearchProvider, type SearchProvider } from '../../lib/searchProviders';
+import { SEARCH_PROVIDERS, buildSearchExtensionQuery, saveAndEnableSearchProvider, setSearchProviderAlwaysSend, type SearchProvider } from '../../lib/searchProviders';
 import { useBrowserNavigate } from '../../hooks/useBrowserNavigate';
 import { font, radius, space } from '../../styles/tokens';
 import { Tooltip } from '../common/Tooltip';
@@ -126,6 +126,7 @@ export function SearchToolsSection() {
     try {
       // Keep the entry (preserves config); just flip its enabled flag.
       await api.addExtension(await buildSearchExtensionQuery(p, on));
+      await setSearchProviderAlwaysSend(p, on);
     } catch (e) {
       console.error('Failed to toggle search provider:', e);
       patch(p.id, {

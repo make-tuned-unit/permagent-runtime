@@ -316,7 +316,12 @@ impl ExtensionManagerClient {
             .into_iter()
             .filter(crate::agents::reply_parts::is_tool_visible_to_model)
             .collect();
-        let plan = crate::agents::tool_tiering::plan_for(session_id, &manager).await;
+        let plan = crate::agents::tool_tiering::plan_for(
+            session_id,
+            &manager,
+            &crate::agents::tool_tiering::TierConfig::from_global(),
+        )
+        .await;
         Ok((tools, plan))
     }
 

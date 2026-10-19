@@ -322,22 +322,51 @@ impl TierPlan {
     }
 }
 
-/// Builds the plan for a session from live config and the loaded extensions.
+/// The tiering settings, read from config in one place so a caller (or a test)
+/// can supply them explicitly instead of depending on the machine's config.
+#[derive(Debug, Clone, Default)]
+pub struct TierConfig {
+    /// Allowlist patterns; already resolved (never empty unless `*`-style).
+    pub allowlist: Vec<String>,
+    /// Names of external extensions whose tools are always sent.
+    pub always_send: Vec<String>,
+    /// [`TEXT_CHAT_TOOL_TIERING_KEY`].
+    pub override_flag: Option<bool>,
+}
+
+impl TierConfig {
+    /// The shipped defaults: default set, no opted-in extension, no override.
+    pub fn defaults() -> Self {
+        Self {
+            allowlist: resolve_allowlist(None),
+            always_send: Vec::new(),
+            override_flag: None,
+        }
+    }
+
+    /// Reads the three config keys.
+    pub fn from_global() -> Self {
+        Self {
+            allowlist: configured_allowlist(),
+            always_send: crate::config::Config::global()
+                .get_param::<Vec<String>>(ALWAYS_SEND_EXTENSIONS_KEY)
+                .unwrap_or_default(),
+            override_flag: configured_tiering_override(),
+        }
+    }
+}
+
+/// Builds the plan for a session from the given settings and loaded extensions.
 pub async fn plan_for(
     session_id: &str,
     manager: &crate::agents::extension_manager::ExtensionManager,
+    cfg: &TierConfig,
 ) -> TierPlan {
     let configs = manager.get_extension_configs().await;
-    let always_send = crate::config::Config::global()
-        .get_param::<Vec<String>>(ALWAYS_SEND_EXTENSIONS_KEY)
-        .unwrap_or_default()
-        .iter()
-        .map(|n| key_of(n))
-        .collect();
     TierPlan {
-        allowlist: configured_allowlist(),
+        allowlist: cfg.allowlist.clone(),
         external: external_extension_keys(&configs),
-        always_send,
+        always_send: cfg.always_send.iter().map(|n| key_of(n)).collect(),
         enabled: enabled_for_session(session_id),
     }
 }

@@ -1101,6 +1101,22 @@ impl Agent {
         session_id: &str,
         working_dir: &std::path::Path,
     ) -> Result<(Vec<Tool>, Vec<Tool>, SystemPromptParts)> {
+        self.prepare_tools_and_prompt_with(
+            session_id,
+            working_dir,
+            &crate::agents::tool_tiering::TierConfig::from_global(),
+        )
+        .await
+    }
+
+    /// [`Self::prepare_tools_and_prompt`] with the text-chat tiering settings
+    /// supplied explicitly (tests pass the shipped defaults).
+    pub(crate) async fn prepare_tools_and_prompt_with(
+        &self,
+        session_id: &str,
+        working_dir: &std::path::Path,
+        tier_cfg: &crate::agents::tool_tiering::TierConfig,
+    ) -> Result<(Vec<Tool>, Vec<Tool>, SystemPromptParts)> {
         // Get tools from extension manager
         let mut tools = self.list_tools(session_id, None).await;
 
@@ -1122,7 +1138,7 @@ impl Agent {
                     self.config.compact_worker_profile,
                     crate::events::voice_origin::is_voice_turn(session_id),
                     has_recipe,
-                    crate::agents::tool_tiering::configured_tiering_override(),
+                    tier_cfg.override_flag,
                 );
                 crate::agents::tool_tiering::set_active(session_id, applies);
                 if applies {
@@ -1135,6 +1151,7 @@ impl Agent {
                     let plan = crate::agents::tool_tiering::plan_for(
                         session_id,
                         &self.extension_manager,
+                        tier_cfg,
                     )
                     .await;
                     tools = plan.filter(tools);
@@ -1142,6 +1159,13 @@ impl Agent {
                         crate::agents::tool_tiering::TIERING_PROMPT_KEY.to_string(),
                         crate::agents::tool_tiering::TIERING_PROMPT.to_string(),
                     );
+                } else {
+                    // Not (or no longer) tiered: never tell this session its
+                    // tool list is partial.
+                    self.prompt_manager
+                        .lock()
+                        .await
+                        .remove_system_prompt_extra(crate::agents::tool_tiering::TIERING_PROMPT_KEY);
                 }
             }
             Err(e) => debug!("tool tiering skipped, session unreadable: {e}"),
@@ -5355,17 +5379,8 @@ mod tests {
                 GooseMode::default(),
             )
             .await?;
-        let mut loaded = 0;
-        for name in [
-            "developer",
-            "extensionmanager",
-            "projectmanager",
-            "orchestrator",
-            "finance",
-            "people",
-            "dashboard",
-            "apps",
-        ] {
+        // The extensions this test loads itself; every one must load.
+        for name in ["developer", "extensionmanager", "projectmanager", "orchestrator"] {
             let cfg = ExtensionConfig::Platform {
                 name: name.to_string(),
                 description: name.to_string(),
@@ -5373,22 +5388,21 @@ mod tests {
                 bundled: Some(true),
                 available_tools: vec![],
             };
-            if agent.add_extension(cfg, &chat.id).await.is_ok() {
-                loaded += 1;
-            }
+            agent.add_extension(cfg, &chat.id).await?;
         }
-        assert!(loaded >= 3, "only {loaded} platform extensions loaded in the test agent");
 
         let full = agent.list_tools(&chat.id, None).await;
+        // Hermetic: the shipped defaults, not this machine's config.
+        let tier_cfg = tool_tiering::TierConfig::defaults();
         let (tools, _, parts) = agent
-            .prepare_tools_and_prompt(&chat.id, chat.working_dir.as_path())
+            .prepare_tools_and_prompt_with(&chat.id, chat.working_dir.as_path(), &tier_cfg)
             .await?;
         let slim_bytes = serde_json::to_string(&tools)?.len();
         let full_bytes = serde_json::to_string(&full)?.len();
         println!("text-chat tool list: {} tools, {slim_bytes} bytes (full {} tools, {full_bytes} bytes)", tools.len(), full.len());
 
         let plan = TierPlan {
-            allowlist: tool_tiering::configured_allowlist(),
+            allowlist: tier_cfg.allowlist.clone(),
             ..Default::default()
         };
         for t in &tools {
@@ -5419,11 +5433,58 @@ mod tests {
                 GooseMode::default(),
             )
             .await?;
-        let (hidden_tools, _, _) = agent
-            .prepare_tools_and_prompt(&hidden.id, hidden.working_dir.as_path())
+        let (hidden_tools, _, hidden_parts) = agent
+            .prepare_tools_and_prompt_with(&hidden.id, hidden.working_dir.as_path(), &tier_cfg)
             .await?;
         assert_eq!(hidden_tools.len(), agent.list_tools(&hidden.id, None).await.len());
         assert!(!tool_tiering::is_active(&hidden.id));
+        assert!(
+            !hidden_parts.render().contains("# Your tool list"),
+            "a session that is not tiered must not be told its tool list is partial"
+        );
+
+        // R1: the permission inspector's annotations cover the whole catalog
+        // in a tiered session, not the slim list that was sent.
+        let sm = AgentRunnerConfig::new(
+            std::sync::Arc::new(crate::session::SessionManager::instance()),
+            crate::config::permission::PermissionManager::instance(),
+            None,
+            GooseMode::SmartApprove,
+            true,
+            GoosePlatform::GooseDesktop,
+        );
+        let smart = crate::agents::Agent::with_config(sm);
+        for name in ["developer", "extensionmanager", "projectmanager", "orchestrator"] {
+            let cfg = ExtensionConfig::Platform {
+                name: name.to_string(),
+                description: name.to_string(),
+                display_name: None,
+                bundled: Some(true),
+                available_tools: vec![],
+            };
+            smart.add_extension(cfg, &chat.id).await?;
+        }
+        let (sent, _, _) = smart
+            .prepare_tools_and_prompt_with(&chat.id, chat.working_dir.as_path(), &tier_cfg)
+            .await?;
+        smart.apply_permission_annotations(&chat.id, &sent).await;
+        let catalog = smart.list_tools(&chat.id, None).await;
+        let deferred_readonly = catalog
+            .iter()
+            .find(|t| {
+                !sent.iter().any(|s| s.name == t.name)
+                    && t.annotations.as_ref().and_then(|a| a.read_only_hint) == Some(true)
+            })
+            .expect("the test catalog has a deferred read-only tool");
+        let inspector = smart
+            .tool_inspection_manager
+            .get_permission_inspector()
+            .expect("permission inspector");
+        assert!(
+            inspector.is_readonly_annotated_tool(&deferred_readonly.name),
+            "{} lost its read-only annotation to the tiered list",
+            deferred_readonly.name
+        );
         Ok(())
     }
 

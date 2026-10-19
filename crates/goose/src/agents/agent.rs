@@ -1515,7 +1515,7 @@ impl Agent {
         let goose_mode = *self.current_goose_mode.lock().await;
 
         if goose_mode == GooseMode::SmartApprove {
-            self.tool_inspection_manager.apply_tool_annotations(&tools);
+            self.apply_permission_annotations(session_id, &tools).await;
         }
 
         let tool_call_cut_off = match Config::global().get_param::<usize>("GOOSE_TOOL_CALL_CUTOFF")
@@ -2419,6 +2419,19 @@ impl Agent {
         }
 
         Ok(())
+    }
+
+    /// Applies tool annotations (read-only hints) for the permission inspector.
+    /// In a tiered text-chat session the sent list is a slim subset, so the
+    /// annotations come from the whole catalog: a deferred tool called by name,
+    /// or one enabled later, must not look like an unknown tool.
+    pub(crate) async fn apply_permission_annotations(&self, session_id: &str, sent: &[Tool]) {
+        if crate::agents::tool_tiering::is_active(session_id) {
+            let catalog = self.list_tools(session_id, None).await;
+            self.tool_inspection_manager.apply_tool_annotations(&catalog);
+        } else {
+            self.tool_inspection_manager.apply_tool_annotations(sent);
+        }
     }
 
     pub async fn list_tools(&self, session_id: &str, extension_name: Option<String>) -> Vec<Tool> {

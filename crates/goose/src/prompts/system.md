@@ -85,7 +85,7 @@ When you have just built or scaffolded something the user can look at — a web 
 
 This "build → run → preview" close-out is the difference between handing over code and handing over something the user can actually use.
 
-open_website is for *showing* the user a page (localhost preview, or they asked to look at a site together). It is not a research tool. To review a public site, look up facts, or update a project summary from the web, use Brave Search / Tavily (`web_search`) or `read_webpage`. Do not open the in-app browser just to read.
+open_website is for *showing* the user a page (localhost preview, or they asked to look at a site together). It is not a research tool. To review a public site, look up facts, or update a project summary from the web, use a web-search connector, if one is enabled, or `read_webpage`. Do not open the in-app browser just to read.
 
 ## Creating a project
 

@@ -135,6 +135,32 @@ export async function buildSearchExtensionQuery(
   };
 }
 
+/** Config key (list of extension names) of connected extensions whose tools the
+ *  chat always sends. Everything else a user connects is deferred behind
+ *  find_tools/enable_tools to keep the per-request tool list small. A search
+ *  connector is by definition a tool the chat should reach in one call, and this
+ *  file is the one place that knows a connector IS a search provider. */
+export const ALWAYS_SEND_EXTENSIONS_KEY = 'text_chat_always_send_extensions';
+
+/** Add (on) or remove (off) a search provider's extension name in
+ *  `text_chat_always_send_extensions`. Idempotent and best effort: failing to
+ *  write it must not fail connecting the provider (search still works, one
+ *  find_tools call further away). Other entries are preserved. */
+export async function setSearchProviderAlwaysSend(p: SearchProvider, on: boolean): Promise<void> {
+  try {
+    const current = await api.readConfig(ALWAYS_SEND_EXTENSIONS_KEY);
+    const list = Array.isArray(current)
+      ? current.filter((n): n is string => typeof n === 'string')
+      : [];
+    const has = list.includes(p.displayName);
+    if (on === has) return;
+    const next = on ? [...list, p.displayName] : list.filter(n => n !== p.displayName);
+    await api.upsertConfig(ALWAYS_SEND_EXTENSIONS_KEY, next);
+  } catch (e) {
+    console.warn('Could not update the always-send extension list:', e);
+  }
+}
+
 /**
  * Store a provider's API key as a keychain secret and register+enable its MCP
  * connector (which reads the key back via env_keys). Shared by the wizard step
@@ -143,4 +169,5 @@ export async function buildSearchExtensionQuery(
 export async function saveAndEnableSearchProvider(p: SearchProvider, key: string): Promise<void> {
   await api.upsertConfig(p.keyName, key.trim(), true);
   await api.addExtension(await buildSearchExtensionQuery(p, true));
+  await setSearchProviderAlwaysSend(p, true);
 }
