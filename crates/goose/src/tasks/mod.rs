@@ -15,6 +15,67 @@ use uuid::Uuid;
 
 const AUTO_SKILLS_LOG_TARGET: &str = "auto_skills";
 
+/// The one definition of "how many times did the user ask for this": a SQL
+/// prefix (CTEs `turns` and `rc`) shared by the agent's prompt proposal
+/// (`check_repetition_candidates`) and the UI banner (`skills::list_proposals`)
+/// so both agree. Callers append `SELECT ... FROM rc WHERE ...` and bind the
+/// window modifier (e.g. `-7 days`) TWICE before their own parameters.
+///
+/// Occurrences are counted per USER TURN, not per tool call: every tool call is
+/// a task, so the agent's own consecutive calls (and its retries of a call that
+/// just failed) used to qualify. A task's turn is its session plus the number
+/// of real user messages persisted up to the task's completion time; calls with
+/// no user message between them share a turn and count once. "Real" means role
+/// 'user' and neither a tool result (persisted as role 'user') nor an
+/// agent-only row (`"userVisible":false` in metadata_json: hold injections,
+/// tool-pair summaries, compaction notes). A task with no session cannot be
+/// placed in a turn, so it counts as its own. Failed tasks never count
+/// (status = 'completed'). Message time uses `created_timestamp` (unix seconds,
+/// the conversation's own clock), not `created_at`, which a conversation
+/// rewrite re-stamps.
+///
+/// Cost: the per-task correlated COUNT over `messages` is acceptable. Measured
+/// on the live DB (2026-10-19): 343 completed tasks in the 7-day window against
+/// 26.9k messages.
+macro_rules! turn_counted_candidates_cte {
+    () => {
+        "WITH turns AS (
+             SELECT user_id, tool_used, argument_shape_hash,
+                    CASE WHEN session_id IS NULL THEN 'task:' || id
+                         ELSE session_id || ':' || CAST((
+                             SELECT COUNT(*) FROM messages m
+                             WHERE m.session_id = tasks.session_id
+                               AND m.role = 'user'
+                               AND m.content_json NOT LIKE '%\"type\":\"toolResponse\"%'
+                               AND (m.metadata_json IS NULL
+                                    OR m.metadata_json NOT LIKE '%\"userVisible\":false%')
+                               AND m.created_timestamp <= CAST(strftime('%s', tasks.completed_at) AS INTEGER)
+                         ) AS TEXT)
+                    END AS turn_key
+             FROM tasks
+             WHERE user_id = 'default'
+               AND status = 'completed'
+               AND tool_used IS NOT NULL
+               AND argument_shape_hash IS NOT NULL
+               AND completed_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)
+         ),
+         rc AS (
+             SELECT user_id, tool_used, argument_shape_hash,
+                    COUNT(DISTINCT turn_key) AS occurrence_count,
+                    (SELECT t2.description FROM tasks t2
+                     WHERE t2.user_id = turns.user_id
+                       AND t2.tool_used = turns.tool_used
+                       AND t2.argument_shape_hash = turns.argument_shape_hash
+                       AND t2.status = 'completed'
+                       AND t2.completed_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)
+                     ORDER BY t2.completed_at DESC LIMIT 1) AS latest_description
+             FROM turns
+             GROUP BY user_id, tool_used, argument_shape_hash
+         )"
+    };
+}
+pub(crate) use turn_counted_candidates_cte;
+
 /// Opaque task identifier (UUIDv7 string).
 pub type TaskId = String;
 
@@ -243,49 +304,12 @@ impl TaskLogger {
         // fixed seven-day horizon cannot honor repetition_window_days, and legacy
         // databases may still have its original lifetime-total definition.
         let window_modifier = format!("-{} days", config.repetition_window_days);
-        //
-        // Occurrences are counted per USER TURN, not per tool call: this detector
-        // exists to notice what the user keeps asking for, but every tool call is
-        // a task, so the agent's own consecutive calls (and its retries of a call
-        // that just failed) used to qualify. A task's turn is its session plus the
-        // number of real user messages (role 'user' that are not tool results)
-        // persisted up to the task's completion time; calls with no user message
-        // between them share a turn and count once. A task with no session cannot
-        // be placed in a turn, so it counts as its own. Failed tasks never count
-        // (status = 'completed'). Message time uses `created_timestamp` (unix
-        // seconds, the conversation's own clock), not `created_at`, which a
-        // conversation rewrite re-stamps.
-        let rows = match sqlx::query(
-            "WITH turns AS (
-                 SELECT user_id, tool_used, argument_shape_hash,
-                        CASE WHEN session_id IS NULL THEN 'task:' || id
-                             ELSE session_id || ':' || CAST((
-                                 SELECT COUNT(*) FROM messages m
-                                 WHERE m.session_id = tasks.session_id
-                                   AND m.role = 'user'
-                                   AND m.content_json NOT LIKE '%\"type\":\"toolResponse\"%'
-                                   AND m.created_timestamp <= CAST(strftime('%s', tasks.completed_at) AS INTEGER)
-                             ) AS TEXT)
-                        END AS turn_key
-                 FROM tasks
-                 WHERE user_id = 'default'
-                   AND status = 'completed'
-                   AND tool_used IS NOT NULL
-                   AND argument_shape_hash IS NOT NULL
-                   AND completed_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)
-             )
-             SELECT tool_used, argument_shape_hash, COUNT(DISTINCT turn_key) AS occurrence_count,
-                    (SELECT t2.description FROM tasks t2
-                     WHERE t2.user_id = turns.user_id
-                       AND t2.tool_used = turns.tool_used
-                       AND t2.argument_shape_hash = turns.argument_shape_hash
-                       AND t2.status = 'completed'
-                       AND t2.completed_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)
-                     ORDER BY t2.completed_at DESC LIMIT 1) AS latest_description
-             FROM turns
-             GROUP BY user_id, tool_used, argument_shape_hash
-             HAVING COUNT(DISTINCT turn_key) >= ? AND COUNT(DISTINCT turn_key) <= ?",
-        )
+        let rows = match sqlx::query(concat!(
+            turn_counted_candidates_cte!(),
+            " SELECT tool_used, argument_shape_hash, occurrence_count, latest_description
+              FROM rc
+              WHERE occurrence_count >= ? AND occurrence_count <= ?"
+        ))
         .bind(&window_modifier)
         .bind(&window_modifier)
         .bind(config.repetition_threshold as i64)
@@ -1029,5 +1053,58 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(surfaced, 0, "nothing was proposed, so nothing was surfaced");
+    }
+
+    #[tokio::test]
+    async fn agent_only_user_rows_do_not_open_a_turn() {
+        let pool = repetition_pool().await;
+        seed_session(&pool, "s-agent-only").await;
+        seed_user_text(&pool, "s-agent-only", 200).await;
+        seed_call(&pool, "s-agent-only", "completed", 150).await;
+        // A compaction note / hold injection: role 'user', text, but hidden.
+        sqlx::query(
+            "INSERT INTO messages (message_id, session_id, role, content_json, created_timestamp, metadata_json)
+             VALUES (?, 's-agent-only', 'user', ?, CAST(strftime('%s','now') AS INTEGER) - 100, ?)",
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(r#"[{"type":"text","text":"[context compacted]"}]"#)
+        .bind(r#"{"userVisible":false,"agentVisible":true}"#)
+        .execute(&pool)
+        .await
+        .unwrap();
+        seed_call(&pool, "s-agent-only", "completed", 50).await;
+
+        let logger = TaskLogger::new(pool.clone());
+        assert!(
+            logger
+                .check_repetition_candidates(&SkillsConfig::default())
+                .await
+                .is_none(),
+            "a hidden agent-only row is not the user asking again"
+        );
+        // The UI banner shares the definition.
+        assert!(crate::skills::list_proposals(&pool, 2).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ui_banner_and_agent_agree_on_turn_counting() {
+        let pool = repetition_pool().await;
+        for sid in ["s-ui-a", "s-ui-b"] {
+            seed_session(&pool, sid).await;
+            seed_user_text(&pool, sid, 100).await;
+            seed_call(&pool, sid, "completed", 50).await;
+        }
+        let proposals = crate::skills::list_proposals(&pool, 2).await.unwrap();
+        assert_eq!(proposals.len(), 1);
+
+        let pool2 = repetition_pool().await;
+        seed_session(&pool2, "s-ui-one").await;
+        seed_user_text(&pool2, "s-ui-one", 100).await;
+        seed_call(&pool2, "s-ui-one", "completed", 60).await;
+        seed_call(&pool2, "s-ui-one", "completed", 50).await;
+        assert!(
+            crate::skills::list_proposals(&pool2, 2).await.unwrap().is_empty(),
+            "the banner must not count the agent's own consecutive calls"
+        );
     }
 }

@@ -314,9 +314,12 @@ pub async fn list_proposals(
     pool: &Pool<Sqlite>,
     threshold: i64,
 ) -> Result<Vec<SkillProposal>, String> {
-    let rows = sqlx::query(
-        "SELECT rc.tool_used, rc.argument_shape_hash, rc.occurrence_count, rc.latest_description
-         FROM repetition_candidates rc
+    // Same turn-counting definition as the agent's prompt proposal, so the
+    // banner and the agent agree (see `turn_counted_candidates_cte`).
+    let rows = sqlx::query(concat!(
+        crate::tasks::turn_counted_candidates_cte!(),
+        " SELECT rc.tool_used, rc.argument_shape_hash, rc.occurrence_count, rc.latest_description
+         FROM rc
          WHERE rc.user_id = 'default'
            AND rc.occurrence_count >= ?
            AND rc.occurrence_count <= 10
@@ -332,8 +335,10 @@ pub async fn list_proposals(
                  AND sd.argument_shape_hash = rc.argument_shape_hash
                  AND sd.tool_used != '__agent_surfaced'
                  AND sd.dismissed_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')
-           )",
-    )
+           )"
+    ))
+    .bind("-7 days")
+    .bind("-7 days")
     .bind(threshold)
     .fetch_all(pool)
     .await
