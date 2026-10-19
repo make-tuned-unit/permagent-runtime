@@ -112,6 +112,8 @@ impl Fixture {
             .execute(&self.pool)
             .await
             .unwrap();
+        // Real dispatch order: the daemon writes its marker, then prepares.
+        write_marker(&worktree);
         let permit = StartPermit {
             pool: self.pool.clone(),
             goal_id: goal.into(),
@@ -1230,4 +1232,19 @@ async fn stray_file_beside_marker_still_blocks_seal_and_is_named_by_dirty_paths(
             .await,
         TerminalObservation::Sealed(CandidateResolution::Unverifiable(_))
     ));
+}
+
+#[tokio::test]
+async fn prepare_worker_succeeds_with_the_marker_it_wrote_20261019() {
+    // Fixture::start writes the marker and only then calls prepare_worker,
+    // the order that failed in session 20261019_6.
+    let f = Fixture::new().await;
+    let (_, worker) = f.start("goal", "claim-1", "worker-1").await;
+    assert!(worker.join(WORKER_MARKER_DIR).join("worker-policy.sh").exists());
+    let state: String =
+        sqlx::query_scalar("SELECT execution_state FROM goal_attempts WHERE goal_id='goal'")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(state, "started");
 }
