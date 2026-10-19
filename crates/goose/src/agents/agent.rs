@@ -2453,7 +2453,8 @@ impl Agent {
     pub(crate) async fn apply_permission_annotations(&self, session_id: &str, sent: &[Tool]) {
         if crate::agents::tool_tiering::is_active(session_id) {
             let catalog = self.list_tools(session_id, None).await;
-            self.tool_inspection_manager.apply_tool_annotations(&catalog);
+            self.tool_inspection_manager
+                .apply_tool_annotations(&catalog);
         } else {
             self.tool_inspection_manager.apply_tool_annotations(sent);
         }

@@ -1731,16 +1731,19 @@ pub(crate) async fn create_goal_worktree(
     if !output.status.success() {
         if !branch_preexisted {
             use crate::steward::hygiene::git_checked;
-            let created_here = git_checked(repo, &["rev-parse", "--verify", "--quiet", &branch_ref])
-                .await
-                .is_some();
+            let created_here =
+                git_checked(repo, &["rev-parse", "--verify", "--quiet", &branch_ref])
+                    .await
+                    .is_some();
             let checked_out = git_checked(repo, &["worktree", "list", "--porcelain"])
                 .await
                 .is_none_or(|list| list.lines().any(|l| l == format!("branch {branch_ref}")));
             if created_here && !checked_out {
                 // `-d`: the branch points at the baseline, so it is merged.
                 let branch = goal_branch_name(run_id);
-                let deleted = git_checked(repo, &["branch", "-d", &branch]).await.is_some();
+                let deleted = git_checked(repo, &["branch", "-d", &branch])
+                    .await
+                    .is_some();
                 tracing::info!(
                     target: "permagentd::brain",
                     "git worktree add failed for {run_id}; stranded branch {branch} {}",
@@ -6092,7 +6095,11 @@ mod tests {
         String::from_utf8_lossy(
             &git(
                 repo,
-                &["for-each-ref", "--format=%(refname:short)", "refs/heads/goal/"],
+                &[
+                    "for-each-ref",
+                    "--format=%(refname:short)",
+                    "refs/heads/goal/",
+                ],
             )
             .stdout,
         )

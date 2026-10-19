@@ -1127,7 +1127,12 @@ impl Agent {
         // scheduled jobs, recipe sessions and the CLI are untouched unless
         // configured. Dispatch is not gated, so a deferred tool called by name
         // still runs. Fails open: an unreadable session means no tiering.
-        match self.config.session_manager.get_session(session_id, false).await {
+        match self
+            .config
+            .session_manager
+            .get_session(session_id, false)
+            .await
+        {
             Ok(session) => {
                 let has_recipe =
                     session.recipe.is_some() || self.final_output_tool.lock().await.is_some();
@@ -1162,10 +1167,9 @@ impl Agent {
                 } else {
                     // Not (or no longer) tiered: never tell this session its
                     // tool list is partial.
-                    self.prompt_manager
-                        .lock()
-                        .await
-                        .remove_system_prompt_extra(crate::agents::tool_tiering::TIERING_PROMPT_KEY);
+                    self.prompt_manager.lock().await.remove_system_prompt_extra(
+                        crate::agents::tool_tiering::TIERING_PROMPT_KEY,
+                    );
                 }
             }
             Err(e) => debug!("tool tiering skipped, session unreadable: {e}"),
@@ -5358,8 +5362,8 @@ mod tests {
     /// that is not interactive chat keeps the full catalog.
     #[tokio::test]
     async fn text_chat_prefix_is_slim_by_default_20261019() -> anyhow::Result<()> {
-        use crate::agents::{AgentRunnerConfig, ExtensionConfig, GoosePlatform};
         use crate::agents::tool_tiering::{self, TierPlan};
+        use crate::agents::{AgentRunnerConfig, ExtensionConfig, GoosePlatform};
 
         let agent = crate::agents::Agent::with_config(AgentRunnerConfig::new(
             std::sync::Arc::new(crate::session::SessionManager::instance()),
@@ -5380,7 +5384,12 @@ mod tests {
             )
             .await?;
         // The extensions this test loads itself; every one must load.
-        for name in ["developer", "extensionmanager", "projectmanager", "orchestrator"] {
+        for name in [
+            "developer",
+            "extensionmanager",
+            "projectmanager",
+            "orchestrator",
+        ] {
             let cfg = ExtensionConfig::Platform {
                 name: name.to_string(),
                 description: name.to_string(),
@@ -5399,7 +5408,11 @@ mod tests {
             .await?;
         let slim_bytes = serde_json::to_string(&tools)?.len();
         let full_bytes = serde_json::to_string(&full)?.len();
-        println!("text-chat tool list: {} tools, {slim_bytes} bytes (full {} tools, {full_bytes} bytes)", tools.len(), full.len());
+        println!(
+            "text-chat tool list: {} tools, {slim_bytes} bytes (full {} tools, {full_bytes} bytes)",
+            tools.len(),
+            full.len()
+        );
 
         let plan = TierPlan {
             allowlist: tier_cfg.allowlist.clone(),
@@ -5436,7 +5449,10 @@ mod tests {
         let (hidden_tools, _, hidden_parts) = agent
             .prepare_tools_and_prompt_with(&hidden.id, hidden.working_dir.as_path(), &tier_cfg)
             .await?;
-        assert_eq!(hidden_tools.len(), agent.list_tools(&hidden.id, None).await.len());
+        assert_eq!(
+            hidden_tools.len(),
+            agent.list_tools(&hidden.id, None).await.len()
+        );
         assert!(!tool_tiering::is_active(&hidden.id));
         assert!(
             !hidden_parts.render().contains("# Your tool list"),
@@ -5454,7 +5470,12 @@ mod tests {
             GoosePlatform::GooseDesktop,
         );
         let smart = crate::agents::Agent::with_config(sm);
-        for name in ["developer", "extensionmanager", "projectmanager", "orchestrator"] {
+        for name in [
+            "developer",
+            "extensionmanager",
+            "projectmanager",
+            "orchestrator",
+        ] {
             let cfg = ExtensionConfig::Platform {
                 name: name.to_string(),
                 description: name.to_string(),

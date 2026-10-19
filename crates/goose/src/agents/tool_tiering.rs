@@ -591,14 +591,33 @@ mod tests {
             SessionType::Gateway,
             SessionType::Acp,
         ] {
-            assert!(!tiering_applies(st, &d, false, false, false, false, None), "{st:?}");
+            assert!(
+                !tiering_applies(st, &d, false, false, false, false, None),
+                "{st:?}"
+            );
         }
         assert!(!tiering_applies(u, &d, true, false, false, false, None));
         assert!(!tiering_applies(u, &d, false, true, false, false, None));
         // CLI only when configured.
         assert!(!tiering_applies(u, &cli, false, false, false, false, None));
-        assert!(tiering_applies(u, &cli, false, false, false, false, Some(true)));
-        assert!(!tiering_applies(u, &d, false, false, false, false, Some(false)));
+        assert!(tiering_applies(
+            u,
+            &cli,
+            false,
+            false,
+            false,
+            false,
+            Some(true)
+        ));
+        assert!(!tiering_applies(
+            u,
+            &d,
+            false,
+            false,
+            false,
+            false,
+            Some(false)
+        ));
     }
 
     #[test]
@@ -610,7 +629,10 @@ mod tests {
             tool("people__merge_people", "Merge two people.", 10),
         ];
         let shown = plan().filter(tools);
-        assert_eq!(names(&shown), vec!["shell", "extensionmanager__search_memory"]);
+        assert_eq!(
+            names(&shown),
+            vec!["shell", "extensionmanager__search_memory"]
+        );
     }
 
     #[test]
@@ -641,7 +663,10 @@ mod tests {
             available_tools: vec![],
         };
         let keys = external_extension_keys(&[stdio, platform]);
-        assert_eq!(keys.into_iter().collect::<Vec<_>>(), vec!["someserver".to_string()]);
+        assert_eq!(
+            keys.into_iter().collect::<Vec<_>>(),
+            vec!["someserver".to_string()]
+        );
     }
 
     #[test]
@@ -726,9 +751,15 @@ mod tests {
             tool("shell", "Run a command.", 10),
             tool("finance__stock_quote", "Quote.", 10),
         ];
-        let p = TierPlan { allowlist: custom, ..Default::default() };
+        let p = TierPlan {
+            allowlist: custom,
+            ..Default::default()
+        };
         // The override REPLACES: shell is no longer core.
-        assert_eq!(names(&p.filter(tools.clone())), vec!["finance__stock_quote"]);
+        assert_eq!(
+            names(&p.filter(tools.clone())),
+            vec!["finance__stock_quote"]
+        );
         // `*` turns tiering off.
         let all = TierPlan {
             allowlist: resolve_allowlist(Some(vec![ALL_TOOLS_PATTERN.to_string()])),

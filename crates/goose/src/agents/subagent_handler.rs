@@ -333,26 +333,23 @@ fn get_agent_messages(params: SubagentRunParams) -> AgentMessagesFuture {
         let mut runtime_outcome = None;
         let idle_window = subagent_idle_window();
         loop {
-            let message_result = match next_subagent_event(
-                &mut stream,
-                cancellation_token.as_ref(),
-                idle_window,
-            )
-            .await
-            {
-                SubagentNext::Event(event) => event,
-                SubagentNext::End => break,
-                SubagentNext::Cancelled => return Err(anyhow!("Subagent runtime cancelled")),
-                SubagentNext::Idle(window) => {
-                    return Err(anyhow!(
+            let message_result =
+                match next_subagent_event(&mut stream, cancellation_token.as_ref(), idle_window)
+                    .await
+                {
+                    SubagentNext::Event(event) => event,
+                    SubagentNext::End => break,
+                    SubagentNext::Cancelled => return Err(anyhow!("Subagent runtime cancelled")),
+                    SubagentNext::Idle(window) => {
+                        return Err(anyhow!(
                         "Subagent produced no event for {}s, so the run was stopped instead of \
                          waiting forever on a stuck model request or tool. Raise or disable \
                          {} (0 = unlimited) if this worker legitimately goes quiet for longer.",
                         window.as_secs(),
                         SUBAGENT_IDLE_SECS_ENV
                     ));
-                }
-            };
+                    }
+                };
             match message_result {
                 Ok(AgentEvent::Message(msg)) => {
                     if let Some(ref callback) = on_message {
@@ -715,8 +712,12 @@ mod tests {
     #[tokio::test]
     async fn a_silent_worker_stream_hits_the_idle_window() {
         let mut stream = futures::stream::pending::<u8>();
-        let out =
-            next_subagent_event(&mut stream, None, Some(std::time::Duration::from_millis(30))).await;
+        let out = next_subagent_event(
+            &mut stream,
+            None,
+            Some(std::time::Duration::from_millis(30)),
+        )
+        .await;
         assert!(matches!(out, SubagentNext::Idle(d) if d.as_millis() == 30));
     }
 

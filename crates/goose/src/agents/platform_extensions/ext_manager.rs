@@ -336,7 +336,9 @@ impl ExtensionManagerClient {
         }
         let params: FindToolsParams = match arguments {
             Some(arguments) => serde_json::from_value(serde_json::Value::Object(arguments))?,
-            None => FindToolsParams { query: String::new() },
+            None => FindToolsParams {
+                query: String::new(),
+            },
         };
         let (all, plan) = self.tier_catalog(session_id).await?;
         let text = if params.query.trim().is_empty() {
