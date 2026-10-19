@@ -363,95 +363,9 @@ fn snippet_for(ingest_url: &str) -> String {
 /// blockers target third-party analytics domains, not first-party paths —
 /// materially higher capture than any vendor script.
 fn relay_snippet(collect_path: &str) -> String {
-    format!(
-        r#"<script>
-(function () {{
-  var E = "{collect_path}";
-  function safeReferrer() {{
-    try {{
-      var raw = document.referrer;
-      if (!raw) return null;
-      var u = new URL(raw);
-      if (u.protocol !== "http:" && u.protocol !== "https:") return null;
-      u.username = "";
-      u.password = "";
-      u.search = "";
-      u.hash = "";
-      return u.toString();
-    }} catch (e) {{ return null; }}
-  }}
-  // First-party session id: sessionStorage, no cookie, never cross-site, gone
-  // when the tab closes. visitor_hash rotates daily, so without this there is
-  // no bounce rate, pages per session or entry page.
-  var S = null;
-  try {{
-    S = sessionStorage.getItem("_pa_sid");
-    if (!S) {{
-      S = Math.random().toString(36).slice(2) + Date.now().toString(36);
-      sessionStorage.setItem("_pa_sid", S);
-    }}
-  }} catch (e) {{ /* private mode: sessions degrade, pageviews still count */ }}
-  function send(kind, name, props, ref) {{
-    var body = JSON.stringify({{
-      k: kind,
-      // Full path+query so the server can pull utm_* from its allowlist; it
-      // stores the path WITHOUT the query, so pages still aggregate.
-      p: location.pathname + location.search,
-      r: ref || null,
-      referrer: ref || null,
-      n: name || null,
-      d: props || null,
-      s: S
-    }});
-    if (!(navigator.sendBeacon && navigator.sendBeacon(E, body))) {{
-      fetch(E, {{ method: "POST", body: body, keepalive: true }}).catch(function () {{}});
-    }}
-  }}
-  // Dedupe on pathname. React Router calls replaceState during mount, so
-  // hooking both without this fires the initial pageview AND a second from the
-  // wrapper — every figure permanently ~2x high, and plausible-looking.
-  // Apps that sync filters into the URL via replaceState inflate much further.
-  // Hooking only pushState is not the fix either: that misses Router
-  // navigations and undercounts.
-  var lastPath = null;
-  // document.referrer keeps pointing at the ORIGINAL external referrer after a
-  // client-side route change, so reporting it on every SPA navigation inflates
-  // referrer counts. Send it once, on the first pageview of this page load.
-  var sentRef = false;
-  function pageview() {{
-    if (location.pathname === lastPath) return;
-    lastPath = location.pathname;
-    var ref = sentRef ? null : safeReferrer();
-    sentRef = true;
-    send("pv", null, null, ref);
-  }}
-  pageview();
-  ["pushState", "replaceState"].forEach(function (m) {{
-    var orig = history[m];
-    history[m] = function () {{ orig.apply(this, arguments); pageview(); }};
-  }});
-  addEventListener("popstate", pageview);
-  window.permagent = window.permagent || {{}};
-  // Second argument is a FLAT object of string/number/boolean properties, e.g.
-  // permagent.event("list_item_added", {{ source: "deals", store: "sobeys" }}).
-  // Nested values are dropped server-side because they cannot be grouped by.
-  window.permagent.event = function (name, props) {{ send("ev", name, props, null); }};
-  // Opt-in, conservative autocapture: outbound link clicks only. Call
-  // permagent.autocapture() to enable. Deliberately not on by default — it
-  // manufactures events the site never asked for.
-  window.permagent.autocapture = function () {{
-    addEventListener("click", function (e) {{
-      var a = e.target && e.target.closest && e.target.closest("a[href]");
-      if (!a) return;
-      var url;
-      try {{ url = new URL(a.href, location.href); }} catch (err) {{ return; }}
-      if (url.host === location.host) return;
-      send("ev", "outbound_click", {{ host: url.host, href: url.href.slice(0, 256) }}, null);
-    }}, true);
-  }};
-}})();
-</script>"#
-    )
+    let body =
+        include_str!("analytics_snippet.js").replace("__PERMAGENT_COLLECT_PATH__", collect_path);
+    format!("<script>\n{}</script>", body)
 }
 
 /// The portable install brief: paste into a coding agent inside the project's
@@ -2193,6 +2107,17 @@ mod tests {
         );
         // Not a URL: pass through untouched so the request fails loudly.
         assert_eq!(strip_cursor_params("not a url"), "not a url");
+    }
+
+    #[test]
+    fn relay_snippet_renders_the_v2_script() {
+        let snippet = relay_snippet("/api/permagent-analytics/collect");
+        assert!(snippet.starts_with("<script>"));
+        assert!(snippet.ends_with("</script>"));
+        assert!(snippet.contains("/api/permagent-analytics/collect"));
+        assert!(snippet.contains("window.permagent.v = 2"));
+        assert!(!snippet.contains("__PERMAGENT_COLLECT_PATH__"));
+        assert!(!snippet.contains("referrer:"));
     }
 
     async fn request(
