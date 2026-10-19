@@ -1,6 +1,7 @@
 mod agent_state_tick;
 mod analytics;
 mod analytics_drain;
+mod analytics_sessions;
 mod app_catalog;
 mod automation;
 pub(crate) use permagent::backup;
