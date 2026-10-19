@@ -4632,6 +4632,13 @@ pub async fn apply_analytics_events_schema(pool: &Pool<Sqlite>) -> Result<()> {
     )
     .execute(pool)
     .await?;
+    // Session stitching looks up a visitor's latest row inside a 30-minute window.
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_analytics_events_project_visitor_time
+         ON analytics_events(project_id, visitor_hash, created_at)",
+    )
+    .execute(pool)
+    .await?;
 
     // Drain ingest (v39): events pulled from a site's own relay carry the
     // relay's row id. Without it a retried or overlapping drain re-inserts the

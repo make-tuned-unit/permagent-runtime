@@ -471,7 +471,9 @@ fn agent_prompt_for(
          nested objects and arrays, cap at 32 keys, 256 chars per value and 4 kb total, and \
          TRUNCATE rather than reject — a rejected beacon is a silently lost event. Store as \
          jsonb in `properties`.\n\
-         - `s` is a first-party session id from sessionStorage. Store verbatim in session_id.\n\
+         - `s` is a first-party session id from sessionStorage. Store verbatim in session_id. \
+         Permagent stitches sessions on its own side (same visitor, 30-minute inactivity window), \
+         so the site never needs persistent storage for this.\n\
          - `p` arrives as path+query. Store `path` WITHOUT the query (or every ?utm_source= \
          variant becomes a separate page), and extract utm_source/utm_medium/utm_campaign from \
          an ALLOWLIST — utm_*, ref, gclid, fbclid — never the whole query string, which routinely \
@@ -2157,13 +2159,26 @@ async fn collect(
     let name = clamp(beacon.n, 128);
     let is_bot = (classify::is_bot(Some(ua)) || beacon_bot_flag(beacon.b.as_ref())) as i64;
     let properties = beacon.d.as_ref().and_then(classify::sanitize_properties);
-    let session_id = clamp(beacon.s, 64);
+    let incoming_session = clamp(beacon.s, 64);
+    // Same text format as the column default, so the stitch lookup and the
+    // stored time agree.
+    let created_at = chrono::Utc::now()
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string();
+    let session_id = crate::analytics_sessions::stitch_session_id(
+        &pool,
+        &project_id,
+        Some(&visitor_hash),
+        &created_at,
+        incoming_session.as_deref(),
+    )
+    .await;
 
     let inserted = sqlx::query(
         "INSERT INTO analytics_events
            (project_id, kind, path, referrer, name, visitor_hash,
-            properties, is_bot, session_id, utm_source, utm_medium, utm_campaign)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            properties, is_bot, session_id, utm_source, utm_medium, utm_campaign, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
     )
     .bind(&project_id)
     .bind(kind)
@@ -2177,6 +2192,7 @@ async fn collect(
     .bind(&utm.source)
     .bind(&utm.medium)
     .bind(&utm.campaign)
+    .bind(&created_at)
     .execute(&pool)
     .await;
 
@@ -2423,6 +2439,64 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn beacons_from_two_tabs_stitch_into_one_session() {
+        let root = crate::test_support::test_root();
+        let home = tempfile::tempdir().unwrap();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(home.path().to_str().unwrap())),
+            ("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap())),
+        ]);
+        let (app, collect_app, pool, _state) = test_app().await;
+        let project = seed_project(&pool, "fp-analytics-stitch").await;
+        let (_, setup) = request(
+            &app,
+            "POST",
+            &format!("/api/projects/{}/analytics/first_party/enable", project.id),
+            None,
+        )
+        .await;
+        let site_key = setup["siteKey"].as_str().unwrap().to_string();
+
+        for (path, tab) in [("/", "tab-a"), ("/pricing", "tab-b")] {
+            assert_eq!(
+                beacon_with_ua(
+                    &collect_app,
+                    &format!("/collect/{site_key}"),
+                    serde_json::json!({ "k": "pv", "p": path, "s": tab }),
+                    CHROME_UA,
+                )
+                .await,
+                StatusCode::ACCEPTED
+            );
+        }
+
+        let ids: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT session_id FROM analytics_events WHERE project_id = ?1 ORDER BY id",
+        )
+        .bind(&project.id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids[0].as_deref(), Some("tab-a"));
+        assert_eq!(ids[1].as_deref(), Some("tab-a"));
+
+        let (status, stats) = request(
+            &app,
+            "GET",
+            &format!(
+                "/api/projects/{}/analytics/first_party/stats?days=7",
+                project.id
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(stats["sessions"], serde_json::json!(1));
     }
 
     #[tokio::test(flavor = "multi_thread")]

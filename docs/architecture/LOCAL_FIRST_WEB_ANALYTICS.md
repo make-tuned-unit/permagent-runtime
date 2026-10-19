@@ -225,6 +225,23 @@ over every tunnel variant.
 3. Remove the dead `127.0.0.1` snippet from `frontend/index.html` (currently
    live and inert on production).
 
+## Sessions
+
+The snippet's `_pa_sid` lives in `sessionStorage`, so each tab would be its own
+session. Rather than add persistent browser storage (a consent question),
+Permagent stitches sessions server-side, as Plausible and Fathom do. When a
+pageview or event row is stored (direct collect and relay drain alike), the
+daemon looks for the latest earlier row with the same project and
+`visitor_hash` inside the last 30 minutes. If found, the new row takes that
+row's `session_id`, whatever tab id the beacon carried. Otherwise the incoming
+id is kept, or a server-minted `srv-<16 hex>` id is used when the relay sent
+none. Rows with no `visitor_hash` are not stitched. Logic:
+`crates/goose-server/src/analytics_sessions.rs`.
+
+Limits: two browsers sharing a user agent and language merge while active
+within 30 minutes; sessions split at midnight UTC when the hash rotates; rows
+stored before this change keep their original ids.
+
 ## Session traffic attribution (platform-wide)
 
 Traffic sources must not require `utm_*`. Organic search, social, and answer
