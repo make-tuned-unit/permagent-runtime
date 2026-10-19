@@ -338,6 +338,20 @@ impl GoalEngine for SupervisedCliEngine {
         self.prepare(task).await?.start().await
     }
     async fn prepare(&self, task: GoalTask) -> Result<super::goal_engine::PreparedWork, String> {
+        let mut slot: Option<super::goal_engine::PreparedWork> = None;
+        match self.prepare_into(task, &mut slot).await {
+            Ok(prepared) => Ok(prepared),
+            Err(error) => Err(super::goal_engine::finish_failed_prepare(slot.take(), error).await),
+        }
+    }
+}
+
+impl SupervisedCliEngine {
+    async fn prepare_into(
+        &self,
+        task: GoalTask,
+        slot: &mut Option<super::goal_engine::PreparedWork>,
+    ) -> Result<super::goal_engine::PreparedWork, String> {
         let baseline = task.baseline_commit.clone().ok_or_else(|| {
             "Supervised-CLI dispatch requires a git baseline commit, but the project root is not \
              a git repository"
@@ -345,7 +359,7 @@ impl GoalEngine for SupervisedCliEngine {
         })?;
 
         let session_id = format!("{SUPERVISED_SESSION_PREFIX}{}", uuid::Uuid::new_v4());
-        let mut prepared = super::goal_engine::PreparedWork {
+        let prepared = slot.insert(super::goal_engine::PreparedWork {
             run_id: session_id.clone(),
             start: None,
             cleanup: Some(super::goal_engine::PreparedCleanup::new(
@@ -354,7 +368,7 @@ impl GoalEngine for SupervisedCliEngine {
                 None,
                 task.start_permit.clone(),
             )),
-        };
+        });
         if let Some(cleanup) = prepared.cleanup.as_mut() {
             cleanup.worktree = Some(
                 task.working_dir
@@ -368,6 +382,7 @@ impl GoalEngine for SupervisedCliEngine {
         let worktree = create_goal_worktree(&task.working_dir, &baseline, &session_id).await?;
         if let Some(cleanup) = prepared.cleanup.as_mut() {
             cleanup.worktree = Some(worktree.clone());
+            cleanup.created = true;
             cleanup.baseline = Some(baseline.clone());
         }
 
@@ -434,7 +449,7 @@ impl GoalEngine for SupervisedCliEngine {
                 })
             })
         }));
-        Ok(prepared)
+        Ok(slot.take().expect("prepared work was just inserted"))
     }
 }
 
