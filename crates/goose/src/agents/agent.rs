@@ -249,6 +249,9 @@ fn decide_empty_turn(
     EmptyTurnDecision::Continue { prompt }
 }
 
+/// Prompt-extra key under which an auto-skill proposal is offered for one reply.
+pub(crate) const SKILL_PROPOSALS_EXTENSION_KEY: &str = "skill_proposals";
+
 /// Context needed for the reply function
 pub struct ReplyContext {
     pub conversation: Conversation,
@@ -460,6 +463,11 @@ pub struct Agent {
     /// the session (20260924_3). Cleared by `update_provider`: any explicit
     /// switch, including a permanent-failure fallback, supersedes it.
     transient_failover: Mutex<Option<TransientFailover>>,
+    /// A skill proposal is installed as a prompt extra but has not yet been
+    /// included in a built system prompt. The prompt is built once per
+    /// `reply()`, so a proposal installed during tool dispatch reaches the NEXT
+    /// reply's prompt; that reply removes it right after building (one reply).
+    skill_proposal_pending: std::sync::atomic::AtomicBool,
     /// Test seam for the mid-turn switch: when set, the next
     /// `switch_to_permanent_failure_fallback` uses this target and provider
     /// instead of probing config and building one by name, so the reply-loop
@@ -1341,6 +1349,7 @@ impl Agent {
             last_extension_config_mtime: Mutex::new(None),
             last_context_length_failure: Mutex::new(None),
             transient_failover: Mutex::new(None),
+            skill_proposal_pending: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             test_failover: Mutex::new(None),
             #[cfg(test)]
@@ -1963,8 +1972,7 @@ impl Agent {
                 if let Some(proposal_prompt) =
                     logger.check_repetition_candidates(&skills_config).await
                 {
-                    self.extend_system_prompt("skill_proposals".to_string(), proposal_prompt)
-                        .await;
+                    self.install_skill_proposal(proposal_prompt).await;
                 }
             }
         }
@@ -2875,6 +2883,11 @@ impl Agent {
             initial_messages,
         } = context;
         self.reset_retry_attempts().await;
+
+        // `system_prompt` above was just built. If a skill proposal was waiting
+        // in the extras it is in that prompt, so this reply is the one that
+        // offers it; retire it now so it rides exactly one reply.
+        self.consume_skill_proposal().await;
 
         let provider = self.provider().await?;
         let session_manager = self.config.session_manager.clone();
@@ -5257,6 +5270,33 @@ impl Agent {
         Ok(inner)
     }
 
+    /// Offer a skill proposal to the next reply's system prompt.
+    pub(crate) async fn install_skill_proposal(&self, proposal_prompt: String) {
+        self.extend_system_prompt(SKILL_PROPOSALS_EXTENSION_KEY.to_string(), proposal_prompt)
+            .await;
+        self.skill_proposal_pending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Retire a pending skill proposal after the system prompt that carries it
+    /// has been built. No-op when none is pending.
+    pub(crate) async fn consume_skill_proposal(&self) {
+        if self
+            .skill_proposal_pending
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.remove_system_prompt_extension(SKILL_PROPOSALS_EXTENSION_KEY)
+                .await;
+        }
+    }
+
+    /// Remove a prompt extra installed with [`Self::extend_system_prompt`].
+    /// Returns whether one was present.
+    pub async fn remove_system_prompt_extension(&self, key: &str) -> bool {
+        let mut prompt_manager = self.prompt_manager.lock().await;
+        prompt_manager.remove_system_prompt_extra(key)
+    }
+
     pub async fn extend_system_prompt(&self, key: String, instruction: String) {
         let mut prompt_manager = self.prompt_manager.lock().await;
         prompt_manager.add_system_prompt_extra(key, instruction);
@@ -6219,6 +6259,107 @@ mod tests {
                 ),
             ))
         }
+    }
+
+    /// Records the system prompt of every provider call.
+    struct PromptCapturingProvider {
+        systems: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for PromptCapturingProvider {
+        fn get_name(&self) -> &str {
+            "prompt-capturing-fixture"
+        }
+        fn get_model_config(&self) -> crate::model::ModelConfig {
+            crate::model::ModelConfig::new_or_fail("gpt-5.4-mini")
+        }
+        fn cost_tier(&self) -> crate::session::CostTier {
+            crate::session::CostTier::LocalFree
+        }
+        async fn stream(
+            &self,
+            _model_config: &crate::model::ModelConfig,
+            _session_id: &str,
+            system: &str,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> std::result::Result<crate::providers::base::MessageStream, ProviderError> {
+            self.systems.lock().unwrap().push(system.to_string());
+            Ok(crate::providers::base::stream_from_single_message(
+                Message::assistant().with_text("Done."),
+                ProviderUsage::new(
+                    self.get_name().to_string(),
+                    crate::providers::base::Usage::default(),
+                ),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn skill_proposal_is_in_exactly_one_reply_prompt() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+        let mut agent = Agent::with_config(AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            GoosePlatform::GooseCli,
+        ));
+        let session = manager
+            .create_session(
+                directory.path().to_path_buf(),
+                "skill proposal one reply".to_string(),
+                crate::session::session_manager::SessionType::Hidden,
+                GooseMode::Auto,
+            )
+            .await?;
+        let first = Message::user().with_text("first request");
+        manager
+            .begin_budget_task_with_contract(&session.id, &first)
+            .await?;
+        let provider = Arc::new(PromptCapturingProvider {
+            systems: std::sync::Mutex::new(Vec::new()),
+        });
+        agent.update_provider(provider.clone(), &session.id).await?;
+        agent.after_turn_manager = crate::after_turn::AfterTurnManager::new();
+
+        // What the tool-dispatch site does when a repetition is detected.
+        agent
+            .install_skill_proposal("## Skill Proposal marker-s1".to_string())
+            .await;
+
+        for message in [first, Message::user().with_text("second request")] {
+            let mut reply = agent
+                .reply(
+                    message,
+                    SessionConfig {
+                        id: session.id.clone(),
+                        schedule_id: None,
+                        max_turns: Some(2),
+                        retry_config: None,
+                    },
+                    None,
+                )
+                .await?;
+            while let Some(event) = reply.next().await {
+                event?;
+            }
+        }
+
+        let systems = provider.systems.lock().unwrap().clone();
+        assert_eq!(systems.len(), 2, "one provider call per reply");
+        assert!(
+            systems[0].contains("marker-s1"),
+            "the reply after the install must carry the proposal"
+        );
+        assert!(
+            !systems[1].contains("marker-s1"),
+            "the proposal must not ride a second reply"
+        );
+        Ok(())
     }
 
     #[tokio::test]
