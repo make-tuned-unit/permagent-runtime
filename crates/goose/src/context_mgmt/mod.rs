@@ -1138,7 +1138,7 @@ mod tests {
             .unwrap();
         assert_eq!(summary.as_concat_text(), format!("dispatch failed: {err}"));
         assert_eq!(summary.role, Role::User);
-        assert!(!summary.is_agent_visible());
+        assert!(!summary.is_user_visible() && summary.is_agent_visible());
     }
 
     #[tokio::test]
