@@ -459,7 +459,9 @@ pub fn attribute_from_first_pageview(
     utm_source: Option<&str>,
     utm_medium: Option<&str>,
 ) -> TrafficAttribution {
-    let clean = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty());
+    fn clean(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim).filter(|s| !s.is_empty())
+    }
     attribute_from_parts(clean(utm_source), clean(utm_medium), clean(referrer))
 }
 
