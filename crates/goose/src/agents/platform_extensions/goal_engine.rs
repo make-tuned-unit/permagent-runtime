@@ -1698,6 +1698,17 @@ pub(crate) async fn create_goal_worktree(
         .join(".permagent-goal-worktrees");
     let dest = base_dir.join(run_id);
 
+    // D2: `git worktree add -b` creates the branch before it fails on an
+    // occupied path. Remember whether the branch was already there, so a
+    // failed add only ever cleans up a branch THIS call created.
+    let branch_ref = format!("refs/heads/{}", goal_branch_name(run_id));
+    let branch_preexisted = crate::steward::hygiene::git_checked(
+        repo,
+        &["rev-parse", "--verify", "--quiet", &branch_ref],
+    )
+    .await
+    .is_some();
+
     let mut cmd = Command::new("git");
     cmd.kill_on_drop(true);
     cmd.arg("-C")
@@ -1718,6 +1729,25 @@ pub(crate) async fn create_goal_worktree(
         .await
         .map_err(|e| format!("Failed to run `git worktree add`: {}", e))?;
     if !output.status.success() {
+        if !branch_preexisted {
+            use crate::steward::hygiene::git_checked;
+            let created_here = git_checked(repo, &["rev-parse", "--verify", "--quiet", &branch_ref])
+                .await
+                .is_some();
+            let checked_out = git_checked(repo, &["worktree", "list", "--porcelain"])
+                .await
+                .is_none_or(|list| list.lines().any(|l| l == format!("branch {branch_ref}")));
+            if created_here && !checked_out {
+                // `-d`: the branch points at the baseline, so it is merged.
+                let branch = goal_branch_name(run_id);
+                let deleted = git_checked(repo, &["branch", "-d", &branch]).await.is_some();
+                tracing::info!(
+                    target: "permagentd::brain",
+                    "git worktree add failed for {run_id}; stranded branch {branch} {}",
+                    if deleted { "deleted" } else { "kept (git refused -d)" }
+                );
+            }
+        }
         return Err(format!(
             "`git worktree add` failed: {}",
             tail(
@@ -6059,9 +6089,15 @@ mod tests {
     }
 
     fn goal_branches(repo: &Path) -> String {
-        String::from_utf8_lossy(&git(repo, &["branch", "--list", "goal/*"]).stdout)
-            .trim()
-            .to_string()
+        String::from_utf8_lossy(
+            &git(
+                repo,
+                &["for-each-ref", "--format=%(refname:short)", "refs/heads/goal/"],
+            )
+            .stdout,
+        )
+        .trim()
+        .to_string()
     }
 
     #[tokio::test]
