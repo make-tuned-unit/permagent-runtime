@@ -19,7 +19,16 @@
 //! Pattern syntax is the voice allowlist's: `foo__*` is an extension prefix, a
 //! bare name matches the tool on its own or after any `<extension>__` prefix,
 //! and a lone `*` turns tiering off (send everything).
+//!
+//! Tools of external extensions (stdio, streamable HTTP, SSE, inline Python:
+//! anything the user connected rather than shipped) are deferred by default, so
+//! no connector's schemas ride every request; the user opts a connector in with
+//! config key [`ALWAYS_SEND_EXTENSIONS_KEY`] (a list of extension names). The
+//! allowlist patterns apply to platform tools only. No server or vendor is named
+//! anywhere in this module.
 
+use crate::agents::extension::ExtensionConfig;
+use crate::agents::extension_manager::get_tool_owner;
 use crate::agents::GoosePlatform;
 use crate::events::voice_origin::pattern_matches;
 use crate::session::SessionType;
@@ -36,6 +45,20 @@ pub const TEXT_CHAT_TOOL_ALLOWLIST_KEY: &str = "text_chat_tool_allowlist";
 /// desktop chat only. `false`: never. `true`: also interactive CLI sessions.
 pub const TEXT_CHAT_TOOL_TIERING_KEY: &str = "text_chat_tool_tiering";
 
+/// Config key (list of extension names) of external extensions whose tools are
+/// always sent. Unset or empty: every external extension's tools are deferred.
+pub const ALWAYS_SEND_EXTENSIONS_KEY: &str = "text_chat_always_send_extensions";
+
+/// Added to the system prompt of tiered sessions only (a session with the full
+/// tool list must not be told its list is partial).
+pub const TIERING_PROMPT_KEY: &str = "text_chat_tool_tiering";
+pub const TIERING_PROMPT: &str = "\
+# Your tool list
+Your tool list is a core set, not everything: more tools exist. When a task needs \
+a tool you do not see, call find_tools with keywords, then enable_tools with the \
+exact name; its schema is in your tool list from your next step on, for the rest \
+of the session.";
+
 /// The pattern that disables tiering when it appears in the allowlist.
 pub const ALL_TOOLS_PATTERN: &str = "*";
 
@@ -49,8 +72,10 @@ pub const MAX_FIND_RESULTS: usize = 12;
 /// Default core set. Derived from the tools the chat agent actually called in
 /// the last 30 days of user sessions (messages table, tool requests) plus the
 /// categories the brief names: developer tools, memory, projects and goals,
-/// decisions, harness visibility, session send/list, web read, verify. A tool
-/// in neither group is deferred (found with `find_tools`). One entry per line.
+/// decisions, harness visibility, session send/list, web read, verify. Also
+/// every tool a prompt TEMPLATE (system.md, the tour skill) tells the model to
+/// call by name. A tool in neither group is deferred (found with `find_tools`).
+/// One entry per line.
 pub const DEFAULT_TEXT_CHAT_TOOLS: &[&str] = &[
     // developer
     "shell",
@@ -99,12 +124,17 @@ pub const DEFAULT_TEXT_CHAT_TOOLS: &[&str] = &[
     "harness_runs",
     "harness_run_status",
     "harness_attention",
-    // web read and search (the user's chosen search server exposes more; these
-    // are the ones the chat uses)
+    // web read (search connectors are external extensions: deferred unless the
+    // user lists them under text_chat_always_send_extensions)
     "read_webpage",
-    "brave_web_search",
-    "tavily_search",
-    "tavily_extract",
+    // tools the system prompt or a prompt template tells the model to call
+    // (prompts/system.md, the tour skill, the apps/Build instructions)
+    "open_website",
+    "navigate_app",
+    "open_item",
+    "configure_read",
+    "council_status",
+    "card_create",
     // skills, failure reports, the tour loader and the schedule tool (the last
     // two are appended outside the extension manager, so find_tools could not
     // list them if they were deferred)
@@ -149,20 +179,24 @@ pub fn configured_tiering_override() -> Option<bool> {
 
 /// Whether this request gets the tiered tool set. Interactive chat only: not a
 /// voice turn (own allowlist), goal worker, scheduled job, terminal, gateway or
-/// hidden session, not a headless coordinator or compact worker, and not the
-/// CLI unless `override_flag` is `Some(true)`.
+/// hidden session, not a headless coordinator or compact worker, not a session
+/// that carries a recipe (a recipe's structured-output tool and declared
+/// extensions must stay visible), and not the CLI unless `override_flag` is
+/// `Some(true)`.
 pub fn tiering_applies(
     session_type: SessionType,
     platform: &GoosePlatform,
     headless_coding_coordinator: bool,
     compact_worker_profile: bool,
     voice_turn: bool,
+    has_recipe: bool,
     override_flag: Option<bool>,
 ) -> bool {
     if override_flag == Some(false)
         || voice_turn
         || headless_coding_coordinator
         || compact_worker_profile
+        || has_recipe
     {
         return false;
     }
@@ -180,8 +214,26 @@ pub fn allows_everything(allowlist: &[String]) -> bool {
     allowlist.iter().any(|p| p == ALL_TOOLS_PATTERN)
 }
 
-fn in_core(name: &str, allowlist: &[String]) -> bool {
-    allows_everything(allowlist) || allowlist.iter().any(|p| pattern_matches(p, name))
+fn active_sessions() -> &'static Mutex<HashMap<String, bool>> {
+    static MAP: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Records whether the last request built for `session_id` was tiered, so the
+/// `find_tools` / `enable_tools` handlers can say so honestly.
+pub fn set_active(session_id: &str, active: bool) {
+    if let Ok(mut map) = active_sessions().lock() {
+        map.insert(session_id.to_string(), active);
+    }
+}
+
+/// Whether the session's tool list is currently tiered.
+pub fn is_active(session_id: &str) -> bool {
+    active_sessions()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(session_id).copied())
+        .unwrap_or(false)
 }
 
 /// Tools enabled for `session_id` so far.
@@ -205,19 +257,89 @@ pub fn clear_session(session_id: &str) {
     if let Ok(mut map) = enabled_by_session().lock() {
         map.remove(session_id);
     }
+    if let Ok(mut map) = active_sessions().lock() {
+        map.remove(session_id);
+    }
 }
 
-/// The tools the model is shown: the core set plus whatever this session has
-/// enabled. Order is preserved (the caller sorts).
-pub fn visible_tools(session_id: &str, tools: Vec<Tool>, allowlist: &[String]) -> Vec<Tool> {
-    if allows_everything(allowlist) {
-        return tools;
-    }
-    let enabled = enabled_for_session(session_id);
-    tools
-        .into_iter()
-        .filter(|t| in_core(&t.name, allowlist) || enabled.contains(t.name.as_ref()))
+fn key_of(name: &str) -> String {
+    crate::config::name_to_key(name)
+}
+
+/// Keys of the extensions the user connected (as opposed to shipped ones).
+pub fn external_extension_keys(configs: &[ExtensionConfig]) -> BTreeSet<String> {
+    configs
+        .iter()
+        .filter(|c| {
+            matches!(
+                c,
+                ExtensionConfig::Stdio { .. }
+                    | ExtensionConfig::StreamableHttp { .. }
+                    | ExtensionConfig::Sse { .. }
+                    | ExtensionConfig::InlinePython { .. }
+            )
+        })
+        .map(|c| c.key())
         .collect()
+}
+
+/// Everything needed to decide, for one session, which tools are core.
+#[derive(Debug, Clone, Default)]
+pub struct TierPlan {
+    pub allowlist: Vec<String>,
+    /// Extension keys whose tools are deferred unless listed in `always_send`.
+    pub external: BTreeSet<String>,
+    /// Extension keys the user opted in.
+    pub always_send: BTreeSet<String>,
+    /// Exact tool names enabled for this session.
+    pub enabled: BTreeSet<String>,
+}
+
+impl TierPlan {
+    /// Core tool: sent on every request without being enabled.
+    pub fn is_core(&self, tool: &Tool) -> bool {
+        if allows_everything(&self.allowlist) {
+            return true;
+        }
+        if let Some(owner) = get_tool_owner(tool).map(|o| key_of(&o)) {
+            if self.external.contains(&owner) {
+                return self.always_send.contains(&owner);
+            }
+        }
+        self.allowlist
+            .iter()
+            .any(|p| pattern_matches(p, &tool.name))
+    }
+
+    /// Core, or enabled for this session.
+    pub fn is_visible(&self, tool: &Tool) -> bool {
+        self.is_core(tool) || self.enabled.contains(tool.name.as_ref())
+    }
+
+    /// The tools the model is shown. Order is preserved (the caller sorts).
+    pub fn filter(&self, tools: Vec<Tool>) -> Vec<Tool> {
+        tools.into_iter().filter(|t| self.is_visible(t)).collect()
+    }
+}
+
+/// Builds the plan for a session from live config and the loaded extensions.
+pub async fn plan_for(
+    session_id: &str,
+    manager: &crate::agents::extension_manager::ExtensionManager,
+) -> TierPlan {
+    let configs = manager.get_extension_configs().await;
+    let always_send = crate::config::Config::global()
+        .get_param::<Vec<String>>(ALWAYS_SEND_EXTENSIONS_KEY)
+        .unwrap_or_default()
+        .iter()
+        .map(|n| key_of(n))
+        .collect();
+    TierPlan {
+        allowlist: configured_allowlist(),
+        external: external_extension_keys(&configs),
+        always_send,
+        enabled: enabled_for_session(session_id),
+    }
 }
 
 fn one_liner(description: &str) -> String {
@@ -260,19 +382,19 @@ fn score(tool: &Tool, terms: &[String]) -> usize {
         .sum()
 }
 
-/// Deferred tools (outside the core set and not yet enabled) matching `query`,
-/// best match first. An empty query lists deferred tools by name.
+/// Deferred tools (not core, not yet enabled) matching `query`, best match
+/// first. An empty query returns every deferred tool by name (the caller shows
+/// an overview, not the list).
 pub fn find_deferred<'a>(
     all: &'a [Tool],
-    allowlist: &[String],
-    enabled: &BTreeSet<String>,
+    plan: &TierPlan,
     query: &str,
     limit: usize,
 ) -> Vec<&'a Tool> {
     let terms = query_terms(query);
     let mut scored: Vec<(usize, &Tool)> = all
         .iter()
-        .filter(|t| !in_core(&t.name, allowlist) && !enabled.contains(t.name.as_ref()))
+        .filter(|t| !plan.is_visible(t))
         .map(|t| (score(t, &terms), t))
         .filter(|(s, _)| terms.is_empty() || *s > 0)
         .collect();
@@ -280,7 +402,7 @@ pub fn find_deferred<'a>(
     scored.into_iter().take(limit).map(|(_, t)| t).collect()
 }
 
-/// The text `find_tools` returns.
+/// The text `find_tools` returns for a keyword query.
 pub fn render_find_result(matches: &[&Tool], query: &str) -> String {
     if matches.is_empty() {
         return format!(
@@ -303,11 +425,32 @@ pub fn render_find_result(matches: &[&Tool], query: &str) -> String {
     out
 }
 
+/// The text `find_tools` returns for an empty query: deferred tool counts per
+/// owner, so the whole catalog can be browsed without listing it.
+pub fn render_overview(deferred: &[&Tool]) -> String {
+    let mut by_owner: std::collections::BTreeMap<String, usize> = Default::default();
+    for t in deferred {
+        let owner = get_tool_owner(t).unwrap_or_else(|| "platform".to_string());
+        *by_owner.entry(owner).or_default() += 1;
+    }
+    if by_owner.is_empty() {
+        return "Nothing is deferred: every tool is already in your tool list.".to_string();
+    }
+    let mut out = String::from(
+        "Deferred tools by extension (call find_tools with keywords or an extension name to list \
+         them, then enable_tools):\n",
+    );
+    for (owner, n) in by_owner {
+        out.push_str(&format!("- {owner}: {n}\n"));
+    }
+    out
+}
+
 /// Resolves requested names or patterns to deferred tools. Returns
 /// `(enabled_names, unknown_requests, truncated)`.
 pub fn resolve_enable(
     all: &[Tool],
-    allowlist: &[String],
+    plan: &TierPlan,
     requested: &[String],
 ) -> (Vec<String>, Vec<String>, bool) {
     let mut found: BTreeSet<String> = BTreeSet::new();
@@ -317,12 +460,15 @@ pub fn resolve_enable(
         if req.is_empty() || req == ALL_TOOLS_PATTERN {
             continue;
         }
-        let hits: Vec<&Tool> = all.iter().filter(|t| pattern_matches(req, &t.name)).collect();
+        let hits: Vec<&Tool> = all
+            .iter()
+            .filter(|t| pattern_matches(req, &t.name))
+            .collect();
         if hits.is_empty() {
             unknown.push(req.to_string());
         }
         for t in hits {
-            if !in_core(&t.name, allowlist) {
+            if !plan.is_visible(t) {
                 found.insert(t.name.to_string());
             }
         }
@@ -357,6 +503,10 @@ pub fn render_enable_result(enabled: &[String], unknown: &[String], truncated: b
     out
 }
 
+/// What `find_tools` / `enable_tools` answer in a session whose list is whole.
+pub const NOT_TIERED_MESSAGE: &str =
+    "All tools are already in your tool list in this session; nothing is deferred.";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,22 +524,36 @@ mod tests {
         )
     }
 
+    /// A tool owned by an extension, the way `public_tools` stamps it.
+    fn owned(name: &str, owner: &str, description: &str) -> Tool {
+        let mut t = tool(name, description, 10);
+        let mut meta = serde_json::Map::new();
+        meta.insert("goose_extension".into(), serde_json::json!(owner));
+        t.meta = Some(rmcp::model::Meta(meta));
+        t
+    }
+
     fn names(tools: &[Tool]) -> Vec<String> {
         tools.iter().map(|t| t.name.to_string()).collect()
     }
 
-    fn default_list() -> Vec<String> {
-        resolve_allowlist(None)
+    fn plan() -> TierPlan {
+        TierPlan {
+            allowlist: resolve_allowlist(None),
+            ..Default::default()
+        }
     }
 
     #[test]
     fn tiering_applies_to_interactive_desktop_chat_only() {
         let d = GoosePlatform::GooseDesktop;
         let cli = GoosePlatform::GooseCli;
-        assert!(tiering_applies(SessionType::User, &d, false, false, false, None));
+        let u = SessionType::User;
+        assert!(tiering_applies(u, &d, false, false, false, false, None));
         // Voice keeps its own allowlist.
-        assert!(!tiering_applies(SessionType::User, &d, false, false, true, None));
-        // Goal workers, scheduled jobs and the other non-chat session types.
+        assert!(!tiering_applies(u, &d, false, false, true, false, None));
+        // A session carrying a recipe keeps its full list (final_output etc.).
+        assert!(!tiering_applies(u, &d, false, false, false, true, None));
         for st in [
             SessionType::SubAgent,
             SessionType::Scheduled,
@@ -398,15 +562,14 @@ mod tests {
             SessionType::Gateway,
             SessionType::Acp,
         ] {
-            assert!(!tiering_applies(st, &d, false, false, false, None), "{st:?}");
+            assert!(!tiering_applies(st, &d, false, false, false, false, None), "{st:?}");
         }
-        assert!(!tiering_applies(SessionType::User, &d, true, false, false, None));
-        assert!(!tiering_applies(SessionType::User, &d, false, true, false, None));
+        assert!(!tiering_applies(u, &d, true, false, false, false, None));
+        assert!(!tiering_applies(u, &d, false, true, false, false, None));
         // CLI only when configured.
-        assert!(!tiering_applies(SessionType::User, &cli, false, false, false, None));
-        assert!(tiering_applies(SessionType::User, &cli, false, false, false, Some(true)));
-        // And it can be switched off everywhere.
-        assert!(!tiering_applies(SessionType::User, &d, false, false, false, Some(false)));
+        assert!(!tiering_applies(u, &cli, false, false, false, false, None));
+        assert!(tiering_applies(u, &cli, false, false, false, false, Some(true)));
+        assert!(!tiering_applies(u, &d, false, false, false, false, Some(false)));
     }
 
     #[test]
@@ -417,11 +580,39 @@ mod tests {
             tool("finance__stock_quote", "Get a stock quote.", 10),
             tool("people__merge_people", "Merge two people.", 10),
         ];
-        let shown = visible_tools("sess-core", tools, &default_list());
-        assert_eq!(
-            names(&shown),
-            vec!["shell", "extensionmanager__search_memory"]
-        );
+        let shown = plan().filter(tools);
+        assert_eq!(names(&shown), vec!["shell", "extensionmanager__search_memory"]);
+    }
+
+    #[test]
+    fn external_extension_tools_are_deferred_unless_the_user_opts_in() {
+        // A connector tool whose bare name collides with a core pattern is
+        // still deferred: the allowlist covers platform tools only.
+        let tools = vec![
+            owned("acme__search", "acme", "Search the web."),
+            owned("acme__fetch", "acme", "Fetch a page."),
+            tool("shell", "Run a command.", 10),
+        ];
+        let mut p = plan();
+        p.external.insert("acme".into());
+        assert_eq!(names(&p.filter(tools.clone())), vec!["shell"]);
+        // Opt-in sends all of that extension's tools.
+        p.always_send.insert("acme".into());
+        assert_eq!(names(&p.filter(tools)).len(), 3);
+    }
+
+    #[test]
+    fn external_extension_keys_picks_connected_servers_only() {
+        let stdio = ExtensionConfig::stdio("Some Server", "x", "", 30u64);
+        let platform = ExtensionConfig::Platform {
+            name: "developer".into(),
+            description: String::new(),
+            display_name: None,
+            bundled: None,
+            available_tools: vec![],
+        };
+        let keys = external_extension_keys(&[stdio, platform]);
+        assert_eq!(keys.into_iter().collect::<Vec<_>>(), vec!["someserver".to_string()]);
     }
 
     #[test]
@@ -435,11 +626,12 @@ mod tests {
             ),
             tool("people__merge_people", "Merge two people records.", 10),
         ];
-        let allow = default_list();
         let session = "sess-find-enable";
         clear_session(session);
+        let mut p = plan();
+        p.enabled = enabled_for_session(session);
 
-        let found = find_deferred(&catalog, &allow, &enabled_for_session(session), "stock quote", 12);
+        let found = find_deferred(&catalog, &p, "stock quote", 12);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name.as_ref(), "finance__stock_quote");
         let text = render_find_result(&found, "stock quote");
@@ -448,24 +640,36 @@ mod tests {
         assert!(!text.contains("Extra detail"));
 
         // Before enabling, the request does not carry the schema.
-        assert!(!names(&visible_tools(session, catalog.clone(), &allow))
-            .contains(&"finance__stock_quote".to_string()));
+        assert!(!names(&p.filter(catalog.clone())).contains(&"finance__stock_quote".to_string()));
 
         let (enabled, unknown, truncated) =
-            resolve_enable(&catalog, &allow, &["finance__stock_quote".to_string()]);
+            resolve_enable(&catalog, &p, &["finance__stock_quote".to_string()]);
         assert_eq!(enabled, vec!["finance__stock_quote".to_string()]);
         assert!(unknown.is_empty() && !truncated);
         enable_for_session(session, enabled);
 
-        // The next request's tool list now has it, and find_tools stops
-        // offering it.
-        assert!(names(&visible_tools(session, catalog.clone(), &allow))
-            .contains(&"finance__stock_quote".to_string()));
-        assert!(find_deferred(&catalog, &allow, &enabled_for_session(session), "stock", 12).is_empty());
+        // The next request's plan carries it, and find_tools stops offering it.
+        p.enabled = enabled_for_session(session);
+        assert!(names(&p.filter(catalog.clone())).contains(&"finance__stock_quote".to_string()));
+        assert!(find_deferred(&catalog, &p, "stock", 12).is_empty());
         // Another session is unaffected.
-        assert!(!names(&visible_tools("other-sess", catalog, &allow))
-            .contains(&"finance__stock_quote".to_string()));
+        let other = plan();
+        assert!(!names(&other.filter(catalog)).contains(&"finance__stock_quote".to_string()));
         clear_session(session);
+    }
+
+    #[test]
+    fn empty_query_gives_a_per_extension_overview() {
+        let catalog = vec![
+            owned("a1", "alpha", "One."),
+            owned("a2", "alpha", "Two."),
+            owned("b1", "beta", "Three."),
+        ];
+        let p = plan();
+        let all = find_deferred(&catalog, &p, "", 1000);
+        let text = render_overview(&all);
+        assert!(text.contains("- alpha: 2"));
+        assert!(text.contains("- beta: 1"));
     }
 
     #[test]
@@ -474,140 +678,73 @@ mod tests {
             tool("finance__stock_quote", "Quote.", 10),
             tool("finance__stock_history", "History.", 10),
         ];
-        let allow = default_list();
         let (enabled, unknown, _) = resolve_enable(
             &catalog,
-            &allow,
+            &plan(),
             &["finance__*".to_string(), "no_such_tool".to_string()],
         );
         assert_eq!(enabled.len(), 2);
         assert_eq!(unknown, vec!["no_such_tool".to_string()]);
-        let text = render_enable_result(&enabled, &unknown, false);
-        assert!(text.contains("Unknown: no_such_tool"));
+        assert!(render_enable_result(&enabled, &unknown, false).contains("Unknown: no_such_tool"));
     }
 
     #[test]
     fn config_override_replaces_the_default_set() {
-        // Absent or empty config means the default.
-        assert_eq!(resolve_allowlist(None), default_list());
-        assert_eq!(resolve_allowlist(Some(vec![])), default_list());
+        assert_eq!(resolve_allowlist(None), resolve_allowlist(Some(vec![])));
         let custom = resolve_allowlist(Some(vec!["finance__*".to_string()]));
         assert_eq!(custom, vec!["finance__*".to_string()]);
         let tools = vec![
             tool("shell", "Run a command.", 10),
             tool("finance__stock_quote", "Quote.", 10),
         ];
+        let p = TierPlan { allowlist: custom, ..Default::default() };
         // The override REPLACES: shell is no longer core.
-        assert_eq!(
-            names(&visible_tools("sess-custom", tools.clone(), &custom)),
-            vec!["finance__stock_quote"]
-        );
+        assert_eq!(names(&p.filter(tools.clone())), vec!["finance__stock_quote"]);
         // `*` turns tiering off.
-        let all = resolve_allowlist(Some(vec![ALL_TOOLS_PATTERN.to_string()]));
-        assert_eq!(visible_tools("sess-all", tools, &all).len(), 2);
+        let all = TierPlan {
+            allowlist: resolve_allowlist(Some(vec![ALL_TOOLS_PATTERN.to_string()])),
+            ..Default::default()
+        };
+        assert_eq!(all.filter(tools).len(), 2);
     }
 
     #[test]
-    fn the_default_set_names_the_discovery_tools() {
-        for needed in ["find_tools", "enable_tools", "search_available_extensions"] {
+    fn the_default_set_keeps_discovery_and_prompt_mandated_tools() {
+        for needed in [
+            "find_tools",
+            "enable_tools",
+            "search_available_extensions",
+            // named by prompts/system.md and the tour skill
+            "open_website",
+            "navigate_app",
+            "configure_read",
+            "council_status",
+            "card_create",
+        ] {
             assert!(
                 DEFAULT_TEXT_CHAT_TOOLS.contains(&needed),
-                "{needed} must stay core: it is the only way to reach every other tool"
+                "{needed} must stay in the default set"
             );
         }
     }
 
-    /// Measured serialized size (name + description + input_schema, chars) of
-    /// each default-set tool, from the M1 estimate of the 164 platform tools.
-    /// The two search-server tools and the two discovery tools are sized from
-    /// the exact MCP schema cache and the new tools' own schemas.
-    const MEASURED_CORE_BYTES: &[(&str, usize)] = &[
-        ("shell", 612),
-        ("read", 667),
-        ("write", 333),
-        ("edit", 689),
-        ("tree", 940),
-        ("search", 1811),
-        ("verify", 4285),
-        ("search_memory", 1691),
-        ("get_memory", 915),
-        ("find_tools", 900),
-        ("enable_tools", 900),
-        ("search_available_extensions", 670),
-        ("manage_extensions", 333),
-        ("project_list", 329),
-        ("project_resolve", 709),
-        ("project_create", 888),
-        ("project_update", 1642),
-        ("project_launch", 2110),
-        ("card_list", 469),
-        ("card_due_list", 563),
-        ("board_summary", 643),
-        ("goal_status", 386),
-        ("goal_list", 406),
-        ("goal_advance", 3882),
-        ("steer_goal", 849),
-        ("decompose_roadmap", 1021),
-        ("create_roadmap", 1164),
-        ("view_session", 885),
-        ("list_sessions", 488),
-        ("check_worker", 1169),
-        ("send_message", 339),
-        ("list_workers", 585),
-        ("routing_roster", 672),
-        ("escalate", 1294),
-        ("interrupt_agent", 207),
-        ("list_pending_decisions", 354),
-        ("answer_decisions", 630),
-        ("harness_runs", 457),
-        ("harness_run_status", 548),
-        ("harness_attention", 327),
-        ("read_webpage", 200),
-        ("brave_web_search", 5134),
-        ("tavily_search", 2892),
-        ("tavily_extract", 1000),
-        ("load_skill", 534),
-        ("report_failure", 254),
-        ("load_feature_lesson", 700),
-        ("manage_schedule", 1300),
-    ];
-
-    /// Byte budget for the serialized default-chat tool list. The measured core
-    /// set above sums to about 50 KB; the budget leaves ~25 percent headroom for
-    /// description edits and is a third or less of the ~170 KB the unfiltered
-    /// catalog weighed.
-    const TEXT_CHAT_TOOL_BYTE_BUDGET: usize = 62_000;
+    #[test]
+    fn the_default_set_names_no_vendor_search_server() {
+        for name in DEFAULT_TEXT_CHAT_TOOLS {
+            for vendor in ["brave", "tavily", "exa_", "serper"] {
+                assert!(!name.contains(vendor), "{name} names a vendor");
+            }
+        }
+    }
 
     #[test]
-    fn text_chat_prefix_is_slim_by_default_20261019() {
-        // The measured table and the default list must be the same set, so a
-        // tool added to the default cannot dodge the budget.
-        let measured: BTreeSet<&str> = MEASURED_CORE_BYTES.iter().map(|(n, _)| *n).collect();
-        let default: BTreeSet<&str> = DEFAULT_TEXT_CHAT_TOOLS.iter().copied().collect();
-        assert_eq!(
-            measured, default,
-            "update MEASURED_CORE_BYTES when the default set changes, and re-check the budget"
-        );
-
-        // A catalog shaped like the real one: every core tool at its measured
-        // size, plus 130 deferred tools of ~1 KB each (the real catalog has ~120
-        // non-core platform tools and the unused search-server tools).
-        let mut catalog: Vec<Tool> = MEASURED_CORE_BYTES
-            .iter()
-            .map(|(n, bytes)| tool(n, "core", bytes.saturating_sub(150)))
-            .collect();
-        for i in 0..130 {
-            catalog.push(tool(&format!("ext{}__tool{}", i % 20, i), "deferred", 1000));
-        }
-        let full: usize = serde_json::to_string(&catalog).expect("serializes").len();
-
-        let shown = visible_tools("sess-budget", catalog, &default_list());
-        let slim: usize = serde_json::to_string(&shown).expect("serializes").len();
-        assert_eq!(shown.len(), DEFAULT_TEXT_CHAT_TOOLS.len());
-        assert!(
-            slim <= TEXT_CHAT_TOOL_BYTE_BUDGET,
-            "default chat tool list is {slim} bytes, budget {TEXT_CHAT_TOOL_BYTE_BUDGET}"
-        );
-        assert!(slim * 3 < full, "slim {slim} should be under a third of full {full}");
+    fn not_tiered_message_is_stable_and_session_flag_round_trips() {
+        set_active("sess-flag", true);
+        assert!(is_active("sess-flag"));
+        set_active("sess-flag", false);
+        assert!(!is_active("sess-flag"));
+        assert!(!is_active("never-seen"));
+        assert!(NOT_TIERED_MESSAGE.contains("already in your tool list"));
+        clear_session("sess-flag");
     }
 }

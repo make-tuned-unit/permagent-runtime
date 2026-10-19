@@ -1106,25 +1106,45 @@ impl Agent {
 
         // CHATFIX C3: an interactive text chat sees a core tool set plus what it
         // enabled this session (`find_tools` / `enable_tools`), not all ~177
-        // schemas. Config-driven (`text_chat_tool_allowlist`); voice, goal
-        // workers, scheduled jobs and the CLI are untouched unless configured.
-        // Dispatch is not gated, so a deferred tool called by name still runs.
-        // Fails open: an unreadable session means no tiering.
-        if let Ok(session) = self.config.session_manager.get_session(session_id, false).await {
-            if crate::agents::tool_tiering::tiering_applies(
-                session.session_type,
-                &self.config.goose_platform,
-                self.config.headless_coding_coordinator,
-                self.config.compact_worker_profile,
-                crate::events::voice_origin::is_voice_turn(session_id),
-                crate::agents::tool_tiering::configured_tiering_override(),
-            ) {
-                tools = crate::agents::tool_tiering::visible_tools(
-                    session_id,
-                    tools,
-                    &crate::agents::tool_tiering::configured_allowlist(),
+        // schemas, and the tools of connected (external) extensions are deferred
+        // unless the user opted them in. Config-driven; voice, goal workers,
+        // scheduled jobs, recipe sessions and the CLI are untouched unless
+        // configured. Dispatch is not gated, so a deferred tool called by name
+        // still runs. Fails open: an unreadable session means no tiering.
+        match self.config.session_manager.get_session(session_id, false).await {
+            Ok(session) => {
+                let has_recipe =
+                    session.recipe.is_some() || self.final_output_tool.lock().await.is_some();
+                let applies = crate::agents::tool_tiering::tiering_applies(
+                    session.session_type,
+                    &self.config.goose_platform,
+                    self.config.headless_coding_coordinator,
+                    self.config.compact_worker_profile,
+                    crate::events::voice_origin::is_voice_turn(session_id),
+                    has_recipe,
+                    crate::agents::tool_tiering::configured_tiering_override(),
                 );
+                crate::agents::tool_tiering::set_active(session_id, applies);
+                if applies {
+                    // Annotations (read-only etc.) for the whole catalog, so a
+                    // tool enabled later or called while deferred is not
+                    // treated as an unknown tool by the permission inspector.
+                    if *self.current_goose_mode.lock().await == GooseMode::SmartApprove {
+                        self.tool_inspection_manager.apply_tool_annotations(&tools);
+                    }
+                    let plan = crate::agents::tool_tiering::plan_for(
+                        session_id,
+                        &self.extension_manager,
+                    )
+                    .await;
+                    tools = plan.filter(tools);
+                    self.prompt_manager.lock().await.add_system_prompt_extra(
+                        crate::agents::tool_tiering::TIERING_PROMPT_KEY.to_string(),
+                        crate::agents::tool_tiering::TIERING_PROMPT.to_string(),
+                    );
+                }
             }
+            Err(e) => debug!("tool tiering skipped, session unreadable: {e}"),
         }
 
         // Add frontend tools
@@ -5298,6 +5318,112 @@ mod tests {
             "the pre-failover identity survived the switch: {}",
             parts.render()
         );
+        Ok(())
+    }
+
+    /// Byte budget for the serialized tool list a default text-chat session
+    /// sends (name + description + input schema of every tool). Stated, not
+    /// derived: it is the measured core set (about 48 KB of schema in M1's
+    /// per-tool sizes) plus ~40 percent headroom. The unfiltered catalog is
+    /// ~170 KB. Tighten it from the printed size once a gate has run.
+    const TEXT_CHAT_TOOL_BYTE_BUDGET: usize = 70_000;
+
+    /// CHATFIX C3 regression: the REAL tool list `prepare_tools_and_prompt`
+    /// builds for a default desktop chat session is slim, holds only core
+    /// tools, and is far smaller than the same agent's full catalog; a session
+    /// that is not interactive chat keeps the full catalog.
+    #[tokio::test]
+    async fn text_chat_prefix_is_slim_by_default_20261019() -> anyhow::Result<()> {
+        use crate::agents::{AgentRunnerConfig, ExtensionConfig, GoosePlatform};
+        use crate::agents::tool_tiering::{self, TierPlan};
+
+        let agent = crate::agents::Agent::with_config(AgentRunnerConfig::new(
+            std::sync::Arc::new(crate::session::SessionManager::instance()),
+            crate::config::permission::PermissionManager::instance(),
+            None,
+            GooseMode::default(),
+            true,
+            GoosePlatform::GooseDesktop,
+        ));
+        let chat = agent
+            .config
+            .session_manager
+            .create_session(
+                std::env::current_dir().unwrap(),
+                "test-text-chat-tiering".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await?;
+        let mut loaded = 0;
+        for name in [
+            "developer",
+            "extensionmanager",
+            "projectmanager",
+            "orchestrator",
+            "finance",
+            "people",
+            "dashboard",
+            "apps",
+        ] {
+            let cfg = ExtensionConfig::Platform {
+                name: name.to_string(),
+                description: name.to_string(),
+                display_name: None,
+                bundled: Some(true),
+                available_tools: vec![],
+            };
+            if agent.add_extension(cfg, &chat.id).await.is_ok() {
+                loaded += 1;
+            }
+        }
+        assert!(loaded >= 3, "only {loaded} platform extensions loaded in the test agent");
+
+        let full = agent.list_tools(&chat.id, None).await;
+        let (tools, _, parts) = agent
+            .prepare_tools_and_prompt(&chat.id, chat.working_dir.as_path())
+            .await?;
+        let slim_bytes = serde_json::to_string(&tools)?.len();
+        let full_bytes = serde_json::to_string(&full)?.len();
+        println!("text-chat tool list: {} tools, {slim_bytes} bytes (full {} tools, {full_bytes} bytes)", tools.len(), full.len());
+
+        let plan = TierPlan {
+            allowlist: tool_tiering::configured_allowlist(),
+            ..Default::default()
+        };
+        for t in &tools {
+            assert!(plan.is_core(t), "{} is not a core tool", t.name);
+        }
+        assert!(tools.iter().any(|t| t.name == "find_tools"));
+        assert!(tools.iter().any(|t| t.name == "enable_tools"));
+        assert!(tools.len() < full.len(), "tiering removed nothing");
+        assert!(
+            slim_bytes <= TEXT_CHAT_TOOL_BYTE_BUDGET,
+            "default chat tool list is {slim_bytes} bytes, budget {TEXT_CHAT_TOOL_BYTE_BUDGET}"
+        );
+        assert!(
+            parts.render().contains("# Your tool list"),
+            "a tiered session must be told its tool list is a core set"
+        );
+        assert!(tool_tiering::is_active(&chat.id));
+
+        // A hidden (non-chat) session on the same agent keeps the full catalog
+        // and is not told its list is partial.
+        let hidden = agent
+            .config
+            .session_manager
+            .create_session(
+                std::env::current_dir().unwrap(),
+                "test-text-chat-not-tiered".to_string(),
+                SessionType::Hidden,
+                GooseMode::default(),
+            )
+            .await?;
+        let (hidden_tools, _, _) = agent
+            .prepare_tools_and_prompt(&hidden.id, hidden.working_dir.as_path())
+            .await?;
+        assert_eq!(hidden_tools.len(), agent.list_tools(&hidden.id, None).await.len());
+        assert!(!tool_tiering::is_active(&hidden.id));
         Ok(())
     }
 

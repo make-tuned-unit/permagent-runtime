@@ -186,10 +186,6 @@ impl ExtensionManagerClient {
             When you lack the tools needed to complete a task, use search_available_extensions first
             to discover what extensions can help.
 
-            Your tool list is a core set, not everything. When a task needs a tool you do not see,
-            call find_tools with keywords, then enable_tools with the exact name; the schema is in
-            your tool list from your next step on, for the rest of the session.
-
             Use manage_extensions to enable or disable specific extensions by name.
             Use list_resources and read_resource to work with extension data and resources.
         "#});
@@ -298,25 +294,30 @@ impl ExtensionManagerClient {
         ))
     }
 
-    /// Every tool the session could be shown, before text-chat tiering: the
-    /// catalog `find_tools` searches and `enable_tools` resolves against.
-    async fn all_session_tools(&self, session_id: &str) -> Result<Vec<Tool>, ExtensionManagerToolError> {
+    /// Every tool the session could be shown, before text-chat tiering, with the
+    /// plan that says which are core: the catalog `find_tools` searches and
+    /// `enable_tools` resolves against.
+    async fn tier_catalog(
+        &self,
+        session_id: &str,
+    ) -> Result<(Vec<Tool>, crate::agents::tool_tiering::TierPlan), ExtensionManagerToolError> {
         let manager = self
             .context
             .extension_manager
             .as_ref()
             .and_then(|weak| weak.upgrade())
             .ok_or(ExtensionManagerToolError::ManagerUnavailable)?;
-        let tools = manager
+        let tools: Vec<Tool> = manager
             .get_prefixed_tools(session_id, None)
             .await
             .map_err(|e| ExtensionManagerToolError::OperationFailed {
                 message: format!("Failed to list tools: {e}"),
-            })?;
-        Ok(tools
+            })?
             .into_iter()
             .filter(crate::agents::reply_parts::is_tool_visible_to_model)
-            .collect())
+            .collect();
+        let plan = crate::agents::tool_tiering::plan_for(session_id, &manager).await;
+        Ok((tools, plan))
     }
 
     async fn handle_find_tools(
@@ -324,23 +325,23 @@ impl ExtensionManagerClient {
         session_id: &str,
         arguments: Option<JsonObject>,
     ) -> Result<Vec<Content>, ExtensionManagerToolError> {
+        use crate::agents::tool_tiering as tiering;
+        if !tiering::is_active(session_id) {
+            return Ok(vec![Content::text(tiering::NOT_TIERED_MESSAGE)]);
+        }
         let params: FindToolsParams = match arguments {
             Some(arguments) => serde_json::from_value(serde_json::Value::Object(arguments))?,
             None => FindToolsParams { query: String::new() },
         };
-        let all = self.all_session_tools(session_id).await?;
-        let allowlist = crate::agents::tool_tiering::configured_allowlist();
-        let enabled = crate::agents::tool_tiering::enabled_for_session(session_id);
-        let matches = crate::agents::tool_tiering::find_deferred(
-            &all,
-            &allowlist,
-            &enabled,
-            &params.query,
-            crate::agents::tool_tiering::MAX_FIND_RESULTS,
-        );
-        Ok(vec![Content::text(
-            crate::agents::tool_tiering::render_find_result(&matches, &params.query),
-        )])
+        let (all, plan) = self.tier_catalog(session_id).await?;
+        let text = if params.query.trim().is_empty() {
+            tiering::render_overview(&tiering::find_deferred(&all, &plan, "", usize::MAX))
+        } else {
+            let matches =
+                tiering::find_deferred(&all, &plan, &params.query, tiering::MAX_FIND_RESULTS);
+            tiering::render_find_result(&matches, &params.query)
+        };
+        Ok(vec![Content::text(text)])
     }
 
     async fn handle_enable_tools(
@@ -348,19 +349,21 @@ impl ExtensionManagerClient {
         session_id: &str,
         arguments: Option<JsonObject>,
     ) -> Result<Vec<Content>, ExtensionManagerToolError> {
+        use crate::agents::tool_tiering as tiering;
+        if !tiering::is_active(session_id) {
+            return Ok(vec![Content::text(tiering::NOT_TIERED_MESSAGE)]);
+        }
         let arguments = arguments.ok_or(ExtensionManagerToolError::MissingParameter {
             param_name: "names".to_string(),
         })?;
         let params: EnableToolsParams =
             serde_json::from_value(serde_json::Value::Object(arguments))?;
-        let all = self.all_session_tools(session_id).await?;
-        let allowlist = crate::agents::tool_tiering::configured_allowlist();
-        let (enabled, unknown, truncated) =
-            crate::agents::tool_tiering::resolve_enable(&all, &allowlist, &params.names);
-        crate::agents::tool_tiering::enable_for_session(session_id, enabled.iter().cloned());
-        Ok(vec![Content::text(
-            crate::agents::tool_tiering::render_enable_result(&enabled, &unknown, truncated),
-        )])
+        let (all, plan) = self.tier_catalog(session_id).await?;
+        let (enabled, unknown, truncated) = tiering::resolve_enable(&all, &plan, &params.names);
+        tiering::enable_for_session(session_id, enabled.iter().cloned());
+        Ok(vec![Content::text(tiering::render_enable_result(
+            &enabled, &unknown, truncated,
+        ))])
     }
 
     async fn handle_list_resources(
@@ -501,7 +504,7 @@ impl ExtensionManagerClient {
                 Some("Find tools".to_string()),
                 Some(true),
                 Some(false),
-                Some(false),
+                Some(true),
                 Some(false),
             )),
             Tool::new(

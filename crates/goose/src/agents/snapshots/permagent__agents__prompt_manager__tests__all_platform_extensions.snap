@@ -148,10 +148,6 @@ Available tools:
 When you lack the tools needed to complete a task, use search_available_extensions first
 to discover what extensions can help.
 
-Your tool list is a core set, not everything. When a task needs a tool you do not see,
-call find_tools with keywords, then enable_tools with the exact name; the schema is in
-your tool list from your next step on, for the rest of the session.
-
 Use manage_extensions to enable or disable specific extensions by name.
 Use list_resources and read_resource to work with extension data and resources.
 
