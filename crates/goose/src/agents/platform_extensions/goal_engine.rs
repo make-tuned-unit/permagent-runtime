@@ -2315,7 +2315,7 @@ exit 0
 /// worktree on purpose: it is reaped with the worktree and never touches the
 /// user's own ~/.claude configuration.
 async fn write_worker_policy_settings(worktree: &Path) -> Result<String, String> {
-    let dir = worktree.join(".permagent");
+    let dir = worktree.join(crate::goal_candidates::WORKER_MARKER_DIR);
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| format!("create {}: {e}", dir.display()))?;
@@ -2381,7 +2381,7 @@ async fn write_mcp_bridge_config(worktree: &Path, project_id: &str) -> Result<St
         .map_err(|e| format!("cannot resolve the bridge server binary: {e}"))?
         .to_string_lossy()
         .into_owned();
-    let dir = worktree.join(".permagent");
+    let dir = worktree.join(crate::goal_candidates::WORKER_MARKER_DIR);
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| format!("create {}: {e}", dir.display()))?;

@@ -186,14 +186,69 @@ pub(crate) async fn dispatch_baseline_tx(
     }
 }
 
+/// Daemon-owned directory written into every prepared worktree (worker policy
+/// hook, settings, MCP bridge config). It is not the user's work, so the
+/// pristine check must not count it as dirt.
+pub(crate) const WORKER_MARKER_DIR: &str = ".permagent";
+
+/// Porcelain lines for every dirty path in `worktree`, ignoring the daemon's
+/// own marker dir. Err when git itself fails.
+pub(crate) async fn dirty_paths(worktree: &Path) -> Result<Vec<String>> {
+    let exclude = format!(":(exclude){WORKER_MARKER_DIR}");
+    let status = git(
+        worktree,
+        &[
+            "status",
+            "--porcelain",
+            "--",
+            ".",
+            exclude.as_str(),
+        ],
+    )
+    .await?;
+    if !status.status.success() {
+        bail!(
+            "git status failed: {}",
+            String::from_utf8_lossy(&status.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&status.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
+
+/// First 10 dirty lines, capped at ~600 characters (the text is persisted).
+fn dirty_detail(lines: &[String]) -> String {
+    let joined = lines.iter().take(10).cloned().collect::<Vec<_>>().join("; ");
+    if joined.chars().count() > 600 {
+        let cut: String = joined.chars().take(600).collect();
+        format!("{cut}…")
+    } else {
+        joined
+    }
+}
+
+fn warn_dirty(worktree: &Path, detail: &str, what: &str) {
+    tracing::warn!(worktree = %worktree.display(), dirty = %detail, "{what}");
+}
+
 pub(crate) async fn validate_prepared_head(worktree: &Path, expected: Option<&str>) -> Result<()> {
     if let Some(expected) = expected {
         if git_head(worktree).await? != expected {
             bail!("Prepared worktree does not start at the native input head");
         }
-        let status = git(worktree, &["status", "--porcelain"]).await?;
-        if !status.status.success() || !status.stdout.is_empty() {
-            bail!("Prepared worktree is not pristine before execution");
+        let dirty = match dirty_paths(worktree).await {
+            Ok(lines) => lines,
+            Err(error) => {
+                tracing::warn!(worktree = %worktree.display(), %error, "Prepared worktree is not pristine before execution");
+                bail!("Prepared worktree is not pristine before execution: {error}");
+            }
+        };
+        if !dirty.is_empty() {
+            let detail = dirty_detail(&dirty);
+            warn_dirty(worktree, &detail, "Prepared worktree is not pristine before execution");
+            bail!("Prepared worktree is not pristine before execution: {detail}");
         }
     }
     Ok(())
@@ -218,9 +273,17 @@ async fn inspect(row: &sqlx::sqlite::SqliteRow) -> Result<CandidateResolution> {
         bail!("Native worker root changed identity");
     }
     let head = git_head(&worktree).await?;
-    let status = git(&worktree, &["status", "--porcelain"]).await?;
-    if !status.status.success() || !status.stdout.is_empty() {
-        bail!("Candidate worktree is dirty or cannot be inspected");
+    match dirty_paths(&worktree).await {
+        Ok(lines) if lines.is_empty() => {}
+        Ok(lines) => {
+            let detail = dirty_detail(&lines);
+            warn_dirty(&worktree, &detail, "Candidate worktree is dirty");
+            bail!("Candidate worktree is dirty or cannot be inspected: {detail}");
+        }
+        Err(error) => {
+            warn_dirty(&worktree, &error.to_string(), "Candidate worktree cannot be inspected");
+            bail!("Candidate worktree is dirty or cannot be inspected: {error}")
+        }
     }
     if !git(&worktree, &["merge-base", "--is-ancestor", &input, &head])
         .await?
@@ -514,9 +577,17 @@ async fn resolve_candidate_inner(
     {
         bail!("Candidate worktree identity or HEAD changed after sealing");
     }
-    let status = git(&candidate.worktree, &["status", "--porcelain"]).await?;
-    if !status.status.success() || !status.stdout.is_empty() {
-        bail!("Sealed candidate worktree is dirty");
+    match dirty_paths(&candidate.worktree).await {
+        Ok(lines) if lines.is_empty() => {}
+        Ok(lines) => {
+            let detail = dirty_detail(&lines);
+            warn_dirty(&candidate.worktree, &detail, "Sealed candidate worktree is dirty");
+            bail!("Sealed candidate worktree is dirty: {detail}");
+        }
+        Err(error) => {
+            warn_dirty(&candidate.worktree, &error.to_string(), "Sealed candidate check failed");
+            bail!("Sealed candidate worktree is dirty: {error}")
+        }
     }
     if binding.try_get::<String, _>("root_status")? != "resolved" {
         bail!("Code candidate has no resolved native root");

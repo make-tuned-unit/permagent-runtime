@@ -112,6 +112,8 @@ impl Fixture {
             .execute(&self.pool)
             .await
             .unwrap();
+        // Real dispatch order: the daemon writes its marker, then prepares.
+        write_marker(&worktree);
         let permit = StartPermit {
             pool: self.pool.clone(),
             goal_id: goal.into(),
@@ -1132,4 +1134,117 @@ async fn ownership_migration_keeps_legacy_pid_and_execution_kind_unknown() {
     assert!(row.get::<Option<i64>, _>("owner_process_id").is_none());
     assert!(row.get::<Option<String>, _>("execution_kind").is_none());
     assert_eq!(row.get::<String, _>("execution_state"), "started");
+}
+
+fn prepared_repo() -> (tempfile::TempDir, PathBuf, String) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    git_sync(&root, &["init", "-q"]);
+    git_sync(&root, &["config", "user.name", "Test"]);
+    git_sync(&root, &["config", "user.email", "test@example.invalid"]);
+    git_sync(&root, &["config", "commit.gpgsign", "false"]);
+    commit(&root, "base.txt");
+    let root = std::fs::canonicalize(root).unwrap();
+    let head = git_sync(&root, &["rev-parse", "HEAD"]);
+    (temp, root, head)
+}
+
+fn write_marker(root: &Path) {
+    let dir = root.join(WORKER_MARKER_DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["mcp-bridge.json", "worker-policy.sh", "worker-settings.json"] {
+        std::fs::write(dir.join(name), "{}").unwrap();
+    }
+}
+
+#[tokio::test]
+async fn marker_dir_alone_is_pristine_20261019() {
+    let (_temp, root, head) = prepared_repo();
+    write_marker(&root);
+    validate_prepared_head(&root, Some(&head)).await.unwrap();
+}
+
+#[tokio::test]
+async fn prepared_worktree_with_stray_untracked_file_names_it() {
+    let (_temp, root, head) = prepared_repo();
+    write_marker(&root);
+    std::fs::write(root.join("stray.txt"), "x").unwrap();
+    let err = validate_prepared_head(&root, Some(&head))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Prepared worktree is not pristine before execution"));
+    assert!(err.contains("stray.txt"), "{err}");
+    assert!(!err.contains(WORKER_MARKER_DIR), "{err}");
+}
+
+#[tokio::test]
+async fn prepared_worktree_with_modified_tracked_file_names_it() {
+    let (_temp, root, head) = prepared_repo();
+    write_marker(&root);
+    std::fs::write(root.join("base.txt"), "changed").unwrap();
+    let err = validate_prepared_head(&root, Some(&head))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("base.txt"), "{err}");
+}
+
+#[tokio::test]
+async fn prepared_worktree_head_mismatch_error_is_unchanged() {
+    let (_temp, root, head) = prepared_repo();
+    commit(&root, "second.txt");
+    let err = validate_prepared_head(&root, Some(&head))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(err, "Prepared worktree does not start at the native input head");
+}
+
+#[tokio::test]
+async fn marker_dir_alone_does_not_block_seal_or_resolve_20261019() {
+    let f = Fixture::new().await;
+    let (_, worker) = f.start("goal", "claim-1", "worker-1").await;
+    commit(&worker, "edit.txt");
+    write_marker(&worker);
+    // inspect() path at seal time.
+    assert!(matches!(
+        f.seal("goal", "claim-1", "worker-1", TerminalState::Failed)
+            .await,
+        TerminalObservation::Sealed(CandidateResolution::Verified(_))
+    ));
+    // Sealed-candidate check at resolve time.
+    verified(resolve_candidate(&f.pool, "goal").await.unwrap());
+}
+
+#[tokio::test]
+async fn stray_file_beside_marker_still_blocks_seal_and_is_named_by_dirty_paths() {
+    let f = Fixture::new().await;
+    let (_, worker) = f.start("goal", "claim-1", "worker-1").await;
+    commit(&worker, "edit.txt");
+    write_marker(&worker);
+    std::fs::write(worker.join("stray.txt"), "x").unwrap();
+    let lines = dirty_paths(&worker).await.unwrap();
+    assert_eq!(lines, vec!["?? stray.txt".to_string()]);
+    assert!(matches!(
+        f.seal("goal", "claim-1", "worker-1", TerminalState::Failed)
+            .await,
+        TerminalObservation::Sealed(CandidateResolution::Unverifiable(_))
+    ));
+}
+
+#[tokio::test]
+async fn prepare_worker_succeeds_with_the_marker_it_wrote_20261019() {
+    // Fixture::start writes the marker and only then calls prepare_worker,
+    // the order that failed in session 20261019_6.
+    let f = Fixture::new().await;
+    let (_, worker) = f.start("goal", "claim-1", "worker-1").await;
+    assert!(worker.join(WORKER_MARKER_DIR).join("worker-policy.sh").exists());
+    let state: String =
+        sqlx::query_scalar("SELECT execution_state FROM goal_attempts WHERE goal_id='goal'")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(state, "started");
 }
