@@ -56,14 +56,18 @@ export function isSelfScroll(observedTop: number, lastWrittenTop: number | null)
 }
 
 /** True when the scroller's box was resized (or its content shrank) since the
- *  last pin, so a scroll event arriving now is the browser re-clamping, not the
+ *  baseline AND the reader is no further from the bottom than that size change
+ *  explains, so a scroll event arriving now is the browser re-clamping, not the
  *  reader moving. Content GROWING is deliberately not layout-driven: a stream
  *  grows the transcript between every pin and the reader's drag. */
 export function isLayoutDrivenScroll(
   pinned: { scrollHeight: number; clientHeight: number },
-  now: { scrollHeight: number; clientHeight: number },
+  now: { scrollHeight: number; scrollTop: number; clientHeight: number },
 ): boolean {
-  return now.clientHeight !== pinned.clientHeight || now.scrollHeight < pinned.scrollHeight;
+  const resized = now.clientHeight !== pinned.clientHeight || now.scrollHeight < pinned.scrollHeight;
+  if (!resized) return false;
+  const explained = Math.abs(now.clientHeight - pinned.clientHeight) + Math.abs(now.scrollHeight - pinned.scrollHeight);
+  return now.scrollHeight - now.scrollTop - now.clientHeight <= explained;
 }
 
 export function MessageList() {
@@ -135,6 +139,21 @@ export function MessageList() {
     setShowJump(false);
     schedulePin();
   }, [schedulePin]);
+
+  // Keep the baseline fresh while the box resizes with nobody scrolling (the
+  // composer growing): otherwise the reader's first scroll-up afterwards would
+  // read as layout-driven and be re-pinned. Feature-detected for jsdom.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (autoScrollRef.current) {
+        pinnedSize.current = { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;

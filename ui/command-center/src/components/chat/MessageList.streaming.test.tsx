@@ -75,7 +75,7 @@ vi.mock('./MarkdownContent', () => ({
   },
 }));
 
-import { MessageList, isAtBottom, isSelfScroll } from './MessageList';
+import { MessageList, isAtBottom, isSelfScroll, isLayoutDrivenScroll } from './MessageList';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -300,6 +300,51 @@ describe('autoscroll re-engages on the reader\'s own acts', () => {
     });
     await act(async () => { hoisted.store.setState({ isStreaming: true }); });
     for (let i = 0; i < 5; i++) await streamDelta(' more text', 300);
+    flushFrames();
+    expect(s.scrollTop).toBe(s.scrollHeight - s.clientHeight);
+    expect(container.textContent).not.toContain('Jump to latest');
+  });
+});
+
+describe('layout-driven scroll rule', () => {
+  it('a shrinking scrollHeight while engaged does not disengage (fails without the rule)', async () => {
+    await mountWithStream();
+    const s = instrumentScroller();
+    flushFrames();
+    act(() => { s.el.dispatchEvent(new Event('scroll')); });
+    // Indicator unmounts: content shrinks 300px, browser leaves us 100px short.
+    s.scrollHeight = 1700;
+    s.scrollTop = 1100;
+    act(() => { s.el.dispatchEvent(new Event('scroll')); });
+    expect(container.textContent).not.toContain('Jump to latest');
+  });
+
+  it('a resize followed by a genuine reader scroll-up DOES disengage', async () => {
+    const observers: Array<() => void> = [];
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { observers.push(cb); } observe() {} disconnect() {} });
+    await mountWithStream();
+    const s = instrumentScroller();
+    flushFrames();
+    act(() => { s.el.dispatchEvent(new Event('scroll')); });
+    s.clientHeight = 380; // composer grows while the reader is idle
+    observers.forEach(cb => cb());
+    s.scrollTop = 200; // then the reader's first scroll-up
+    act(() => { s.el.dispatchEvent(new Event('scroll')); });
+    expect(container.textContent).toContain('Jump to latest');
+  });
+
+  it('isLayoutDrivenScroll: far from the bottom is the reader, not layout', () => {
+    const pinned = { scrollHeight: 2000, clientHeight: 500 };
+    expect(isLayoutDrivenScroll(pinned, { scrollHeight: 2000, scrollTop: 1500, clientHeight: 380 })).toBe(true);
+    expect(isLayoutDrivenScroll(pinned, { scrollHeight: 2000, scrollTop: 200, clientHeight: 380 })).toBe(false);
+    expect(isLayoutDrivenScroll(pinned, { scrollHeight: 2400, scrollTop: 200, clientHeight: 500 })).toBe(false);
+  });
+});
+
+describe('autoscroll engages on mount with history', () => {
+  it('pins to the bottom on mount without any scroll event', async () => {
+    await mountWithStream();
+    const s = instrumentScroller();
     flushFrames();
     expect(s.scrollTop).toBe(s.scrollHeight - s.clientHeight);
     expect(container.textContent).not.toContain('Jump to latest');
