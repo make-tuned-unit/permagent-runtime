@@ -61,7 +61,20 @@ struct ReportFailureParams {
     observation: String,
     mechanism: String,
     artifact_kind: String,
-    artifact_ref: String,
+    /// Optional: a model reporting a tool error often has no artifact id to
+    /// cite. See [`resolve_artifact_ref`] for the default.
+    #[serde(default)]
+    artifact_ref: Option<String>,
+}
+
+/// The stored evidence reference. A missing or blank `artifact_ref` becomes
+/// `"none (<artifact_kind>; no reference supplied)"` so the incident is still
+/// recorded and the absence is visible, instead of the whole report failing.
+fn resolve_artifact_ref(artifact_ref: Option<String>, artifact_kind: &str) -> String {
+    match artifact_ref {
+        Some(r) if !r.trim().is_empty() => r,
+        _ => format!("none ({artifact_kind}; no reference supplied)"),
+    }
 }
 
 /// One tool's failure record inside a session.
@@ -261,7 +274,7 @@ impl RetrospectClient {
                 },
                 "artifact_ref": {
                     "type": "string",
-                    "description": "REQUIRED concrete evidence: a user-message or task id, persisted error text, non-zero exit code, HTTP status, run diff, or recognition record. Your own narration is never itself evidence."
+                    "description": "OPTIONAL concrete evidence (omit it if you have none; it is stored as 'none'): a user-message or task id, persisted error text, non-zero exit code, HTTP status, run diff, or recognition record. Your own narration is never itself evidence."
                 }
             },
             "required": [
@@ -269,8 +282,7 @@ impl RetrospectClient {
                 "user_goal",
                 "observation",
                 "mechanism",
-                "artifact_kind",
-                "artifact_ref"
+                "artifact_kind"
             ]
         }))
         .expect("static schema");
@@ -498,7 +510,7 @@ impl RetrospectClient {
                 observation: params.observation,
                 mechanism,
                 artifact_kind,
-                artifact_ref: params.artifact_ref,
+                artifact_ref: resolve_artifact_ref(params.artifact_ref, &params.artifact_kind),
             },
         )
         .await
@@ -663,5 +675,63 @@ mod tests {
         assert!(out.contains("6 failure(s)"));
         assert!(out.contains("possible missing capability"));
         assert!(out.contains("request_capability"));
+    }
+
+    fn report_args(with_ref: bool) -> serde_json::Value {
+        let mut v = serde_json::json!({
+            "surface": "chat",
+            "user_goal": "read a file",
+            "observation": "the tool errored",
+            "mechanism": "unclassified",
+            "artifact_kind": "tool_error",
+        });
+        if with_ref {
+            v["artifact_ref"] = serde_json::json!("ENOENT: no such file");
+        }
+        v
+    }
+
+    #[test]
+    fn report_failure_without_artifact_ref_is_accepted_and_defaulted() {
+        let p: ReportFailureParams = serde_json::from_value(report_args(false))
+            .expect("a missing artifact_ref must not fail parsing");
+        assert!(p.artifact_ref.is_none());
+        assert_eq!(
+            resolve_artifact_ref(p.artifact_ref, &p.artifact_kind),
+            "none (tool_error; no reference supplied)"
+        );
+    }
+
+    #[test]
+    fn report_failure_with_artifact_ref_is_unchanged() {
+        let p: ReportFailureParams = serde_json::from_value(report_args(true)).unwrap();
+        assert_eq!(
+            resolve_artifact_ref(p.artifact_ref, &p.artifact_kind),
+            "ENOENT: no such file"
+        );
+    }
+
+    #[test]
+    fn a_blank_artifact_ref_takes_the_default_too() {
+        assert_eq!(
+            resolve_artifact_ref(Some("  ".to_string()), "exit_code"),
+            "none (exit_code; no reference supplied)"
+        );
+    }
+
+    #[test]
+    fn artifact_ref_is_optional_in_the_schema() {
+        let tool = RetrospectClient::get_tools()
+            .into_iter()
+            .find(|t| t.name.as_ref() == "report_failure")
+            .expect("report_failure is declared");
+        let required = tool.input_schema.get("required").unwrap().as_array().unwrap();
+        assert!(!required.iter().any(|r| r == "artifact_ref"));
+        assert!(tool
+            .input_schema
+            .get("properties")
+            .unwrap()
+            .get("artifact_ref")
+            .is_some());
     }
 }
