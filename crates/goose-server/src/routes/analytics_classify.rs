@@ -425,20 +425,42 @@ pub fn attribute_from_session_props(props: &serde_json::Value) -> TrafficAttribu
     let medium = str_prop(&["medium"]);
     let referrer = str_prop(&["referrer_raw", "referrer"]);
 
+    attribute_from_parts(source.as_deref(), medium.as_deref(), referrer.as_deref())
+}
+
+/// The one precedence rule for source / medium / referrer: both given →
+/// lowercased as given; one given → the other from the referrer map; neither →
+/// the referrer map alone.
+pub fn attribute_from_parts(
+    source: Option<&str>,
+    medium: Option<&str>,
+    referrer: Option<&str>,
+) -> TrafficAttribution {
     match (source, medium) {
         (Some(s), Some(m)) => {
             TrafficAttribution::new(s.to_ascii_lowercase(), m.to_ascii_lowercase())
         }
         (Some(s), None) => {
-            let derived = attribute_from_referrer(referrer.as_deref());
+            let derived = attribute_from_referrer(referrer);
             TrafficAttribution::new(s.to_ascii_lowercase(), derived.medium)
         }
         (None, Some(m)) => {
-            let derived = attribute_from_referrer(referrer.as_deref());
+            let derived = attribute_from_referrer(referrer);
             TrafficAttribution::new(derived.source, m.to_ascii_lowercase())
         }
-        (None, None) => attribute_from_referrer(referrer.as_deref()),
+        (None, None) => attribute_from_referrer(referrer),
     }
+}
+
+/// Attribution for a session from its first pageview row: referrer plus the
+/// utm_source / utm_medium stored with it. Empty strings count as absent.
+pub fn attribute_from_first_pageview(
+    referrer: Option<&str>,
+    utm_source: Option<&str>,
+    utm_medium: Option<&str>,
+) -> TrafficAttribution {
+    let clean = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty());
+    attribute_from_parts(clean(utm_source), clean(utm_medium), clean(referrer))
 }
 
 // ── Event properties ────────────────────────────────────────────────────────
