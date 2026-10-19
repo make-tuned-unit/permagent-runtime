@@ -1133,3 +1133,69 @@ async fn ownership_migration_keeps_legacy_pid_and_execution_kind_unknown() {
     assert!(row.get::<Option<String>, _>("execution_kind").is_none());
     assert_eq!(row.get::<String, _>("execution_state"), "started");
 }
+
+fn prepared_repo() -> (tempfile::TempDir, PathBuf, String) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    git_sync(&root, &["init", "-q"]);
+    git_sync(&root, &["config", "user.name", "Test"]);
+    git_sync(&root, &["config", "user.email", "test@example.invalid"]);
+    git_sync(&root, &["config", "commit.gpgsign", "false"]);
+    commit(&root, "base.txt");
+    let root = std::fs::canonicalize(root).unwrap();
+    let head = git_sync(&root, &["rev-parse", "HEAD"]);
+    (temp, root, head)
+}
+
+fn write_marker(root: &Path) {
+    let dir = root.join(WORKER_MARKER_DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["mcp-bridge.json", "worker-policy.sh", "worker-settings.json"] {
+        std::fs::write(dir.join(name), "{}").unwrap();
+    }
+}
+
+#[tokio::test]
+async fn marker_dir_alone_is_pristine_20261019() {
+    let (_temp, root, head) = prepared_repo();
+    write_marker(&root);
+    validate_prepared_head(&root, Some(&head)).await.unwrap();
+}
+
+#[tokio::test]
+async fn prepared_worktree_with_stray_untracked_file_names_it() {
+    let (_temp, root, head) = prepared_repo();
+    write_marker(&root);
+    std::fs::write(root.join("stray.txt"), "x").unwrap();
+    let err = validate_prepared_head(&root, Some(&head))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Prepared worktree is not pristine before execution"));
+    assert!(err.contains("stray.txt"), "{err}");
+    assert!(!err.contains(WORKER_MARKER_DIR), "{err}");
+}
+
+#[tokio::test]
+async fn prepared_worktree_with_modified_tracked_file_names_it() {
+    let (_temp, root, head) = prepared_repo();
+    write_marker(&root);
+    std::fs::write(root.join("base.txt"), "changed").unwrap();
+    let err = validate_prepared_head(&root, Some(&head))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("base.txt"), "{err}");
+}
+
+#[tokio::test]
+async fn prepared_worktree_head_mismatch_error_is_unchanged() {
+    let (_temp, root, head) = prepared_repo();
+    commit(&root, "second.txt");
+    let err = validate_prepared_head(&root, Some(&head))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(err, "Prepared worktree does not start at the native input head");
+}

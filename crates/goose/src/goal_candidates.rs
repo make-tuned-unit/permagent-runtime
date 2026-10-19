@@ -186,14 +186,49 @@ pub(crate) async fn dispatch_baseline_tx(
     }
 }
 
+/// Daemon-owned directory written into every prepared worktree (worker policy
+/// hook, settings, MCP bridge config). It is not the user's work, so the
+/// pristine check must not count it as dirt.
+pub(crate) const WORKER_MARKER_DIR: &str = ".permagent";
+
 pub(crate) async fn validate_prepared_head(worktree: &Path, expected: Option<&str>) -> Result<()> {
     if let Some(expected) = expected {
         if git_head(worktree).await? != expected {
             bail!("Prepared worktree does not start at the native input head");
         }
-        let status = git(worktree, &["status", "--porcelain"]).await?;
+        let exclude = format!(":(exclude){WORKER_MARKER_DIR}");
+        let status = git(
+            worktree,
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--",
+                ".",
+                &exclude,
+            ],
+        )
+        .await?;
         if !status.status.success() || !status.stdout.is_empty() {
-            bail!("Prepared worktree is not pristine before execution");
+            let lines: Vec<String> = String::from_utf8_lossy(&status.stdout)
+                .lines()
+                .take(10)
+                .map(str::to_owned)
+                .collect();
+            let detail = if status.status.success() {
+                lines.join("; ")
+            } else {
+                format!(
+                    "git status failed: {}",
+                    String::from_utf8_lossy(&status.stderr).trim()
+                )
+            };
+            tracing::warn!(
+                worktree = %worktree.display(),
+                dirty = %detail,
+                "Prepared worktree is not pristine before execution"
+            );
+            bail!("Prepared worktree is not pristine before execution: {detail}");
         }
     }
     Ok(())
