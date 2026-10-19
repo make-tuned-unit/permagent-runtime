@@ -5431,8 +5431,21 @@ mod tests {
         for t in &tools {
             assert!(plan.is_core(t), "{} is not a core tool", t.name);
         }
-        assert!(tools.iter().any(|t| t.name == "find_tools"));
-        assert!(tools.iter().any(|t| t.name == "enable_tools"));
+        // Platform tools are listed under their extension prefix
+        // (`extensionmanager__find_tools`), so match on the bare name.
+        let bare = |t: &rmcp::model::Tool| -> String {
+            t.name.rsplit("__").next().unwrap_or_default().to_string()
+        };
+        assert!(
+            tools.iter().any(|t| bare(t)
+                == crate::agents::platform_extensions::ext_manager::FIND_TOOLS_TOOL_NAME),
+            "find_tools must be in the core list: {:?}",
+            tools.iter().map(|t| t.name.clone()).collect::<Vec<_>>()
+        );
+        assert!(tools
+            .iter()
+            .any(|t| bare(t)
+                == crate::agents::platform_extensions::ext_manager::ENABLE_TOOLS_TOOL_NAME));
         assert!(tools.len() < full.len(), "tiering removed nothing");
         assert!(
             slim_bytes <= TEXT_CHAT_TOOL_BYTE_BUDGET,
