@@ -1229,6 +1229,23 @@ fn format_compact_resume_notice(
     lines.join("\n")
 }
 
+/// The two messages an after-turn `Continue { inject }` produces.
+///
+/// The injected instruction is addressed to the model ("Do not declare this
+/// done. Run verify ..."), so it is persisted `agent_only`: the UI filters
+/// `userVisible === false`, and a hold that used to render as the user's own
+/// words ("I didnt ask you to verify the build") no longer does. The user
+/// still learns a hold happened from a separate `user_only` notice carrying
+/// `hold_user_note`'s wording, the same line the Build cost bar shows.
+fn after_turn_continue_messages(inject: String, holds: u8) -> (Message, Option<Message>) {
+    let notice = crate::cost_router::hold_user_note(&crate::cost_router::HoldState {
+        count: holds,
+        last_plan: Some(inject.clone()),
+    })
+    .map(|note| Message::assistant().with_text(note).user_only());
+    (Message::user().with_text(inject).agent_only(), notice)
+}
+
 async fn persist_turn_ending_message(
     session_manager: &Arc<crate::session::SessionManager>,
     session_id: &str,
@@ -5161,7 +5178,15 @@ impl Agent {
                         crate::after_turn::AfterTurnAction::Continue { inject } => {
                             after_turn_holds = after_turn_holds.saturating_add(1);
                             exit_chat = false;
-                            let message = Message::user().with_text(inject);
+                            let (message, notice) =
+                                after_turn_continue_messages(inject, after_turn_holds);
+                            if let Some(notice) = notice {
+                                // Saved BEFORE the instruction so the saved
+                                // order is the order the user saw. user_only:
+                                // the model never reads it back.
+                                persist_turn_ending_message(&session_manager, &session_config.id, &notice).await;
+                                yield AgentEvent::Message(notice);
+                            }
                             session_manager.add_message(&session_config.id, &message).await?;
                             conversation.push(message.clone());
                             yield AgentEvent::Message(message);
@@ -6098,6 +6123,29 @@ impl Agent {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn after_turn_hold_is_hidden_from_the_user_and_announced_by_a_notice() {
+        let plan = "Do not declare this done. Run verify, read the errors, make one focused fix, and run verify again.";
+        let (instruction, notice) = after_turn_continue_messages(plan.to_string(), 1);
+        assert_eq!(instruction.role, rmcp::model::Role::User);
+        assert!(!instruction.metadata.user_visible, "instruction must be hidden from the UI");
+        assert!(instruction.metadata.agent_visible, "the model must still receive it");
+        assert_eq!(instruction.as_concat_text(), plan);
+
+        let notice = notice.expect("a hold must tell the user it happened");
+        assert!(notice.metadata.user_visible);
+        assert!(!notice.metadata.agent_visible, "the model must not read the notice back");
+        assert_eq!(
+            notice.as_concat_text(),
+            format!(
+                "held 1/{}: done claimed before verify passed",
+                crate::cost_router::MAX_HOLDS
+            )
+        );
+        assert!(!notice.as_concat_text().contains("Do not declare"));
+    }
+
     use super::*;
 
     #[derive(Clone, Copy)]

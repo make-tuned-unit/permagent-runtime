@@ -267,7 +267,9 @@ pub fn scan_verify_positions(messages: &[Message]) -> VerifyPositions {
                 // "verify" is never miscounted as an edit.
                 if is_verify_tool_name(name) {
                     Some((id, Kind::Verify))
-                } else if is_mutating_tool_name(name) {
+                } else if is_mutating_tool_name(name)
+                    && mutation_targets_code(req.tool_call.as_ref().ok()?.arguments.as_ref())
+                {
                     Some((id, Kind::Mutation))
                 } else {
                     None
@@ -331,6 +333,59 @@ pub fn is_mutating_tool_name(name: &str) -> bool {
         base,
         "write" | "edit" | "text_editor" | "str_replace" | "create_file" | "apply_patch"
     )
+}
+
+/// Whether a mutating call's target is CODE the hold should demand a verify
+/// for. A write to a note, report, debug log or memory file in the Permagent
+/// data root is not code; neither is a file outside any git work tree. Only a
+/// path that is inside a git work tree and outside the data root arms the hold.
+///
+/// A call whose path cannot be read (no `path`/`file_path` argument) or is
+/// relative stays a mutation: the transcript carries no working directory to
+/// resolve it against, and the old behaviour (count it) is the safe side.
+fn mutation_targets_code(args: Option<&serde_json::Map<String, serde_json::Value>>) -> bool {
+    mutation_targets_code_in(args, &crate::config::paths::Paths::data_dir())
+}
+
+fn mutation_targets_code_in(
+    args: Option<&serde_json::Map<String, serde_json::Value>>,
+    data_root: &std::path::Path,
+) -> bool {
+    let Some(raw) = args
+        .and_then(|a| a.get("path").or_else(|| a.get("file_path")))
+        .and_then(|v| v.as_str())
+    else {
+        return true;
+    };
+    let path = std::path::Path::new(raw);
+    if !path.is_absolute() {
+        return true;
+    }
+    let path = canonical_best_effort(path);
+    if path.starts_with(canonical_best_effort(data_root)) {
+        return false;
+    }
+    path.ancestors().skip(1).any(|dir| dir.join(".git").exists())
+}
+
+/// Canonicalise the deepest existing ancestor and re-append the rest, so a
+/// file that does not exist yet (or a `/tmp` -> `/private/tmp` symlink) still
+/// compares correctly.
+fn canonical_best_effort(path: &std::path::Path) -> std::path::PathBuf {
+    let mut tail = Vec::new();
+    let mut cur = path;
+    loop {
+        if let Ok(real) = cur.canonicalize() {
+            return tail.iter().rev().fold(real, |acc, part| acc.join(part));
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name.to_os_string());
+                cur = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
 }
 
 #[async_trait]
@@ -3465,6 +3520,89 @@ mod tests {
             "1",
             false
         )]));
+    }
+
+    // ── H1: the gate is scoped to code ──────────────────────────────────────
+
+    fn args_with(key: &str, path: &std::path::Path) -> serde_json::Map<String, serde_json::Value> {
+        let mut m = serde_json::Map::new();
+        m.insert(key.to_string(), serde_json::json!(path.to_string_lossy()));
+        m
+    }
+
+    #[test]
+    fn mutation_gate_counts_only_paths_inside_a_git_work_tree() {
+        let root = tempfile::tempdir().unwrap();
+        let data_root = root.path().join("data");
+        let repo = root.path().join("repo");
+        std::fs::create_dir_all(data_root.join("debug-logs")).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        // A data root that itself sits inside a repo is still not code.
+        std::fs::create_dir_all(root.path().join(".git")).unwrap();
+
+        for key in ["path", "file_path"] {
+            let in_data = args_with(key, &data_root.join("debug-logs/x.md"));
+            assert!(!mutation_targets_code_in(Some(&in_data), &data_root), "{key}: data root");
+            let in_repo = args_with(key, &repo.join("src/new.rs"));
+            assert!(mutation_targets_code_in(Some(&in_repo), &data_root), "{key}: git work tree");
+        }
+        assert!(mutation_targets_code_in(None, &data_root), "no path: stays a mutation");
+        let mut rel = serde_json::Map::new();
+        rel.insert("path".into(), serde_json::json!("src/lib.rs"));
+        assert!(mutation_targets_code_in(Some(&rel), &data_root), "relative: stays a mutation");
+    }
+
+    #[test]
+    fn mutation_gate_ignores_a_directory_with_no_git_ancestor() {
+        // A fresh tempdir has no .git ancestor on a normal machine; skip
+        // rather than lie if this one does.
+        let plain = tempfile::tempdir().unwrap();
+        if plain.path().ancestors().any(|d| d.join(".git").exists()) {
+            return;
+        }
+        let data_root = plain.path().join("data");
+        for key in ["path", "file_path"] {
+            let args = args_with(key, &plain.path().join("notes.md"));
+            assert!(!mutation_targets_code_in(Some(&args), &data_root), "{key}: non-repo dir");
+        }
+    }
+
+    fn write_exchange_at(name: &str, id: &str, path: &std::path::Path) -> Message {
+        Message::new(
+            Role::Assistant,
+            0,
+            vec![
+                MessageContent::tool_request(
+                    id,
+                    Ok(CallToolRequestParams::new(name.to_string())
+                        .with_arguments(args_with("path", path))),
+                ),
+                MessageContent::tool_response(
+                    id,
+                    Ok(CallToolResult::success(vec![Content::text("out")])),
+                ),
+            ],
+        )
+    }
+
+    /// Session 20261019_6: a debug-log note written under the data root armed
+    /// the hold, and the chat was told to run a build it never needed.
+    #[tokio::test]
+    async fn write_to_data_root_then_explain_does_not_hold_20261019() {
+        let log = crate::config::paths::Paths::data_dir().join("debug-logs/x.md");
+        for tool in ["developer__write", "developer__edit"] {
+            let turn = vec![
+                Message::user().with_text("examine why you failed and add it to the logs"),
+                write_exchange_at(tool, "w1", &log),
+                Message::assistant().with_text("I added the analysis to the debug log."),
+            ];
+            assert_eq!(
+                PrematureDoneGuard::new().after_turn(&ctx(&turn, 0)).await,
+                AfterTurnAction::Allow,
+                "{tool} to the data root must not arm the hold"
+            );
+        }
     }
 
     // ── the hold itself ─────────────────────────────────────────────────────
