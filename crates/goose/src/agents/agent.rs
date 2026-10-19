@@ -408,6 +408,50 @@ async fn sleep_before_same_model_retry(
     wait_status::clear();
 }
 
+/// Swap finished tool-pair summaries into the conversation: the request and
+/// response messages become agent-invisible (persisted too) and the summary
+/// message stands in for the pair. Returns the summary messages the caller
+/// must persist and append; a pair that no longer matches exactly two
+/// persisted messages is skipped.
+async fn apply_tool_pair_summaries(
+    session_id: &str,
+    messages: &mut [Message],
+    summaries: Vec<(Message, String)>,
+) -> Result<Vec<Message>> {
+    let mut to_add = Vec::new();
+    for (summary_msg, tool_id) in summaries {
+        let matching: Vec<&mut Message> = messages
+            .iter_mut()
+            .filter(|msg| {
+                msg.id.is_some()
+                    && msg.content.iter().any(|c| match c {
+                        MessageContent::ToolRequest(req) => req.id == tool_id,
+                        MessageContent::ToolResponse(resp) => resp.id == tool_id,
+                        _ => false,
+                    })
+            })
+            .collect();
+
+        if matching.len() == 2 {
+            for msg in matching {
+                let id = msg.id.as_ref().unwrap();
+                msg.metadata = msg.metadata.with_agent_invisible();
+                SessionManager::update_message_metadata(session_id, id, |metadata| {
+                    metadata.with_agent_invisible()
+                })
+                .await?;
+            }
+            to_add.push(summary_msg);
+        } else {
+            warn!(
+                "Expected a tool request/reply pair, but found {} matching messages",
+                matching.len()
+            );
+        }
+    }
+    Ok(to_add)
+}
+
 pub struct Agent {
     pub(super) provider: SharedProvider,
     pub config: AgentRunnerConfig,
@@ -435,6 +479,13 @@ pub struct Agent {
     /// The `ToolInspector` chain covers "before a tool runs"; this covers
     /// "the model thinks it is finished" — see `crate::after_turn`.
     pub(super) after_turn_manager: crate::after_turn::AfterTurnManager,
+    /// Tool-pair summarization tasks still running when their turn ended,
+    /// keyed by session id. The reply does not wait for them; the next
+    /// `reply` for the session applies the ones that have finished before it
+    /// calls the provider (see `apply_tool_pair_summaries`).
+    pending_tool_pair_summaries: std::sync::Mutex<
+        HashMap<String, Vec<tokio::task::JoinHandle<Vec<(Message, String)>>>>,
+    >,
     container: Mutex<Option<Container>>,
     /// mtime of the config file at the last extension sync. Lets the
     /// resident-agent path answer "anything new?" with a `stat` instead of a
@@ -1318,6 +1369,7 @@ impl Agent {
             tool_result_rx: Arc::new(Mutex::new(tool_rx)),
             retry_manager: RetryManager::new(),
             after_turn_manager: Self::create_after_turn_manager(),
+            pending_tool_pair_summaries: std::sync::Mutex::new(HashMap::new()),
             tool_inspection_manager: Self::create_tool_inspection_manager(
                 permission_manager,
                 provider.clone(),
@@ -1363,6 +1415,57 @@ impl Agent {
     /// approved proposal) both structurally cannot see. Its gate is the same
     /// predicate `CodingDagInspector` uses, so no other recipe and no
     /// dispatched worker can reach it, and it fires at most once per session.
+    /// Keep a summarization task that outlived its turn so the next reply for
+    /// this session can apply it, instead of making the user wait for it.
+    fn stash_pending_tool_pair_summaries(
+        &self,
+        session_id: &str,
+        task: tokio::task::JoinHandle<Vec<(Message, String)>>,
+    ) {
+        if let Ok(mut pending) = self.pending_tool_pair_summaries.lock() {
+            pending.entry(session_id.to_string()).or_default().push(task);
+        }
+    }
+
+    /// Apply, to `conversation`, every stashed summarization task for the
+    /// session that has finished (unfinished ones stay stashed). Persists the
+    /// swap like the in-turn path does.
+    async fn apply_pending_tool_pair_summaries(
+        &self,
+        session_id: &str,
+        conversation: &mut Conversation,
+    ) -> Result<()> {
+        let finished: Vec<_> = {
+            let Ok(mut pending) = self.pending_tool_pair_summaries.lock() else {
+                return Ok(());
+            };
+            let Some(tasks) = pending.get_mut(session_id) else {
+                return Ok(());
+            };
+            let (done, running): (Vec<_>, Vec<_>) =
+                std::mem::take(tasks).into_iter().partition(|t| t.is_finished());
+            *tasks = running;
+            if tasks.is_empty() {
+                pending.remove(session_id);
+            }
+            done
+        };
+        for task in finished {
+            let Ok(summaries) = task.await else { continue };
+            let mut updated = conversation.messages().clone();
+            let to_add = apply_tool_pair_summaries(session_id, &mut updated, summaries).await?;
+            for msg in &to_add {
+                self.config
+                    .session_manager
+                    .add_message(session_id, msg)
+                    .await?;
+            }
+            *conversation = Conversation::new_unvalidated(updated);
+            conversation.extend(to_add);
+        }
+        Ok(())
+    }
+
     fn create_after_turn_manager() -> crate::after_turn::AfterTurnManager {
         let mut manager = crate::after_turn::AfterTurnManager::new();
         manager.add_hook(Box::new(crate::after_turn::PrematureDoneGuard::new()));
@@ -2861,6 +2964,11 @@ impl Agent {
             initial_messages,
         } = context;
         self.reset_retry_attempts().await;
+
+        // Summaries that finished after the previous turn's reply ended are
+        // applied now, before any provider call builds on this conversation.
+        self.apply_pending_tool_pair_summaries(&session_config.id, &mut conversation)
+            .await?;
 
         let provider = self.provider().await?;
         let session_manager = self.config.session_manager.clone();
@@ -5091,38 +5199,34 @@ impl Agent {
                 }
 
                 let summarization_started = std::time::Instant::now();
-                let summarization_result = tool_pair_summarization_task.await;
+                // Do not hold the reply for summaries that are still running:
+                // stash the task and let the next reply apply it.
+                let summarization_result = if tool_pair_summarization_task.is_finished()
+                    || is_token_cancelled(&cancel_token)
+                {
+                    tool_pair_summarization_task.await
+                } else {
+                    self.stash_pending_tool_pair_summaries(
+                        &session_config.id,
+                        tool_pair_summarization_task,
+                    );
+                    Ok(Vec::new())
+                };
                 turn_timing.record_context_mgmt(summarization_started);
                 if let Ok(summaries) = summarization_result {
-                    let mut updated_messages = conversation.messages().clone();
-
-                    for (summary_msg, tool_id) in summaries {
-                        let matching: Vec<&mut Message> = updated_messages
-                            .iter_mut()
-                            .filter(|msg| {
-                                msg.id.is_some() && msg.content.iter().any(|c| match c {
-                                    MessageContent::ToolRequest(req) => req.id == tool_id,
-                                    MessageContent::ToolResponse(resp) => resp.id == tool_id,
-                                    _ => false,
-                                })
-                            })
-                            .collect();
-
-                        if matching.len() == 2 {
-                            for msg in matching {
-                                let id = msg.id.as_ref().unwrap();
-                                msg.metadata = msg.metadata.with_agent_invisible();
-                                SessionManager::update_message_metadata(&session_config.id, id, |metadata| {
-                                    metadata.with_agent_invisible()
-                                }).await?;
-                            }
+                    if !summaries.is_empty() {
+                        let mut updated_messages = conversation.messages().clone();
+                        let summary_messages = apply_tool_pair_summaries(
+                            &session_config.id,
+                            &mut updated_messages,
+                            summaries,
+                        )
+                        .await?;
+                        for summary_msg in summary_messages {
                             messages_to_add.push(summary_msg);
-                        } else {
-                            warn!("Expected a tool request/reply pair, but found {} matching messages",
-                                matching.len());
                         }
+                        conversation = Conversation::new_unvalidated(updated_messages);
                     }
-                    conversation = Conversation::new_unvalidated(updated_messages);
                 }
 
                 for msg in &messages_to_add {
@@ -6298,6 +6402,109 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn tool_pair_summaries_finished_after_the_turn_apply_at_the_next_reply(
+    ) -> anyhow::Result<()> {
+        use crate::conversation::message::MessageMetadata;
+        let directory = tempfile::tempdir()?;
+        let manager = Arc::new(crate::session::SessionManager::new(
+            directory.path().to_path_buf(),
+        ));
+        crate::session::session_manager::TEST_SESSION_MANAGER
+            .scope(Arc::clone(&manager), async {
+                let config = AgentRunnerConfig::new(
+                    Arc::clone(&manager),
+                    PermissionManager::instance(),
+                    None,
+                    GooseMode::Auto,
+                    true,
+                    GoosePlatform::GooseCli,
+                );
+                let agent = Agent::with_config(config);
+                let session = manager
+                    .create_session(
+                        directory.path().to_path_buf(),
+                        "pending-summaries".to_string(),
+                        crate::session::session_manager::SessionType::Hidden,
+                        GooseMode::Auto,
+                    )
+                    .await?;
+                let request = Message::assistant()
+                    .with_tool_request(
+                        "call_1",
+                        Ok(rmcp::model::CallToolRequestParams::new("shell".to_string())),
+                    )
+                    .with_id("req_1");
+                let response = Message::user()
+                    .with_tool_response(
+                        "call_1",
+                        Ok(rmcp::model::CallToolResult::success(vec![
+                            rmcp::model::Content::text("done"),
+                        ])),
+                    )
+                    .with_id("resp_1");
+                manager.add_message(&session.id, &request).await?;
+                manager.add_message(&session.id, &response).await?;
+                let mut conversation =
+                    Conversation::new_unvalidated(vec![request.clone(), response.clone()]);
+
+                let mut summary = Message::user().with_text("ran a shell command");
+                summary.metadata = MessageMetadata::agent_only();
+                let summary = summary.with_generated_id();
+
+                // The turn ended while the task was still running: it is
+                // stashed and a reply that starts now leaves it alone.
+                let slow = tokio::spawn(std::future::pending::<Vec<(Message, String)>>());
+                agent.stash_pending_tool_pair_summaries(&session.id, slow);
+                agent
+                    .apply_pending_tool_pair_summaries(&session.id, &mut conversation)
+                    .await?;
+                assert_eq!(conversation.messages().len(), 2);
+                assert!(conversation.messages().iter().all(|m| m.is_agent_visible()));
+                assert_eq!(
+                    agent.pending_tool_pair_summaries.lock().unwrap()[&session.id].len(),
+                    1
+                );
+                for task in agent
+                    .pending_tool_pair_summaries
+                    .lock()
+                    .unwrap()
+                    .remove(&session.id)
+                    .unwrap()
+                {
+                    task.abort();
+                }
+
+                // The task finishes after the turn: the next reply swaps it in.
+                let done = tokio::spawn({
+                    let summary = summary.clone();
+                    async move { vec![(summary, "call_1".to_string())] }
+                });
+                agent.stash_pending_tool_pair_summaries(&session.id, done);
+                while !agent.pending_tool_pair_summaries.lock().unwrap()[&session.id][0]
+                    .is_finished()
+                {
+                    tokio::task::yield_now().await;
+                }
+                agent
+                    .apply_pending_tool_pair_summaries(&session.id, &mut conversation)
+                    .await?;
+
+                let messages = conversation.messages();
+                assert_eq!(messages.len(), 3);
+                assert!(!messages[0].is_agent_visible());
+                assert!(!messages[1].is_agent_visible());
+                assert_eq!(messages[2].as_concat_text(), "ran a shell command");
+                let stored = manager.get_session(&session.id, true).await?;
+                let stored = stored.conversation.unwrap();
+                assert_eq!(stored.messages().len(), 3);
+                assert!(!stored.messages()[0].is_agent_visible());
+                assert!(agent.pending_tool_pair_summaries.lock().unwrap().is_empty());
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
     }
 
     #[tokio::test]

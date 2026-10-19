@@ -8,6 +8,7 @@ use crate::providers::base::{Provider, ProviderUsage};
 use crate::providers::errors::ProviderError;
 use crate::{config::Config, token_counter::create_token_counter};
 use anyhow::Result;
+use futures::StreamExt;
 use async_trait::async_trait;
 use indoc::indoc;
 use rmcp::model::Role;
@@ -704,6 +705,58 @@ pub async fn summarize_tool_call(
     summarize_tool_call_inner(conversation, tool_id, &completer).await
 }
 
+/// How many characters of a failing tool's error text a summary must quote.
+const TOOL_ERROR_QUOTE_CHARS: usize = 300;
+
+/// If the tool pair ended in an error (an `Err` result, `is_error`, or a result
+/// text starting with `Error:`), the tool's name and the first
+/// `TOOL_ERROR_QUOTE_CHARS` characters of the error text, verbatim.
+fn tool_pair_failure(messages: &[&Message]) -> Option<(String, String)> {
+    let tool_name = messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .find_map(|c| match c {
+            MessageContent::ToolRequest(req) => {
+                req.tool_call.as_ref().ok().map(|call| call.name.to_string())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| "tool".to_string());
+
+    for content in messages.iter().flat_map(|m| m.content.iter()) {
+        let MessageContent::ToolResponse(res) = content else {
+            continue;
+        };
+        let error_text = match &res.tool_result {
+            Err(e) => Some(e.message.to_string()),
+            Ok(result) => {
+                let text = result
+                    .content
+                    .iter()
+                    .filter_map(|c| c.as_text().map(|t| t.text.clone()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if result.is_error == Some(true) || text.trim_start().starts_with("Error:") {
+                    Some(text)
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(text) = error_text {
+            let literal: String = text.trim().chars().take(TOOL_ERROR_QUOTE_CHARS).collect();
+            if !literal.is_empty() {
+                return Some((tool_name, literal));
+            }
+        }
+    }
+    None
+}
+
+/// Tool pairs summarized at once. Each call is an independent small
+/// completion; serial calls put 10 s of Haiku latency on a turn's tail.
+const TOOL_PAIR_SUMMARY_CONCURRENCY: usize = 4;
+
 async fn summarize_tool_call_inner(
     conversation: &Conversation,
     tool_id: &str,
@@ -735,6 +788,8 @@ async fn summarize_tool_call_inner(
         .collect::<Vec<_>>()
         .join("\n");
 
+    let failure = tool_pair_failure(&matching_messages);
+
     let user_message = Message::user().with_text(formatted);
     let summarization_request = vec![user_message];
 
@@ -749,12 +804,25 @@ async fn summarize_tool_call_inner(
                 "A call to github was made to get the project status"
 
                 if that is what it was.
+
+                If the tool response is an error, quote the error text verbatim and do
+                not state a cause, fix or explanation that the tool did not state itself.
             "#};
 
     // permagent-dispatch: seam=context_tool_pair_fast_v1 class=wrapped contract=accounted_fast_completion
     let (mut response, _) = completer
         .complete_fast(system_prompt, &summarization_request, &[])
         .await?;
+
+    // A summarizer paraphrasing an error invents causes ("the repo has
+    // uncommitted changes") that then stay in context as fact. If the error
+    // literal is not in the summary, replace it with a deterministic one.
+    if let Some((tool_name, error_literal)) = failure {
+        if !response.as_concat_text().contains(error_literal.as_str()) {
+            response = Message::assistant()
+                .with_text(format!("{} failed: {}", tool_name, error_literal));
+        }
+    }
 
     response.role = Role::User;
     response.created = matching_messages.last().unwrap().created;
@@ -806,18 +874,27 @@ fn maybe_summarize_tool_pairs_inner(
         }
 
         let tool_ids = tool_ids_to_summarize(&conversation, cutoff, protect_last_n);
-        let mut results = Vec::new();
-        for tool_id in tool_ids {
-            let result =
-                summarize_tool_call_inner(&conversation, &tool_id, completer.as_ref()).await;
-            match result {
-                Ok(summary) => results.push((summary, tool_id)),
-                Err(e) => {
-                    warn!("Failed to summarize tool pair: {}", e);
+        // `buffered` runs up to N at once but yields in input order, so the
+        // result order stays deterministic (the order of `tool_ids`).
+        let conversation = &conversation;
+        let completer = completer.as_ref();
+        futures::stream::iter(tool_ids)
+            .map(|tool_id| async move {
+                let result = summarize_tool_call_inner(conversation, &tool_id, completer).await;
+                (tool_id, result)
+            })
+            .buffered(TOOL_PAIR_SUMMARY_CONCURRENCY)
+            .filter_map(|(tool_id, result)| async move {
+                match result {
+                    Ok(summary) => Some((summary, tool_id)),
+                    Err(e) => {
+                        warn!("Failed to summarize tool pair: {}", e);
+                        None
+                    }
                 }
-            }
-        }
-        results
+            })
+            .collect::<Vec<_>>()
+            .await
     })
 }
 
@@ -930,6 +1007,158 @@ mod tests {
         fn get_model_config(&self) -> ModelConfig {
             self.config.clone()
         }
+    }
+
+    /// Completer fake: sleeps, tracks the peak number of in-flight calls, and
+    /// answers with a fixed reply (or a closure of the request text).
+    struct SlowCompleter {
+        in_flight: std::sync::atomic::AtomicUsize,
+        peak: std::sync::atomic::AtomicUsize,
+        delay: std::time::Duration,
+        reply: String,
+    }
+
+    #[async_trait]
+    impl AccountedFastCompletion for SlowCompleter {
+        async fn complete_fast(
+            &self,
+            _system: &str,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> Result<(Message, ProviderUsage)> {
+            use std::sync::atomic::Ordering;
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(now, Ordering::SeqCst);
+            tokio::time::sleep(self.delay).await;
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            Ok((
+                Message::assistant().with_text(self.reply.clone()),
+                ProviderUsage::new("mock-model".to_string(), Usage::default()),
+            ))
+        }
+    }
+
+    fn slow_completer(reply: &str) -> Arc<SlowCompleter> {
+        Arc::new(SlowCompleter {
+            in_flight: std::sync::atomic::AtomicUsize::new(0),
+            peak: std::sync::atomic::AtomicUsize::new(0),
+            delay: std::time::Duration::from_millis(50),
+            reply: reply.to_string(),
+        })
+    }
+
+    #[tokio::test]
+    async fn tool_pair_summaries_run_concurrently_in_input_order() {
+        // 11 pairs with cutoff 0 -> the first TOOLCALL_SUMMARIZATION_BATCH_SIZE (10).
+        let mut messages = Vec::new();
+        for i in 0..11 {
+            messages.extend(create_tool_pair(
+                &format!("call_{i}"),
+                &format!("resp_{i}"),
+                "shell",
+                "fine",
+            ));
+        }
+        let conversation = Conversation::new_unvalidated(messages);
+        let completer = slow_completer("did a thing");
+        let provider: Arc<dyn Provider> = Arc::new(MockProvider::new(
+            Message::assistant().with_text("unused"),
+            1000,
+        ));
+
+        let started = std::time::Instant::now();
+        let results = maybe_summarize_tool_pairs_inner(
+            provider,
+            conversation,
+            0,
+            0,
+            completer.clone(),
+        )
+        .await
+        .unwrap();
+        let elapsed = started.elapsed();
+
+        assert_eq!(results.len(), 10);
+        let ids: Vec<&str> = results.iter().map(|(_, id)| id.as_str()).collect();
+        let expected: Vec<String> = (0..10).map(|i| format!("call_{i}")).collect();
+        assert_eq!(ids, expected.iter().map(String::as_str).collect::<Vec<_>>());
+        let peak = completer.peak.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(peak > 1 && peak <= TOOL_PAIR_SUMMARY_CONCURRENCY, "peak {peak}");
+        // Serial would be >= 500 ms.
+        assert!(elapsed < std::time::Duration::from_millis(400), "{elapsed:?}");
+    }
+
+    fn error_pair(tool_name: &str, error_text: &str) -> Conversation {
+        let mut messages = create_tool_pair("call_e", "resp_e", tool_name, error_text);
+        // Mark the response as an error result the way a failing tool does.
+        messages[1] = Message::user()
+            .with_tool_response(
+                "call_e",
+                Ok(rmcp::model::CallToolResult::error(vec![
+                    RawContent::text(error_text).no_annotation(),
+                ])),
+            )
+            .with_id("resp_e");
+        Conversation::new_unvalidated(messages)
+    }
+
+    #[tokio::test]
+    async fn error_summary_without_the_error_text_falls_back_to_verbatim() {
+        let err = "Error: Prepared worktree is not pristine before execution";
+        let conversation = error_pair("dispatch", err);
+        let completer = slow_completer(
+            "The dispatch failed because the repo has uncommitted changes that must be cleaned up.",
+        );
+        let summary = summarize_tool_call_inner(&conversation, "call_e", completer.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(summary.as_concat_text(), format!("dispatch failed: {err}"));
+        assert_eq!(summary.role, Role::User);
+        assert!(!summary.is_agent_visible());
+    }
+
+    #[tokio::test]
+    async fn error_summary_that_quotes_the_error_is_kept() {
+        let err = "Error: Prepared worktree is not pristine before execution";
+        let conversation = error_pair("dispatch", err);
+        let reply = format!("dispatch returned \"{err}\"");
+        let completer = slow_completer(&reply);
+        let summary = summarize_tool_call_inner(&conversation, "call_e", completer.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(summary.as_concat_text(), reply);
+    }
+
+    #[tokio::test]
+    async fn error_summary_keeps_the_error_text_20261019() {
+        // Incident: session 20261019_6 - the tool said only this, the summary
+        // claimed uncommitted changes, and that stayed in context as fact.
+        let err = "Error: Prepared worktree is not pristine before execution";
+        let conversation = error_pair("dispatch__manual_dispatch", err);
+        let completer = slow_completer(
+            "The manual dispatch also failed with the same error - the worktree in the repo has uncommitted changes.",
+        );
+        let summary = summarize_tool_call_inner(&conversation, "call_e", completer.as_ref())
+            .await
+            .unwrap();
+        let text = summary.as_concat_text();
+        assert!(text.contains(err), "{text}");
+        assert!(!text.contains("uncommitted"), "{text}");
+    }
+
+    #[test]
+    fn tool_pair_failure_caps_the_quote_and_ignores_successes() {
+        let long = format!("Error: {}", "x".repeat(500));
+        let conversation = error_pair("shell", &long);
+        let msgs: Vec<&Message> = conversation.messages().iter().collect();
+        let (name, literal) = tool_pair_failure(&msgs).unwrap();
+        assert_eq!(name, "shell");
+        assert_eq!(literal.chars().count(), TOOL_ERROR_QUOTE_CHARS);
+        assert!(long.starts_with(&literal));
+
+        let ok = Conversation::new_unvalidated(create_tool_pair("c", "r", "shell", "all good"));
+        let msgs: Vec<&Message> = ok.messages().iter().collect();
+        assert!(tool_pair_failure(&msgs).is_none());
     }
 
     #[tokio::test]
