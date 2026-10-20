@@ -142,6 +142,8 @@ pub const DEFAULT_TEXT_CHAT_TOOLS: &[&str] = &[
     "report_failure",
     "load_feature_lesson",
     "manage_schedule",
+    // detail on demand for the compact capability inventory in the prompt
+    "describe_capability",
 ];
 
 fn enabled_by_session() -> &'static Mutex<HashMap<String, BTreeSet<String>>> {
@@ -780,6 +782,8 @@ mod tests {
             "configure_read",
             "council_status",
             "card_create",
+            // named by the compact capability inventory
+            "describe_capability",
         ] {
             assert!(
                 DEFAULT_TEXT_CHAT_TOOLS.contains(&needed),

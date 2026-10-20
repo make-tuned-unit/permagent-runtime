@@ -24,6 +24,7 @@ use crate::agents::final_output_tool::{FINAL_OUTPUT_CONTINUATION_MESSAGE, FINAL_
 use crate::agents::platform_extensions::{
     ENABLE_TOOLS_TOOL_NAME_COMPLETE, MANAGE_EXTENSIONS_TOOL_NAME_COMPLETE,
 };
+use crate::agents::platform_tools::PLATFORM_DESCRIBE_CAPABILITY_TOOL_NAME;
 use crate::agents::platform_tools::PLATFORM_LOAD_FEATURE_LESSON_TOOL_NAME;
 use crate::agents::platform_tools::PLATFORM_MANAGE_SCHEDULE_TOOL_NAME;
 use crate::agents::prompt_manager::PromptManager;
@@ -1885,6 +1886,20 @@ impl Agent {
             return (request_id, Ok(ToolCallResult::from(wrapped_result)));
         }
 
+        if tool_call.name == PLATFORM_DESCRIBE_CAPABILITY_TOOL_NAME {
+            crate::session::run_timing::record_approved_dispatch(&session.id);
+            let name = tool_call
+                .arguments
+                .as_ref()
+                .and_then(|a| a.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let result = self.handle_describe_capability(&name);
+            let wrapped_result = result.map(CallToolResult::success);
+            return (request_id, Ok(ToolCallResult::from(wrapped_result)));
+        }
+
         if tool_call.name == FINAL_OUTPUT_TOOL_NAME {
             return if let Some(final_output_tool) = self.final_output_tool.lock().await.as_mut() {
                 crate::session::run_timing::record_approved_dispatch(&session.id);
@@ -2484,6 +2499,19 @@ impl Agent {
             && !self.config.compact_worker_profile
         {
             prefixed_tools.push(platform_tools::load_feature_lesson_tool());
+        }
+
+        // Detail on demand for the compact capability inventory. Present exactly
+        // when the session's prompt carries that inventory (a desktop session
+        // with `capability_inventory` not set to `full`), so a prompt that points
+        // at `describe_capability` always has the tool, and a recipe/CLI session
+        // is unchanged.
+        if (extension_name.is_none() || extension_name.as_deref() == Some("platform"))
+            && !matches!(self.config.goose_platform, GoosePlatform::GooseCli)
+            && crate::agents::self_knowledge::InventoryStyle::configured()
+                == crate::agents::self_knowledge::InventoryStyle::Compact
+        {
+            prefixed_tools.push(platform_tools::describe_capability_tool());
         }
 
         if extension_name.is_none() {
