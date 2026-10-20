@@ -4,6 +4,7 @@ use crate::agents::extension::PlatformExtensionContext;
 use crate::agents::mcp_client::{Error, McpClientTrait};
 use crate::agents::tool_execution::ToolCallContext;
 use crate::config::paths::Paths;
+use crate::config::Config;
 use async_trait::async_trait;
 use rmcp::model::{
     CallToolResult, Content, Implementation, InitializeResult, JsonObject, ListToolsResult,
@@ -196,6 +197,84 @@ pub fn list_installed_skills(working_dir: Option<&Path>) -> Vec<Source> {
     discover_skills(&dir)
 }
 
+/// Config key for the most skills listed in the system-prompt index.
+const SKILLS_INDEX_MAX_KEY: &str = "skills_index_max";
+const DEFAULT_SKILLS_INDEX_MAX: usize = 60;
+/// Hard cap on the description part of one index line.
+const SKILLS_INDEX_DESCRIPTION_MAX_CHARS: usize = 120;
+
+/// The first sentence of a skill description, whitespace collapsed and hard
+/// capped at [`SKILLS_INDEX_DESCRIPTION_MAX_CHARS`] (an ellipsis marks a cut).
+fn short_skill_description(description: &str) -> String {
+    let collapsed = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut end = collapsed.len();
+    for (idx, ch) in collapsed.char_indices() {
+        if matches!(ch, '.' | '!' | '?')
+            && collapsed[idx + ch.len_utf8()..]
+                .chars()
+                .next()
+                .is_none_or(|next| next == ' ')
+        {
+            end = idx + ch.len_utf8();
+            break;
+        }
+    }
+    let sentence = &collapsed[..end];
+    if sentence.chars().count() <= SKILLS_INDEX_DESCRIPTION_MAX_CHARS {
+        return sentence.to_string();
+    }
+    let mut cut: String = sentence
+        .chars()
+        .take(SKILLS_INDEX_DESCRIPTION_MAX_CHARS - 1)
+        .collect();
+    cut.push('…');
+    cut
+}
+
+/// The skills section of the extension instructions: one short line per skill,
+/// at most `max_entries` of them. Builtin skills and skills under one of
+/// `priority_dirs` (the working dir and the Permagent store) come first, then
+/// other libraries; each group stays sorted by name. Skills cut from the index
+/// are still loadable by name with `load_skill`, which discovers them afresh.
+fn build_skills_index(
+    mut skills: Vec<&Source>,
+    priority_dirs: &[PathBuf],
+    max_entries: usize,
+) -> String {
+    if skills.is_empty() {
+        return String::new();
+    }
+    let tier = |s: &Source| -> u8 {
+        let first_party = s.path.as_os_str().is_empty()
+            || priority_dirs.iter().any(|dir| s.path.starts_with(dir));
+        if first_party {
+            0
+        } else {
+            1
+        }
+    };
+    skills.sort_by(|a, b| (tier(a), &a.name, &a.path).cmp(&(tier(b), &b.name, &b.path)));
+
+    let mut index = String::from(
+        "\n\nYou have these skills at your disposal, when it is clear they can help you solve a problem or you are asked to use them:",
+    );
+    for skill in skills.iter().take(max_entries) {
+        let description = short_skill_description(&skill.description);
+        if description.is_empty() {
+            index.push_str(&format!("\n• {}", skill.name));
+        } else {
+            index.push_str(&format!("\n• {} - {}", skill.name, description));
+        }
+    }
+    if skills.len() > max_entries {
+        index.push_str(&format!(
+            "\n{} more skills are installed; call load_skill with a name, or ask the user.",
+            skills.len() - max_entries
+        ));
+    }
+    index
+}
+
 pub struct SkillsClient {
     info: InitializeResult,
     working_dir: PathBuf,
@@ -216,20 +295,15 @@ impl SkillsClient {
         let mut instructions = String::new();
         if context.session.is_some() {
             let sources = discover_skills(&working_dir);
-            let mut skills: Vec<&Source> = sources
+            let skills: Vec<&Source> = sources
                 .iter()
                 .filter(|s| s.kind == SourceKind::Skill || s.kind == SourceKind::BuiltinSkill)
                 .collect();
-            skills.sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
-
-            if !skills.is_empty() {
-                instructions.push_str(
-                    "\n\nYou have these skills at your disposal, when it is clear they can help you solve a problem or you are asked to use them:",
-                );
-                for skill in &skills {
-                    instructions.push_str(&format!("\n• {} - {}", skill.name, skill.description));
-                }
-            }
+            let max_entries = Config::global()
+                .get_param::<usize>(SKILLS_INDEX_MAX_KEY)
+                .unwrap_or(DEFAULT_SKILLS_INDEX_MAX);
+            let priority_dirs = [working_dir.clone(), Paths::skills_dir()];
+            instructions = build_skills_index(skills, &priority_dirs, max_entries);
         }
 
         let info = InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
@@ -561,5 +635,101 @@ mod tests {
             .unwrap();
 
         assert!(result.is_error.unwrap_or(false));
+    }
+
+    fn index_source(name: &str, description: &str, path: &str) -> Source {
+        Source {
+            name: name.to_string(),
+            kind: SourceKind::Skill,
+            description: description.to_string(),
+            path: PathBuf::from(path),
+            content: String::new(),
+            supporting_files: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_skills_index_lists_one_short_line_per_skill_and_caps_at_the_configured_count_20261020() {
+        let long = format!("First sentence stays. {}", "Second sentence is dropped. ".repeat(40));
+        let one_long_sentence = "x".repeat(900);
+        let sources = vec![
+            index_source("zeta", &long, "/store/skills/zeta"),
+            index_source("alpha", &one_long_sentence, "/store/skills/alpha"),
+            index_source("other-lib", "Lives in another library.", "/elsewhere/other-lib"),
+            index_source("beta", "", "/store/skills/beta"),
+            index_source("gamma", "Gamma helps.\nIt spans lines.", "/store/skills/gamma"),
+        ];
+        let refs: Vec<&Source> = sources.iter().collect();
+        let priority = [PathBuf::from("/store/skills")];
+
+        let index = build_skills_index(refs.clone(), &priority, 4);
+        let lines: Vec<&str> = index.lines().collect();
+
+        // Two newlines, the intro line, four entries, one overflow line.
+        assert_eq!(lines.len(), 2 + 1 + 4 + 1, "{index}");
+        assert_eq!(lines[3], format!("• alpha - {}…", "x".repeat(119)));
+        assert_eq!(lines[4], "• beta");
+        assert_eq!(lines[5], "• gamma - Gamma helps.");
+        assert_eq!(lines[6], "• zeta - First sentence stays.");
+        assert_eq!(
+            lines[7],
+            "1 more skills are installed; call load_skill with a name, or ask the user."
+        );
+        assert!(!index.contains("other-lib"), "other libraries fall under the cap");
+        assert!(!index.contains("Second sentence"));
+
+        // A cap at or above the count lists everything with no overflow line.
+        let all = build_skills_index(refs, &priority, 5);
+        assert!(all.contains("• other-lib - Lives in another library."));
+        assert!(!all.contains("more skills are installed"));
+        assert!(build_skills_index(Vec::new(), &priority, 4).is_empty());
+    }
+
+    #[tokio::test]
+    async fn load_skill_loads_a_skill_that_the_capped_index_did_not_list_20261020() {
+        let temp_dir = TempDir::new().unwrap();
+        for name in ["aaa-listed", "zzz-unlisted"] {
+            let skill_dir = temp_dir.path().join(".goose/skills").join(name);
+            fs::create_dir_all(&skill_dir).unwrap();
+            fs::write(
+                skill_dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: A test skill\n---\nBody of {name}."),
+            )
+            .unwrap();
+        }
+        let sources = discover_skills(temp_dir.path());
+        let skills: Vec<&Source> = sources
+            .iter()
+            .filter(|s| s.kind == SourceKind::Skill || s.kind == SourceKind::BuiltinSkill)
+            .collect();
+        let index = build_skills_index(skills, &[temp_dir.path().to_path_buf()], 1);
+        assert!(index.contains("• aaa-listed"));
+        assert!(!index.contains("zzz-unlisted"), "the cap must cut it: {index}");
+        assert!(index.contains("more skills are installed"));
+
+        let session = std::sync::Arc::new(crate::session::Session {
+            working_dir: temp_dir.path().to_path_buf(),
+            ..crate::session::Session::default()
+        });
+        let client = SkillsClient::new(PlatformExtensionContext {
+            extension_manager: None,
+            session_manager: Arc::new(crate::session::SessionManager::instance()),
+            session: Some(session),
+        })
+        .unwrap();
+        let ctx = ToolCallContext::new("test".to_string(), None, None);
+        let args: JsonObject =
+            serde_json::from_value(serde_json::json!({"name": "zzz-unlisted"})).unwrap();
+        let result = client
+            .call_tool(&ctx, "load_skill", Some(args), CancellationToken::new())
+            .await
+            .unwrap();
+
+        assert!(!result.is_error.unwrap_or(false));
+        let text = match &result.content[0].raw {
+            rmcp::model::RawContent::Text(t) => &t.text,
+            _ => panic!("expected text"),
+        };
+        assert!(text.contains("Body of zzz-unlisted."));
     }
 }
