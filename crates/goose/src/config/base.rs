@@ -268,6 +268,7 @@ pub fn test_config_root() -> PathBuf {
 /// loud and immediate, not silent corruption.
 #[doc(hidden)]
 pub fn pin_config_to_temp_root_for_tests() {
+    preserve_real_toolchain_homes();
     let root = test_config_root();
     // A pid can be reused; start from an empty directory so a previous run's
     // leftovers cannot decide this one's results.
@@ -275,6 +276,45 @@ pub fn pin_config_to_temp_root_for_tests() {
     std::fs::create_dir_all(&root).expect("test config root");
     env::set_var("PERMAGENT_PATH_ROOT", &root);
     Config::init_for_tests(&root);
+}
+
+/// Pin the toolchain managers to their real homes, before any test points
+/// `HOME` at a temporary directory.
+///
+/// Many tests redirect the process-wide `HOME` (`env_lock`, `set_var`) while
+/// other tests in the same process run `cargo`, `rustc` or `rustfmt` through
+/// the repository's hermit shims. A shim finds its state and its rustup
+/// toolchain under `HOME`, so under a temporary `HOME` it downloaded hermit,
+/// rustup and a whole toolchain (about 1.5 GiB) into that temporary directory,
+/// which then could not be removed while the download was still writing. Each
+/// leaked directory held a full toolchain (18 of them, 26 GiB, on 2026-09-29).
+/// Exporting the real locations once, at process start, makes every child
+/// process reuse them whatever `HOME` is later. A variable already set, or a
+/// location that does not exist, is left alone.
+fn preserve_real_toolchain_homes() {
+    let Some(home) = env::var_os("HOME").map(PathBuf::from) else {
+        return;
+    };
+    let homes: [(&str, &[&str]); 3] = [
+        ("RUSTUP_HOME", &[".rustup"]),
+        ("CARGO_HOME", &[".cargo"]),
+        (
+            "HERMIT_STATE_DIR",
+            &["Library/Caches/hermit", ".cache/hermit"],
+        ),
+    ];
+    for (var, candidates) in homes {
+        if env::var_os(var).is_some() {
+            continue;
+        }
+        if let Some(dir) = candidates
+            .iter()
+            .map(|candidate| home.join(candidate))
+            .find(|dir| dir.is_dir())
+        {
+            env::set_var(var, dir);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1986,6 +2026,28 @@ mod tests {
             matches!(refused, Ok(Err(keyring::Error::PlatformFailure(_)))),
             "got {refused:?}"
         );
+    }
+
+    /// Regression, 2026-10-20. Lib tests point `HOME` at a temporary directory
+    /// while a sibling test runs a hermit shim (`cargo`, `rustc`, `rustfmt`);
+    /// the shim then installed hermit, rustup and a whole toolchain (about
+    /// 1.4 GiB, every ~40 s) under that fake `HOME` and the disk filled. The
+    /// ctor exports the real toolchain homes first, so a faked `HOME` must not
+    /// change where a child process would look.
+    #[test]
+    fn a_lib_test_that_fakes_home_still_sees_the_real_toolchain_homes_20261020() {
+        let fake = tempfile::tempdir().unwrap();
+        let _guard = env_lock::lock_env([("HOME", Some(fake.path().to_str().unwrap()))]);
+        for var in ["RUSTUP_HOME", "CARGO_HOME", "HERMIT_STATE_DIR"] {
+            let Some(value) = env::var_os(var) else {
+                // Not set only when the real location does not exist on this machine.
+                continue;
+            };
+            assert!(
+                !PathBuf::from(&value).starts_with(fake.path()),
+                "{var} follows the faked HOME: {value:?}"
+            );
+        }
     }
 
     /// The suite must never read the config of whoever launched it. If this
