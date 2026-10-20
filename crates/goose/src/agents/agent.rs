@@ -3401,21 +3401,6 @@ impl Agent {
                     .count()
                     .saturating_sub(pre_turn_tool_count);
 
-                let tool_pair_provider = self.provider().await?;
-                let tool_pair_accounting = self.accounted_fast_completion(
-                    &session,
-                    Arc::clone(&tool_pair_provider),
-                    false,
-                );
-                let tool_pair_summarization_task = maybe_summarize_tool_pairs_accounted(
-                    tool_pair_provider,
-                    session_config.id.clone(),
-                    conversation.clone(),
-                    tool_call_cut_off,
-                    current_turn_tool_count,
-                    tool_pair_accounting,
-                );
-
                 let mut no_tools_called = true;
                 // What this turn actually produced, for `decide_empty_turn`: any
                 // non-empty assistant text, any tool request (parsed or not),
@@ -5134,12 +5119,62 @@ impl Agent {
                 }
                 messages_to_add = Conversation::new_unvalidated(coalesced);
 
-                if is_token_cancelled(&cancel_token) {
-                    tool_pair_summarization_task.abort();
-                }
-
+                // Tool-pair summaries rewrite the history the model is sent, as
+                // observation masking does, so they ride the masking boundary:
+                // they are generated and applied only on the call where the
+                // boundary advances (`rewrite_decision`), never between
+                // advances. That makes one rewrite event per block, not a
+                // second one every time a summary batch lands. The summaries
+                // stay stored as before (originals hidden, summary appended);
+                // only WHEN that happens is gated. Nothing is spent on a call
+                // that does not advance.
                 let summarization_started = std::time::Instant::now();
-                let summarization_result = tool_pair_summarization_task.await;
+                let rewrite = {
+                    let repeatable = crate::agents::observation_mask::repeatable_tools(
+                        tools.iter().chain(toolshim_tools.iter()),
+                    );
+                    let previous =
+                        crate::agents::observation_mask::model_view(conversation.messages());
+                    let mut current = conversation.messages().clone();
+                    current.extend(messages_to_add.messages().iter().cloned());
+                    crate::agents::observation_mask::rewrite_decision(
+                        &previous,
+                        &crate::agents::observation_mask::model_view(&current),
+                        crate::agents::observation_mask::configured_keep_turns(),
+                        &repeatable,
+                        crate::agents::observation_mask::configured_write_penalty(),
+                    )
+                };
+                debug!(
+                    session_id = %session_config.id,
+                    advanced = rewrite.advanced,
+                    masked_chars = rewrite.masked_chars,
+                    rewrite_chars = rewrite.rewrite_chars,
+                    reason = rewrite.reason,
+                    "history rewrite decision"
+                );
+                let summarization_result = if rewrite.advanced
+                    && !no_tools_called
+                    && !is_token_cancelled(&cancel_token)
+                {
+                    let tool_pair_provider = self.provider().await?;
+                    let tool_pair_accounting = self.accounted_fast_completion(
+                        &session,
+                        Arc::clone(&tool_pair_provider),
+                        false,
+                    );
+                    maybe_summarize_tool_pairs_accounted(
+                        tool_pair_provider,
+                        session_config.id.clone(),
+                        conversation.clone(),
+                        tool_call_cut_off,
+                        current_turn_tool_count,
+                        tool_pair_accounting,
+                    )
+                    .await
+                } else {
+                    Ok(Vec::new())
+                };
                 turn_timing.record_context_mgmt(summarization_started);
                 if let Ok(summaries) = summarization_result {
                     let mut updated_messages = conversation.messages().clone();

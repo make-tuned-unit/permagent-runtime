@@ -17,8 +17,24 @@
 //! with the prefix cache working, a sliding window of 10 cost +67% vs no masking,
 //! while a block of 10 (the boundary advances only every 10 turns) came out
 //! slightly cheaper (-1.5%) and cut the tokens sent by 9%. The boundary here is
-//! a pure function of the number of model turns, so between advances the
-//! masked conversation is byte-identical turn to turn.
+//! a pure function of the conversation, so between advances the masked
+//! conversation is byte-identical turn to turn.
+//!
+//! A block only advances when it PAYS. Moving the boundary re-bills everything
+//! after the first newly masked result (`rewrite_chars`) at the cache-write
+//! price, while the bytes it removes (`masked_chars`) save a cached read on each
+//! of the next `keep_turns` calls. Session 20261019_6 (TOKEN_AUDIT_20261020.md)
+//! advanced twice on small tool results, re-writing 5.7k and 14.7k tokens to
+//! save ~0 and ~1.2k per call. [`rewrite_decision`] is the pure test, with a
+//! write penalty of [`DEFAULT_OBS_MASK_WRITE_PENALTY`] (1.25 write / 0.1
+//! cached read, the Anthropic ratio). A block that does not pay is skipped, and
+//! the next block's `masked_chars` includes what it left unmasked, so it pays
+//! eventually. Each block is judged on the conversation as it stood when the
+//! block was reached, so the answer never flips on a later call.
+//!
+//! Tool-pair summaries are another history rewrite, so the agent applies them
+//! only on a call where [`rewrite_decision`] says the boundary advanced: one
+//! rewrite event per block, not one per summary batch.
 //!
 //! A "turn" is one model response, however many tool calls it made in
 //! parallel — the unit the Complexity Trap's M=10 is calibrated in. It is NOT
@@ -40,7 +56,7 @@
 //! its content is swapped for one text item, so every provider format still sees
 //! each tool call answered exactly once, in place.
 
-use crate::conversation::message::{Message, MessageContent};
+use crate::conversation::message::{Message, MessageContent, ToolResponse};
 use rmcp::model::{CallToolResult, Content, Role, Tool};
 use std::collections::{HashMap, HashSet};
 
@@ -50,6 +66,14 @@ pub const OBS_MASK_TURNS_KEY: &str = "PERMAGENT_OBS_MASK_TURNS";
 
 /// Default window, from the Complexity Trap's M=10.
 pub const DEFAULT_OBS_MASK_TURNS: usize = 10;
+
+/// Config key for the cache write penalty, in read-equivalents: what re-writing
+/// a byte of prefix costs relative to what one cached read of it saves.
+pub const OBS_MASK_WRITE_PENALTY_KEY: &str = "obs_mask_write_penalty";
+
+/// Anthropic's ratio: a cache write is billed at 1.25x the input price, a
+/// cached read at 0.1x, so a rewritten byte costs 12.5 reads of it.
+pub const DEFAULT_OBS_MASK_WRITE_PENALTY: f64 = 12.5;
 
 /// Results shorter than this are sent in full: the placeholder would save
 /// almost nothing and the short result (an exit code, a one-line error) is
@@ -64,8 +88,19 @@ pub fn configured_keep_turns() -> usize {
         .unwrap_or(DEFAULT_OBS_MASK_TURNS)
 }
 
-/// The number of oldest model turns whose tool results are masked, given
-/// `model_turns` in the conversation and a window of `keep_turns`.
+/// The configured write penalty: `obs_mask_write_penalty` from config/env, else
+/// [`DEFAULT_OBS_MASK_WRITE_PENALTY`]. A negative or non-finite value is ignored.
+pub fn configured_write_penalty() -> f64 {
+    crate::config::Config::global()
+        .get_param::<f64>(OBS_MASK_WRITE_PENALTY_KEY)
+        .ok()
+        .filter(|penalty| penalty.is_finite() && *penalty >= 0.0)
+        .unwrap_or(DEFAULT_OBS_MASK_WRITE_PENALTY)
+}
+
+/// The raw block boundary: the number of oldest model turns whose tool results
+/// are masked, given `model_turns` in the conversation and a window of
+/// `keep_turns`, before the payback test in [`rewrite_decision`].
 ///
 /// Advances in blocks of `keep_turns`: with 10, turns 0-19 mask nothing, 20-29
 /// mask the first 10, 30-39 the first 20, and so on. So between 10 and 19 of
@@ -220,9 +255,238 @@ fn model_turns(messages: &[Message]) -> (Vec<Option<usize>>, usize) {
     (turn_of, turns)
 }
 
+/// The conversation as the model sees it before masking: agent-visible
+/// messages only, each reduced to its agent-visible content.
+pub fn model_view(messages: &[Message]) -> Vec<Message> {
+    messages
+        .iter()
+        .filter(|m| m.is_agent_visible())
+        .map(|m| m.agent_visible_content())
+        .collect()
+}
+
+/// Why [`rewrite_decision`] did or did not advance the boundary.
+pub mod reason {
+    /// Masking is off (`keep_turns` 0) or no tool is read-only.
+    pub const DISABLED: &str = "disabled";
+    /// No new block boundary was reached since the previous conversation.
+    pub const NO_BLOCK_REACHED: &str = "no_block_reached";
+    /// A block was reached with no maskable result in it: nothing to re-write.
+    pub const NOTHING_TO_MASK: &str = "nothing_to_mask";
+    /// The masked bytes pay back the rewrite within the window.
+    pub const PAYS: &str = "pays";
+    /// The rewrite costs more than masking saves: keep the previous boundary.
+    pub const DOES_NOT_PAY: &str = "does_not_pay";
+}
+
+/// What happened at a masking block, for telemetry (T7) and for gating the
+/// tool-pair summaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RewriteDecision {
+    /// The boundary moved, so the sent history is rewritten on this call.
+    pub advanced: bool,
+    /// Bytes the block's newly masked results would remove from the request.
+    pub masked_chars: usize,
+    /// Bytes of the new request from the first newly masked result to the end
+    /// (masked bodies already removed), which the rewrite re-bills at the
+    /// cache-write price.
+    pub rewrite_chars: usize,
+    /// One of the [`reason`] constants.
+    pub reason: &'static str,
+}
+
+/// Size of a whole message, the unit `rewrite_chars` is counted in.
+fn message_chars(message: &Message) -> usize {
+    serde_json::to_string(message).map(|s| s.len()).unwrap_or(0)
+}
+
+/// Call id -> tool name, for every request in the conversation.
+fn tool_names(messages: &[Message]) -> HashMap<&str, &str> {
+    let mut tool_names: HashMap<&str, &str> = HashMap::new();
+    for message in messages.iter().filter(|m| m.role == Role::Assistant) {
+        for content in &message.content {
+            if let MessageContent::ToolRequest(request) = content {
+                if let Ok(call) = &request.tool_call {
+                    tool_names.insert(request.id.as_str(), &*call.name);
+                }
+            }
+        }
+    }
+    tool_names
+}
+
+/// The tool name and size of a result that masking replaces, or `None` when it
+/// is kept: an `Err`, a short result, a call whose tool is unknown, and a tool
+/// that is not read-only.
+fn maskable_result<'a>(
+    response: &ToolResponse,
+    tool_names: &HashMap<&'a str, &'a str>,
+    repeatable: &HashSet<&str>,
+) -> Option<(&'a str, usize)> {
+    let result = response.tool_result.as_ref().ok()?;
+    let chars = result_chars(result);
+    if chars < MIN_MASKABLE_CHARS {
+        return None;
+    }
+    // Only a read-only tool's output can be had again for free.
+    let name = tool_names.get(response.id.as_str()).copied()?;
+    repeatable.contains(name).then_some((name, chars))
+}
+
+/// The boundary in force for a conversation, and the decision at each block it
+/// has reached.
+struct MaskPlan {
+    turn_of: Vec<Option<usize>>,
+    turns: usize,
+    boundary: usize,
+    /// `(block boundary, decision)` for every block reached, oldest first.
+    blocks: Vec<(usize, RewriteDecision)>,
+}
+
+/// Fold the blocks reached by `messages` into the boundary in force. Block `b`
+/// is first reached when the conversation holds `b + keep_turns` turns, and is
+/// judged on exactly the messages that existed then: a pure function of the
+/// conversation and config, and one that never changes its mind about a block
+/// as the conversation grows. A block that does not pay leaves the boundary
+/// where it was; the next block then counts what this one left unmasked.
+fn plan_mask(
+    messages: &[Message],
+    keep_turns: usize,
+    repeatable: &HashSet<&str>,
+    write_penalty: f64,
+) -> MaskPlan {
+    let (turn_of, turns) = model_turns(messages);
+    let raw = mask_boundary(turns, keep_turns);
+    let mut plan = MaskPlan {
+        turn_of,
+        turns,
+        boundary: 0,
+        blocks: Vec::new(),
+    };
+    if raw == 0 || repeatable.is_empty() {
+        return plan;
+    }
+
+    let names = tool_names(messages);
+    // Bytes each message loses when masked, `None` when it loses nothing.
+    let saved: Vec<Option<usize>> = messages
+        .iter()
+        .map(|message| {
+            if message.role == Role::Assistant {
+                return None;
+            }
+            let mut total = 0usize;
+            let mut any = false;
+            for content in &message.content {
+                let MessageContent::ToolResponse(response) = content else {
+                    continue;
+                };
+                if let Some((name, chars)) = maskable_result(response, &names, repeatable) {
+                    any = true;
+                    let kept = placeholder(name, chars, keep_turns).chars().count();
+                    total += chars.saturating_sub(kept);
+                }
+            }
+            any.then_some(total)
+        })
+        .collect();
+    let sizes: Vec<usize> = messages.iter().map(message_chars).collect();
+
+    let mut block = keep_turns;
+    while block <= raw {
+        // The conversation as it stood when this block was reached: everything
+        // before the first message of model turn `block + keep_turns`.
+        let reached_at = block + keep_turns;
+        let end = plan
+            .turn_of
+            .iter()
+            .position(|turn| turn.is_some_and(|t| t >= reached_at))
+            .unwrap_or(messages.len());
+        let mut masked_chars = 0usize;
+        let mut first_masked: Option<usize> = None;
+        for (i, turn) in plan.turn_of.iter().enumerate().take(end) {
+            let newly = turn.is_some_and(|t| t >= plan.boundary && t < block);
+            if let (true, Some(bytes)) = (newly, saved[i]) {
+                masked_chars += bytes;
+                first_masked.get_or_insert(i);
+            }
+        }
+        // What the rewrite re-bills is the new request: everything from the first
+        // changed result on, with the masked bodies already gone.
+        let rewrite_chars = first_masked.map_or(0, |first| {
+            sizes[first..end]
+                .iter()
+                .sum::<usize>()
+                .saturating_sub(masked_chars)
+        });
+        let (advanced, why) = match first_masked {
+            None => (true, reason::NOTHING_TO_MASK),
+            Some(_)
+                if masked_chars as f64 * keep_turns as f64
+                    >= rewrite_chars as f64 * write_penalty =>
+            {
+                (true, reason::PAYS)
+            }
+            Some(_) => (false, reason::DOES_NOT_PAY),
+        };
+        if advanced {
+            plan.boundary = block;
+        }
+        plan.blocks.push((
+            block,
+            RewriteDecision {
+                advanced,
+                masked_chars,
+                rewrite_chars,
+                reason: why,
+            },
+        ));
+        block += keep_turns;
+    }
+    plan
+}
+
+/// Does moving from the `previous` request to the `current` one rewrite the
+/// sent history? Pure. Both slices are what the model would be sent, before
+/// masking ([`model_view`]); `current` extends `previous`.
+///
+/// `advanced` is true when the boundary in force moved, which is the one call
+/// in a block where the cache breaks anyway; the agent applies tool-pair
+/// summaries on exactly that call. The other fields describe the newest block
+/// `current` reached since `previous`, or are zero with reason
+/// [`reason::NO_BLOCK_REACHED`] / [`reason::DISABLED`].
+pub fn rewrite_decision(
+    previous: &[Message],
+    current: &[Message],
+    keep_turns: usize,
+    repeatable: &HashSet<&str>,
+    write_penalty: f64,
+) -> RewriteDecision {
+    let before = plan_mask(previous, keep_turns, repeatable, write_penalty);
+    let after = plan_mask(current, keep_turns, repeatable, write_penalty);
+    let reached_before = mask_boundary(before.turns, keep_turns);
+    match after.blocks.iter().rev().find(|(b, _)| *b > reached_before) {
+        Some((_, decision)) => RewriteDecision {
+            advanced: after.boundary > before.boundary,
+            ..*decision
+        },
+        None => RewriteDecision {
+            advanced: false,
+            masked_chars: 0,
+            rewrite_chars: 0,
+            reason: if keep_turns == 0 || repeatable.is_empty() {
+                reason::DISABLED
+            } else {
+                reason::NO_BLOCK_REACHED
+            },
+        },
+    }
+}
+
 /// Replace the bodies of tool results that answer the oldest
-/// [`mask_boundary`] model turns with a [`placeholder`]. Pure: same input,
-/// same output. Returns the input unchanged when nothing qualifies.
+/// model turns below the boundary in force ([`mask_boundary`], advanced only
+/// when it pays, see [`rewrite_decision`]) with a [`placeholder`]. Pure: same
+/// input, same output. Returns the input unchanged when nothing qualifies.
 ///
 /// A tool result "answers" model turn `k` (0-based) when it sits in a user
 /// message after the first assistant message of turn `k` and before the first
@@ -240,23 +504,16 @@ pub fn mask_old_observations(
     messages: &[Message],
     keep_turns: usize,
     repeatable: &HashSet<&str>,
+    write_penalty: f64,
 ) -> Vec<Message> {
-    let (turn_of, turns) = model_turns(messages);
-    let boundary = mask_boundary(turns, keep_turns);
+    let MaskPlan {
+        turn_of, boundary, ..
+    } = plan_mask(messages, keep_turns, repeatable, write_penalty);
     if boundary == 0 || repeatable.is_empty() {
         return messages.to_vec();
     }
 
-    let mut tool_names: HashMap<&str, &str> = HashMap::new();
-    for message in messages.iter().filter(|m| m.role == Role::Assistant) {
-        for content in &message.content {
-            if let MessageContent::ToolRequest(request) = content {
-                if let Ok(call) = &request.tool_call {
-                    tool_names.insert(request.id.as_str(), &*call.name);
-                }
-            }
-        }
-    }
+    let tool_names = tool_names(messages);
 
     let mut out = Vec::with_capacity(messages.len());
     for (message, &turn) in messages.iter().zip(turn_of.iter()) {
@@ -275,20 +532,12 @@ pub fn mask_old_observations(
             let MessageContent::ToolResponse(response) = content else {
                 continue;
             };
+            let Some((name, chars)) = maskable_result(response, &tool_names, repeatable) else {
+                continue;
+            };
             let Ok(result) = &response.tool_result else {
                 continue;
             };
-            let chars = result_chars(result);
-            if chars < MIN_MASKABLE_CHARS {
-                continue;
-            }
-            // Only a read-only tool's output can be had again for free.
-            let Some(name) = tool_names.get(response.id.as_str()).copied() else {
-                continue;
-            };
-            if !repeatable.contains(name) {
-                continue;
-            }
             let mut replacement =
                 CallToolResult::success(vec![Content::text(placeholder(name, chars, keep_turns))]);
             replacement.is_error = result.is_error;
@@ -308,6 +557,11 @@ mod tests {
     /// maskable and the windowing tests can be about WHICH results are old
     /// enough. Which tools may be masked at all is tested on its own below.
     const READ_TOOL: &str = "developer__read";
+
+    /// A write penalty of zero: every block pays. The windowing tests below are
+    /// about WHICH turns are masked, and their 400-character results would not
+    /// pay back a rewrite at the default 12.5 (that is tested on its own).
+    const ALWAYS_PAYS: f64 = 0.0;
 
     fn repeatable() -> HashSet<&'static str> {
         HashSet::from([READ_TOOL])
@@ -418,17 +672,17 @@ mod tests {
     fn short_sessions_are_untouched() {
         let messages = session(19);
         assert_eq!(
-            mask_old_observations(&messages, 10, &repeatable()),
+            mask_old_observations(&messages, 10, &repeatable(), ALWAYS_PAYS),
             messages
         );
         let long = session(50);
-        assert_eq!(mask_old_observations(&long, 0, &repeatable()), long);
+        assert_eq!(mask_old_observations(&long, 0, &repeatable(), ALWAYS_PAYS), long);
     }
 
     #[test]
     fn old_results_become_placeholders_naming_tool_and_size() {
         let messages = session(20);
-        let masked = mask_old_observations(&messages, 10, &repeatable());
+        let masked = mask_old_observations(&messages, 10, &repeatable(), ALWAYS_PAYS);
         assert_eq!(masked.len(), messages.len());
 
         // User message after assistant turn k sits at index 2k + 2.
@@ -456,7 +710,7 @@ mod tests {
 
     #[test]
     fn pairing_is_preserved_for_every_call() {
-        let masked = mask_old_observations(&session(35), 10, &repeatable());
+        let masked = mask_old_observations(&session(35), 10, &repeatable(), ALWAYS_PAYS);
         let requests: Vec<String> = masked
             .iter()
             .flat_map(|m| m.content.iter())
@@ -492,8 +746,8 @@ mod tests {
         let full = session(46);
         let at = |turns: usize| &full[..1 + 2 * turns];
         for t in 20..45 {
-            let now = mask_old_observations(at(t), 10, &repeatable());
-            let next = mask_old_observations(at(t + 1), 10, &repeatable());
+            let now = mask_old_observations(at(t), 10, &repeatable(), ALWAYS_PAYS);
+            let next = mask_old_observations(at(t + 1), 10, &repeatable(), ALWAYS_PAYS);
             let same_block = mask_boundary(t, 10) == mask_boundary(t + 1, 10);
             let now_json = serde_json::to_string(&now).unwrap();
             let next_prefix = serde_json::to_string(&next[..now.len()]).unwrap();
@@ -501,6 +755,182 @@ mod tests {
                 now_json == next_prefix,
                 same_block,
                 "t={t}: prefix must change exactly when the block advances"
+            );
+        }
+    }
+
+    /// `turns` tool rounds whose result in round `t` is `chars(t)` long.
+    fn sized_session(turns: usize, chars: impl Fn(usize) -> usize) -> Vec<Message> {
+        let mut messages = vec![Message::user().with_text("fix the bug")];
+        for t in 0..turns {
+            let id = format!("call_{t}");
+            messages.push(
+                Message::assistant()
+                    .with_text(format!("step {t}"))
+                    .with_tool_request(&id, Ok(CallToolRequestParams::new(READ_TOOL))),
+            );
+            messages.push(Message::user().with_tool_response(
+                &id,
+                Ok(CallToolResult::success(vec![Content::text(format!(
+                    "{id}: {}",
+                    "x".repeat(chars(t))
+                ))])),
+            ));
+        }
+        messages
+    }
+
+    /// Big old results, small recent ones: the first block pays and later
+    /// blocks (masking small results) do not.
+    fn big_then_small(turns: usize) -> Vec<Message> {
+        sized_session(turns, |t| if t < 10 { 20_000 } else { MIN_MASKABLE_CHARS })
+    }
+
+    /// The incident shape (session 20261019_6): ordinary-sized results, a
+    /// block boundary reached, and masking would save a few kilobytes while
+    /// re-billing the whole request. The boundary must stay where it was.
+    #[test]
+    fn a_masking_boundary_does_not_advance_when_the_rewrite_costs_more_than_the_masking_saves_20261020(
+    ) {
+        let messages = session(20);
+        let previous = &messages[..1 + 2 * 19];
+        let decision = rewrite_decision(
+            previous,
+            &messages,
+            10,
+            &repeatable(),
+            DEFAULT_OBS_MASK_WRITE_PENALTY,
+        );
+        assert!(!decision.advanced);
+        assert_eq!(decision.reason, reason::DOES_NOT_PAY);
+        assert!(decision.masked_chars > 0);
+        assert!(
+            (decision.masked_chars as f64) * 10.0
+                < (decision.rewrite_chars as f64) * DEFAULT_OBS_MASK_WRITE_PENALTY,
+            "{decision:?}"
+        );
+        // And the request really is unchanged: nothing is masked.
+        assert_eq!(
+            mask_old_observations(
+                &messages,
+                10,
+                &repeatable(),
+                DEFAULT_OBS_MASK_WRITE_PENALTY
+            ),
+            messages
+        );
+    }
+
+    #[test]
+    fn a_masking_boundary_advances_when_masking_pays_20261020() {
+        let messages = big_then_small(20);
+        let previous = &messages[..1 + 2 * 19];
+        let decision = rewrite_decision(
+            previous,
+            &messages,
+            10,
+            &repeatable(),
+            DEFAULT_OBS_MASK_WRITE_PENALTY,
+        );
+        assert!(decision.advanced);
+        assert_eq!(decision.reason, reason::PAYS);
+        assert!(
+            (decision.masked_chars as f64) * 10.0
+                >= (decision.rewrite_chars as f64) * DEFAULT_OBS_MASK_WRITE_PENALTY,
+            "{decision:?}"
+        );
+        let masked = mask_old_observations(
+            &messages,
+            10,
+            &repeatable(),
+            DEFAULT_OBS_MASK_WRITE_PENALTY,
+        );
+        assert!(result_text(&masked[2])
+            .unwrap()
+            .starts_with("[observation masked"));
+        assert_eq!(masked[2 * 10 + 2], messages[2 * 10 + 2], "recent turns kept");
+    }
+
+    /// A zero window, or no read-only tool, is reported as disabled; a
+    /// conversation that reached no new block is reported as such.
+    #[test]
+    fn the_decision_names_why_nothing_happened() {
+        let messages = session(12);
+        let now = rewrite_decision(
+            &messages[..messages.len() - 2],
+            &messages,
+            10,
+            &repeatable(),
+            DEFAULT_OBS_MASK_WRITE_PENALTY,
+        );
+        assert!(!now.advanced);
+        assert_eq!(now.reason, reason::NO_BLOCK_REACHED);
+        let off = rewrite_decision(
+            &messages[..messages.len() - 2],
+            &messages,
+            0,
+            &repeatable(),
+            DEFAULT_OBS_MASK_WRITE_PENALTY,
+        );
+        assert_eq!(off.reason, reason::DISABLED);
+    }
+
+    /// The agent applies tool-pair summaries on the call where this says the
+    /// boundary advanced, and on no other. Over a long session that is the one
+    /// call that reaches the first block, not the later blocks that do not
+    /// pay and not the calls in between.
+    #[test]
+    fn tool_pair_summaries_are_applied_only_at_a_masking_boundary_20261020() {
+        let full = big_then_small(46);
+        let at = |turns: usize| &full[..1 + 2 * turns];
+        let mut advanced_after = Vec::new();
+        for t in 0..45 {
+            let decision = rewrite_decision(
+                at(t),
+                at(t + 1),
+                10,
+                &repeatable(),
+                DEFAULT_OBS_MASK_WRITE_PENALTY,
+            );
+            if decision.advanced {
+                advanced_after.push(t + 1);
+            }
+            if t + 1 == 30 {
+                // The second block is reached but small results do not pay:
+                // no rewrite, so no summaries either.
+                assert!(!decision.advanced);
+                assert_eq!(decision.reason, reason::DOES_NOT_PAY);
+            }
+        }
+        assert_eq!(advanced_after, vec![20], "turns at which the boundary moved");
+    }
+
+    /// The cache property the whole change is for: once a block has been
+    /// skipped because it does not pay, the request is a byte-prefix of the
+    /// next one, call after call, straight through the raw block boundaries.
+    #[test]
+    fn between_boundaries_the_sent_conversation_is_byte_identical_turn_to_turn_20261020() {
+        let full = big_then_small(46);
+        let at = |turns: usize| &full[..1 + 2 * turns];
+        let sent = |turns: usize| {
+            mask_old_observations(
+                at(turns),
+                10,
+                &repeatable(),
+                DEFAULT_OBS_MASK_WRITE_PENALTY,
+            )
+        };
+        // The one rewrite: turn 19 sends nothing masked, turn 20 masks the block.
+        let before = serde_json::to_string(&sent(19)).unwrap();
+        let after = serde_json::to_string(&sent(20)[..sent(19).len()]).unwrap();
+        assert_ne!(before, after);
+        for t in 20..45 {
+            let now = sent(t);
+            let next = sent(t + 1);
+            assert_eq!(
+                serde_json::to_string(&now).unwrap(),
+                serde_json::to_string(&next[..now.len()]).unwrap(),
+                "t={t}: the request must only grow"
             );
         }
     }
@@ -532,7 +962,7 @@ mod tests {
             result.created = t as i64;
             messages.push(result);
         }
-        let masked = mask_old_observations(&messages, 10, &repeatable());
+        let masked = mask_old_observations(&messages, 10, &repeatable(), ALWAYS_PAYS);
         assert_eq!(masked[2], messages[2], "short result kept");
         assert_eq!(masked[4], messages[4], "Err result kept");
         // A long is_error result is masked but keeps its error flag.
@@ -557,7 +987,7 @@ mod tests {
         if let MessageContent::ToolRequest(r) = &mut messages[1].content[1] {
             r.id = "renamed".into();
         }
-        let masked = mask_old_observations(&messages, 10, &repeatable());
+        let masked = mask_old_observations(&messages, 10, &repeatable(), ALWAYS_PAYS);
         assert_eq!(masked[2], messages[2], "orphaned result kept in full");
         // Its neighbours in the masked block are still masked.
         assert!(result_text(&masked[4])
@@ -573,7 +1003,7 @@ mod tests {
         let messages = parallel_session(5, 4);
         assert_eq!(model_turns(&messages).1, 5);
         assert_eq!(
-            mask_old_observations(&messages, 10, &repeatable()),
+            mask_old_observations(&messages, 10, &repeatable(), ALWAYS_PAYS),
             messages
         );
     }
@@ -584,7 +1014,7 @@ mod tests {
     fn the_window_keeps_whole_recent_turns_when_calls_run_in_parallel() {
         let (steps, calls) = (20, 4);
         let messages = parallel_session(steps, calls);
-        let masked = mask_old_observations(&messages, 10, &repeatable());
+        let masked = mask_old_observations(&messages, 10, &repeatable(), ALWAYS_PAYS);
         for s in 0..steps {
             for c in 0..calls {
                 // Result of call k sits at 2k + 2 (after the opening message).
@@ -645,8 +1075,8 @@ mod tests {
         let full = parallel_session(36, calls);
         let at = |steps: usize| &full[..1 + 2 * calls * steps];
         for t in 20..35 {
-            let now = mask_old_observations(at(t), 10, &repeatable());
-            let next = mask_old_observations(at(t + 1), 10, &repeatable());
+            let now = mask_old_observations(at(t), 10, &repeatable(), ALWAYS_PAYS);
+            let next = mask_old_observations(at(t + 1), 10, &repeatable(), ALWAYS_PAYS);
             let same_block = mask_boundary(t, 10) == mask_boundary(t + 1, 10);
             let now_json = serde_json::to_string(&now).unwrap();
             let next_prefix = serde_json::to_string(&next[..now.len()]).unwrap();
@@ -695,7 +1125,7 @@ mod tests {
         }
         assert_eq!(model_turns(&messages).1, 26);
 
-        let masked = mask_old_observations(&messages, 10, &repeatable());
+        let masked = mask_old_observations(&messages, 10, &repeatable(), ALWAYS_PAYS);
         assert_eq!(
             masked[2], messages[2],
             "the worker's report is kept in full"
@@ -711,7 +1141,7 @@ mod tests {
         }
         // With no read-only tool at all, nothing is masked.
         assert_eq!(
-            mask_old_observations(&messages, 10, &HashSet::new()),
+            mask_old_observations(&messages, 10, &HashSet::new(), ALWAYS_PAYS),
             messages
         );
     }
