@@ -290,6 +290,10 @@ pub trait TextToSpeech: Send + Sync {
     /// Words in `text` the backend would have to guess at (spell, or a
     /// last-resort split). Used to coach the model *before* it speaks a name
     /// the user just said, rather than discovering the spelling live.
+    // The daemon binary compiles this module without the lib callers of this
+    // default (`cargo clippy --bins -D warnings`, gate 5b 2026-10-20); the
+    // method is part of the trait contract for backends and tests.
+    #[allow(dead_code)]
     fn unresolved_words(&self, _text: &str) -> Vec<String> {
         Vec::new()
     }
