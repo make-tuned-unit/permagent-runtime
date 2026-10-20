@@ -1297,6 +1297,8 @@ impl Agent {
         )
         .then(|| extensions_info.iter().map(|e| e.name.clone()).collect());
 
+        let inventory_style = self.capability_inventory_style(declared_extensions.is_some());
+
         let (extension_count, tool_count) = self
             .extension_manager
             .get_extension_and_tool_counts(session_id)
@@ -1410,6 +1412,7 @@ impl Agent {
             .with_scheduled_job_count(scheduled_job_count)
             .with_dispatchable_workers(dispatchable_workers)
             .with_agent_briefings(agent_briefings)
+            .with_inventory_style(inventory_style)
             .with_declared_extensions(declared_extensions)
             .with_voice_profile(voice_turn)
             // Tool-calling discipline is a per-family concern, so the family

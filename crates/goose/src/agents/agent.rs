@@ -2475,6 +2475,24 @@ impl Agent {
         }
     }
 
+    /// The capability-inventory style for this agent's sessions: the one
+    /// decision behind both the prompt's compact index and the
+    /// `describe_capability` tool. `has_declared_extensions` is true for a
+    /// CLI/recipe session (the prompt path knows it directly; the tool path
+    /// derives it from the platform, as `reply_parts` does).
+    pub(crate) fn capability_inventory_style(
+        &self,
+        has_declared_extensions: bool,
+    ) -> crate::agents::self_knowledge::InventoryStyle {
+        crate::agents::self_knowledge::inventory_style_for(
+            &self.config.goose_platform,
+            has_declared_extensions,
+            self.config.headless_coding_coordinator,
+            self.config.compact_worker_profile,
+            crate::agents::self_knowledge::InventoryStyle::configured(),
+        )
+    }
+
     pub async fn list_tools(&self, session_id: &str, extension_name: Option<String>) -> Vec<Tool> {
         let mut prefixed_tools = self
             .extension_manager
@@ -2507,9 +2525,10 @@ impl Agent {
         // at `describe_capability` always has the tool, and a recipe/CLI session
         // is unchanged.
         if (extension_name.is_none() || extension_name.as_deref() == Some("platform"))
-            && !matches!(self.config.goose_platform, GoosePlatform::GooseCli)
-            && crate::agents::self_knowledge::InventoryStyle::configured()
-                == crate::agents::self_knowledge::InventoryStyle::Compact
+            && self.capability_inventory_style(matches!(
+                self.config.goose_platform,
+                GoosePlatform::GooseCli
+            )) == crate::agents::self_knowledge::InventoryStyle::Compact
         {
             prefixed_tools.push(platform_tools::describe_capability_tool());
         }

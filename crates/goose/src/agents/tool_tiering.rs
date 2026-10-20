@@ -59,6 +59,9 @@ a tool you do not see, call find_tools with keywords, then enable_tools with the
 exact name; its schema is in your tool list from your next step on, for the rest \
 of the session.";
 
+/// Tool the compact capability inventory points at; core whatever the allowlist.
+const ALWAYS_CORE_TOOL: &str = "describe_capability";
+
 /// The pattern that disables tiering when it appears in the allowlist.
 pub const ALL_TOOLS_PATTERN: &str = "*";
 
@@ -301,6 +304,13 @@ impl TierPlan {
     /// Core tool: sent on every request without being enabled.
     pub fn is_core(&self, tool: &Tool) -> bool {
         if allows_everything(&self.allowlist) {
+            return true;
+        }
+        // The compact capability inventory tells the model to call this tool,
+        // so a custom allowlist cannot defer it.
+        if tool.name.as_ref() == ALWAYS_CORE_TOOL
+            || tool.name.ends_with(concat!("__", "describe_capability"))
+        {
             return true;
         }
         if let Some(owner) = get_tool_owner(tool).map(|o| key_of(&o)) {
@@ -768,6 +778,22 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(all.filter(tools).len(), 2);
+    }
+
+    #[test]
+    fn describe_capability_stays_core_under_a_custom_allowlist_20261020() {
+        let p = TierPlan {
+            allowlist: resolve_allowlist(Some(vec!["finance__*".to_string()])),
+            ..Default::default()
+        };
+        let tools = vec![
+            tool("platform__describe_capability", "Describe.", 10),
+            tool("shell", "Run a command.", 10),
+        ];
+        assert_eq!(
+            names(&p.filter(tools)),
+            vec!["platform__describe_capability"]
+        );
     }
 
     #[test]

@@ -918,12 +918,50 @@ impl InventoryStyle {
     }
 }
 
+/// The one place that decides whether a session gets the compact inventory and
+/// the `describe_capability` tool that goes with it. Both the system prompt and
+/// the tool list ask this, so a prompt never points at a tool the session lacks.
+/// Compact only for the daemon's resident chat; Full for a CLI/recipe session,
+/// a session with declared extensions, the headless coding coordinator (its
+/// tool list is stripped to a narrow set) and the compact worker profile (which
+/// also skips the other always-on platform tools). `configured` is the style
+/// the `capability_inventory` key asks for.
+pub fn inventory_style_for(
+    platform: &crate::agents::GoosePlatform,
+    has_declared_extensions: bool,
+    headless_coding_coordinator: bool,
+    compact_worker_profile: bool,
+    configured: InventoryStyle,
+) -> InventoryStyle {
+    if matches!(platform, crate::agents::GoosePlatform::GooseCli)
+        || has_declared_extensions
+        || headless_coding_coordinator
+        || compact_worker_profile
+    {
+        InventoryStyle::Full
+    } else {
+        configured
+    }
+}
+
+/// Sentence-ending abbreviations that do not end a summary.
+const SUMMARY_ABBREVIATIONS: [&str; 3] = ["e.g.", "i.e.", "vs."];
+
 /// The first sentence of `text`, at most [`COMPACT_SUMMARY_MAX_CHARS`]
 /// characters, with no trailing period. A longer sentence is cut at a word
 /// boundary and ends in an ellipsis.
 fn compact_summary(text: &str) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let first = flat.split(". ").next().unwrap_or("").trim_end_matches('.');
+    // The first ". " that is not the tail of an abbreviation like "e.g.".
+    let mut end = flat.len();
+    for (i, _) in flat.match_indices(". ") {
+        let head = &flat[..i + 1];
+        if !SUMMARY_ABBREVIATIONS.iter().any(|a| head.ends_with(a)) {
+            end = i;
+            break;
+        }
+    }
+    let first = flat[..end].trim_end_matches('.');
     if first.chars().count() <= COMPACT_SUMMARY_MAX_CHARS {
         return first.to_string();
     }
@@ -3017,6 +3055,11 @@ mod tests {
                 .name
                 .to_string(),
         );
+        inv.insert(
+            crate::agents::platform_tools::describe_capability_tool()
+                .name
+                .to_string(),
+        );
         inv.extend(KNOWN_DYNAMIC_TOOLS.iter().map(|s| s.to_string()));
         inv
     }
@@ -3408,7 +3451,10 @@ mod tests {
                 .collect();
             assert_eq!(bullets.len(), full_names.len(), "{heading}");
             for line in bullets {
-                let summary = line.rsplit(" — ").next().unwrap();
+                assert!(!line.contains('\n'), "{heading}: not one line: {line:?}");
+                // The summary is everything after the first " — " (the name
+                // and state come before it and contain none).
+                let summary = line.split_once(" — ").map(|(_, s)| s).unwrap();
                 assert!(
                     summary.chars().count() <= COMPACT_SUMMARY_MAX_CHARS,
                     "{heading}: summary over {COMPACT_SUMMARY_MAX_CHARS} chars: {line:?}"
@@ -3418,7 +3464,12 @@ mod tests {
         }
         assert!(
             compact_bytes <= 12 * 1024,
-            "the three inventory sections must fit in 12 KB, got {compact_bytes} bytes"
+            "the three inventory sections must fit in 12 KB, got {compact_bytes} bytes \
+             (full: {} bytes)",
+            INVENTORY_HEADINGS
+                .iter()
+                .map(|h| section(&full, h).len())
+                .sum::<usize>()
         );
         assert!(
             compact.len() < full.len(),
@@ -3526,6 +3577,29 @@ mod tests {
             scoped.build_parts_with(InventoryStyle::Full),
             "recipe/CLI sessions keep their inventory whatever the style"
         );
+    }
+
+    #[test]
+    fn the_inventory_style_is_decided_in_one_place_for_every_session_shape_20261020() {
+        use crate::agents::GoosePlatform::{GooseCli, GooseDesktop};
+        let c = InventoryStyle::Compact;
+        let f = InventoryStyle::Full;
+        // (platform is CLI, declared, headless coordinator, compact worker) -> style
+        assert_eq!(inventory_style_for(&GooseDesktop, false, false, false, c), c);
+        assert_eq!(inventory_style_for(&GooseDesktop, false, false, false, f), f);
+        assert_eq!(inventory_style_for(&GooseCli, false, false, false, c), f);
+        assert_eq!(inventory_style_for(&GooseDesktop, true, false, false, c), f);
+        assert_eq!(inventory_style_for(&GooseDesktop, false, true, false, c), f);
+        assert_eq!(inventory_style_for(&GooseDesktop, false, false, true, c), f);
+    }
+
+    #[test]
+    fn compact_summary_does_not_split_on_abbreviations_20261020() {
+        assert_eq!(
+            compact_summary("Reads things, e.g. mail and notes, i.e. your inbox. Then more."),
+            "Reads things, e.g. mail and notes, i.e. your inbox"
+        );
+        assert_eq!(compact_summary("Fast vs. slow paths. Next."), "Fast vs. slow paths");
     }
 
     #[test]

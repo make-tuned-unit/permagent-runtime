@@ -120,6 +120,10 @@ pub struct SystemPromptBuilder<'a, M> {
     /// True on a voice turn: render the slim voice prompt instead of the
     /// coding/system prompt (V-13).
     voice_profile: bool,
+    /// The capability-inventory style the caller decided with
+    /// [`self_knowledge::inventory_style_for`]. `None` decides it here from the
+    /// builder's own fields (desktop platform, no compact worker profile).
+    inventory_style: Option<crate::agents::self_knowledge::InventoryStyle>,
 }
 
 impl<'a> SystemPromptBuilder<'a, PromptManager> {
@@ -166,6 +170,16 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
     /// The persona, capability guardrails, extensions and recipe stay intact.
     pub fn with_headless_coding_coordinator(mut self, enabled: bool) -> Self {
         self.headless_coding_coordinator = enabled;
+        self
+    }
+
+    /// Pin the capability-inventory style, so the prompt and the tool list use
+    /// the same decision (see `self_knowledge::inventory_style_for`).
+    pub fn with_inventory_style(
+        mut self,
+        style: crate::agents::self_knowledge::InventoryStyle,
+    ) -> Self {
+        self.inventory_style = Some(style);
         self
     }
 
@@ -364,15 +378,15 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
                 agent_briefings: self.agent_briefings.clone(),
                 declared_extensions: self.declared_extensions.clone(),
             }
-            .build_parts_with(
-                // Only the daemon's resident chat (no declared extensions) gets
-                // the one-line index; a recipe/CLI session keeps its inventory.
-                if self.declared_extensions.is_some() {
-                    crate::agents::self_knowledge::InventoryStyle::Full
-                } else {
-                    crate::agents::self_knowledge::InventoryStyle::configured()
-                },
-            );
+            .build_parts_with(self.inventory_style.unwrap_or_else(|| {
+                crate::agents::self_knowledge::inventory_style_for(
+                    &crate::agents::GoosePlatform::GooseDesktop,
+                    self.declared_extensions.is_some(),
+                    self.headless_coding_coordinator,
+                    false,
+                    crate::agents::self_knowledge::InventoryStyle::configured(),
+                )
+            }));
 
         let context = SystemPromptContext {
             agent_persona_block: persona_block.clone(),
@@ -737,6 +751,7 @@ impl PromptManager {
             declared_extensions: None,
             model_family: None,
             voice_profile: false,
+            inventory_style: None,
         }
     }
 
