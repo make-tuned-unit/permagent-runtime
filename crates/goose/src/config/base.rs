@@ -291,7 +291,12 @@ pub fn pin_config_to_temp_root_for_tests() {
 /// Exporting the real locations once, at process start, makes every child
 /// process reuse them whatever `HOME` is later. A variable already set, or a
 /// location that does not exist, is left alone.
-fn preserve_real_toolchain_homes() {
+///
+/// Public because the lib ctor covers only this crate's own unit tests: an
+/// integration-test binary links the library without `cfg(test)`, so one that
+/// points `HOME` at a tempdir must call this first, before it sets `HOME`.
+#[doc(hidden)]
+pub fn preserve_real_toolchain_homes() {
     let Some(home) = env::var_os("HOME").map(PathBuf::from) else {
         return;
     };
