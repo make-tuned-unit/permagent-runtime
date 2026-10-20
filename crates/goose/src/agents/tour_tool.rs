@@ -17,11 +17,27 @@ use rmcp::model::Content;
 use super::Agent;
 use crate::agents::self_knowledge::teachable::{find_teachable, teachable_ids};
 use crate::agents::self_knowledge::usage::mark_taught;
-use crate::agents::self_knowledge::{find_descriptor, lesson_for, TOUR_COMPLETED_KEY};
+use crate::agents::self_knowledge::{
+    capability_names, describe_capability, find_descriptor, lesson_for, FeatureFlags,
+    TOUR_COMPLETED_KEY,
+};
 use crate::config::Config;
 use crate::mcp_utils::ToolResult;
 
 impl Agent {
+    /// Handle a `describe_capability` tool call: the full prose behind one line
+    /// of the compact capability inventory. Sync and read-only.
+    pub fn handle_describe_capability(&self, name: &str) -> ToolResult<Vec<Content>> {
+        let flags = FeatureFlags::from_live_config();
+        let text = describe_capability(name, flags).unwrap_or_else(|| {
+            format!(
+                "No capability named \"{name}\". Names: {}.",
+                capability_names(flags).join(", ")
+            )
+        });
+        Ok(vec![Content::text(text)])
+    }
+
     /// Handle a `load_feature_lesson` tool call. Sync — reads process-global
     /// descriptor data and the config flag; no async work.
     pub fn handle_load_feature_lesson(&self, feature_id: &str) -> ToolResult<Vec<Content>> {

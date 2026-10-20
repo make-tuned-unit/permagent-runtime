@@ -120,6 +120,10 @@ pub struct SystemPromptBuilder<'a, M> {
     /// True on a voice turn: render the slim voice prompt instead of the
     /// coding/system prompt (V-13).
     voice_profile: bool,
+    /// The capability-inventory style the caller decided with
+    /// [`self_knowledge::inventory_style_for`]. `None` decides it here from the
+    /// builder's own fields (desktop platform, no compact worker profile).
+    inventory_style: Option<crate::agents::self_knowledge::InventoryStyle>,
 }
 
 impl<'a> SystemPromptBuilder<'a, PromptManager> {
@@ -166,6 +170,16 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
     /// The persona, capability guardrails, extensions and recipe stay intact.
     pub fn with_headless_coding_coordinator(mut self, enabled: bool) -> Self {
         self.headless_coding_coordinator = enabled;
+        self
+    }
+
+    /// Pin the capability-inventory style, so the prompt and the tool list use
+    /// the same decision (see `self_knowledge::inventory_style_for`).
+    pub fn with_inventory_style(
+        mut self,
+        style: crate::agents::self_knowledge::InventoryStyle,
+    ) -> Self {
+        self.inventory_style = Some(style);
         self
     }
 
@@ -364,7 +378,15 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
                 agent_briefings: self.agent_briefings.clone(),
                 declared_extensions: self.declared_extensions.clone(),
             }
-            .build_parts();
+            .build_parts_with(self.inventory_style.unwrap_or_else(|| {
+                crate::agents::self_knowledge::inventory_style_for(
+                    &crate::agents::GoosePlatform::GooseDesktop,
+                    self.declared_extensions.is_some(),
+                    self.headless_coding_coordinator,
+                    false,
+                    crate::agents::self_knowledge::InventoryStyle::configured(),
+                )
+            }));
 
         let context = SystemPromptContext {
             agent_persona_block: persona_block.clone(),
@@ -729,6 +751,7 @@ impl PromptManager {
             declared_extensions: None,
             model_family: None,
             voice_profile: false,
+            inventory_style: None,
         }
     }
 
@@ -881,6 +904,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
@@ -958,6 +982,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let build_with = |first_name: &str| {
@@ -1000,6 +1025,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
@@ -1028,6 +1054,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let mut manager =
@@ -1078,6 +1105,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
         let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
 
@@ -1132,6 +1160,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
         let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
 
@@ -1175,6 +1204,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
         let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
         let parts = manager
@@ -1202,6 +1232,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
         let mut manager =
             PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
@@ -1261,6 +1292,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
         let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
 
@@ -1325,6 +1357,64 @@ mod tests {
             );
         }
         assert_snapshot!(table);
+    }
+
+    /// CHATFIX T2: the desktop chat's capability inventory is a one-line index
+    /// by default, and a recipe/CLI session (declared extensions) keeps its
+    /// inventory byte for byte. The tests above pin `CAPABILITY_INVENTORY=full`
+    /// so their snapshots stay the full-prose reference.
+    #[test]
+    fn the_default_prompt_carries_the_compact_inventory_and_a_declared_session_does_not_20261020() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let temp_root = tmp_dir.path().display().to_string();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(temp_root.as_str())),
+            ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
+            ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", None),
+        ]);
+        let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+        let declared = || {
+            Some(
+                CODING_HARNESS_EXTENSIONS
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>(),
+            )
+        };
+
+        let compact = manager.builder().build();
+        assert!(compact.contains("`describe_capability`"));
+
+        let scoped_default = manager
+            .builder()
+            .with_declared_extensions(declared())
+            .build();
+        assert!(!scoped_default.contains("`describe_capability`"));
+
+        drop(_guard);
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(temp_root.as_str())),
+            ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
+            ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
+        ]);
+        let full = manager.builder().build();
+        assert!(!full.contains("`describe_capability`"));
+        assert!(
+            compact.len() + 20_000 < full.len(),
+            "the compact prompt ({} bytes) should be tens of KB under the full one ({} bytes)",
+            compact.len(),
+            full.len()
+        );
+        let scoped_full = manager
+            .builder()
+            .with_declared_extensions(declared())
+            .build();
+        assert_eq!(
+            scoped_default, scoped_full,
+            "a declared-extension session ignores the inventory style"
+        );
     }
 
     #[test]
@@ -1502,6 +1592,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
@@ -1519,6 +1610,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
@@ -1543,6 +1635,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let manager = PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
@@ -1578,6 +1671,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
         let session_manager = Arc::new(SessionManager::new(tmp_dir.path().to_path_buf()));
         let session = session_manager
@@ -1639,6 +1733,7 @@ mod tests {
             ("HOME", Some(temp_root.as_str())),
             ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
             ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
         ]);
 
         let mut manager =

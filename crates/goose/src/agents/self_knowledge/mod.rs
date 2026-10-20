@@ -590,6 +590,18 @@ impl SelfKnowledgeBuilder {
     /// reported — it just rides after the cache breakpoint, where changing it
     /// costs its own tokens instead of the whole prompt.
     pub fn build_parts(&self) -> (String, String) {
+        self.build_parts_with(InventoryStyle::Full)
+    }
+
+    /// [`build_parts`](Self::build_parts) with the inventory rendered in the
+    /// given style. [`InventoryStyle::Compact`] turns each tool group, worker
+    /// and surface into one line (name, state, first sentence) and ends the
+    /// surfaces with a pointer to `describe_capability`, which returns the full
+    /// prose that line dropped. Only the unscoped (desktop chat) inventory is
+    /// ever compacted: a scoped session already omits workers and surfaces, and
+    /// its tools section stays as it was.
+    pub fn build_parts_with(&self, style: InventoryStyle) -> (String, String) {
+        let compact = style == InventoryStyle::Compact && self.declared_extensions.is_none();
         let mut out = String::new();
         let name = &self.agent_display_name;
 
@@ -633,12 +645,23 @@ impl SelfKnowledgeBuilder {
             } else {
                 "available — enable to use"
             };
-            writeln!(
-                out,
-                "- **{}** [{}] — {}. {}",
-                desc.display_name, state, desc.what_it_does, desc.why_it_matters
-            )
-            .ok();
+            if compact {
+                writeln!(
+                    out,
+                    "- **{}** [{}] — {}",
+                    desc.display_name,
+                    state,
+                    compact_summary(desc.what_it_does)
+                )
+                .ok();
+            } else {
+                writeln!(
+                    out,
+                    "- **{}** [{}] — {}. {}",
+                    desc.display_name, state, desc.what_it_does, desc.why_it_matters
+                )
+                .ok();
+            }
         }
         // The pointer, not an enumeration: a scoped session (e.g. the coding
         // harness's 3 extensions) must not read this list as the whole of
@@ -680,12 +703,22 @@ impl SelfKnowledgeBuilder {
                 if !worker_descriptor_visible(d, self.flags) {
                     continue;
                 }
-                writeln!(
-                    out,
-                    "- **{}** — {}. {}",
-                    d.display_name, d.what_it_does, d.why_it_matters
-                )
-                .ok();
+                if compact {
+                    writeln!(
+                        out,
+                        "- **{}** — {}",
+                        d.display_name,
+                        compact_summary(d.what_it_does)
+                    )
+                    .ok();
+                } else {
+                    writeln!(
+                        out,
+                        "- **{}** — {}. {}",
+                        d.display_name, d.what_it_does, d.why_it_matters
+                    )
+                    .ok();
+                }
             }
         }
 
@@ -700,10 +733,29 @@ impl SelfKnowledgeBuilder {
             writeln!(out, "\n## Surfaces the user can see").ok();
             for d in SURFACE_DESCRIPTORS {
                 // Static surfaces render editorial-only — no live status claim.
+                if compact {
+                    writeln!(
+                        out,
+                        "- **{}** — {}",
+                        d.display_name,
+                        compact_summary(d.what_it_does)
+                    )
+                    .ok();
+                } else {
+                    writeln!(
+                        out,
+                        "- **{}** — {}. {}",
+                        d.display_name, d.what_it_does, d.why_it_matters
+                    )
+                    .ok();
+                }
+            }
+            if compact {
                 writeln!(
                     out,
-                    "- **{}** — {}. {}",
-                    d.display_name, d.what_it_does, d.why_it_matters
+                    "\nEach line above is a one-line summary. Call `describe_capability` with a \
+                     name from it (or its id) for the full description of that tool group, \
+                     background worker or surface before you answer from it in detail."
                 )
                 .ok();
             }
@@ -823,6 +875,175 @@ impl SelfKnowledgeBuilder {
     /// Live state for a Queryable worker, or `None` for Static / unavailable.
     fn worker_live_state(&self, d: &FeatureDescriptor) -> Option<String> {
         worker_live_state_for(d, self.scheduled_job_count, self.flags)
+    }
+}
+
+// ── Compact inventory + on-demand detail ───────────────────────────────
+
+/// Config key (string) choosing how the desktop chat's capability inventory is
+/// rendered: `compact` (the default) or `full`. Recipe/CLI sessions that declare
+/// their extensions are never compacted, whatever this says.
+pub const CAPABILITY_INVENTORY_KEY: &str = "capability_inventory";
+
+/// The longest summary a compact inventory line carries, in characters.
+pub const COMPACT_SUMMARY_MAX_CHARS: usize = 110;
+
+/// How the tools / workers / surfaces inventory is rendered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventoryStyle {
+    /// Every item as a full paragraph: what it does and why it matters.
+    Full,
+    /// Every item as one line; the rest is a `describe_capability` call away.
+    Compact,
+}
+
+impl InventoryStyle {
+    /// Parse the config value. Anything but `full` (case-insensitive), including
+    /// an absent or unreadable value, is the default: compact.
+    pub fn from_config_value(value: Option<&str>) -> Self {
+        match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("full") => InventoryStyle::Full,
+            _ => InventoryStyle::Compact,
+        }
+    }
+
+    /// The style [`CAPABILITY_INVENTORY_KEY`] asks for in the global config.
+    pub fn configured() -> Self {
+        Self::from_config_value(
+            crate::config::Config::global()
+                .get_param::<String>(CAPABILITY_INVENTORY_KEY)
+                .ok()
+                .as_deref(),
+        )
+    }
+}
+
+/// The one place that decides whether a session gets the compact inventory and
+/// the `describe_capability` tool that goes with it. Both the system prompt and
+/// the tool list ask this, so a prompt never points at a tool the session lacks.
+/// Compact only for the daemon's resident chat; Full for a CLI/recipe session,
+/// a session with declared extensions, the headless coding coordinator (its
+/// tool list is stripped to a narrow set) and the compact worker profile (which
+/// also skips the other always-on platform tools). `configured` is the style
+/// the `capability_inventory` key asks for.
+pub fn inventory_style_for(
+    platform: &crate::agents::GoosePlatform,
+    has_declared_extensions: bool,
+    headless_coding_coordinator: bool,
+    compact_worker_profile: bool,
+    configured: InventoryStyle,
+) -> InventoryStyle {
+    if matches!(platform, crate::agents::GoosePlatform::GooseCli)
+        || has_declared_extensions
+        || headless_coding_coordinator
+        || compact_worker_profile
+    {
+        InventoryStyle::Full
+    } else {
+        configured
+    }
+}
+
+/// Sentence-ending abbreviations that do not end a summary.
+const SUMMARY_ABBREVIATIONS: [&str; 3] = ["e.g.", "i.e.", "vs."];
+
+/// The first sentence of `text`, at most [`COMPACT_SUMMARY_MAX_CHARS`]
+/// characters, with no trailing period. A longer sentence is cut at a word
+/// boundary and ends in an ellipsis.
+fn compact_summary(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // The first ". " that is not the tail of an abbreviation like "e.g.".
+    let mut end = flat.len();
+    for (i, _) in flat.match_indices(". ") {
+        let head = &flat[..i + 1];
+        if !SUMMARY_ABBREVIATIONS.iter().any(|a| head.ends_with(a)) {
+            end = i;
+            break;
+        }
+    }
+    let first = flat[..end].trim_end_matches('.');
+    if first.chars().count() <= COMPACT_SUMMARY_MAX_CHARS {
+        return first.to_string();
+    }
+    let cut: String = first.chars().take(COMPACT_SUMMARY_MAX_CHARS - 1).collect();
+    let cut = match cut.rfind(' ') {
+        Some(i) if i > 0 => &cut[..i],
+        _ => cut.as_str(),
+    };
+    format!(
+        "{}…",
+        cut.trim_end_matches(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == ':')
+    )
+}
+
+/// Every descriptor the inventory names, in the order it names them: tool
+/// groups, then the workers visible under `flags`, then surfaces, then guards.
+/// The same filters as [`SelfKnowledgeBuilder::build_parts_with`] applies to an
+/// unscoped session.
+fn inventory_descriptors(flags: FeatureFlags) -> Vec<FeatureDescriptor> {
+    let mut tools: Vec<&PlatformExtensionDef> = PLATFORM_EXTENSIONS
+        .values()
+        .filter(|d| !d.hidden && !TOOL_IDS_RENDERED_ELSEWHERE.contains(&d.name))
+        .collect();
+    tools.sort_by(|a, b| a.name.cmp(b.name));
+    let mut all: Vec<FeatureDescriptor> = tools.into_iter().map(|d| d.descriptor()).collect();
+    all.extend(
+        WORKER_DESCRIPTORS
+            .iter()
+            .filter(|d| worker_descriptor_visible(d, flags))
+            .copied(),
+    );
+    all.extend(SURFACE_DESCRIPTORS.iter().copied());
+    all.extend(GUARD_DESCRIPTORS.iter().copied());
+    all
+}
+
+/// The display names `describe_capability` accepts.
+pub fn capability_names(flags: FeatureFlags) -> Vec<&'static str> {
+    inventory_descriptors(flags)
+        .iter()
+        .map(|d| d.display_name)
+        .collect()
+}
+
+/// The full prose for one inventory item, matched by display name or id
+/// (case-insensitive): the text a compact inventory line dropped. Several items
+/// can share a name (a tool group and the worker behind it); all of them are
+/// returned, one paragraph each. `None` for a name the inventory does not carry,
+/// including a worker its flag hides.
+pub fn describe_capability(name: &str, flags: FeatureFlags) -> Option<String> {
+    let wanted = name.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    let paragraphs: Vec<String> = inventory_descriptors(flags)
+        .into_iter()
+        .filter(|d| {
+            d.display_name.eq_ignore_ascii_case(wanted) || d.id.eq_ignore_ascii_case(wanted)
+        })
+        .map(|d| {
+            let mut out = String::new();
+            write!(out, "**{}**", d.display_name).ok();
+            if d.category == FeatureCategory::Tool {
+                let active = crate::config::extensions::is_extension_enabled(d.id)
+                    || PLATFORM_EXTENSIONS
+                        .get(d.id)
+                        .is_some_and(|def| def.default_enabled);
+                let state = if active {
+                    "active"
+                } else {
+                    "available — enable to use"
+                };
+                write!(out, " [{state}]").ok();
+            }
+            write!(out, " — {}. {}", d.what_it_does, d.why_it_matters).ok();
+            out
+        })
+        .collect();
+    if paragraphs.is_empty() {
+        None
+    } else {
+        Some(paragraphs.join("\n\n"))
     }
 }
 
@@ -2834,6 +3055,11 @@ mod tests {
                 .name
                 .to_string(),
         );
+        inv.insert(
+            crate::agents::platform_tools::describe_capability_tool()
+                .name
+                .to_string(),
+        );
         inv.extend(KNOWN_DYNAMIC_TOOLS.iter().map(|s| s.to_string()));
         inv
     }
@@ -2992,6 +3218,7 @@ mod tests {
         for tool in [
             crate::agents::platform_tools::manage_schedule_tool(),
             crate::agents::platform_tools::load_feature_lesson_tool(),
+            crate::agents::platform_tools::describe_capability_tool(),
         ] {
             let desc = tool.description.as_deref().unwrap_or_default();
             for (field, text) in [("name", &*tool.name), ("description", desc)] {
@@ -3157,5 +3384,238 @@ mod tests {
             "a scoped session must point the model at where the rest of \
              Permagent's capabilities live, not just go silent about them"
         );
+    }
+
+    // ── Compact capability inventory (CHATFIX T2) ──────────────────────────
+
+    /// Every flag on, so the fixture names every worker the registry can render.
+    fn unscoped_builder() -> SelfKnowledgeBuilder {
+        SelfKnowledgeBuilder {
+            agent_display_name: "Aria".to_string(),
+            scheduled_job_count: None,
+            flags: all_flags_on(),
+            dispatchable_workers: Vec::new(),
+            agent_briefings: None,
+            declared_extensions: None,
+        }
+    }
+
+    /// The text of one `## ` section of a rendered brief, heading included, up
+    /// to the next `## ` heading or the end.
+    fn section<'a>(brief: &'a str, heading: &str) -> &'a str {
+        let start = brief
+            .find(heading)
+            .unwrap_or_else(|| panic!("missing section {heading:?}"));
+        let rest = &brief[start + heading.len()..];
+        let end = rest.find("\n## ").map_or(brief.len(), |i| start + heading.len() + i);
+        &brief[start..end]
+    }
+
+    /// The bold names that open a bullet, in order.
+    fn bullet_names(text: &str) -> Vec<String> {
+        text.lines()
+            .filter_map(|l| l.strip_prefix("- **"))
+            .filter_map(|l| l.split("**").next())
+            .map(str::to_string)
+            .collect()
+    }
+
+    const INVENTORY_HEADINGS: [&str; 3] = [
+        "## Tools you can call",
+        "## Background workers",
+        "## Surfaces the user can see",
+    ];
+
+    #[test]
+    fn the_compact_inventory_names_every_surface_worker_and_extension_in_one_line_each_20261020() {
+        let b = unscoped_builder();
+        let (full, _) = b.build_parts_with(InventoryStyle::Full);
+        let (compact, _) = b.build_parts_with(InventoryStyle::Compact);
+
+        let mut compact_bytes = 0;
+        for heading in INVENTORY_HEADINGS {
+            let full_section = section(&full, heading);
+            let compact_section = section(&compact, heading);
+            let full_names = bullet_names(full_section);
+            assert!(!full_names.is_empty(), "{heading}: fixture rendered nothing");
+            assert_eq!(
+                bullet_names(compact_section),
+                full_names,
+                "{heading}: the compact index must name exactly what the full inventory names"
+            );
+            // One line per item: every bullet is a single line, and no line is
+            // longer than its name, state and the capped summary allow.
+            let bullets: Vec<&str> = compact_section
+                .lines()
+                .filter(|l| l.starts_with("- **"))
+                .collect();
+            assert_eq!(bullets.len(), full_names.len(), "{heading}");
+            for line in bullets {
+                assert!(!line.contains('\n'), "{heading}: not one line: {line:?}");
+                // The summary is everything after the first " — " (the name
+                // and state come before it and contain none).
+                let summary = line.split_once(" — ").map(|(_, s)| s).unwrap();
+                assert!(
+                    summary.chars().count() <= COMPACT_SUMMARY_MAX_CHARS,
+                    "{heading}: summary over {COMPACT_SUMMARY_MAX_CHARS} chars: {line:?}"
+                );
+            }
+            compact_bytes += compact_section.len();
+        }
+        assert!(
+            compact_bytes <= 12 * 1024,
+            "the three inventory sections must fit in 12 KB, got {compact_bytes} bytes \
+             (full: {} bytes)",
+            INVENTORY_HEADINGS
+                .iter()
+                .map(|h| section(&full, h).len())
+                .sum::<usize>()
+        );
+        assert!(
+            compact.len() < full.len(),
+            "the compact brief must be smaller than the full one"
+        );
+        assert!(
+            compact.contains("`describe_capability`"),
+            "the index must say where the detail went"
+        );
+        assert!(
+            !full.contains("`describe_capability`"),
+            "the full inventory has nothing to defer"
+        );
+        // The guardrails and the app map are not part of the index.
+        assert!(compact.contains("## Guardrails you operate under"));
+        assert!(compact.contains("## App map and navigation boundaries"));
+    }
+
+    #[test]
+    fn describe_capability_returns_the_full_prose_the_compact_index_omitted_20261020() {
+        let flags = all_flags_on();
+        let (compact, _) = unscoped_builder().build_parts_with(InventoryStyle::Compact);
+        let mut checked = 0;
+        for d in inventory_descriptors(flags) {
+            if d.category == FeatureCategory::Guard {
+                continue;
+            }
+            let text = describe_capability(d.display_name, flags)
+                .unwrap_or_else(|| panic!("{:?} must be describable", d.display_name));
+            assert!(
+                text.contains(d.what_it_does) && text.contains(d.why_it_matters),
+                "{:?}: the described text must carry the full prose",
+                d.display_name
+            );
+            // The id works as well as the display name, in any case.
+            let by_id = describe_capability(&d.id.to_uppercase(), flags)
+                .unwrap_or_else(|| panic!("{:?}: lookup by id", d.display_name));
+            assert!(
+                by_id.contains(d.what_it_does) && by_id.contains(d.why_it_matters),
+                "{:?}: lookup by id",
+                d.display_name
+            );
+            // What the index dropped is exactly what the tool returns.
+            if d.why_it_matters.len() > 40 {
+                assert!(
+                    !compact.contains(d.why_it_matters),
+                    "{:?}: the compact index must not carry the why-it-matters prose",
+                    d.display_name
+                );
+            }
+            checked += 1;
+        }
+        assert!(checked > 20, "the fixture covered only {checked} capabilities");
+        assert_eq!(describe_capability("no such capability", flags), None);
+        assert_eq!(describe_capability("  ", flags), None);
+        assert!(capability_names(flags).contains(&"Finance"));
+    }
+
+    #[test]
+    fn describe_capability_does_not_describe_a_worker_its_flag_hides_20261020() {
+        let hidden = WORKER_DESCRIPTORS
+            .iter()
+            .find(|d| !worker_descriptor_visible(d, FeatureFlags::default()))
+            .expect("at least one worker is flag-gated");
+        assert!(describe_capability(hidden.display_name, FeatureFlags::default()).is_none());
+        assert!(describe_capability(hidden.display_name, all_flags_on()).is_some());
+    }
+
+    #[test]
+    fn full_inventory_is_still_available_when_configured_20261020() {
+        assert_eq!(
+            InventoryStyle::from_config_value(Some("full")),
+            InventoryStyle::Full
+        );
+        assert_eq!(
+            InventoryStyle::from_config_value(Some(" FULL ")),
+            InventoryStyle::Full
+        );
+        for other in [Some("compact"), Some("nonsense"), Some(""), None] {
+            assert_eq!(
+                InventoryStyle::from_config_value(other),
+                InventoryStyle::Compact,
+                "{other:?} must fall to the default"
+            );
+        }
+        // The full rendering is what `build_parts` has always produced.
+        let b = unscoped_builder();
+        assert_eq!(b.build_parts(), b.build_parts_with(InventoryStyle::Full));
+        let (full, _) = b.build_parts_with(InventoryStyle::Full);
+        let finance = crate::agents::platform_extensions::finance::SELF_KNOWLEDGE_FEATURE;
+        assert!(
+            full.contains(&format!("{}. {}", finance.what_it_does, finance.why_it_matters)),
+            "full style keeps the whole paragraph"
+        );
+    }
+
+    #[test]
+    fn a_scoped_session_is_unchanged_by_the_compact_style_20261020() {
+        let scoped = SelfKnowledgeBuilder {
+            declared_extensions: Some(vec!["developer".to_string(), "analyze".to_string()]),
+            ..unscoped_builder()
+        };
+        assert_eq!(
+            scoped.build_parts_with(InventoryStyle::Compact),
+            scoped.build_parts_with(InventoryStyle::Full),
+            "recipe/CLI sessions keep their inventory whatever the style"
+        );
+    }
+
+    #[test]
+    fn the_inventory_style_is_decided_in_one_place_for_every_session_shape_20261020() {
+        use crate::agents::GoosePlatform::{GooseCli, GooseDesktop};
+        let c = InventoryStyle::Compact;
+        let f = InventoryStyle::Full;
+        // (platform is CLI, declared, headless coordinator, compact worker) -> style
+        assert_eq!(inventory_style_for(&GooseDesktop, false, false, false, c), c);
+        assert_eq!(inventory_style_for(&GooseDesktop, false, false, false, f), f);
+        assert_eq!(inventory_style_for(&GooseCli, false, false, false, c), f);
+        assert_eq!(inventory_style_for(&GooseDesktop, true, false, false, c), f);
+        assert_eq!(inventory_style_for(&GooseDesktop, false, true, false, c), f);
+        assert_eq!(inventory_style_for(&GooseDesktop, false, false, true, c), f);
+    }
+
+    #[test]
+    fn compact_summary_does_not_split_on_abbreviations_20261020() {
+        assert_eq!(
+            compact_summary("Reads things, e.g. mail and notes, i.e. your inbox. Then more."),
+            "Reads things, e.g. mail and notes, i.e. your inbox"
+        );
+        assert_eq!(compact_summary("Fast vs. slow paths. Next."), "Fast vs. slow paths");
+    }
+
+    #[test]
+    fn compact_summary_keeps_the_first_sentence_and_caps_its_length_20261020() {
+        assert_eq!(
+            compact_summary("Reads your mail. Then more, and more."),
+            "Reads your mail"
+        );
+        assert_eq!(compact_summary("One sentence only."), "One sentence only");
+        assert_eq!(compact_summary("two\n  lines  here"), "two lines here");
+        let long = "word ".repeat(60);
+        let out = compact_summary(&long);
+        assert!(out.chars().count() <= COMPACT_SUMMARY_MAX_CHARS, "{out:?}");
+        assert!(out.ends_with('…') && !out.contains("  "), "{out:?}");
+        // Multi-byte text is cut on a character boundary.
+        let wide = "é".repeat(300);
+        assert!(compact_summary(&wide).chars().count() <= COMPACT_SUMMARY_MAX_CHARS);
     }
 }
