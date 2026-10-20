@@ -1475,6 +1475,12 @@ impl Agent {
         // those again for free. Under toolshim the provider gets no tools, so
         // the shimmed list counts too.
         let keep_turns = crate::agents::observation_mask::configured_keep_turns();
+        // The boundary this request masks to, kept for cache-break telemetry
+        // (chatfix lane T7), which compares it with the previous call's.
+        let mask_boundary_now = {
+            let (_, turns) = crate::agents::observation_mask::model_turns(&filtered_messages);
+            crate::agents::observation_mask::mask_boundary(turns, keep_turns)
+        };
         let filtered_messages = {
             let repeatable = crate::agents::observation_mask::repeatable_tools(
                 tools.iter().chain(toolshim_tools.iter()),
@@ -1492,6 +1498,19 @@ impl Agent {
         } else {
             Conversation::new_unvalidated(filtered_messages)
         };
+
+        // Cache-break telemetry (chatfix lane T7): fingerprint exactly what is
+        // sent and diff it against this session's previous call. The verdict
+        // is attached to the turn's cost_ledger row by the reply loop.
+        crate::session::cache_telemetry::record_request(
+            session_id,
+            crate::session::cache_telemetry::fingerprint_request(
+                system_prompt.stable_prefix(),
+                tools,
+                messages_for_provider.messages(),
+                mask_boundary_now,
+            ),
+        );
 
         // Clone owned data to move into the async stream
         let system_prompt = system_prompt.to_owned();

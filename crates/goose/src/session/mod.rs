@@ -1,4 +1,5 @@
 pub mod budget_projection;
+pub mod cache_telemetry;
 pub mod chat_history_search;
 pub mod crash_capture;
 mod diagnostics;

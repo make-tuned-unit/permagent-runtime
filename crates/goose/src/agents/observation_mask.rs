@@ -181,7 +181,7 @@ fn is_split_call_shape(message: &Message) -> bool {
 /// LESS, never more. Grouping depends only on a message, what precedes it and
 /// its own result, so appending turns never regroups earlier messages and the
 /// masked prefix stays byte-stable between block advances.
-fn model_turns(messages: &[Message]) -> (Vec<Option<usize>>, usize) {
+pub(crate) fn model_turns(messages: &[Message]) -> (Vec<Option<usize>>, usize) {
     let mut turn_of = Vec::with_capacity(messages.len());
     let mut turns = 0usize;
     // `created` of the tool results since the last assistant message, kept only

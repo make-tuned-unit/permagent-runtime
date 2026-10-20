@@ -76,6 +76,11 @@ pub struct TurnTiming {
     /// subtracted in `harness_overhead_ms`, which is defined as exactly
     /// `wall - model - tool_exec` per the gate's definition.
     pub context_mgmt_ms: i64,
+    /// Why this turn's provider call could not reuse the previous call's whole
+    /// cached prefix (chatfix lane T7), when something changed. Absent when
+    /// the prefix was intact and on rows from before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_break: Option<crate::session::cache_telemetry::CacheBreak>,
 }
 
 impl TurnTiming {
@@ -201,6 +206,8 @@ impl TurnTimingRecorder {
             time_to_first_tool_dispatch_ms: self.time_to_first_tool_dispatch_ms,
             after_turn_ms: self.after_turn_ms_accum,
             context_mgmt_ms: self.context_mgmt_ms_accum,
+            // Filled in by the reply loop, which owns the request fingerprint.
+            cache_break: None,
         }
     }
 }
@@ -364,6 +371,7 @@ mod tests {
             time_to_first_tool_dispatch_ms: None,
             after_turn_ms: 0,
             context_mgmt_ms: 0,
+            cache_break: None,
         }
     }
 
