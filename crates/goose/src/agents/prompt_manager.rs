@@ -1878,15 +1878,26 @@ mod tests {
         })
     }
 
+    /// Alternating terminal and file events, so the activity digest's 6-line cap
+    /// (not the same-type run collapse) is what limits it: even `i` is a
+    /// command `cmd{i}`, odd `i` opens `file{i}`.
     fn terminal_events(n: usize) -> Vec<crate::events::activity::ActivityEvent> {
         use crate::events::activity::{ActivityEvent, ActivityEventType, SourceSurface};
         (0..n)
             .map(|i| {
-                ActivityEvent::new(
-                    ActivityEventType::TerminalCommandStarted,
-                    SourceSurface::Terminal,
-                    serde_json::json!({ "command": format!("cmd{i}") }),
-                )
+                if i % 2 == 0 {
+                    ActivityEvent::new(
+                        ActivityEventType::TerminalCommandStarted,
+                        SourceSurface::Terminal,
+                        serde_json::json!({ "command": format!("cmd{i}") }),
+                    )
+                } else {
+                    ActivityEvent::new(
+                        ActivityEventType::FileOpened,
+                        SourceSurface::FileViewer,
+                        serde_json::json!({ "path": format!("file{i}") }),
+                    )
+                }
             })
             .collect()
     }
@@ -2068,7 +2079,8 @@ mod tests {
             "recall items are clamped to 160 chars:\n{full}"
         );
         // The renderer caps the digest at six lines, newest first.
-        assert!(full.contains("cmd7") && full.contains("cmd2") && !full.contains("cmd1"));
+        assert!(full.contains("file7") && full.contains("cmd2") && !full.contains("file1"));
+        assert!(!full.contains("cmd0") && !full.contains("(x"));
 
         // The default budget is 1536 bytes and the config key is unset here.
         let default = render(None);
@@ -2081,7 +2093,10 @@ mod tests {
 
         for budget in (300..full.len()).rev().step_by(20) {
             let out = render(Some(budget));
-            let activity_left = (2..=7).filter(|i| out.contains(&format!("cmd{i}"))).count();
+            let activity_left = ["cmd2", "file3", "cmd4", "file5", "cmd6", "file7"]
+                .iter()
+                .filter(|name| out.contains(**name))
+                .count();
             let memories_left = (0..6).filter(|i| out.contains(&format!("mem{i} "))).count();
             let briefings_cut = (1..5).any(|i| !out.contains(&format!("briefing{i}")));
             let memories_cut = memories_left < 6;
