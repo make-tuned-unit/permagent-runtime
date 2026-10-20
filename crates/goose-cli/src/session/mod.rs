@@ -1652,6 +1652,28 @@ impl CliSession {
     /// than failing an otherwise-successful headless run over an
     /// observability read.
     async fn print_harness_overhead_line(&self) {
+        // Chatfix lane T7: one `cache_break ...` line per call whose cache
+        // read fell, printed first so `harness_overhead` stays the final line.
+        match self
+            .agent
+            .config
+            .session_manager
+            .session_cache_break_report(&self.session_id)
+            .await
+        {
+            Ok(lines) => {
+                for line in lines {
+                    println!("{line}");
+                }
+            }
+            Err(error) => {
+                tracing::debug!(
+                    session_id = %self.session_id,
+                    %error,
+                    "failed to read the cache-break report (best-effort observability, not fatal)"
+                );
+            }
+        }
         match self
             .agent
             .config

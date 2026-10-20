@@ -1354,6 +1354,17 @@ impl SessionManager {
         Ok(crate::session::turn_timing::compute_rollup(&records))
     }
 
+    /// One line per turn call of the session whose `cache_read_tokens` fell
+    /// below the previous turn call's, with the `cache_break` reason recorded
+    /// in its `timing_json` (chatfix lane T7). Only rows with a `timing_json`
+    /// count, so maintenance and other non-turn ledger writers, which have
+    /// their own cache numbers, do not show up as breaks. See
+    /// [`crate::session::cache_telemetry::cache_break_report_lines`].
+    pub async fn session_cache_break_report(&self, session_id: &str) -> Result<Vec<String>> {
+        let rows = self.storage.cost_ledger_cache_rows_for_session(session_id).await?;
+        Ok(crate::session::cache_telemetry::cache_break_report_lines(&rows))
+    }
+
     /// Append one provider invocation and atomically update both token and
     /// money rollups. A repeated `call_id` is a successful no-op.
     // Every argument is a distinct piece of settlement evidence; collapsing them
@@ -3485,6 +3496,35 @@ impl SessionStorage {
         .fetch_all(pool)
         .await?;
         Ok(rows.into_iter().map(|(json,)| json).collect())
+    }
+
+    /// The cache columns and `timing_json` of a session's turn rows (those
+    /// with a `timing_json`), oldest first.
+    async fn cost_ledger_cache_rows_for_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<crate::session::cache_telemetry::CacheLedgerObservation>> {
+        let pool = self.pool().await?;
+        let rows: Vec<(String, i64, i64, String)> = sqlx::query_as(
+            "SELECT call_id, cache_read_tokens, cache_write_tokens, timing_json \
+             FROM cost_ledger WHERE session_id = ? AND timing_json IS NOT NULL ORDER BY ts ASC",
+        )
+        .bind(session_id)
+        .fetch_all(pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(call_id, cache_read_tokens, cache_write_tokens, timing_json)| {
+                    crate::session::cache_telemetry::CacheLedgerObservation {
+                        call_id,
+                        cache_read_tokens,
+                        cache_write_tokens,
+                        timing_json,
+                    }
+                },
+            )
+            .collect())
     }
 
     // Every argument is a distinct piece of settlement evidence; collapsing them

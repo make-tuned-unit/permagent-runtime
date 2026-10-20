@@ -3068,6 +3068,9 @@ impl Agent {
                 // record is attached to this turn's already-settled
                 // `cost_ledger` row via `update_cost_ledger_timing`.
                 let mut turn_timing = TurnTimingRecorder::start();
+                // Chatfix lane T7: drop any cache-break verdict a previous
+                // turn never attached, so this row only carries its own.
+                crate::session::cache_telemetry::begin_turn(&session_config.id);
 
                 // A transient fallback whose time box is up goes back to the
                 // model the session was on before this call is authorized, so
@@ -5165,6 +5168,7 @@ impl Agent {
                                 }).await?;
                             }
                             messages_to_add.push(summary_msg);
+                            crate::session::cache_telemetry::note_summary_applied(&session_config.id);
                         } else {
                             warn!("Expected a tool request/reply pair, but found {} matching messages",
                                 matching.len());
@@ -5241,7 +5245,9 @@ impl Agent {
                 // settles no row either) is a harmless no-op, and a write
                 // failure here must never fail the turn — this is
                 // observability, not money accounting.
-                let turn_timing_record = turn_timing.finish();
+                let mut turn_timing_record = turn_timing.finish();
+                turn_timing_record.cache_break =
+                    crate::session::cache_telemetry::take_pending_break(&session_config.id);
                 if let Err(error) = session_manager
                     .update_cost_ledger_timing(&invocation_id, &turn_timing_record)
                     .await
