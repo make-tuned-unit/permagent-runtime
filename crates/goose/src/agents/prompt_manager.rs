@@ -2082,9 +2082,7 @@ mod tests {
         for budget in (300..full.len()).rev().step_by(20) {
             let out = render(Some(budget));
             let activity_left = (2..=7).filter(|i| out.contains(&format!("cmd{i}"))).count();
-            let memories_left = (0..6)
-                .filter(|i| out.contains(&format!("mem{i} ")))
-                .count();
+            let memories_left = (0..6).filter(|i| out.contains(&format!("mem{i} "))).count();
             let briefings_cut = (1..5).any(|i| !out.contains(&format!("briefing{i}")));
             let memories_cut = memories_left < 6;
             if memories_cut {
