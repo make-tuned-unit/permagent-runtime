@@ -785,9 +785,14 @@ impl SelfKnowledgeBuilder {
         // The fixed prose that explains the live-status lines below. It is
         // byte-identical every turn, so it lives here in the cached half and
         // the per-turn lines stay bare facts. A scoped session keeps its
-        // inventory as it was: it has no use for the worker explanations.
+        // inventory as it was, plus the short guide: it has no use for the
+        // full worker explanations.
         if !scoped {
             out.push_str(LIVE_STATUS_GUIDE);
+        } else {
+            // Scoped sessions still get live-status lines, so they keep the
+            // two sentences that are safety, not explanation.
+            out.push_str(SCOPED_LIVE_STATUS_GUIDE);
         }
 
         // ── Guardrails ──
@@ -861,7 +866,9 @@ impl SelfKnowledgeBuilder {
             if briefings.is_empty() {
                 parts.push(VolatilePart::fixed("Briefings: none unread"));
             } else {
-                for (i, b) in briefings.iter().take(MAX_BRIEFING_LINES).enumerate() {
+                // `reply_parts` fetches at most five unread briefings, so no
+                // overflow line is needed here.
+                for (i, b) in briefings.iter().enumerate() {
                     let line = briefing_line(b);
                     if i == 0 {
                         parts.push(VolatilePart::fixed(format!("Briefings (unread):\n{line}")));
@@ -873,12 +880,6 @@ impl SelfKnowledgeBuilder {
                         };
                         parts.push(VolatilePart::list(rank, "", vec![line], 0, ""));
                     }
-                }
-                if briefings.len() > MAX_BRIEFING_LINES {
-                    parts.push(VolatilePart::fixed(format!(
-                        "+{} more unread",
-                        briefings.len() - MAX_BRIEFING_LINES
-                    )));
                 }
             }
         }
@@ -929,9 +930,6 @@ impl SelfKnowledgeBuilder {
         worker_prompt_state_for(d, self.scheduled_job_count, self.flags)
     }
 }
-
-/// The most unread briefings a turn lists; the rest are a `+N more` line.
-const MAX_BRIEFING_LINES: usize = 5;
 
 /// The longest briefing line, in characters.
 const MAX_BRIEFING_LINE_CHARS: usize = 120;
@@ -1020,12 +1018,16 @@ pub fn worker_prompt_state_for(
 /// it changes from turn to turn, so it rides in the cached half of the brief
 /// and the live lines carry only the facts. Written to stay clear of the
 /// phrases the live lines and their tests key on.
+const SCOPED_LIVE_STATUS_GUIDE: &str = "\n## Reading the live status\n\
+Seeing a briefing is not approving it: destructive work still waits on a human. A background status line reading \"off (key=false)\" means that worker is not running, so nothing it produces is happening.\n";
+
+/// The full live-status guide for unscoped sessions.
 const LIVE_STATUS_GUIDE: &str = "\n## Reading the live status\n\
 A \"# Live Status (this turn)\" section follows this prompt. It is re-read every turn and changes on its own; everything above it is fixed for the session.\n\
 - Briefings: your worker agents (the Steward, the Watcher) report their work to you. They post to boards and panels for the user, but they also brief you directly, so you can raise what matters unprompted instead of waiting to be asked. Seeing a briefing is not approving it: destructive work still waits on a human. A Briefings line saying none unread is a real read of an empty queue; no Briefings line at all means the queue could not be read.\n\
 - Dispatchable workers: \"available\", \"unavailable (reason)\" or \"engine pending\" is each worker's live availability for the goals you dispatch.\n\
 - Background status: the git-health sweep checks one repo per sweep, and merged-branch and worktree cleanups file as Decision-Inbox approvals; when it is off nothing it produces happens (no repo scans, no cleanup approvals, no repo-health or CI briefings), though its scheduled recipe work is unaffected. A missed Docker/strix preflight is a skip, not a clean scan. The weekly Sunday-night debate runs across your connected chat providers: council_status is the live query, council_report the last digest, council_convene runs one; when it is off, flip it in Settings → Features, and council_status still answers seats and the last report. An \"off (key=false)\" state names the config key that switches it on.\n\
-- \"(status truncated)\" closes the section when its byte budget cut lines: unread briefings return next turn, and search_memory reaches recalled memories.\n";
+- \"(status truncated)\" closes the per-turn status when its byte budget cut lines: unread briefings return next turn, and search_memory reaches recalled memories.\n";
 
 // ── Compact inventory + on-demand detail ───────────────────────────────
 
@@ -2316,9 +2318,10 @@ mod tests {
             brief.contains("council_status") && brief.contains("council_report"),
             "the rendered council descriptor must name the live-query tools"
         );
+        // The council-specific status line, not the always-present guide.
         assert!(
-            brief.contains("council_status is the live query"),
-            "the live-state line must point Henry at council_status, not only convene"
+            brief.contains("- The Council — on — weekly Sunday-night debate"),
+            "the flag-on status line must be in the live half"
         );
     }
 
@@ -2340,7 +2343,7 @@ mod tests {
         // double-listing from a status line.
         assert_eq!(inventory.matches("**Librarian**").count(), 1);
         assert!(
-            live.contains("**Librarian**"),
+            live.contains("- Librarian — "),
             "the librarian's live counters belong in the volatile half"
         );
     }
@@ -3870,9 +3873,9 @@ mod tests {
     }
 
     #[test]
-    fn briefings_are_one_line_each_capped_at_five_and_read_the_same_20261020() {
+    fn briefings_are_one_line_each_within_the_cap_20261020() {
         let long = "x".repeat(400);
-        let briefings: Vec<BriefingLine> = (0..7)
+        let briefings: Vec<BriefingLine> = (0..5)
             .map(|i| briefing_of("attention", &format!("item {i} {long}")))
             .collect();
         let builder = SelfKnowledgeBuilder {
@@ -3881,17 +3884,16 @@ mod tests {
         };
         let lines = live_lines(&builder);
         let items: Vec<&String> = lines.iter().filter(|l| l.starts_with("- Steward")).collect();
-        assert_eq!(items.len(), MAX_BRIEFING_LINES);
+        assert_eq!(items.len(), 5);
         for item in items {
             assert!(item.chars().count() <= MAX_BRIEFING_LINE_CHARS, "{item:?}");
             assert!(item.starts_with("- Steward [attention] — item "));
         }
-        assert!(lines.contains(&"+2 more unread".to_string()));
         assert!(lines.iter().any(|l| l == "Briefings (unread):"));
     }
 
     #[test]
-    fn the_live_status_prose_is_identical_across_turns_and_absent_from_scoped_sessions_20261020() {
+    fn the_live_status_prose_is_identical_across_turns_and_reduced_for_scoped_sessions_20261020() {
         let turn1 = SelfKnowledgeBuilder {
             agent_briefings: Some(vec![briefing_of("info", "a")]),
             scheduled_job_count: Some(1),
@@ -3913,6 +3915,10 @@ mod tests {
             declared_extensions: Some(vec!["developer".to_string()]),
             ..unscoped_builder()
         };
-        assert!(!scoped.build_parts().0.contains("## Reading the live status"));
+        // A scoped session keeps only the short safety guide.
+        let scoped_stable = scoped.build_parts().0;
+        assert!(scoped_stable.contains("Seeing a briefing is not approving it"));
+        assert!(scoped_stable.contains("is not running"));
+        assert!(!scoped_stable.contains("merged-branch and worktree cleanups"));
     }
 }

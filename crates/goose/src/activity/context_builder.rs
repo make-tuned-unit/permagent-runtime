@@ -291,46 +291,66 @@ live_state updates every time they run a command or navigate a page. Always use 
 \"I can't see your terminal\" or suggest sharing screenshots. When asked what they're working on, \
 answer directly: state the project directory and recent commands. Keep it short.";
 
+/// `text` with every run of whitespace, newlines included, as one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The most `<recent_activity>` lines a turn carries.
 const MAX_RECENT_ACTIVITY_LINES: usize = 6;
 
 /// The longest `<recent_activity>` line, in characters.
 const MAX_RECENT_ACTIVITY_LINE_CHARS: usize = 80;
 
-/// Newest-first activity lines: consecutive events with the same summary
-/// collapse into one line (`(xN)` when more than one), at most
-/// [`MAX_RECENT_ACTIVITY_LINES`] lines, each at most
-/// [`MAX_RECENT_ACTIVITY_LINE_CHARS`] characters.
+/// Newest-first activity lines for the model. The agent's own chat-turn
+/// started/completed events are left out (they are its own turns and say
+/// nothing it cannot see). Consecutive events of the same TYPE collapse into one
+/// line showing the newest (`(xN)` when more than one), at most
+/// [`MAX_RECENT_ACTIVITY_LINES`] lines, each flattened to one line of at most
+/// [`MAX_RECENT_ACTIVITY_LINE_CHARS`] characters, the `(xN)` marker included.
 fn recent_activity_lines(events: &[ActivityEvent]) -> Vec<String> {
-    // (time of the newest event in the run, summary, run length)
-    let mut runs: Vec<(String, String, usize)> = Vec::new();
+    // (time of the newest event in the run, summary, event type, run length)
+    let mut runs: Vec<(String, String, std::mem::Discriminant<ActivityEventType>, usize)> =
+        Vec::new();
     for event in events.iter().rev() {
-        let summary = render_event_summary(event);
-        if let Some((_, last, count)) = runs.last_mut() {
-            if *last == summary {
+        if matches!(
+            event.event_type,
+            ActivityEventType::ChatTurnStarted | ActivityEventType::ChatTurnCompleted
+        ) {
+            continue;
+        }
+        let kind = std::mem::discriminant(&event.event_type);
+        if let Some((_, _, last, count)) = runs.last_mut() {
+            if *last == kind {
                 *count += 1;
                 continue;
             }
         }
-        runs.push((event.timestamp.format("%H:%M").to_string(), summary, 1));
+        runs.push((
+            event.timestamp.format("%H:%M").to_string(),
+            render_event_summary(event),
+            kind,
+            1,
+        ));
     }
     runs.into_iter()
         .take(MAX_RECENT_ACTIVITY_LINES)
-        .map(|(time, summary, count)| {
-            let line = if count > 1 {
-                format!("- {time} {summary} (x{count})")
+        .map(|(time, summary, _, count)| {
+            let suffix = if count > 1 {
+                format!(" (x{count})")
             } else {
-                format!("- {time} {summary}")
+                String::new()
             };
-            if line.chars().count() <= MAX_RECENT_ACTIVITY_LINE_CHARS {
+            let flat = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+            let line = format!("- {time} {flat}");
+            let room = MAX_RECENT_ACTIVITY_LINE_CHARS - suffix.chars().count();
+            let line = if line.chars().count() <= room {
                 line
             } else {
-                let cut: String = line
-                    .chars()
-                    .take(MAX_RECENT_ACTIVITY_LINE_CHARS - 1)
-                    .collect();
+                let cut: String = line.chars().take(room - 1).collect();
                 format!("{cut}…")
-            }
+            };
+            format!("{line}{suffix}")
         })
         .collect()
 }
@@ -381,10 +401,11 @@ pub fn render_ambient_context(digest: &Digest) -> String {
     }
 
     // <recent_activity>
-    if !digest.recent_events.is_empty() {
+    let activity = recent_activity_lines(&digest.recent_events);
+    if !activity.is_empty() {
         parts.push(format!(
             "<recent_activity>\n{}\n</recent_activity>",
-            recent_activity_lines(&digest.recent_events).join("\n")
+            activity.join("\n")
         ));
     }
 
@@ -396,7 +417,7 @@ pub fn render_ambient_context(digest: &Digest) -> String {
             let wing_str = mem.wing.as_deref().unwrap_or("general");
             lines.push(format!(
                 "- \"{}\" (relevance: {:.2}, wing: {})",
-                mem.content.chars().take(160).collect::<String>(),
+                one_line(&mem.content).chars().take(160).collect::<String>(),
                 mem.relevance,
                 wing_str
             ));
@@ -414,7 +435,7 @@ pub fn render_ambient_context(digest: &Digest) -> String {
             lines.push(format!(
                 "- [{}] \"{}\" (score: {:.2})",
                 mem.layer.as_str(),
-                mem.content.chars().take(160).collect::<String>(),
+                one_line(&mem.content).chars().take(160).collect::<String>(),
                 mem.signal_score
             ));
         }
@@ -814,12 +835,20 @@ mod tests {
     }
 
     #[test]
-    fn recent_activity_dedupes_consecutive_repeats_and_caps_lines_20261020() {
+    fn recent_activity_drops_chat_turns_dedupes_by_type_and_caps_lines_20261020() {
+        let completed = |ms: u64| {
+            ActivityEvent::new(
+                ActivityEventType::ChatTurnCompleted,
+                SourceSurface::Chat,
+                serde_json::json!({ "duration_ms": ms }),
+            )
+        };
         let mut events = Vec::new();
-        // Oldest first, as the digest stores them: a run of repeats, then six
-        // distinct events after it.
-        for _ in 0..4 {
+        // Oldest first. Real traffic alternates started / completed(Nms)
+        // around the work, and every completion has a different duration.
+        for i in 0..4 {
             events.push(chat_turn(ActivityEventType::ChatTurnStarted));
+            events.push(completed(900 + i));
         }
         for i in 0..7 {
             events.push(ActivityEvent::new(
@@ -827,28 +856,55 @@ mod tests {
                 SourceSurface::Terminal,
                 serde_json::json!({ "command": format!("cmd{i}") }),
             ));
+            events.push(chat_turn(ActivityEventType::ChatTurnStarted));
+            events.push(completed(1000 + i));
         }
+        events.push(ActivityEvent::new(
+            ActivityEventType::FileOpened,
+            SourceSurface::FileViewer,
+            serde_json::json!({ "path": "a.rs" }),
+        ));
         let lines = recent_activity_lines(&events);
-        assert_eq!(lines.len(), MAX_RECENT_ACTIVITY_LINES);
-        // Newest first.
-        assert!(lines[0].contains("cmd6"), "{lines:?}");
-        assert!(!lines.iter().any(|l| l.contains("Chat turn started")));
+        assert!(!lines.iter().any(|l| l.contains("Chat turn")), "{lines:?}");
+        // Newest first; the commands separated by chat turns are one run.
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].ends_with("Opened file a.rs"), "{lines:?}");
+        assert!(lines[1].ends_with("Ran 'cmd6' (x7)"), "{lines:?}");
 
-        let repeats = recent_activity_lines(&events[..4]);
-        assert_eq!(repeats.len(), 1);
-        assert!(repeats[0].ends_with("Chat turn started (x4)"), "{repeats:?}");
+        // Alternating event types are not collapsed, and the cap holds.
+        let mut mixed = Vec::new();
+        for i in 0..5 {
+            mixed.push(ActivityEvent::new(
+                ActivityEventType::TerminalCommandStarted,
+                SourceSurface::Terminal,
+                serde_json::json!({ "command": format!("c{i}") }),
+            ));
+            mixed.push(ActivityEvent::new(
+                ActivityEventType::FileOpened,
+                SourceSurface::FileViewer,
+                serde_json::json!({ "path": format!("f{i}") }),
+            ));
+        }
+        assert_eq!(
+            recent_activity_lines(&mixed).len(),
+            MAX_RECENT_ACTIVITY_LINES
+        );
     }
 
     #[test]
-    fn recent_activity_lines_are_at_most_eighty_chars_20261020() {
+    fn recent_activity_lines_are_one_line_at_most_eighty_chars_and_keep_the_run_count_20261020() {
         let long = "p".repeat(300);
-        let event = ActivityEvent::new(
-            ActivityEventType::TerminalCommandStarted,
-            SourceSurface::Terminal,
-            serde_json::json!({ "command": long }),
-        );
-        let lines = recent_activity_lines(&[event]);
+        let cmd = |c: &str| {
+            ActivityEvent::new(
+                ActivityEventType::TerminalCommandStarted,
+                SourceSurface::Terminal,
+                serde_json::json!({ "command": c }),
+            )
+        };
+        let lines = recent_activity_lines(&[cmd(&long), cmd(&format!("{long}\nsecond line"))]);
+        assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].chars().count(), MAX_RECENT_ACTIVITY_LINE_CHARS);
-        assert!(lines[0].ends_with('…'));
+        assert!(lines[0].ends_with("… (x2)"), "{lines:?}");
+        assert!(!lines[0].contains('\n'));
     }
 }

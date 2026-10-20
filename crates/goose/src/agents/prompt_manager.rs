@@ -434,6 +434,12 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
         // the facts: `Model: provider/name` and the activity data. A scoped
         // (recipe/CLI) session gets the identity rule only; it has no ambient
         // block to explain.
+        //
+        // BEHAVIOUR CHANGE for scoped sessions (recipe/CLI, coding harness,
+        // goal workers, Summon): their prompt gains this ~415-byte identity
+        // rule, and their volatile suffix is now fitted to the same byte budget
+        // as the desktop chat (so a goal worker's `memory_recall` is cut to its
+        // top memory whenever the suffix is over budget).
         let base_prompt = {
             let mut base = format!("{}\n\n{}", base_prompt.trim_end(), MODEL_IDENTITY_RULE);
             if self.declared_extensions.is_none() {
@@ -504,7 +510,12 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
         if !volatile_extras.is_empty() {
             volatile_parts.push(VolatilePart::fixed("# Turn-specific Instructions"));
             for (key, extra) in &volatile_extras {
-                volatile_parts.extend(volatile_extra_parts(key, extra));
+                let mut extra_parts = volatile_extra_parts(key, extra);
+                // Extras were always separated by a blank line; keep that.
+                if let Some(first) = extra_parts.first_mut() {
+                    first.head.insert(0, '\n');
+                }
+                volatile_parts.extend(extra_parts);
             }
         }
         let max_bytes = self.volatile_max_bytes.unwrap_or_else(|| {
@@ -588,6 +599,9 @@ pub fn model_identity_line(provider_name: &str, model_name: &str) -> String {
     format!("Model: {provider_name}/{model_name}")
 }
 
+/// Prefix for the per-subdirectory hint extras the agent accumulates as it works
+/// (`SubdirectoryHintTracker::load_new_hints` keys them by directory path), so
+/// each new directory touched appends another one mid-session.
 const SUBDIR_HINTS_KEY_PREFIX: &str = "subdir_hints:";
 
 /// A volatile extra as budget parts: the ambient digest and the recall block
@@ -1337,7 +1351,13 @@ mod tests {
     /// gap between them is also the guard on the scoping itself: put a section
     /// back on the unscoped path and only the snapshot moves; put one back on
     /// BOTH paths and this ceiling fails.
-    const SCOPED_PREFIX_TOKEN_CEILING: usize = 3_700;
+    ///
+    /// Raised 3_700 -> 3_800 (CHATFIX T5, 2026-10-20): the identity rule (~415
+    /// bytes) and the two-sentence scoped live-status guide (the briefing
+    /// "seeing it is not approving it" safety line and the off-state meaning)
+    /// now ride in this cached prefix (worst measured: 3,708 tokens). Both are deliberate; the
+    /// full guide stays unscoped-only.
+    const SCOPED_PREFIX_TOKEN_CEILING: usize = 3_800;
 
     /// The extension set `crates/goose-cli/src/recipes/builtin/permagent-coding.yaml`
     /// declares. Representative of every scoped session shape.
@@ -1982,7 +2002,9 @@ mod tests {
             ("CAPABILITY_INVENTORY", Some("full")),
             ("VOLATILE_CONTEXT_MAX_BYTES", None),
         ]);
-        let long = "x".repeat(260);
+        // Longer than brain_ops' real 480-char top excerpt: each item must be
+        // clamped to 160 chars by the budget path.
+        let long = "x".repeat(480);
         let memories = format!(
             "Relevant memories from past context:\n{}",
             (0..3)
@@ -2007,8 +2029,8 @@ mod tests {
                 .with_scheduled_job_count(Some(2))
                 .with_agent_briefings(Some(vec![
                     attention("briefing0 first"),
-                    attention("briefing1 second"),
-                    attention("briefing2 third"),
+                    attention(&format!("briefing1 second {}", "b".repeat(80))),
+                    attention(&format!("briefing2 third {}", "c".repeat(80))),
                 ]))
                 .with_dispatchable_workers(vec![
                     worker("Claude Code", "available"),
@@ -2024,6 +2046,12 @@ mod tests {
         let full = render(Some(usize::MAX));
         assert!(!full.contains("(status truncated)"));
         assert!(full.len() > DEFAULT_VOLATILE_CONTEXT_MAX_BYTES, "fixture is {} bytes", full.len());
+        assert!(
+            full.lines()
+                .filter(|l| l.contains("] mem"))
+                .all(|l| l.chars().count() <= 160),
+            "recall items are clamped to 160 chars:\n{full}"
+        );
         // The renderer caps the digest at six lines, newest first.
         assert!(full.contains("cmd7") && full.contains("cmd2") && !full.contains("cmd1"));
 

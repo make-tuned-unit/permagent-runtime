@@ -195,7 +195,7 @@ pub fn ambient_parts(text: &str) -> Vec<VolatilePart> {
                 part.head.push_str(line);
                 open = Some((block, header_left - 1, part));
             } else {
-                part.items.push(line.to_string());
+                push_item(&mut part.items, line);
                 open = Some((block, 0, part));
             }
             continue;
@@ -223,20 +223,63 @@ pub fn ambient_parts(text: &str) -> Vec<VolatilePart> {
     parts
 }
 
-/// Split a recall extra (a header line, then one memory per line) so its
-/// memories can be cut from the end. The top-ranked memory (the first line) is
-/// kept whatever the budget: recall is what the turn's query is answered from,
-/// and the budget is there to trim extras, not to blind it. A single line stays
-/// protected.
-pub fn memory_parts(text: &str) -> Vec<VolatilePart> {
-    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    let Some(head) = lines.next() else {
-        return Vec::new();
-    };
-    let items: Vec<String> = lines.map(str::to_string).collect();
-    if items.is_empty() {
-        return vec![VolatilePart::fixed(head)];
+/// The longest recalled-memory item, in characters.
+pub const MAX_MEMORY_ITEM_CHARS: usize = 160;
+
+/// Add `line` to `items`: a line starting `- ` opens a new item, any other line
+/// continues the previous one (joined with a space), so an item is always one
+/// whole line and a cut never lands inside it.
+fn push_item(items: &mut Vec<String>, line: &str) {
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !line.starts_with("- ") {
+        if let Some(last) = items.last_mut() {
+            last.push(' ');
+            last.push_str(&line);
+            return;
+        }
     }
+    items.push(line);
+}
+
+fn clamp_item(item: &str, max: usize) -> String {
+    if item.chars().count() <= max {
+        return item.to_string();
+    }
+    let cut: String = item.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// Split a recall extra (a header line, then one memory per item) so its
+/// memories can be cut from the end. Each item is flattened to one line and
+/// clamped to [`MAX_MEMORY_ITEM_CHARS`], so the real recall producer's long
+/// excerpts cannot blow the budget. The top-ranked memory (the first item) is
+/// kept whatever the budget: recall is what the turn's query is answered from,
+/// and the budget is there to trim extras, not to blind it. A header with no
+/// items stays protected.
+pub fn memory_parts(text: &str) -> Vec<VolatilePart> {
+    let mut head = String::new();
+    let mut items: Vec<String> = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        if line.trim_start().starts_with("- ") || !items.is_empty() {
+            push_item(&mut items, line.trim_start());
+        } else {
+            if !head.is_empty() {
+                head.push(' ');
+            }
+            head.push_str(line.trim());
+        }
+    }
+    if items.is_empty() {
+        return if head.is_empty() {
+            Vec::new()
+        } else {
+            vec![VolatilePart::fixed(head)]
+        };
+    }
+    let items = items
+        .iter()
+        .map(|i| clamp_item(i, MAX_MEMORY_ITEM_CHARS))
+        .collect();
     vec![VolatilePart::list(rank::MEMORIES, head, items, 1, "")]
 }
 
@@ -380,5 +423,27 @@ ACTIVITY: current=true terminal=true browser=false\n\n\
         let out = fit_volatile(several, 1);
         assert!(out.contains("Relevant memories from past context:\n- one"));
         assert!(!out.contains("- two"));
+    }
+
+    #[test]
+    fn recall_items_are_whole_single_lines_clamped_to_160_chars_20261020() {
+        let long = "z".repeat(480);
+        let text = format!(
+            "Relevant memories from past context:\n- [full] [source: k1] {long}\n- [full] second\n  continued here\n- [full] third"
+        );
+        let parts = memory_parts(&text);
+        let items = &parts[0].items;
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].chars().count(), MAX_MEMORY_ITEM_CHARS);
+        assert!(items[0].starts_with("- [full] [source: k1] z"), "provenance survives");
+        assert!(items[0].ends_with('…'));
+        // A continuation line joins its item instead of becoming its own.
+        assert_eq!(items[1], "- [full] second continued here");
+
+        // Cut to the bone: the kept top item is whole, and no fragment of the
+        // cut ones is left behind.
+        let out = fit_volatile(parts, 1);
+        assert!(out.contains("[source: k1]"));
+        assert!(!out.contains("second") && !out.contains("continued") && !out.contains("third"));
     }
 }
