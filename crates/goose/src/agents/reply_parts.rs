@@ -1466,19 +1466,22 @@ impl Agent {
         // changes only once every window's worth of turns — see
         // `observation_mask` for the measured cache trade-off. Only results of
         // tools declared read-only are ever masked, since the model can call
-        // those again for free. A block advances only when the masked bytes pay
-        // back the cache rewrite (`rewrite_decision`). Under toolshim the
-        // provider gets no tools, so the shimmed list counts too.
+        // those again for free. The boundary is the one the session's last
+        // rewrite event decided (`rewrite_decision`), so it moves only when
+        // masking and the tool-pair summaries together pay back the cache
+        // rewrite. Under toolshim the provider gets no tools, so the shimmed
+        // list counts too.
         let keep_turns = crate::agents::observation_mask::configured_keep_turns();
         let filtered_messages = {
             let repeatable = crate::agents::observation_mask::repeatable_tools(
                 tools.iter().chain(toolshim_tools.iter()),
             );
-            crate::agents::observation_mask::mask_old_observations(
+            crate::agents::observation_mask::mask_for_request(
                 &filtered_messages,
                 keep_turns,
                 &repeatable,
-                crate::agents::observation_mask::configured_write_penalty(),
+                &crate::agents::observation_mask::configured_economics(),
+                crate::agents::observation_mask::session_rewrite(session_id),
             )
         };
 

@@ -5119,94 +5119,133 @@ impl Agent {
                 }
                 messages_to_add = Conversation::new_unvalidated(coalesced);
 
-                // Tool-pair summaries rewrite the history the model is sent, as
-                // observation masking does, so they ride the masking boundary:
-                // they are generated and applied only on the call where the
-                // boundary advances (`rewrite_decision`), never between
-                // advances. That makes one rewrite event per block, not a
-                // second one every time a summary batch lands. The summaries
-                // stay stored as before (originals hidden, summary appended);
-                // only WHEN that happens is gated. Nothing is spent on a call
-                // that does not advance.
+                // One history-rewrite event per block. Observation masking and
+                // the tool-pair summaries both rewrite what the model is sent,
+                // and each rewrite re-bills the cache from its first changed
+                // message, so they happen together or not at all. An event is
+                // due on STATE (the conversation is past the last block the
+                // session decided, or the history is big enough that the
+                // fallback forces one), so a crossing on a cancelled iteration
+                // is decided on the next. When due, the summaries are
+                // generated once, the swap is applied in memory, and
+                // `rewrite_decision` judges the view the NEXT request is built
+                // from: the swap is persisted only if the event fires. The
+                // summaries stay stored as before (originals hidden, summary
+                // appended); only WHEN that happens is gated. Nothing is spent
+                // on an iteration where no event is due.
                 let summarization_started = std::time::Instant::now();
-                let rewrite = {
-                    let repeatable = crate::agents::observation_mask::repeatable_tools(
-                        tools.iter().chain(toolshim_tools.iter()),
-                    );
-                    let previous =
-                        crate::agents::observation_mask::model_view(conversation.messages());
-                    let mut current = conversation.messages().clone();
-                    current.extend(messages_to_add.messages().iter().cloned());
-                    crate::agents::observation_mask::rewrite_decision(
-                        &previous,
-                        &crate::agents::observation_mask::model_view(&current),
-                        crate::agents::observation_mask::configured_keep_turns(),
-                        &repeatable,
-                        crate::agents::observation_mask::configured_write_penalty(),
-                    )
-                };
-                debug!(
-                    session_id = %session_config.id,
-                    advanced = rewrite.advanced,
-                    masked_chars = rewrite.masked_chars,
-                    rewrite_chars = rewrite.rewrite_chars,
-                    reason = rewrite.reason,
-                    "history rewrite decision"
-                );
-                let summarization_result = if rewrite.advanced
-                    && !no_tools_called
-                    && !is_token_cancelled(&cancel_token)
-                {
+                if !is_token_cancelled(&cancel_token) {
+                    use crate::agents::observation_mask as obs;
+                    let keep_turns = obs::configured_keep_turns();
+                    let economics = obs::configured_economics();
+                    let repeatable =
+                        obs::repeatable_tools(tools.iter().chain(toolshim_tools.iter()));
+                    let state = match obs::session_rewrite(&session_config.id) {
+                        Some(state) => state,
+                        None => obs::initial_rewrite_state(
+                            &obs::model_view(conversation.messages()),
+                            keep_turns,
+                            &repeatable,
+                            &economics,
+                        ),
+                    };
+                    let mut pre = conversation.messages().clone();
+                    pre.extend(messages_to_add.messages().iter().cloned());
+                    let pre_view = obs::model_view(&pre);
                     let tool_pair_provider = self.provider().await?;
-                    let tool_pair_accounting = self.accounted_fast_completion(
-                        &session,
-                        Arc::clone(&tool_pair_provider),
-                        false,
-                    );
-                    maybe_summarize_tool_pairs_accounted(
-                        tool_pair_provider,
-                        session_config.id.clone(),
-                        conversation.clone(),
+                    let forced = obs::fallback_due(
+                        &pre_view,
                         tool_call_cut_off,
-                        current_turn_tool_count,
-                        tool_pair_accounting,
-                    )
-                    .await
-                } else {
-                    Ok(Vec::new())
-                };
-                turn_timing.record_context_mgmt(summarization_started);
-                if let Ok(summaries) = summarization_result {
-                    let mut updated_messages = conversation.messages().clone();
+                        tool_pair_provider.get_model_config().context_limit(),
+                        Config::global()
+                            .get_param::<f64>("GOOSE_AUTO_COMPACT_THRESHOLD")
+                            .unwrap_or(crate::context_mgmt::DEFAULT_COMPACTION_THRESHOLD),
+                    );
+                    if obs::rewrite_due(&pre_view, state, keep_turns, forced) {
+                        let tool_pair_accounting = self.accounted_fast_completion(
+                            &session,
+                            Arc::clone(&tool_pair_provider),
+                            false,
+                        );
+                        let summaries = maybe_summarize_tool_pairs_accounted(
+                            tool_pair_provider,
+                            session_config.id.clone(),
+                            conversation.clone(),
+                            tool_call_cut_off,
+                            current_turn_tool_count,
+                            tool_pair_accounting,
+                        )
+                        .await;
 
-                    for (summary_msg, tool_id) in summaries {
-                        let matching: Vec<&mut Message> = updated_messages
-                            .iter_mut()
-                            .filter(|msg| {
-                                msg.id.is_some() && msg.content.iter().any(|c| match c {
-                                    MessageContent::ToolRequest(req) => req.id == tool_id,
-                                    MessageContent::ToolResponse(resp) => resp.id == tool_id,
-                                    _ => false,
+                        // The swap, in memory first: originals hidden, one
+                        // summary per pair.
+                        let mut updated_messages = conversation.messages().clone();
+                        let mut hidden_ids: Vec<String> = Vec::new();
+                        let mut summary_messages: Vec<Message> = Vec::new();
+                        for (summary_msg, tool_id) in summaries.unwrap_or_default() {
+                            let matching: Vec<&mut Message> = updated_messages
+                                .iter_mut()
+                                .filter(|msg| {
+                                    msg.id.is_some() && msg.is_agent_visible() && msg.content.iter().any(|c| match c {
+                                        MessageContent::ToolRequest(req) => req.id == tool_id,
+                                        MessageContent::ToolResponse(resp) => resp.id == tool_id,
+                                        _ => false,
+                                    })
                                 })
-                            })
-                            .collect();
+                                .collect();
 
-                        if matching.len() == 2 {
-                            for msg in matching {
-                                let id = msg.id.as_ref().unwrap();
-                                msg.metadata = msg.metadata.with_agent_invisible();
+                            if matching.len() == 2 {
+                                for msg in matching {
+                                    msg.metadata = msg.metadata.with_agent_invisible();
+                                    hidden_ids.extend(msg.id.clone());
+                                }
+                                summary_messages.push(summary_msg);
+                            } else {
+                                warn!("Expected a tool request/reply pair, but found {} matching messages",
+                                    matching.len());
+                            }
+                        }
+
+                        let mut post = updated_messages.clone();
+                        post.extend(messages_to_add.messages().iter().cloned());
+                        post.extend(summary_messages.iter().cloned());
+                        let decision = obs::rewrite_decision(
+                            &pre_view,
+                            &obs::model_view(&post),
+                            keep_turns,
+                            &repeatable,
+                            &economics,
+                            state,
+                            forced,
+                        );
+                        obs::record_session_rewrite(&session_config.id, decision.state);
+                        debug!(
+                            session_id = %session_config.id,
+                            advanced = decision.advanced,
+                            forced,
+                            masked_chars = decision.masked_chars,
+                            summary_saved_chars = decision.summary_saved_chars,
+                            rewrite_chars = decision.rewrite_chars,
+                            summaries = summary_messages.len(),
+                            reason = decision.reason,
+                            "history rewrite decision"
+                        );
+                        if decision.advanced && !summary_messages.is_empty() {
+                            for id in &hidden_ids {
                                 SessionManager::update_message_metadata(&session_config.id, id, |metadata| {
                                     metadata.with_agent_invisible()
                                 }).await?;
                             }
-                            messages_to_add.push(summary_msg);
-                        } else {
-                            warn!("Expected a tool request/reply pair, but found {} matching messages",
-                                matching.len());
+                            for summary_msg in summary_messages {
+                                messages_to_add.push(summary_msg);
+                            }
+                            conversation = Conversation::new_unvalidated(updated_messages);
                         }
+                    } else {
+                        obs::record_session_rewrite(&session_config.id, state);
                     }
-                    conversation = Conversation::new_unvalidated(updated_messages);
                 }
+                turn_timing.record_context_mgmt(summarization_started);
 
                 for msg in &messages_to_add {
                     session_manager.add_message(&session_config.id, msg).await?;
