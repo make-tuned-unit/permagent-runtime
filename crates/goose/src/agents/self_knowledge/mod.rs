@@ -663,11 +663,18 @@ impl SelfKnowledgeBuilder {
                 "available — enable to use"
             };
             if compact {
+                // The tag must hold no " — ": the summary is everything after
+                // the line's first one.
+                let tag = if active {
+                    "active"
+                } else {
+                    "available: enable to use"
+                };
                 writeln!(
                     out,
                     "- **{}** [{}] — {}",
                     desc.display_name,
-                    state,
+                    tag,
                     compact_summary(desc.what_it_does)
                 )
                 .ok();
@@ -3619,6 +3626,7 @@ mod tests {
             }
             compact_bytes += compact_section.len();
         }
+        println!("compact inventory (three sections): {compact_bytes} bytes");
         assert!(
             compact_bytes <= 12 * 1024,
             "the three inventory sections must fit in 12 KB, got {compact_bytes} bytes \
