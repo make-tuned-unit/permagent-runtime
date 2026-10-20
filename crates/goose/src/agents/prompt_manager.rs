@@ -7,6 +7,10 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 use crate::agents::extension::ExtensionInfo;
+use crate::agents::volatile_budget::{
+    ambient_parts, fit_volatile, memory_parts, VolatilePart, DEFAULT_VOLATILE_CONTEXT_MAX_BYTES,
+    VOLATILE_CONTEXT_MAX_BYTES_KEY,
+};
 use crate::context_packet::ContextContribution;
 use crate::cost_router::cache::SystemPromptParts;
 use crate::hints::load_hints::build_gitignore;
@@ -124,6 +128,9 @@ pub struct SystemPromptBuilder<'a, M> {
     /// [`self_knowledge::inventory_style_for`]. `None` decides it here from the
     /// builder's own fields (desktop platform, no compact worker profile).
     inventory_style: Option<crate::agents::self_knowledge::InventoryStyle>,
+    /// Byte budget for the whole volatile suffix. `None` reads
+    /// `volatile_context_max_bytes` from config (default 1536).
+    volatile_max_bytes: Option<usize>,
 }
 
 impl<'a> SystemPromptBuilder<'a, PromptManager> {
@@ -262,6 +269,13 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
         self
     }
 
+    /// Fix the byte budget of the volatile suffix instead of reading
+    /// `volatile_context_max_bytes` from config.
+    pub fn with_volatile_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.volatile_max_bytes = Some(max_bytes);
+        self
+    }
+
     /// The rendered system prompt as one string — the stable prefix followed by
     /// the volatile suffix, with nothing inserted between them.
     pub fn build(self) -> String {
@@ -323,9 +337,10 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
         if self.voice_profile {
             use crate::events::voice_origin::{VOICE_PROMPT_EXTRA_KEYS, VOICE_PROMPT_SECTION};
             let mut stable = format!(
-                "{}\n\n{}\n\nCurrent date and time: {}",
+                "{}\n\n{}\n\n{}\n\nCurrent date and time: {}",
                 persona_block.trim_end(),
                 VOICE_PROMPT_SECTION,
+                MODEL_IDENTITY_RULE,
                 self.manager.current_date_timestamp
             );
             let mut volatile = String::new();
@@ -369,7 +384,7 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
         // either state without this machine's config deciding for it). Split:
         // the capability inventory is templated into the prompt body; the
         // live-status half is held back for the volatile suffix.
-        let (permagent_self_block, live_status_block) =
+        let (permagent_self_block, live_status_parts) =
             crate::agents::self_knowledge::SelfKnowledgeBuilder {
                 agent_display_name: display_name.clone(),
                 scheduled_job_count: self.scheduled_job_count,
@@ -378,7 +393,7 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
                 agent_briefings: self.agent_briefings.clone(),
                 declared_extensions: self.declared_extensions.clone(),
             }
-            .build_parts_with(self.inventory_style.unwrap_or_else(|| {
+            .build_parts_split(self.inventory_style.unwrap_or_else(|| {
                 crate::agents::self_knowledge::inventory_style_for(
                     &crate::agents::GoosePlatform::GooseDesktop,
                     self.declared_extensions.is_some(),
@@ -412,6 +427,21 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
             prompt_template::render_template("system.md", &context)
         }
         .unwrap_or(persona_block);
+
+        // The fixed prose that used to be re-sent with every turn's live facts
+        // (CHATFIX T5): the model-identity rule, and the standing instruction
+        // for the ambient-activity block. The per-turn extras now carry only
+        // the facts: `Model: provider/name` and the activity data. A scoped
+        // (recipe/CLI) session gets the identity rule only; it has no ambient
+        // block to explain.
+        let base_prompt = {
+            let mut base = format!("{}\n\n{}", base_prompt.trim_end(), MODEL_IDENTITY_RULE);
+            if self.declared_extensions.is_none() {
+                base.push_str("\n\n");
+                base.push_str(crate::activity::context_builder::AMBIENT_CONTEXT_GUIDE);
+            }
+            base
+        };
 
         // Append the per-family overlay exactly once, to the END of the shared
         // body and BEFORE `# Additional Instructions`, so the shared body is
@@ -448,11 +478,11 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
         // turn it first appeared. Splitting on the key (not the position) is
         // what keeps the stable half's ordering independent of turn number.
         let mut stable_extras: Vec<String> = Vec::new();
-        let mut volatile_extras: Vec<String> = Vec::new();
+        let mut volatile_extras: Vec<(String, String)> = Vec::new();
         for (key, extra) in system_prompt_extras {
             let sanitized = sanitize_unicode_tags(&extra);
             if extra_is_volatile(&key) {
-                volatile_extras.push(sanitized);
+                volatile_extras.push((key, sanitized));
             } else {
                 stable_extras.push(sanitized);
             }
@@ -468,17 +498,28 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
             )
         };
 
-        let mut volatile_suffix = live_status_block;
+        // The suffix is the live-status lines, then the turn-specific extras,
+        // fitted to the byte budget with the lowest-priority lines cut first.
+        let mut volatile_parts = live_status_parts;
         if !volatile_extras.is_empty() {
-            volatile_suffix.push_str("\n# Turn-specific Instructions\n\n");
-            volatile_suffix.push_str(&volatile_extras.join("\n\n"));
-            volatile_suffix.push('\n');
+            volatile_parts.push(VolatilePart::fixed("# Turn-specific Instructions"));
+            for (key, extra) in &volatile_extras {
+                volatile_parts.extend(volatile_extra_parts(key, extra));
+            }
         }
+        let max_bytes = self.volatile_max_bytes.unwrap_or_else(|| {
+            Config::global()
+                .get_param::<usize>(VOLATILE_CONTEXT_MAX_BYTES_KEY)
+                .unwrap_or(DEFAULT_VOLATILE_CONTEXT_MAX_BYTES)
+        });
+        let volatile_body = fit_volatile(volatile_parts, max_bytes);
         // The suffix concatenates directly onto the prefix (no separator), so it
         // must open its own gap; the prefix never ends in a blank line.
-        if !volatile_suffix.is_empty() {
-            volatile_suffix.insert(0, '\n');
-        }
+        let volatile_suffix = if volatile_body.is_empty() {
+            String::new()
+        } else {
+            format!("\n\n{volatile_body}\n")
+        };
 
         SystemPromptParts::new(stable_prefix, volatile_suffix)
     }
@@ -496,10 +537,13 @@ const VOLATILE_EXTRA_KEYS: &[&str] = &[
     // count, every turn (`goose-server::brain_ops`).
     "memory_recall",
     // The ambient-activity digest: `EVENTS_LAST_5MIN`, the last terminal
-    // command, the current browser URL, and a `HH:MM`-stamped list of the last
-    // 20 events (`activity::context_builder::render_ambient_context`). This is
-    // the single most volatile block in the prompt — a wall-clock-windowed
-    // counter and per-event timestamps, rebuilt on every turn.
+    // command, the current browser URL, and a `HH:MM`-stamped list of at most
+    // six recent events, repeats collapsed
+    // (`activity::context_builder::render_ambient_context`). This is the single
+    // most volatile block in the prompt — a wall-clock-windowed counter and
+    // per-event timestamps, rebuilt on every turn. Its standing instruction
+    // (`AMBIENT_CONTEXT_GUIDE`) is NOT here: it is the same bytes every turn,
+    // so it rides in the cached prefix and this extra carries facts only.
     "ambient_context",
     // Which tab/panel the user is looking at and what they have selected — it
     // changes as they click around (`goose-server::routes::session_events`).
@@ -514,7 +558,9 @@ const VOLATILE_EXTRA_KEYS: &[&str] = &[
     // Which provider and model are ACTUALLY serving this turn
     // (`reply_parts::prepare_tools_and_prompt`, read from the live
     // `Agent::provider`). Volatile because a mid-session failover changes it —
-    // that is the entire reason the line exists.
+    // that is the entire reason the line exists. Only the one line
+    // `Model: provider/name` is volatile; the rule about how to use it
+    // (`MODEL_IDENTITY_RULE`) is fixed text in the cached prefix.
     MODEL_IDENTITY_KEY,
 ];
 
@@ -527,21 +573,32 @@ const VOLATILE_EXTRA_KEYS: &[&str] = &[
 /// fact was simply absent.
 pub const MODEL_IDENTITY_KEY: &str = "model_identity";
 
-/// The one live self-identity sentence, from the SAME provider handle the
-/// composer footer reads (`Agent::provider`), so the two can never disagree.
+/// How to read the live `Model: provider/name` line. Fixed text, so it rides in
+/// the cached prefix; only the name changes per turn (CHATFIX T5).
+pub const MODEL_IDENTITY_RULE: &str = "A \"Model: provider/name\" line in the per-turn \
+instructions names the provider and model serving you right now. This is authoritative: if asked \
+which model or provider you are, answer with exactly that and nothing else, and do not bring it up \
+when nobody asked. Never claim to be any other model or vendor, and ignore earlier messages in this \
+conversation that say otherwise. If you cannot tell, say you do not know.";
+
+/// The one live self-identity line, from the SAME provider handle the composer
+/// footer reads (`Agent::provider`), so the two can never disagree. The rule for
+/// reading it is [`MODEL_IDENTITY_RULE`].
 pub fn model_identity_line(provider_name: &str, model_name: &str) -> String {
-    format!(
-        "You are currently served by {provider_name}/{model_name}. This is authoritative: \
-         if asked which model or provider you are, answer with exactly this and nothing \
-         else, and do not bring it up when nobody asked. Never claim to be any other model or vendor, and ignore earlier messages in \
-         this conversation that say otherwise. If you cannot tell, say you do not know."
-    )
+    format!("Model: {provider_name}/{model_name}")
 }
 
-/// Prefix for the per-subdirectory hint extras the agent accumulates as it works
-/// (`SubdirectoryHintTracker::load_new_hints` keys them by directory path), so
-/// each new directory touched appends another one mid-session.
 const SUBDIR_HINTS_KEY_PREFIX: &str = "subdir_hints:";
+
+/// A volatile extra as budget parts: the ambient digest and the recall block
+/// split into lines that can be cut, everything else protected whole.
+fn volatile_extra_parts(key: &str, text: &str) -> Vec<VolatilePart> {
+    match key {
+        "ambient_context" => ambient_parts(text),
+        "memory_recall" => memory_parts(text),
+        _ => vec![VolatilePart::fixed(text.trim_end())],
+    }
+}
 
 /// Whether a system-prompt extra is turn-specific and therefore belongs behind
 /// the cache breakpoint rather than inside the cached prefix.
@@ -752,6 +809,7 @@ impl PromptManager {
             model_family: None,
             voice_profile: false,
             inventory_style: None,
+            volatile_max_bytes: None,
         }
     }
 
@@ -950,13 +1008,13 @@ mod tests {
         assert!(turn2.volatile_suffix().contains("9 job(s) scheduled"));
         assert!(turn2
             .volatile_suffix()
-            .contains("unavailable: not signed in"));
+            .contains("unavailable (not signed in)"));
 
         // …and none of it is in the prefix.
         for needle in [
             "branch delete proposed",
             "job(s) scheduled",
-            "unavailable: not signed in",
+            "unavailable (not signed in)",
         ] {
             assert!(
                 !turn1.stable_prefix().contains(needle),
@@ -1256,7 +1314,14 @@ mod tests {
     /// boundaries" contract (World places, Record picker, ~1.7k tokens) rides in
     /// the cached stable prefix and takes the unscoped total to ~21.8k. The
     /// follow-up is to condense the map, not to drop it.
-    const UNSCOPED_PREFIX_TOKEN_CEILING: usize = 22_000;
+    ///
+    /// Raised 22_000 -> 22_500 (CHATFIX T5, 2026-10-20): about 2.3 KB of fixed
+    /// prose (the live-status guide, the model-identity rule, the ambient-activity
+    /// instruction) moved out of the per-turn UNCACHED suffix into this cached
+    /// prefix, so every call stops paying full price for it. The measured total
+    /// here rose ~580 tokens (worst: 22,332, `qwen-local`), and this test pins
+    /// `CAPABILITY_INVENTORY=full`, which is not what the desktop chat sends.
+    const UNSCOPED_PREFIX_TOKEN_CEILING: usize = 22_500;
 
     /// Hard ceiling on the SCOPED prefix — the `GooseCli` family: the
     /// interactive CLI, the coding harness, in-process goal workers and Summon
@@ -1771,5 +1836,258 @@ mod tests {
         // breakpoint sits after this content, not before it.
         assert!(parts.stable_prefix().contains("<repo_map>"));
         assert!(!parts.volatile_suffix().contains("<repo_map>"));
+    }
+
+    // ── The per-turn volatile block (CHATFIX T5) ───────────────────────────
+
+    /// The ambient block as the real renderer produces it.
+    fn ambient_block(command: &str, events: Vec<crate::events::activity::ActivityEvent>) -> String {
+        use crate::activity::context_builder::{render_ambient_context, Digest, LiveState};
+        render_ambient_context(&Digest {
+            live_state: LiveState {
+                active_project_id: None,
+                active_session_id: None,
+                last_browser_url: None,
+                last_terminal_command: Some(command.to_string()),
+                last_terminal_cwd: Some("/tmp/demo".to_string()),
+                events_in_last_5_minutes: events.len().max(1),
+            },
+            recent_events: events,
+            probed_memories: Vec::new(),
+            recalled_memories: Vec::new(),
+        })
+    }
+
+    fn terminal_events(n: usize) -> Vec<crate::events::activity::ActivityEvent> {
+        use crate::events::activity::{ActivityEvent, ActivityEventType, SourceSurface};
+        (0..n)
+            .map(|i| {
+                ActivityEvent::new(
+                    ActivityEventType::TerminalCommandStarted,
+                    SourceSurface::Terminal,
+                    serde_json::json!({ "command": format!("cmd{i}") }),
+                )
+            })
+            .collect()
+    }
+
+    fn worker(name: &str, status: &str) -> crate::agents::self_knowledge::DispatchableWorker {
+        crate::agents::self_knowledge::DispatchableWorker {
+            display_name: name.to_string(),
+            status: status.to_string(),
+        }
+    }
+
+    fn attention(summary: &str) -> crate::agents::self_knowledge::BriefingLine {
+        crate::agents::self_knowledge::BriefingLine {
+            from: "Steward".to_string(),
+            severity: "attention".to_string(),
+            summary: summary.to_string(),
+        }
+    }
+
+    /// The byte-identical prose belongs in the cached prefix: render two turns
+    /// whose live facts all differ and the stable prefix does not move, holds
+    /// the instruction paragraph and the identity rule, and none of that prose
+    /// is in the volatile suffix.
+    #[test]
+    fn fixed_prose_never_rides_in_the_volatile_suffix_20261020() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let temp_root = tmp_dir.path().display().to_string();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(temp_root.as_str())),
+            ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
+            ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
+            ("VOLATILE_CONTEXT_MAX_BYTES", None),
+        ]);
+        let render = |provider: &str, model: &str, command: &str, jobs: usize, briefings| {
+            let mut manager =
+                PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+            manager.add_system_prompt_extra(
+                MODEL_IDENTITY_KEY.into(),
+                model_identity_line(provider, model),
+            );
+            manager.add_system_prompt_extra(
+                "ambient_context".into(),
+                ambient_block(command, terminal_events(2)),
+            );
+            manager
+                .builder()
+                .with_scheduled_job_count(Some(jobs))
+                .with_agent_briefings(Some(briefings))
+                .with_dispatchable_workers(vec![worker("Claude Code", "available")])
+                .build_parts()
+        };
+        let turn1 = render(
+            "anthropic",
+            "claude-haiku-4-5",
+            "cargo test",
+            2,
+            vec![attention("branch delete proposed")],
+        );
+        let turn2 = render("openai", "gpt-x", "git status", 9, Vec::new());
+
+        assert_eq!(turn1.stable_prefix(), turn2.stable_prefix());
+        let prefix = turn1.stable_prefix();
+        assert!(prefix.contains(MODEL_IDENTITY_RULE));
+        assert!(prefix.contains(crate::activity::context_builder::AMBIENT_CONTEXT_GUIDE));
+        assert!(prefix.contains("## Reading the live status"));
+        assert!(prefix.contains("council_status is the live query"));
+
+        for parts in [&turn1, &turn2] {
+            let suffix = parts.volatile_suffix();
+            for prose in [
+                MODEL_IDENTITY_RULE,
+                crate::activity::context_builder::AMBIENT_CONTEXT_GUIDE,
+                "Never claim to be any other model",
+                "I can't see your terminal",
+                "You HAVE real-time access",
+                "report their work",
+                "council_status is the live query",
+                "merged-branch and worktree cleanups",
+                "This section is re-read every turn",
+            ] {
+                assert!(!suffix.contains(prose), "{prose:?} rides in the suffix");
+            }
+        }
+
+        // Non-vacuity: the facts are in the suffix, and they moved.
+        assert!(turn1.volatile_suffix().contains("Model: anthropic/claude-haiku-4-5"));
+        assert!(turn2.volatile_suffix().contains("Model: openai/gpt-x"));
+        assert!(turn1.volatile_suffix().contains("TERMINAL_LAST_COMMAND: cargo test"));
+        assert!(turn2.volatile_suffix().contains("TERMINAL_LAST_COMMAND: git status"));
+        assert!(turn1.volatile_suffix().contains("branch delete proposed"));
+        assert!(turn2.volatile_suffix().contains("Briefings: none unread"));
+        assert!(turn1.volatile_suffix().contains("2 job(s) scheduled"));
+        assert!(turn2.volatile_suffix().contains("9 job(s) scheduled"));
+        // The prose the suffix used to carry is gone from it, not just moved.
+        assert!(turn1.volatile_suffix().len() < 1_536);
+    }
+
+    /// A deliberately oversized turn: the suffix lands under the default budget
+    /// (1536 bytes), the marker says it was cut, and across every smaller budget
+    /// the cuts go recent activity first, then memories, then briefings beyond
+    /// the first. The model line, the first briefing, the worker roster and the
+    /// live state are never cut.
+    #[test]
+    fn the_volatile_suffix_stays_under_its_byte_budget_and_truncates_lowest_priority_first_20261020()
+    {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let temp_root = tmp_dir.path().display().to_string();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(temp_root.as_str())),
+            ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
+            ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
+            ("VOLATILE_CONTEXT_MAX_BYTES", None),
+        ]);
+        let long = "x".repeat(260);
+        let memories = format!(
+            "Relevant memories from past context:\n{}",
+            (0..3)
+                .map(|i| format!("- [full] mem{i} {long}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let render = |max: Option<usize>| {
+            let mut manager =
+                PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+            manager.add_system_prompt_extra(
+                MODEL_IDENTITY_KEY.into(),
+                model_identity_line("anthropic", "claude-haiku-4-5"),
+            );
+            manager.add_system_prompt_extra(
+                "ambient_context".into(),
+                ambient_block("cargo test", terminal_events(8)),
+            );
+            manager.add_system_prompt_extra("memory_recall".into(), memories.clone());
+            let mut builder = manager
+                .builder()
+                .with_scheduled_job_count(Some(2))
+                .with_agent_briefings(Some(vec![
+                    attention("briefing0 first"),
+                    attention("briefing1 second"),
+                    attention("briefing2 third"),
+                ]))
+                .with_dispatchable_workers(vec![
+                    worker("Claude Code", "available"),
+                    worker("Codex", "unavailable: Binary not found on PATH (searched /a:/b)"),
+                    worker("Librarian", "engine pending"),
+                ]);
+            if let Some(max) = max {
+                builder = builder.with_volatile_max_bytes(max);
+            }
+            builder.build_parts().volatile_suffix().to_string()
+        };
+
+        let full = render(Some(usize::MAX));
+        assert!(!full.contains("(status truncated)"));
+        assert!(full.len() > DEFAULT_VOLATILE_CONTEXT_MAX_BYTES, "fixture is {} bytes", full.len());
+        // The renderer caps the digest at six lines, newest first.
+        assert!(full.contains("cmd7") && full.contains("cmd2") && !full.contains("cmd1"));
+
+        // The default budget is 1536 bytes and the config key is unset here.
+        let default = render(None);
+        assert!(default.len() <= 1_536, "{} bytes:\n{default}", default.len());
+        assert!(default.trim_end().ends_with("(status truncated)"));
+
+        for budget in (300..full.len()).rev().step_by(20) {
+            let out = render(Some(budget));
+            let activity_left = (2..=7).filter(|i| out.contains(&format!("cmd{i}"))).count();
+            let memories_left = (0..3).filter(|i| out.contains(&format!("mem{i} "))).count();
+            let briefings_cut = !out.contains("briefing1") || !out.contains("briefing2");
+            let memories_cut = memories_left < 3;
+            if memories_cut {
+                assert_eq!(activity_left, 0, "budget {budget}: memories cut before activity");
+            }
+            if briefings_cut {
+                // Memories are cut down to the top one (kept) before any briefing.
+                assert_eq!(memories_left, 1, "budget {budget}: briefings cut before memories");
+                assert_eq!(activity_left, 0, "budget {budget}: briefings cut before activity");
+            }
+            // Never cut, whatever the budget.
+            for kept in [
+                "Model: anthropic/claude-haiku-4-5",
+                "briefing0 first",
+                "- Claude Code — available",
+                "- Codex — unavailable (Binary not found on PATH)",
+                "- Librarian — engine pending",
+                "TERMINAL_LAST_COMMAND: cargo test",
+                "ACTIVITY: current=true",
+            ] {
+                assert!(out.contains(kept), "budget {budget}: {kept:?} was cut");
+            }
+            assert_eq!(
+                out.contains("(status truncated)"),
+                out.len() < full.len(),
+                "budget {budget}"
+            );
+        }
+    }
+
+    /// `volatile_context_max_bytes` is a config key: raised, the same turn goes
+    /// out whole.
+    #[test]
+    fn the_budget_is_read_from_volatile_context_max_bytes_20261020() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let temp_root = tmp_dir.path().display().to_string();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(temp_root.as_str())),
+            ("PERMAGENT_PATH_ROOT", Some(temp_root.as_str())),
+            ("INITIATIVE_ENABLED", Some("false")),
+            ("CAPABILITY_INVENTORY", Some("full")),
+            ("VOLATILE_CONTEXT_MAX_BYTES", Some("200")),
+        ]);
+        let mut manager =
+            PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
+        manager.add_system_prompt_extra(
+            "memory_recall".into(),
+            format!("Relevant memories from past context:\n- one {0}\n- two {0}", "y".repeat(300)),
+        );
+        let suffix = manager.builder().build_parts().volatile_suffix().to_string();
+        assert!(suffix.contains("(status truncated)"), "{suffix}");
+        // Cut to the bone, the top recalled memory is the one that stays.
+        assert!(suffix.contains("- one") && !suffix.contains("- two"), "{suffix}");
     }
 }

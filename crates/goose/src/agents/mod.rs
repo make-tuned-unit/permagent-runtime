@@ -27,6 +27,7 @@ pub mod tool_tiering;
 mod tour_tool;
 pub mod types;
 pub mod validate_extensions;
+pub mod volatile_budget;
 
 pub use agent::{
     Agent, AgentEvent, AgentRunnerConfig, AgentRuntimeOutcome, ExtensionLoadResult, GoosePlatform,

@@ -281,6 +281,60 @@ pub struct RecalledMemory {
     pub layer: crate::context_layers::ContextLayer,
 }
 
+/// The standing instruction for the `<ambient_context>` block. It is
+/// byte-identical every turn, so it rides in the cached prefix (rendered by the
+/// self-knowledge brief) instead of being re-sent with the block.
+pub const AMBIENT_CONTEXT_GUIDE: &str = "When an <ambient_context> block follows, you HAVE \
+real-time access to the user's terminal, browser, and project activity. Its ACTIVITY line says \
+whether the activity is current and whether a terminal and a browser are visible, and its \
+live_state updates every time they run a command or navigate a page. Always use it. Never say \
+\"I can't see your terminal\" or suggest sharing screenshots. When asked what they're working on, \
+answer directly: state the project directory and recent commands. Keep it short.";
+
+/// The most `<recent_activity>` lines a turn carries.
+const MAX_RECENT_ACTIVITY_LINES: usize = 6;
+
+/// The longest `<recent_activity>` line, in characters.
+const MAX_RECENT_ACTIVITY_LINE_CHARS: usize = 80;
+
+/// Newest-first activity lines: consecutive events with the same summary
+/// collapse into one line (`(xN)` when more than one), at most
+/// [`MAX_RECENT_ACTIVITY_LINES`] lines, each at most
+/// [`MAX_RECENT_ACTIVITY_LINE_CHARS`] characters.
+fn recent_activity_lines(events: &[ActivityEvent]) -> Vec<String> {
+    // (time of the newest event in the run, summary, run length)
+    let mut runs: Vec<(String, String, usize)> = Vec::new();
+    for event in events.iter().rev() {
+        let summary = render_event_summary(event);
+        if let Some((_, last, count)) = runs.last_mut() {
+            if *last == summary {
+                *count += 1;
+                continue;
+            }
+        }
+        runs.push((event.timestamp.format("%H:%M").to_string(), summary, 1));
+    }
+    runs.into_iter()
+        .take(MAX_RECENT_ACTIVITY_LINES)
+        .map(|(time, summary, count)| {
+            let line = if count > 1 {
+                format!("- {time} {summary} (x{count})")
+            } else {
+                format!("- {time} {summary}")
+            };
+            if line.chars().count() <= MAX_RECENT_ACTIVITY_LINE_CHARS {
+                line
+            } else {
+                let cut: String = line
+                    .chars()
+                    .take(MAX_RECENT_ACTIVITY_LINE_CHARS - 1)
+                    .collect();
+                format!("{cut}…")
+            }
+        })
+        .collect()
+}
+
 /// Render a Digest into the `<ambient_context>` system prompt block.
 /// Sections with no content are omitted.
 pub fn render_ambient_context(digest: &Digest) -> String {
@@ -292,18 +346,11 @@ pub fn render_ambient_context(digest: &Digest) -> String {
     let has_terminal = ls.last_terminal_cwd.is_some() || ls.last_terminal_command.is_some();
     let has_browser = ls.last_browser_url.is_some();
 
-    // Preamble with unmissable signal
+    // One flag line. The standing instruction that used to follow it (about
+    // 330 bytes, byte-identical every turn) is `AMBIENT_CONTEXT_GUIDE`, in the
+    // cached prefix.
     parts.push(format!(
-        "LIVE_ACTIVITY_AVAILABLE: true\n\
-         ACTIVITY_CURRENT: {}\n\
-         TERMINAL_VISIBLE: {}\n\
-         BROWSER_VISIBLE: {}\n\n\
-         You HAVE real-time access to the user's terminal, browser, and project activity. \
-         The live_state below updates every time they run a command or navigate a page. \
-         Always use it. Never say \"I can't see your terminal\" or suggest sharing screenshots. \
-         When asked what they're working on, answer directly: state the project directory and recent commands. \
-         Keep it short.",
-        is_fresh, has_terminal, has_browser,
+        "ACTIVITY: current={is_fresh} terminal={has_terminal} browser={has_browser}"
     ));
 
     // <live_state>
@@ -335,15 +382,9 @@ pub fn render_ambient_context(digest: &Digest) -> String {
 
     // <recent_activity>
     if !digest.recent_events.is_empty() {
-        let mut lines = Vec::new();
-        for event in digest.recent_events.iter().rev().take(20) {
-            let time = event.timestamp.format("%H:%M");
-            let summary = render_event_summary(event);
-            lines.push(format!("- {} {}", time, summary));
-        }
         parts.push(format!(
             "<recent_activity>\n{}\n</recent_activity>",
-            lines.join("\n")
+            recent_activity_lines(&digest.recent_events).join("\n")
         ));
     }
 
@@ -355,7 +396,7 @@ pub fn render_ambient_context(digest: &Digest) -> String {
             let wing_str = mem.wing.as_deref().unwrap_or("general");
             lines.push(format!(
                 "- \"{}\" (relevance: {:.2}, wing: {})",
-                mem.content.chars().take(200).collect::<String>(),
+                mem.content.chars().take(160).collect::<String>(),
                 mem.relevance,
                 wing_str
             ));
@@ -373,7 +414,7 @@ pub fn render_ambient_context(digest: &Digest) -> String {
             lines.push(format!(
                 "- [{}] \"{}\" (score: {:.2})",
                 mem.layer.as_str(),
-                mem.content.chars().take(200).collect::<String>(),
+                mem.content.chars().take(160).collect::<String>(),
                 mem.signal_score
             ));
         }
@@ -732,5 +773,82 @@ mod tests {
             render_event_summary(&copied),
             "Copied a device-pairing link"
         );
+    }
+
+    fn digest_with(events: Vec<ActivityEvent>) -> Digest {
+        Digest {
+            live_state: LiveState {
+                active_project_id: None,
+                active_session_id: None,
+                last_browser_url: None,
+                last_terminal_command: Some("cargo test".to_string()),
+                last_terminal_cwd: Some("/tmp/x".to_string()),
+                events_in_last_5_minutes: events.len(),
+            },
+            recent_events: events,
+            probed_memories: Vec::new(),
+            recalled_memories: Vec::new(),
+        }
+    }
+
+    fn chat_turn(kind: ActivityEventType) -> ActivityEvent {
+        ActivityEvent::new(kind, SourceSurface::Agent, serde_json::json!({}))
+    }
+
+    /// The standing instruction is byte-identical every turn, so it must not
+    /// ride in the per-turn block (CHATFIX T5).
+    #[test]
+    fn fixed_prose_never_rides_in_the_ambient_block_20261020() {
+        let block = render_ambient_context(&digest_with(vec![chat_turn(
+            ActivityEventType::ChatTurnStarted,
+        )]));
+        assert!(!block.contains("You HAVE real-time access"));
+        assert!(!block.contains("I can't see your terminal"));
+        assert!(!block.contains("LIVE_ACTIVITY_AVAILABLE"));
+        // The facts are still there, on one flag line.
+        assert!(block.contains("ACTIVITY: current=true terminal=true browser=false"));
+        assert!(block.contains("TERMINAL_LAST_COMMAND: cargo test"));
+        // The instruction lives in a constant the prefix renders.
+        assert!(AMBIENT_CONTEXT_GUIDE.contains("You HAVE real-time access"));
+        assert!(AMBIENT_CONTEXT_GUIDE.contains("I can't see your terminal"));
+    }
+
+    #[test]
+    fn recent_activity_dedupes_consecutive_repeats_and_caps_lines_20261020() {
+        let mut events = Vec::new();
+        // Oldest first, as the digest stores them: a run of repeats, then six
+        // distinct events after it.
+        for _ in 0..4 {
+            events.push(chat_turn(ActivityEventType::ChatTurnStarted));
+        }
+        for i in 0..7 {
+            events.push(ActivityEvent::new(
+                ActivityEventType::TerminalCommandStarted,
+                SourceSurface::Terminal,
+                serde_json::json!({ "command": format!("cmd{i}") }),
+            ));
+        }
+        let lines = recent_activity_lines(&events);
+        assert_eq!(lines.len(), MAX_RECENT_ACTIVITY_LINES);
+        // Newest first.
+        assert!(lines[0].contains("cmd6"), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("Chat turn started")));
+
+        let repeats = recent_activity_lines(&events[..4]);
+        assert_eq!(repeats.len(), 1);
+        assert!(repeats[0].ends_with("Chat turn started (x4)"), "{repeats:?}");
+    }
+
+    #[test]
+    fn recent_activity_lines_are_at_most_eighty_chars_20261020() {
+        let long = "p".repeat(300);
+        let event = ActivityEvent::new(
+            ActivityEventType::TerminalCommandStarted,
+            SourceSurface::Terminal,
+            serde_json::json!({ "command": long }),
+        );
+        let lines = recent_activity_lines(&[event]);
+        assert_eq!(lines[0].chars().count(), MAX_RECENT_ACTIVITY_LINE_CHARS);
+        assert!(lines[0].ends_with('…'));
     }
 }

@@ -48,6 +48,7 @@ use once_cell::sync::Lazy;
 use crate::agents::platform_extensions::{
     librarian_state, PlatformExtensionDef, PLATFORM_EXTENSIONS,
 };
+use crate::agents::volatile_budget::{rank as volatile_rank, render_parts, VolatilePart};
 
 /// What kind of capability a [`FeatureDescriptor`] describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -601,6 +602,22 @@ impl SelfKnowledgeBuilder {
     /// ever compacted: a scoped session already omits workers and surfaces, and
     /// its tools section stays as it was.
     pub fn build_parts_with(&self, style: InventoryStyle) -> (String, String) {
+        let (stable, live) = self.build_parts_split(style);
+        let live = render_parts(&live);
+        // The live half opens with a blank line and closes with a newline, as
+        // the one-string block always has.
+        let live = if live.is_empty() {
+            live
+        } else {
+            format!("\n{live}\n")
+        };
+        (stable, live)
+    }
+
+    /// [`build_parts_with`](Self::build_parts_with) with the live half left as
+    /// the structured [`VolatilePart`]s the prompt builder fits to its byte
+    /// budget (see [`crate::agents::volatile_budget`]), instead of one string.
+    pub fn build_parts_split(&self, style: InventoryStyle) -> (String, Vec<VolatilePart>) {
         let compact = style == InventoryStyle::Compact && self.declared_extensions.is_none();
         let mut out = String::new();
         let name = &self.agent_display_name;
@@ -765,6 +782,14 @@ impl SelfKnowledgeBuilder {
             out.push_str(include_str!("app_navigation.md"));
         }
 
+        // The fixed prose that explains the live-status lines below. It is
+        // byte-identical every turn, so it lives here in the cached half and
+        // the per-turn lines stay bare facts. A scoped session keeps its
+        // inventory as it was: it has no use for the worker explanations.
+        if !scoped {
+            out.push_str(LIVE_STATUS_GUIDE);
+        }
+
         // ── Guardrails ──
         // Deterministic constraints the agent is subject to. Surfacing them is a
         // correctness requirement: a guard the agent can't describe is a bug.
@@ -782,7 +807,7 @@ impl SelfKnowledgeBuilder {
             .ok();
         }
 
-        (out, self.live_status_block())
+        (out, self.live_status_parts())
     }
 
     /// The turn-volatile half of the brief.
@@ -796,7 +821,7 @@ impl SelfKnowledgeBuilder {
     ///
     /// Empty string when there is nothing live at all, so the section never
     /// renders as an empty heading.
-    fn live_status_block(&self) -> String {
+    fn live_status_parts(&self) -> Vec<VolatilePart> {
         let mut worker_states: Vec<(&'static str, String)> = Vec::new();
         for d in WORKER_DESCRIPTORS {
             // Same gate as the inventory half: a worker hidden from its
@@ -811,17 +836,12 @@ impl SelfKnowledgeBuilder {
 
         let has_briefings = self.agent_briefings.is_some();
         if !has_briefings && self.dispatchable_workers.is_empty() && worker_states.is_empty() {
-            return String::new();
+            return Vec::new();
         }
 
-        let mut out = String::new();
-        writeln!(out, "\n# Live Status (this turn)").ok();
-        writeln!(
-            out,
-            "\nThis section is re-read every turn and changes on its own. Everything \
-             above it is fixed for the session."
-        )
-        .ok();
+        // One line per fact. The prose that explains these lines is
+        // `LIVE_STATUS_GUIDE`, in the cached half.
+        let mut parts = vec![VolatilePart::fixed("# Live Status (this turn)")];
 
         // ── Briefings from the worker agents ──
         // Placed FIRST among the live sections on purpose: this is the only
@@ -831,23 +851,34 @@ impl SelfKnowledgeBuilder {
         // `None` (could not read) omits the section entirely rather than
         // rendering an empty one — claiming "nothing to report" off a query
         // that never ran is worse than saying nothing.
+        //
+        // Cut order under the byte budget: only a briefing that stays unread
+        // until it resolves (attention, action required) may be cut, and only
+        // beyond the first — it comes back next turn. An info briefing was
+        // acknowledged when it was fetched for this render, so cutting it would
+        // lose it; those are never cut.
         if let Some(briefings) = &self.agent_briefings {
-            writeln!(out, "\n## Briefings from your agents").ok();
-            writeln!(
-                out,
-                "Your worker agents — the Steward, the Watcher — report their work \
-                 to you. They post to boards and panels for the user, but they \
-                 also brief you directly, so you can raise what matters unprompted \
-                 instead of waiting to be asked. Seeing a briefing is not approving \
-                 it: destructive work still waits on a human."
-            )
-            .ok();
             if briefings.is_empty() {
-                writeln!(out, "\nNothing unread right now.").ok();
+                parts.push(VolatilePart::fixed("Briefings: none unread"));
             } else {
-                writeln!(out, "\nUnread:").ok();
-                for b in briefings {
-                    writeln!(out, "- **{}** [{}] — {}", b.from, b.severity, b.summary).ok();
+                for (i, b) in briefings.iter().take(MAX_BRIEFING_LINES).enumerate() {
+                    let line = briefing_line(b);
+                    if i == 0 {
+                        parts.push(VolatilePart::fixed(format!("Briefings (unread):\n{line}")));
+                    } else {
+                        let rank = if b.severity == "info" {
+                            volatile_rank::PROTECTED
+                        } else {
+                            volatile_rank::BRIEFINGS
+                        };
+                        parts.push(VolatilePart::list(rank, "", vec![line], 0, ""));
+                    }
+                }
+                if briefings.len() > MAX_BRIEFING_LINES {
+                    parts.push(VolatilePart::fixed(format!(
+                        "+{} more unread",
+                        briefings.len() - MAX_BRIEFING_LINES
+                    )));
                 }
             }
         }
@@ -856,27 +887,145 @@ impl SelfKnowledgeBuilder {
         // Volatile because each entry's status is a live availability probe —
         // `model_loaded:` does HTTP, and a model that unloads flips the line.
         if !self.dispatchable_workers.is_empty() {
-            writeln!(out, "\n## Workers you can dispatch goals to").ok();
-            for w in &self.dispatchable_workers {
-                writeln!(out, "- **{}** — {}", w.display_name, w.status).ok();
-            }
+            let items = self
+                .dispatchable_workers
+                .iter()
+                .map(|w| {
+                    format!(
+                        "- {} — {}",
+                        w.display_name,
+                        compact_worker_status(&w.status)
+                    )
+                })
+                .collect();
+            parts.push(VolatilePart::list(
+                volatile_rank::PROTECTED,
+                "Dispatchable workers:",
+                items,
+                0,
+                "",
+            ));
         }
 
         if !worker_states.is_empty() {
-            writeln!(out, "\n## Background worker status").ok();
-            for (display_name, state) in worker_states {
-                writeln!(out, "- **{display_name}** — {state}").ok();
-            }
+            let items = worker_states
+                .into_iter()
+                .map(|(display_name, state)| format!("- {display_name} — {state}"))
+                .collect();
+            parts.push(VolatilePart::list(
+                volatile_rank::BACKGROUND,
+                "Background status:",
+                items,
+                0,
+                "",
+            ));
         }
 
-        out
+        parts
     }
 
     /// Live state for a Queryable worker, or `None` for Static / unavailable.
     fn worker_live_state(&self, d: &FeatureDescriptor) -> Option<String> {
-        worker_live_state_for(d, self.scheduled_job_count, self.flags)
+        worker_prompt_state_for(d, self.scheduled_job_count, self.flags)
     }
 }
+
+/// The most unread briefings a turn lists; the rest are a `+N more` line.
+const MAX_BRIEFING_LINES: usize = 5;
+
+/// The longest briefing line, in characters.
+const MAX_BRIEFING_LINE_CHARS: usize = 120;
+
+/// The longest reason on an unavailable worker, in characters.
+const MAX_WORKER_REASON_CHARS: usize = 40;
+
+/// The longest background status line, in characters.
+const MAX_BACKGROUND_LINE_CHARS: usize = 60;
+
+/// `text` on one line, cut to at most `max` characters with an ellipsis.
+fn clamp_chars(text: &str, max: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max {
+        return flat;
+    }
+    let cut: String = flat.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// One unread briefing as a line of at most [`MAX_BRIEFING_LINE_CHARS`]
+/// characters; the headline is what gives way.
+fn briefing_line(b: &BriefingLine) -> String {
+    let lead = format!("- {} [{}] — ", b.from, b.severity);
+    let room = MAX_BRIEFING_LINE_CHARS.saturating_sub(lead.chars().count());
+    format!("{lead}{}", clamp_chars(&b.summary, room))
+}
+
+/// A dispatchable worker's status for the prompt: `available`,
+/// `unavailable (short reason)` or `engine pending`. A probe reason such as
+/// "Binary not found on PATH (searched …)" loses its parenthetical tail and is
+/// cut to [`MAX_WORKER_REASON_CHARS`].
+fn compact_worker_status(status: &str) -> String {
+    match status.strip_prefix("unavailable:") {
+        Some(reason) => {
+            let reason = reason.split(" (").next().unwrap_or(reason);
+            let reason = clamp_chars(reason, MAX_WORKER_REASON_CHARS);
+            if reason.is_empty() {
+                "unavailable".to_string()
+            } else {
+                format!("unavailable ({reason})")
+            }
+        }
+        None => clamp_chars(status, MAX_WORKER_REASON_CHARS),
+    }
+}
+
+/// [`worker_live_state_for`] as the prompt carries it: the same facts, without
+/// the explanatory clauses (those are in [`LIVE_STATUS_GUIDE`]), at most
+/// [`MAX_BACKGROUND_LINE_CHARS`] characters. The Agents panel keeps reading the
+/// long form from `worker_live_state_for`.
+pub fn worker_prompt_state_for(
+    d: &FeatureDescriptor,
+    scheduled_job_count: Option<usize>,
+    flags: FeatureFlags,
+) -> Option<String> {
+    if d.state_source != StateSource::Queryable {
+        return None;
+    }
+    let terse = match d.id {
+        id if id == GIT_STEWARD_FEATURE_ID => Some(if flags.steward_scan_enabled {
+            "git-health sweep on — one repo per sweep"
+        } else {
+            "git-health sweep off (steward_scan_enabled=false)"
+        }),
+        "strix" => Some(if flags.strix_enabled {
+            "on — security sweeps every 24h"
+        } else {
+            "off (strix_enabled=false)"
+        }),
+        "council" => Some(if flags.council_enabled {
+            "on — weekly Sunday-night debate"
+        } else {
+            "off (council_enabled=false)"
+        }),
+        _ => None,
+    };
+    match terse {
+        Some(state) => Some(state.to_string()),
+        None => worker_live_state_for(d, scheduled_job_count, flags)
+            .map(|state| clamp_chars(&state, MAX_BACKGROUND_LINE_CHARS)),
+    }
+}
+
+/// The fixed prose behind the per-turn live-status lines (CHATFIX T5). None of
+/// it changes from turn to turn, so it rides in the cached half of the brief
+/// and the live lines carry only the facts. Written to stay clear of the
+/// phrases the live lines and their tests key on.
+const LIVE_STATUS_GUIDE: &str = "\n## Reading the live status\n\
+A \"# Live Status (this turn)\" section follows this prompt. It is re-read every turn and changes on its own; everything above it is fixed for the session.\n\
+- Briefings: your worker agents (the Steward, the Watcher) report their work to you. They post to boards and panels for the user, but they also brief you directly, so you can raise what matters unprompted instead of waiting to be asked. Seeing a briefing is not approving it: destructive work still waits on a human. A Briefings line saying none unread is a real read of an empty queue; no Briefings line at all means the queue could not be read.\n\
+- Dispatchable workers: \"available\", \"unavailable (reason)\" or \"engine pending\" is each worker's live availability for the goals you dispatch.\n\
+- Background status: the git-health sweep checks one repo per sweep, and merged-branch and worktree cleanups file as Decision-Inbox approvals; when it is off nothing it produces happens (no repo scans, no cleanup approvals, no repo-health or CI briefings), though its scheduled recipe work is unaffected. A missed Docker/strix preflight is a skip, not a clean scan. The weekly Sunday-night debate runs across your connected chat providers: council_status is the live query, council_report the last digest, council_convene runs one; when it is off, flip it in Settings → Features, and council_status still answers seats and the last report. An \"off (key=false)\" state names the config key that switches it on.\n\
+- \"(status truncated)\" closes the section when its byte budget cut lines: unread briefings return next turn, and search_memory reaches recalled memories.\n";
 
 // ── Compact inventory + on-demand detail ───────────────────────────────
 
@@ -2266,9 +2415,9 @@ mod tests {
             declared_extensions: None,
         }
         .build();
-        assert!(brief.contains("## Workers you can dispatch goals to"));
-        assert!(brief.contains("**Claude Code** — available"));
-        assert!(brief.contains("**Librarian** — engine pending"));
+        assert!(brief.contains("Dispatchable workers:"));
+        assert!(brief.contains("- Claude Code — available"));
+        assert!(brief.contains("- Librarian — engine pending"));
     }
 
     /// The three states must stay distinguishable. `None` (could not read) and
@@ -2293,14 +2442,14 @@ mod tests {
         // about briefings rather than something false.
         let unreadable = base(None);
         assert!(
-            !unreadable.contains("Briefings from your agents"),
+            !unreadable.contains("Briefings (unread):")
+                && !unreadable.contains("Briefings: none unread"),
             "an unreadable briefing store must omit the section, not render it empty"
         );
 
         // Read, nothing pending → the section renders and says so.
         let empty = base(Some(Vec::new()));
-        assert!(empty.contains("## Briefings from your agents"));
-        assert!(empty.contains("Nothing unread right now."));
+        assert!(empty.contains("Briefings: none unread"));
 
         // Present → each briefing is listed with its reporter and severity.
         let present = base(Some(vec![BriefingLine {
@@ -2308,10 +2457,10 @@ mod tests {
             severity: "action required".to_string(),
             summary: "Proposed branch delete on `feat/x` — awaiting approval.".to_string(),
         }]));
-        assert!(present.contains("**Steward** [action required]"));
+        assert!(present.contains("- Steward [action required] — "));
         assert!(present.contains("awaiting approval"));
         assert!(
-            !present.contains("Nothing unread right now."),
+            !present.contains("Briefings: none unread"),
             "a populated list must not also claim nothing is unread"
         );
 
@@ -3617,5 +3766,153 @@ mod tests {
         // Multi-byte text is cut on a character boundary.
         let wide = "é".repeat(300);
         assert!(compact_summary(&wide).chars().count() <= COMPACT_SUMMARY_MAX_CHARS);
+    }
+
+    // ── Compact live status (CHATFIX T5) ───────────────────────────────────
+
+    fn briefing_of(severity: &str, summary: &str) -> BriefingLine {
+        BriefingLine {
+            from: "Steward".to_string(),
+            severity: severity.to_string(),
+            summary: summary.to_string(),
+        }
+    }
+
+    /// The live half, as the lines a turn actually sends.
+    fn live_lines(builder: &SelfKnowledgeBuilder) -> Vec<String> {
+        builder
+            .build_parts()
+            .1
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn worker_and_background_lines_are_one_line_each_20261020() {
+        let builder = SelfKnowledgeBuilder {
+            flags: all_flags_on(),
+            scheduled_job_count: Some(3),
+            dispatchable_workers: vec![
+                DispatchableWorker {
+                    display_name: "Codex".to_string(),
+                    status: "unavailable: Binary not found on PATH (searched /usr/local/bin:/usr/bin:/opt/homebrew/bin:/Users/j/.cargo/bin)"
+                        .to_string(),
+                },
+                DispatchableWorker {
+                    display_name: "Claude Code".to_string(),
+                    status: "available".to_string(),
+                },
+                DispatchableWorker {
+                    display_name: "Librarian".to_string(),
+                    status: "engine pending".to_string(),
+                },
+                DispatchableWorker {
+                    display_name: "Ollama".to_string(),
+                    status: "unavailable: model qwen3.8-27b is not loaded on the inference host at all"
+                        .to_string(),
+                },
+            ],
+            agent_briefings: Some(Vec::new()),
+            ..unscoped_builder()
+        };
+        let lines = live_lines(&builder);
+
+        assert!(lines.contains(&"- Codex — unavailable (Binary not found on PATH)".to_string()));
+        assert!(lines.contains(&"- Claude Code — available".to_string()));
+        assert!(lines.contains(&"- Librarian — engine pending".to_string()));
+        let ollama = lines.iter().find(|l| l.starts_with("- Ollama")).unwrap();
+        let reason = ollama
+            .strip_prefix("- Ollama — unavailable (")
+            .and_then(|r| r.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("not the compact shape: {ollama:?}"));
+        assert!(reason.chars().count() <= MAX_WORKER_REASON_CHARS, "{ollama:?}");
+
+        // Every worker and background line is exactly one line, within its cap,
+        // and none carries the explanatory clauses that moved to the prefix.
+        let mut seen_background = 0;
+        let mut in_background = false;
+        for line in &lines {
+            if line == "Background status:" {
+                in_background = true;
+                continue;
+            }
+            if in_background && line.starts_with("- ") {
+                seen_background += 1;
+                let state = line.split_once(" — ").map(|(_, s)| s).unwrap();
+                assert!(
+                    state.chars().count() <= MAX_BACKGROUND_LINE_CHARS,
+                    "background line over its cap: {line:?}"
+                );
+            }
+        }
+        assert!(seen_background >= 4, "fixture rendered {seen_background} background lines");
+        let live = lines.join("\n");
+        for prose in [
+            "merged-branch and worktree cleanups",
+            "council_status is the live query",
+            "a missed Docker/strix preflight",
+            "no repo scans",
+        ] {
+            assert!(!live.contains(prose), "{prose:?} rides in the per-turn lines");
+        }
+
+        // …and every one of those facts is still in the cached half.
+        let (stable, _) = builder.build_parts();
+        for prose in [
+            "merged-branch and worktree cleanups file as Decision-Inbox approvals",
+            "council_status is the live query, council_report the last digest, council_convene runs one",
+            "A missed Docker/strix preflight is a skip, not a clean scan",
+            "no repo scans, no cleanup approvals, no repo-health or CI briefings",
+        ] {
+            assert!(stable.contains(prose), "{prose:?} is no longer reachable");
+        }
+    }
+
+    #[test]
+    fn briefings_are_one_line_each_capped_at_five_and_read_the_same_20261020() {
+        let long = "x".repeat(400);
+        let briefings: Vec<BriefingLine> = (0..7)
+            .map(|i| briefing_of("attention", &format!("item {i} {long}")))
+            .collect();
+        let builder = SelfKnowledgeBuilder {
+            agent_briefings: Some(briefings),
+            ..unscoped_builder()
+        };
+        let lines = live_lines(&builder);
+        let items: Vec<&String> = lines.iter().filter(|l| l.starts_with("- Steward")).collect();
+        assert_eq!(items.len(), MAX_BRIEFING_LINES);
+        for item in items {
+            assert!(item.chars().count() <= MAX_BRIEFING_LINE_CHARS, "{item:?}");
+            assert!(item.starts_with("- Steward [attention] — item "));
+        }
+        assert!(lines.contains(&"+2 more unread".to_string()));
+        assert!(lines.iter().any(|l| l == "Briefings (unread):"));
+    }
+
+    #[test]
+    fn the_live_status_prose_is_identical_across_turns_and_absent_from_scoped_sessions_20261020() {
+        let turn1 = SelfKnowledgeBuilder {
+            agent_briefings: Some(vec![briefing_of("info", "a")]),
+            scheduled_job_count: Some(1),
+            ..unscoped_builder()
+        };
+        let turn2 = SelfKnowledgeBuilder {
+            agent_briefings: Some(Vec::new()),
+            scheduled_job_count: Some(8),
+            ..unscoped_builder()
+        };
+        let (stable1, live1) = turn1.build_parts();
+        let (stable2, live2) = turn2.build_parts();
+        assert_eq!(stable1, stable2);
+        assert_ne!(live1, live2);
+        assert!(stable1.contains("## Reading the live status"));
+        assert!(!live1.contains("report their work"));
+
+        let scoped = SelfKnowledgeBuilder {
+            declared_extensions: Some(vec!["developer".to_string()]),
+            ..unscoped_builder()
+        };
+        assert!(!scoped.build_parts().0.contains("## Reading the live status"));
     }
 }
