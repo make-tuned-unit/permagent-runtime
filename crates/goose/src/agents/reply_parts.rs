@@ -5334,15 +5334,26 @@ mod tests {
         assert!(
             parts
                 .volatile_suffix()
-                .contains("You are currently served by qwen38_split/qwen3.8-27b."),
+                .contains("Model: qwen38_split/qwen3.8-27b"),
             "no live model identity in the volatile tail: {}",
             parts.volatile_suffix()
         );
         assert!(
-            !parts
-                .stable_prefix()
-                .contains("You are currently served by"),
+            !parts.stable_prefix().contains("qwen38_split"),
             "a per-turn fact in the cached prefix busts the prompt cache"
+        );
+        // T5: the rule for reading that line is fixed text, so it is cached.
+        assert!(
+            parts
+                .stable_prefix()
+                .contains(crate::agents::prompt_manager::MODEL_IDENTITY_RULE),
+            "the identity rule must ride in the cached prefix"
+        );
+        assert!(
+            !parts
+                .volatile_suffix()
+                .contains("Never claim to be any other model"),
+            "the rule must not be re-sent every turn"
         );
 
         // The failover: same session, different provider AND model.
@@ -5361,7 +5372,7 @@ mod tests {
         assert!(
             parts
                 .volatile_suffix()
-                .contains("You are currently served by anthropic/claude-haiku-4-5."),
+                .contains("Model: anthropic/claude-haiku-4-5"),
             "identity did not follow the switch: {}",
             parts.volatile_suffix()
         );
