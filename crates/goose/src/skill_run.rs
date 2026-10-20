@@ -966,7 +966,22 @@ mod tests {
         pool
     }
 
+    /// The path root every skill these tests create is exported under: a folder
+    /// inside the test binary's own pinned temp root, never `~/.permagent`.
+    fn skill_run_test_root() -> PathBuf {
+        crate::config::base::test_config_root().join("skill-run")
+    }
+
     async fn seed_skill(pool: &Pool<Sqlite>, name: &str, manifest: serde_json::Value) -> String {
+        // `create_skill` also writes a portable `SKILL.md` folder under
+        // `Paths::skills_dir()`. Another test in this binary briefly unsets
+        // `PERMAGENT_PATH_ROOT` under the env lock, and an unlocked reader then
+        // falls through to the live `~/.permagent/skills` — this is how 775
+        // `test skill` folders reached the real store. Hold the lock with the
+        // root pinned for the whole create.
+        let root = skill_run_test_root();
+        let root_str = root.to_str().expect("temp path is UTF-8");
+        let _env = env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(root_str))]);
         create_skill(
             pool,
             CreateSkillParams {
@@ -981,6 +996,30 @@ mod tests {
         .await
         .unwrap()
         .id
+    }
+
+    #[tokio::test]
+    async fn skill_run_tests_never_touch_the_live_skills_store_20261020() {
+        let pool = test_pool().await;
+        let id = seed_skill(&pool, "store-guard", command_manifest("true")).await;
+        let skill_path: String = sqlx::query_scalar("SELECT skill_path FROM skills WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let skill_dir = PathBuf::from(skill_path);
+
+        assert!(
+            skill_dir.starts_with(skill_run_test_root()),
+            "{} must be under the test root",
+            skill_dir.display()
+        );
+        let live_store = dirs::home_dir()
+            .expect("home dir")
+            .join(".permagent")
+            .join("skills");
+        assert!(!skill_dir.starts_with(&live_store));
+        assert!(skill_dir.join("SKILL.md").is_file());
     }
 
     fn command_manifest(cmd: &str) -> serde_json::Value {
