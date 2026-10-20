@@ -604,8 +604,9 @@ pub fn fallback_due(
 /// count is part of it.
 ///
 /// The event is the masking boundary moving to the raw block of `post` and the
-/// swap landing together. It fires when `(masked_chars + summary_saved_chars)
-/// * payback_calls >= rewrite_chars * write_penalty`, or when `forced`.
+/// swap landing together. It fires when
+/// `(masked_chars + summary_saved_chars) * payback_calls >= rewrite_chars * write_penalty`,
+/// or when `forced`.
 /// `masked_chars` counts only results not already masked in what was sent.
 /// Results that were masked and fall beyond the new boundary are not credited
 /// as a cost; with a swap that hides the oldest pairs this does not arise.

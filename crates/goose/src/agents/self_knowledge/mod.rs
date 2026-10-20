@@ -1106,19 +1106,19 @@ fn compact_summary(text: &str) -> String {
     // The first ". " that is not the tail of an abbreviation like "e.g.".
     let mut end = flat.len();
     for (i, _) in flat.match_indices(". ") {
-        let head = &flat[..i + 1];
+        let head = flat.get(..i + 1).unwrap_or(&flat);
         if !SUMMARY_ABBREVIATIONS.iter().any(|a| head.ends_with(a)) {
             end = i;
             break;
         }
     }
-    let first = flat[..end].trim_end_matches('.');
+    let first = flat.get(..end).unwrap_or(&flat).trim_end_matches('.');
     if first.chars().count() <= COMPACT_SUMMARY_MAX_CHARS {
         return first.to_string();
     }
     let cut: String = first.chars().take(COMPACT_SUMMARY_MAX_CHARS - 1).collect();
     let cut = match cut.rfind(' ') {
-        Some(i) if i > 0 => &cut[..i],
+        Some(i) if i > 0 => cut.get(..i).unwrap_or(cut.as_str()),
         _ => cut.as_str(),
     };
     format!(

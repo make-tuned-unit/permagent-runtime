@@ -216,16 +216,16 @@ fn short_skill_description(description: &str) -> String {
     let mut end = collapsed.len();
     for (idx, ch) in collapsed.char_indices() {
         if matches!(ch, '.' | '!' | '?')
-            && collapsed[idx + ch.len_utf8()..]
-                .chars()
-                .next()
+            && collapsed
+                .get(idx + ch.len_utf8()..)
+                .and_then(|rest| rest.chars().next())
                 .is_none_or(|next| next == ' ')
         {
             end = idx + ch.len_utf8();
             break;
         }
     }
-    let sentence = &collapsed[..end];
+    let sentence = collapsed.get(..end).unwrap_or(&collapsed);
     if sentence.chars().count() <= SKILLS_INDEX_DESCRIPTION_MAX_CHARS {
         return sentence.to_string();
     }

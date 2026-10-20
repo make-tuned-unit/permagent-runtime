@@ -125,7 +125,7 @@ fn tracker() -> std::sync::MutexGuard<'static, Tracker> {
 }
 
 fn short_hash(hasher: &blake3::Hasher) -> String {
-    hasher.finalize().to_hex()[..8].to_string()
+    hasher.finalize().to_hex().chars().take(8).collect()
 }
 
 fn hash_json<T: Serialize + ?Sized>(value: &T) -> String {
