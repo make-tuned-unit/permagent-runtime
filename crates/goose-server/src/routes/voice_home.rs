@@ -185,7 +185,7 @@ async fn set_current(
 async fn home_session(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<HomeSessionResponse>, StatusCode> {
-    resolve(&state.session_manager(), &state_path())
+    resolve(state.session_manager(), &state_path())
         .await
         .map(Json)
         .map_err(|e| {
@@ -223,7 +223,7 @@ async fn set_current_session(
     State(state): State<Arc<AppState>>,
     Json(body): Json<SetCurrentBody>,
 ) -> Result<Json<HomeSessionResponse>, StatusCode> {
-    let (session, changed) = set_current(&state.session_manager(), &state_path(), &body.session_id)
+    let (session, changed) = set_current(state.session_manager(), &state_path(), &body.session_id)
         .await
         .map_err(|e| match e {
             SetError::NotFound => StatusCode::NOT_FOUND,
@@ -249,7 +249,7 @@ async fn new_current_session(
     let origin = body.and_then(|Json(b)| b.origin_client);
     let created = {
         let _guard = CREATE_LOCK.lock().await;
-        create_current(&state.session_manager(), &state_path()).await
+        create_current(state.session_manager(), &state_path()).await
     }
     .map_err(|e| {
         tracing::error!("new current chat session failed: {e}");

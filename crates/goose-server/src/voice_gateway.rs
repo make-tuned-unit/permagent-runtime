@@ -173,13 +173,15 @@ pub fn redact_credentials(text: &str) -> String {
             out.push_str(rest);
             return out;
         };
-        out.push_str(&rest[..at + len]);
+        // `at` comes from `find` and `len` is an ASCII needle length, so both
+        // splits land on char boundaries.
+        let (head, tail) = rest.split_at(at + len);
+        out.push_str(head);
         out.push_str("[redacted]");
-        let tail = &rest[at + len..];
         let end = tail
             .find(|c: char| c.is_whitespace() || matches!(c, '&' | '"' | '\'' | ','))
             .unwrap_or(tail.len());
-        rest = &tail[end..];
+        rest = tail.split_at(end).1;
     }
 }
 
