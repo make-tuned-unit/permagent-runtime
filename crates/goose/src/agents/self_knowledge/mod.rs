@@ -3559,7 +3559,9 @@ mod tests {
             .find(heading)
             .unwrap_or_else(|| panic!("missing section {heading:?}"));
         let rest = &brief[start + heading.len()..];
-        let end = rest.find("\n## ").map_or(brief.len(), |i| start + heading.len() + i);
+        let end = rest
+            .find("\n## ")
+            .map_or(brief.len(), |i| start + heading.len() + i);
         &brief[start..end]
     }
 
@@ -3589,7 +3591,10 @@ mod tests {
             let full_section = section(&full, heading);
             let compact_section = section(&compact, heading);
             let full_names = bullet_names(full_section);
-            assert!(!full_names.is_empty(), "{heading}: fixture rendered nothing");
+            assert!(
+                !full_names.is_empty(),
+                "{heading}: fixture rendered nothing"
+            );
             assert_eq!(
                 bullet_names(compact_section),
                 full_names,
@@ -3674,7 +3679,10 @@ mod tests {
             }
             checked += 1;
         }
-        assert!(checked > 20, "the fixture covered only {checked} capabilities");
+        assert!(
+            checked > 20,
+            "the fixture covered only {checked} capabilities"
+        );
         assert_eq!(describe_capability("no such capability", flags), None);
         assert_eq!(describe_capability("  ", flags), None);
         assert!(capability_names(flags).contains(&"Finance"));
@@ -3713,7 +3721,10 @@ mod tests {
         let (full, _) = b.build_parts_with(InventoryStyle::Full);
         let finance = crate::agents::platform_extensions::finance::SELF_KNOWLEDGE_FEATURE;
         assert!(
-            full.contains(&format!("{}. {}", finance.what_it_does, finance.why_it_matters)),
+            full.contains(&format!(
+                "{}. {}",
+                finance.what_it_does, finance.why_it_matters
+            )),
             "full style keeps the whole paragraph"
         );
     }
@@ -3737,8 +3748,14 @@ mod tests {
         let c = InventoryStyle::Compact;
         let f = InventoryStyle::Full;
         // (platform is CLI, declared, headless coordinator, compact worker) -> style
-        assert_eq!(inventory_style_for(&GooseDesktop, false, false, false, c), c);
-        assert_eq!(inventory_style_for(&GooseDesktop, false, false, false, f), f);
+        assert_eq!(
+            inventory_style_for(&GooseDesktop, false, false, false, c),
+            c
+        );
+        assert_eq!(
+            inventory_style_for(&GooseDesktop, false, false, false, f),
+            f
+        );
         assert_eq!(inventory_style_for(&GooseCli, false, false, false, c), f);
         assert_eq!(inventory_style_for(&GooseDesktop, true, false, false, c), f);
         assert_eq!(inventory_style_for(&GooseDesktop, false, true, false, c), f);
@@ -3751,7 +3768,10 @@ mod tests {
             compact_summary("Reads things, e.g. mail and notes, i.e. your inbox. Then more."),
             "Reads things, e.g. mail and notes, i.e. your inbox"
         );
-        assert_eq!(compact_summary("Fast vs. slow paths. Next."), "Fast vs. slow paths");
+        assert_eq!(
+            compact_summary("Fast vs. slow paths. Next."),
+            "Fast vs. slow paths"
+        );
     }
 
     #[test]
@@ -3829,7 +3849,10 @@ mod tests {
             .strip_prefix("- Ollama — unavailable (")
             .and_then(|r| r.strip_suffix(')'))
             .unwrap_or_else(|| panic!("not the compact shape: {ollama:?}"));
-        assert!(reason.chars().count() <= MAX_WORKER_REASON_CHARS, "{ollama:?}");
+        assert!(
+            reason.chars().count() <= MAX_WORKER_REASON_CHARS,
+            "{ollama:?}"
+        );
 
         // Every worker and background line is exactly one line, within its cap,
         // and none carries the explanatory clauses that moved to the prefix.
@@ -3849,7 +3872,10 @@ mod tests {
                 );
             }
         }
-        assert!(seen_background >= 4, "fixture rendered {seen_background} background lines");
+        assert!(
+            seen_background >= 4,
+            "fixture rendered {seen_background} background lines"
+        );
         let live = lines.join("\n");
         for prose in [
             "merged-branch and worktree cleanups",
@@ -3857,7 +3883,10 @@ mod tests {
             "a missed Docker/strix preflight",
             "no repo scans",
         ] {
-            assert!(!live.contains(prose), "{prose:?} rides in the per-turn lines");
+            assert!(
+                !live.contains(prose),
+                "{prose:?} rides in the per-turn lines"
+            );
         }
 
         // …and every one of those facts is still in the cached half.
@@ -3883,7 +3912,10 @@ mod tests {
             ..unscoped_builder()
         };
         let lines = live_lines(&builder);
-        let items: Vec<&String> = lines.iter().filter(|l| l.starts_with("- Steward")).collect();
+        let items: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.starts_with("- Steward"))
+            .collect();
         assert_eq!(items.len(), 5);
         for item in items {
             assert!(item.chars().count() <= MAX_BRIEFING_LINE_CHARS, "{item:?}");

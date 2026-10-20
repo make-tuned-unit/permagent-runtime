@@ -673,14 +673,25 @@ mod tests {
 
     #[test]
     fn the_skills_index_lists_one_short_line_per_skill_and_caps_at_the_configured_count_20261020() {
-        let long = format!("First sentence stays. {}", "Second sentence is dropped. ".repeat(40));
+        let long = format!(
+            "First sentence stays. {}",
+            "Second sentence is dropped. ".repeat(40)
+        );
         let one_long_sentence = "x".repeat(900);
         let sources = vec![
             index_source("zeta", &long, "/store/skills/zeta"),
             index_source("alpha", &one_long_sentence, "/store/skills/alpha"),
-            index_source("other-lib", "Lives in another library.", "/elsewhere/other-lib"),
+            index_source(
+                "other-lib",
+                "Lives in another library.",
+                "/elsewhere/other-lib",
+            ),
             index_source("beta", "", "/store/skills/beta"),
-            index_source("gamma", "Gamma helps.\nIt spans lines.", "/store/skills/gamma"),
+            index_source(
+                "gamma",
+                "Gamma helps.\nIt spans lines.",
+                "/store/skills/gamma",
+            ),
         ];
         let refs: Vec<&Source> = sources.iter().collect();
         let priority = [PathBuf::from("/store/skills")];
@@ -738,7 +749,10 @@ mod tests {
             .collect();
         let index = build_skills_index(skills, &[temp_dir.path().to_path_buf()], 1, 4096);
         assert!(index.contains("• aaa-listed"));
-        assert!(!index.contains("zzz-unlisted"), "the cap must cut it: {index}");
+        assert!(
+            !index.contains("zzz-unlisted"),
+            "the cap must cut it: {index}"
+        );
         assert!(index.contains("more skills are installed"));
 
         let session = std::sync::Arc::new(crate::session::Session {

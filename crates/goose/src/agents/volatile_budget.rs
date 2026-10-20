@@ -288,7 +288,9 @@ mod tests {
     use super::*;
 
     fn lines(prefix: &str, n: usize) -> Vec<String> {
-        (0..n).map(|i| format!("- {prefix} {i:02} {}", "x".repeat(40))).collect()
+        (0..n)
+            .map(|i| format!("- {prefix} {i:02} {}", "x".repeat(40)))
+            .collect()
     }
 
     fn fixture() -> Vec<VolatilePart> {
@@ -323,9 +325,7 @@ mod tests {
 
         // Tight: activity is gone whole (no empty tag pair), then memories, then
         // briefings, in that order, and the model line always survives.
-        let activity_free = render_parts(&fixture()).len()
-            - fixture()[3].render().len()
-            - 1;
+        let activity_free = render_parts(&fixture()).len() - fixture()[3].render().len() - 1;
         let out = fit_volatile(fixture(), activity_free);
         assert!(!out.contains("recent_activity") && !out.contains("event 0"));
         assert!(out.contains("memory 00") && out.contains("briefing 00"));
@@ -334,7 +334,10 @@ mod tests {
         let out = fit_volatile(fixture(), 150);
         assert!(out.starts_with("Model: anthropic/claude-haiku-4-5"));
         assert!(!out.contains("recent_activity"));
-        assert!(!out.contains("Memories:"), "an emptied list leaves no heading");
+        assert!(
+            !out.contains("Memories:"),
+            "an emptied list leaves no heading"
+        );
         assert!(out.ends_with(TRUNCATED_MARKER));
         assert!(out.len() <= 150, "{} bytes", out.len());
 
@@ -390,7 +393,9 @@ ACTIVITY: current=true terminal=true browser=false\n\n\
         // Uncut it is the same text minus the blank lines.
         let rendered = render_parts(&parts);
         assert!(rendered.starts_with("<ambient_context>\nACTIVITY: current=true"));
-        assert!(rendered.contains("<live_state>\nPROJECT: demo\nEVENTS_LAST_5MIN: 3\n</live_state>"));
+        assert!(
+            rendered.contains("<live_state>\nPROJECT: demo\nEVENTS_LAST_5MIN: 3\n</live_state>")
+        );
         assert!(rendered.ends_with("</relevant_memories>\n</ambient_context>"));
         // The memories block keeps its header line and cuts only its items.
         assert_eq!(parts[2].head.lines().count(), 2);
@@ -435,7 +440,10 @@ ACTIVITY: current=true terminal=true browser=false\n\n\
         let items = &parts[0].items;
         assert_eq!(items.len(), 3);
         assert_eq!(items[0].chars().count(), MAX_MEMORY_ITEM_CHARS);
-        assert!(items[0].starts_with("- [full] [source: k1] z"), "provenance survives");
+        assert!(
+            items[0].starts_with("- [full] [source: k1] z"),
+            "provenance survives"
+        );
         assert!(items[0].ends_with('…'));
         // A continuation line joins its item instead of becoming its own.
         assert_eq!(items[1], "- [full] second continued here");

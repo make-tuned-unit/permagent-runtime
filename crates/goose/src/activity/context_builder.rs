@@ -310,8 +310,12 @@ const MAX_RECENT_ACTIVITY_LINE_CHARS: usize = 80;
 /// [`MAX_RECENT_ACTIVITY_LINE_CHARS`] characters, the `(xN)` marker included.
 fn recent_activity_lines(events: &[ActivityEvent]) -> Vec<String> {
     // (time of the newest event in the run, summary, event type, run length)
-    let mut runs: Vec<(String, String, std::mem::Discriminant<ActivityEventType>, usize)> =
-        Vec::new();
+    let mut runs: Vec<(
+        String,
+        String,
+        std::mem::Discriminant<ActivityEventType>,
+        usize,
+    )> = Vec::new();
     for event in events.iter().rev() {
         if matches!(
             event.event_type,

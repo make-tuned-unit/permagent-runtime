@@ -1361,8 +1361,13 @@ impl SessionManager {
     /// their own cache numbers, do not show up as breaks. See
     /// [`crate::session::cache_telemetry::cache_break_report_lines`].
     pub async fn session_cache_break_report(&self, session_id: &str) -> Result<Vec<String>> {
-        let rows = self.storage.cost_ledger_cache_rows_for_session(session_id).await?;
-        Ok(crate::session::cache_telemetry::cache_break_report_lines(&rows))
+        let rows = self
+            .storage
+            .cost_ledger_cache_rows_for_session(session_id)
+            .await?;
+        Ok(crate::session::cache_telemetry::cache_break_report_lines(
+            &rows,
+        ))
     }
 
     /// Append one provider invocation and atomically update both token and

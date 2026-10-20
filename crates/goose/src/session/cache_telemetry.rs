@@ -99,8 +99,7 @@ impl Tracker {
     /// session at the cap evicts the least recently used one.
     fn touch(&mut self, session_id: &str) -> &mut SessionCacheState {
         self.tick += 1;
-        if self.sessions.len() >= MAX_TRACKED_SESSIONS && !self.sessions.contains_key(session_id)
-        {
+        if self.sessions.len() >= MAX_TRACKED_SESSIONS && !self.sessions.contains_key(session_id) {
             let oldest = self
                 .sessions
                 .iter()
@@ -361,7 +360,8 @@ mod tests {
     }
 
     #[test]
-    fn a_call_whose_history_was_rewritten_records_the_first_differing_message_and_the_reason_20261020() {
+    fn a_call_whose_history_was_rewritten_records_the_first_differing_message_and_the_reason_20261020(
+    ) {
         let before = fp(&["a", "b", "c", "d", "e", "f"], 0);
 
         // Observation masking advanced a block: message 2 now carries a
@@ -377,7 +377,10 @@ mod tests {
         // Same rewrite after a summary swap, boundary unchanged.
         let summarised = fp(&["a", "b", "[summary]", "d", "e", "f"], 0);
         let found = diff_prefix(Some(&before), &summarised, true).unwrap();
-        assert_eq!((found.first_diff.as_str(), found.reason.as_str()), ("2", "summary_applied"));
+        assert_eq!(
+            (found.first_diff.as_str(), found.reason.as_str()),
+            ("2", "summary_applied")
+        );
 
         // Same rewrite with no known cause.
         let found = diff_prefix(Some(&before), &summarised, false).unwrap();
@@ -386,19 +389,30 @@ mod tests {
         // The history lost its tail without any shared message changing.
         let shorter = fp(&["a", "b", "c", "d"], 0);
         let found = diff_prefix(Some(&before), &shorter, false).unwrap();
-        assert_eq!((found.first_diff.as_str(), found.rewritten_messages), ("4", 2));
+        assert_eq!(
+            (found.first_diff.as_str(), found.rewritten_messages),
+            ("4", 2)
+        );
 
         // A change above the history is named as such.
-        let new_system = fingerprint_request("other", &[], &history(&["a", "b", "c", "d", "e", "f"]), 0);
+        let new_system =
+            fingerprint_request("other", &[], &history(&["a", "b", "c", "d", "e", "f"]), 0);
         let found = diff_prefix(Some(&before), &new_system, false).unwrap();
         assert_eq!(
-            (found.first_diff.as_str(), found.reason.as_str(), found.rewritten_messages),
+            (
+                found.first_diff.as_str(),
+                found.reason.as_str(),
+                found.rewritten_messages
+            ),
             ("system", "system_changed", 6)
         );
 
         // The first call of a session has nothing to diff against.
         let found = diff_prefix(None, &before, false).unwrap();
-        assert_eq!((found.first_diff.as_str(), found.reason.as_str()), ("none", "first_call"));
+        assert_eq!(
+            (found.first_diff.as_str(), found.reason.as_str()),
+            ("none", "first_call")
+        );
     }
 
     #[test]
@@ -420,7 +434,10 @@ mod tests {
         begin_turn(session);
         record_request(session, grown);
         let intact = take_pending_break(session).expect("an intact prefix is still recorded");
-        assert_eq!((intact.reason.as_str(), intact.first_diff.as_str()), ("prefix_intact", "none"));
+        assert_eq!(
+            (intact.reason.as_str(), intact.first_diff.as_str()),
+            ("prefix_intact", "none")
+        );
     }
 
     fn with_moim(mut messages: Vec<Message>, moim: &str) -> Vec<Message> {
@@ -457,10 +474,16 @@ mod tests {
         ));
         base.push(Message::user().with_tool_response(
             "t1",
-            Ok(rmcp::model::CallToolResult::success(vec![rmcp::model::Content::text("out")])),
+            Ok(rmcp::model::CallToolResult::success(vec![
+                rmcp::model::Content::text("out"),
+            ])),
         ));
         let first = fingerprint_request("s", &[], &with_moim(base.clone(), MOIM_A), 0);
-        assert_eq!(first.messages.len(), base.len(), "the MOIM-only message is skipped");
+        assert_eq!(
+            first.messages.len(),
+            base.len(),
+            "the MOIM-only message is skipped"
+        );
         let mut grown = base;
         grown.push(Message::assistant().with_text("next"));
         let second = fingerprint_request("s", &[], &with_moim(grown, MOIM_B), 0);
@@ -482,7 +505,10 @@ mod tests {
             0,
         );
         let found = diff_prefix(Some(&before), &after, false).unwrap();
-        assert_eq!((found.first_diff.as_str(), found.rewritten_messages), ("3", 2));
+        assert_eq!(
+            (found.first_diff.as_str(), found.rewritten_messages),
+            ("3", 2)
+        );
         assert_eq!(found.reason, "history_edited");
     }
 
@@ -493,11 +519,17 @@ mod tests {
         note_summary_applied(session);
         record_request(session, fp(&["a", "[summary]", "c", "d", "e"], 0));
         let found = take_pending_break(session).expect("the rewrite is pending");
-        assert_eq!((found.first_diff.as_str(), found.reason.as_str()), ("1", "summary_applied"));
+        assert_eq!(
+            (found.first_diff.as_str(), found.reason.as_str()),
+            ("1", "summary_applied")
+        );
         // Taking consumes it, and the flag does not leak into the next call.
         assert_eq!(take_pending_break(session), None);
         record_request(session, fp(&["a", "[summary]", "X", "d", "e"], 0));
-        assert_eq!(take_pending_break(session).unwrap().reason, "history_edited");
+        assert_eq!(
+            take_pending_break(session).unwrap().reason,
+            "history_edited"
+        );
     }
 
     #[test]

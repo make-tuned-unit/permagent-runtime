@@ -1973,10 +1973,16 @@ mod tests {
         }
 
         // Non-vacuity: the facts are in the suffix, and they moved.
-        assert!(turn1.volatile_suffix().contains("Model: anthropic/claude-haiku-4-5"));
+        assert!(turn1
+            .volatile_suffix()
+            .contains("Model: anthropic/claude-haiku-4-5"));
         assert!(turn2.volatile_suffix().contains("Model: openai/gpt-x"));
-        assert!(turn1.volatile_suffix().contains("TERMINAL_LAST_COMMAND: cargo test"));
-        assert!(turn2.volatile_suffix().contains("TERMINAL_LAST_COMMAND: git status"));
+        assert!(turn1
+            .volatile_suffix()
+            .contains("TERMINAL_LAST_COMMAND: cargo test"));
+        assert!(turn2
+            .volatile_suffix()
+            .contains("TERMINAL_LAST_COMMAND: git status"));
         assert!(turn1.volatile_suffix().contains("branch delete proposed"));
         assert!(turn2.volatile_suffix().contains("Briefings: none unread"));
         assert!(turn1.volatile_suffix().contains("2 job(s) scheduled"));
@@ -1991,8 +1997,8 @@ mod tests {
     /// the first. The model line, the first briefing, the worker roster and the
     /// live state are never cut.
     #[test]
-    fn the_volatile_suffix_stays_under_its_byte_budget_and_truncates_lowest_priority_first_20261020()
-    {
+    fn the_volatile_suffix_stays_under_its_byte_budget_and_truncates_lowest_priority_first_20261020(
+    ) {
         let tmp_dir = tempfile::tempdir().unwrap();
         let temp_root = tmp_dir.path().display().to_string();
         let _guard = env_lock::lock_env([
@@ -2034,7 +2040,10 @@ mod tests {
                 ]))
                 .with_dispatchable_workers(vec![
                     worker("Claude Code", "available"),
-                    worker("Codex", "unavailable: Binary not found on PATH (searched /a:/b)"),
+                    worker(
+                        "Codex",
+                        "unavailable: Binary not found on PATH (searched /a:/b)",
+                    ),
                     worker("Librarian", "engine pending"),
                 ]);
             if let Some(max) = max {
@@ -2045,7 +2054,11 @@ mod tests {
 
         let full = render(Some(usize::MAX));
         assert!(!full.contains("(status truncated)"));
-        assert!(full.len() > DEFAULT_VOLATILE_CONTEXT_MAX_BYTES, "fixture is {} bytes", full.len());
+        assert!(
+            full.len() > DEFAULT_VOLATILE_CONTEXT_MAX_BYTES,
+            "fixture is {} bytes",
+            full.len()
+        );
         assert!(
             full.lines()
                 .filter(|l| l.contains("] mem"))
@@ -2057,7 +2070,11 @@ mod tests {
 
         // The default budget is 1536 bytes and the config key is unset here.
         let default = render(None);
-        assert!(default.len() <= 1_536, "{} bytes:\n{default}", default.len());
+        assert!(
+            default.len() <= 1_536,
+            "{} bytes:\n{default}",
+            default.len()
+        );
         assert!(default.trim_end().ends_with("(status truncated)"));
 
         for budget in (300..full.len()).rev().step_by(20) {
@@ -2067,12 +2084,21 @@ mod tests {
             let briefings_cut = !out.contains("briefing1") || !out.contains("briefing2");
             let memories_cut = memories_left < 3;
             if memories_cut {
-                assert_eq!(activity_left, 0, "budget {budget}: memories cut before activity");
+                assert_eq!(
+                    activity_left, 0,
+                    "budget {budget}: memories cut before activity"
+                );
             }
             if briefings_cut {
                 // Memories are cut down to the top one (kept) before any briefing.
-                assert_eq!(memories_left, 1, "budget {budget}: briefings cut before memories");
-                assert_eq!(activity_left, 0, "budget {budget}: briefings cut before activity");
+                assert_eq!(
+                    memories_left, 1,
+                    "budget {budget}: briefings cut before memories"
+                );
+                assert_eq!(
+                    activity_left, 0,
+                    "budget {budget}: briefings cut before activity"
+                );
             }
             // Never cut, whatever the budget.
             for kept in [
@@ -2111,11 +2137,21 @@ mod tests {
             PromptManager::with_timestamp(DateTime::<Utc>::from_timestamp(0, 0).unwrap());
         manager.add_system_prompt_extra(
             "memory_recall".into(),
-            format!("Relevant memories from past context:\n- one {0}\n- two {0}", "y".repeat(300)),
+            format!(
+                "Relevant memories from past context:\n- one {0}\n- two {0}",
+                "y".repeat(300)
+            ),
         );
-        let suffix = manager.builder().build_parts().volatile_suffix().to_string();
+        let suffix = manager
+            .builder()
+            .build_parts()
+            .volatile_suffix()
+            .to_string();
         assert!(suffix.contains("(status truncated)"), "{suffix}");
         // Cut to the bone, the top recalled memory is the one that stays.
-        assert!(suffix.contains("- one") && !suffix.contains("- two"), "{suffix}");
+        assert!(
+            suffix.contains("- one") && !suffix.contains("- two"),
+            "{suffix}"
+        );
     }
 }

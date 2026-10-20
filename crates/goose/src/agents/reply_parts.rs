@@ -1460,8 +1460,7 @@ impl Agent {
     ) -> Result<MessageStream, ProviderError> {
         let config = provider.get_model_config();
 
-        let filtered_messages: Vec<Message> =
-            crate::agents::observation_mask::model_view(messages);
+        let filtered_messages: Vec<Message> = crate::agents::observation_mask::model_view(messages);
 
         // Observation masking: tool-result bodies older than the configured
         // window are swapped for a placeholder in what the MODEL sees (the

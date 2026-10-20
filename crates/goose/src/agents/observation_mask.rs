@@ -510,8 +510,7 @@ pub fn default_boundary(
             if !turn.is_some_and(|t| t >= boundary && t < block) {
                 continue;
             }
-            if let Some(bytes) =
-                message_saving(&messages[i], &names, repeatable, keep_turns, None)
+            if let Some(bytes) = message_saving(&messages[i], &names, repeatable, keep_turns, None)
             {
                 masked_chars += bytes;
                 first_masked.get_or_insert(i);
@@ -554,7 +553,12 @@ pub fn initial_rewrite_state(
 /// Is a rewrite event due? State, not edge: true while the view's raw block is
 /// past the last block decided, so a crossing that was missed (a cancelled
 /// iteration) is picked up by the next one. `forced` is [`fallback_due`].
-pub fn rewrite_due(view: &[Message], state: SessionRewrite, keep_turns: usize, forced: bool) -> bool {
+pub fn rewrite_due(
+    view: &[Message],
+    state: SessionRewrite,
+    keep_turns: usize,
+    forced: bool,
+) -> bool {
     forced || raw_block(view, keep_turns) > state.last_block
 }
 
@@ -656,7 +660,11 @@ pub fn rewrite_decision(
     let mut removed_chars = 0usize;
     let mut first_removed: Option<usize> = None;
     for (i, message) in sent_before.iter().enumerate() {
-        if message.id.as_deref().is_some_and(|id| !post_ids.contains(id)) {
+        if message
+            .id
+            .as_deref()
+            .is_some_and(|id| !post_ids.contains(id))
+        {
             removed_chars += message_chars(message);
             first_removed.get_or_insert(i);
         }
@@ -963,7 +971,10 @@ mod tests {
             messages
         );
         let long = session(50);
-        assert_eq!(mask_old_observations(&long, 0, &repeatable(), &ALWAYS_PAYS), long);
+        assert_eq!(
+            mask_old_observations(&long, 0, &repeatable(), &ALWAYS_PAYS),
+            long
+        );
     }
 
     #[test]
@@ -1173,7 +1184,9 @@ mod tests {
             &economics(),
             Some(decision.state),
         );
-        assert!(result_text(&sent[2]).unwrap().starts_with("[observation masked"));
+        assert!(result_text(&sent[2])
+            .unwrap()
+            .starts_with("[observation masked"));
         assert_eq!(sent[2 * 10 + 2], messages[2 * 10 + 2], "recent turns kept");
     }
 
@@ -1361,7 +1374,10 @@ mod tests {
         tailed.push(last.with_text(crate::cost_router::cache::wrap_turn_context(
             &"live status ".repeat(40),
         )));
-        assert_eq!(decide(&tailed, START, false), decide(&messages, START, false));
+        assert_eq!(
+            decide(&tailed, START, false),
+            decide(&messages, START, false)
+        );
     }
 
     #[test]
