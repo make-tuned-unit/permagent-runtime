@@ -5504,6 +5504,16 @@ mod tests {
                 GooseMode::default(),
             )
             .await?;
+        // Providers are per session: the hidden session needs the mock too, or
+        // prompt preparation fails with "Provider not set" (gate 5, 2026-10-20).
+        agent
+            .update_provider(
+                std::sync::Arc::new(MockProvider {
+                    model_config: ModelConfig::new("mock-model").unwrap(),
+                }),
+                &hidden.id,
+            )
+            .await?;
         let (hidden_tools, _, hidden_parts) = agent
             .prepare_tools_and_prompt_with(&hidden.id, hidden.working_dir.as_path(), &tier_cfg)
             .await?;
@@ -5543,6 +5553,15 @@ mod tests {
             };
             smart.add_extension(cfg, &chat.id).await?;
         }
+        // A fresh agent has no provider for the session either.
+        smart
+            .update_provider(
+                std::sync::Arc::new(MockProvider {
+                    model_config: ModelConfig::new("mock-model").unwrap(),
+                }),
+                &chat.id,
+            )
+            .await?;
         let (sent, _, _) = smart
             .prepare_tools_and_prompt_with(&chat.id, chat.working_dir.as_path(), &tier_cfg)
             .await?;
