@@ -1460,11 +1460,8 @@ impl Agent {
     ) -> Result<MessageStream, ProviderError> {
         let config = provider.get_model_config();
 
-        let filtered_messages: Vec<Message> = messages
-            .iter()
-            .filter(|m| m.is_agent_visible())
-            .map(|m| m.agent_visible_content())
-            .collect();
+        let filtered_messages: Vec<Message> =
+            crate::agents::observation_mask::model_view(messages);
 
         // Observation masking: tool-result bodies older than the configured
         // window are swapped for a placeholder in what the MODEL sees (the
@@ -1472,8 +1469,11 @@ impl Agent {
         // changes only once every window's worth of turns — see
         // `observation_mask` for the measured cache trade-off. Only results of
         // tools declared read-only are ever masked, since the model can call
-        // those again for free. Under toolshim the provider gets no tools, so
-        // the shimmed list counts too.
+        // those again for free. The boundary is the one the session's last
+        // rewrite event decided (`rewrite_decision`), so it moves only when
+        // masking and the tool-pair summaries together pay back the cache
+        // rewrite. Under toolshim the provider gets no tools, so the shimmed
+        // list counts too.
         let keep_turns = crate::agents::observation_mask::configured_keep_turns();
         // The boundary this request masks to, kept for cache-break telemetry
         // (chatfix lane T7), which compares it with the previous call's.
@@ -1485,10 +1485,12 @@ impl Agent {
             let repeatable = crate::agents::observation_mask::repeatable_tools(
                 tools.iter().chain(toolshim_tools.iter()),
             );
-            crate::agents::observation_mask::mask_old_observations(
+            crate::agents::observation_mask::mask_for_request(
                 &filtered_messages,
                 keep_turns,
                 &repeatable,
+                &crate::agents::observation_mask::configured_economics(),
+                crate::agents::observation_mask::session_rewrite(session_id),
             )
         };
 
