@@ -768,6 +768,18 @@ async fn insert_event(
     });
     let referrer = crate::routes::analytics_classify::sanitize_referrer(referrer);
 
+    // Join the visitor's open session (30-minute window) or keep/mint an id.
+    // A re-drained duplicate is dropped by INSERT OR IGNORE below, so stitching
+    // it is harmless.
+    let session_id = crate::analytics_sessions::stitch_session_id(
+        pool,
+        project_id,
+        ev.visitor_hash.as_deref(),
+        &created_at,
+        ev.session_id.as_deref(),
+    )
+    .await;
+
     // INSERT OR IGNORE against UNIQUE(project_id, source_event_id): re-draining
     // the same window is a no-op instead of inflating every count.
     sqlx::query(
@@ -786,7 +798,7 @@ async fn insert_event(
     .bind(&ev.id)
     .bind(&properties)
     .bind(is_bot)
-    .bind(ev.session_id.as_deref())
+    .bind(session_id.as_deref())
     .bind(ev.utm_source.as_deref().or(utm.source.as_deref()))
     .bind(ev.utm_medium.as_deref().or(utm.medium.as_deref()))
     .bind(ev.utm_campaign.as_deref().or(utm.campaign.as_deref()))
@@ -931,6 +943,42 @@ mod tests {
             Some("https://news.ycombinator.com/"),
             "a genuine referrer must survive"
         );
+    }
+
+    #[tokio::test]
+    async fn relay_events_one_minute_apart_share_a_stitched_session() {
+        let pool = mem_pool().await;
+        let mut a = ev("1", "2026-07-01T10:00:00Z");
+        a.session_id = Some("tab-a".into());
+        let mut b = ev("2", "2026-07-01T10:01:00Z");
+        b.session_id = Some("tab-b".into());
+        insert_event(&pool, "p1", &a, None).await.unwrap();
+        insert_event(&pool, "p1", &b, None).await.unwrap();
+        let stored: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT session_id FROM analytics_events ORDER BY source_event_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored[0].as_deref(), Some("tab-a"));
+        assert_eq!(stored[1].as_deref(), Some("tab-a"));
+    }
+
+    #[tokio::test]
+    async fn relay_events_forty_minutes_apart_keep_their_own_sessions() {
+        let pool = mem_pool().await;
+        let mut a = ev("1", "2026-07-01T10:00:00Z");
+        a.session_id = Some("tab-a".into());
+        let mut b = ev("2", "2026-07-01T10:40:00Z");
+        b.session_id = Some("tab-b".into());
+        insert_event(&pool, "p1", &a, None).await.unwrap();
+        insert_event(&pool, "p1", &b, None).await.unwrap();
+        let stored: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT session_id FROM analytics_events ORDER BY source_event_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored[0].as_deref(), Some("tab-a"));
+        assert_eq!(stored[1].as_deref(), Some("tab-b"));
     }
 
     #[tokio::test]

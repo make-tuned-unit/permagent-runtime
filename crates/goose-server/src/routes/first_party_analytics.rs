@@ -395,95 +395,9 @@ fn snippet_for(ingest_url: &str) -> String {
 /// blockers target third-party analytics domains, not first-party paths —
 /// materially higher capture than any vendor script.
 fn relay_snippet(collect_path: &str) -> String {
-    format!(
-        r#"<script>
-(function () {{
-  var E = "{collect_path}";
-  function safeReferrer() {{
-    try {{
-      var raw = document.referrer;
-      if (!raw) return null;
-      var u = new URL(raw);
-      if (u.protocol !== "http:" && u.protocol !== "https:") return null;
-      u.username = "";
-      u.password = "";
-      u.search = "";
-      u.hash = "";
-      return u.toString();
-    }} catch (e) {{ return null; }}
-  }}
-  // First-party session id: sessionStorage, no cookie, never cross-site, gone
-  // when the tab closes. visitor_hash rotates daily, so without this there is
-  // no bounce rate, pages per session or entry page.
-  var S = null;
-  try {{
-    S = sessionStorage.getItem("_pa_sid");
-    if (!S) {{
-      S = Math.random().toString(36).slice(2) + Date.now().toString(36);
-      sessionStorage.setItem("_pa_sid", S);
-    }}
-  }} catch (e) {{ /* private mode: sessions degrade, pageviews still count */ }}
-  function send(kind, name, props, ref) {{
-    var body = JSON.stringify({{
-      k: kind,
-      // Full path+query so the server can pull utm_* from its allowlist; it
-      // stores the path WITHOUT the query, so pages still aggregate.
-      p: location.pathname + location.search,
-      r: ref || null,
-      referrer: ref || null,
-      n: name || null,
-      d: props || null,
-      s: S
-    }});
-    if (!(navigator.sendBeacon && navigator.sendBeacon(E, body))) {{
-      fetch(E, {{ method: "POST", body: body, keepalive: true }}).catch(function () {{}});
-    }}
-  }}
-  // Dedupe on pathname. React Router calls replaceState during mount, so
-  // hooking both without this fires the initial pageview AND a second from the
-  // wrapper — every figure permanently ~2x high, and plausible-looking.
-  // Apps that sync filters into the URL via replaceState inflate much further.
-  // Hooking only pushState is not the fix either: that misses Router
-  // navigations and undercounts.
-  var lastPath = null;
-  // document.referrer keeps pointing at the ORIGINAL external referrer after a
-  // client-side route change, so reporting it on every SPA navigation inflates
-  // referrer counts. Send it once, on the first pageview of this page load.
-  var sentRef = false;
-  function pageview() {{
-    if (location.pathname === lastPath) return;
-    lastPath = location.pathname;
-    var ref = sentRef ? null : safeReferrer();
-    sentRef = true;
-    send("pv", null, null, ref);
-  }}
-  pageview();
-  ["pushState", "replaceState"].forEach(function (m) {{
-    var orig = history[m];
-    history[m] = function () {{ orig.apply(this, arguments); pageview(); }};
-  }});
-  addEventListener("popstate", pageview);
-  window.permagent = window.permagent || {{}};
-  // Second argument is a FLAT object of string/number/boolean properties, e.g.
-  // permagent.event("list_item_added", {{ source: "deals", store: "sobeys" }}).
-  // Nested values are dropped server-side because they cannot be grouped by.
-  window.permagent.event = function (name, props) {{ send("ev", name, props, null); }};
-  // Opt-in, conservative autocapture: outbound link clicks only. Call
-  // permagent.autocapture() to enable. Deliberately not on by default — it
-  // manufactures events the site never asked for.
-  window.permagent.autocapture = function () {{
-    addEventListener("click", function (e) {{
-      var a = e.target && e.target.closest && e.target.closest("a[href]");
-      if (!a) return;
-      var url;
-      try {{ url = new URL(a.href, location.href); }} catch (err) {{ return; }}
-      if (url.host === location.host) return;
-      send("ev", "outbound_click", {{ host: url.host, href: url.href.slice(0, 256) }}, null);
-    }}, true);
-  }};
-}})();
-</script>"#
-    )
+    let body =
+        include_str!("analytics_snippet.js").replace("__PERMAGENT_COLLECT_PATH__", collect_path);
+    format!("<script>\n{}</script>", body)
 }
 
 /// The portable install brief: paste into a coding agent inside the project's
@@ -526,7 +440,10 @@ fn agent_prompt_for(
          time the snippet changes.\n\n\
          (b) IDEMPOTENCY. This brief may be run twice. Detect and SKIP anything already \
          present — a duplicated snippet double-counts, and a duplicated migration fails the \
-         deploy.\n\n\
+         deploy. The snippet counts as already present when EITHER the collect endpoint path \
+         OR the literal `window.permagent.v` appears in the page source or templates. If you \
+         find an older copy WITHOUT `window.permagent.v`, replace it in place with the snippet \
+         below rather than adding a second one.\n\n\
          BUILD FOUR THINGS.\n\n\
          1) A table `permagent_analytics_events` via this project's normal migration mechanism \
          (Knex/Prisma/Drizzle/SQL — match what the repo already uses; on Railway or Neon this \
@@ -548,13 +465,15 @@ fn agent_prompt_for(
          parse it. Accept text/* (or any type) on THIS ROUTE and JSON.parse defensively; \
          malformed bodies return 204, never a 500.\n\
          - Body shape: {{ k: 'pv'|'ev', p: string, r: string|null, n: string|null, \
-         d: object|null, s: string|null }}. Map k='pv' to kind='pageview', k='ev' to 'event'. \
+         d: object|null, s: string|null, b: 1 (optional) }}. Map k='pv' to kind='pageview', k='ev' to 'event'. \
          Clamp p/r to 512 chars, n to 128, s to 64.\n\
          - `d` is the event's PROPERTIES. Keep flat scalars only (string/number/bool); drop \
          nested objects and arrays, cap at 32 keys, 256 chars per value and 4 kb total, and \
          TRUNCATE rather than reject — a rejected beacon is a silently lost event. Store as \
          jsonb in `properties`.\n\
-         - `s` is a first-party session id from sessionStorage. Store verbatim in session_id.\n\
+         - `s` is a first-party session id from sessionStorage. Store verbatim in session_id. \
+         Permagent stitches sessions on its own side (same visitor, 30-minute inactivity window), \
+         so the site never needs persistent storage for this.\n\
          - `p` arrives as path+query. Store `path` WITHOUT the query (or every ?utm_source= \
          variant becomes a separate page), and extract utm_source/utm_medium/utm_campaign from \
          an ALLOWLIST — utm_*, ref, gclid, fbclid — never the whole query string, which routinely \
@@ -562,6 +481,9 @@ fn agent_prompt_for(
          - Set is_bot from the User-Agent server-side (bot/crawler/spider/headless/curl/ \
          python-requests/facebookexternalhit/…; a MISSING user agent counts as a bot). Store the \
          flag, never the agent string.\n\
+         - When `b` is exactly 1, set is_bot = true regardless of the user agent: headless and \
+         automation browsers report navigator.webdriver even with a normal user agent. When `b` \
+         is absent or anything else, classify from the user agent exactly as above.\n\
          - If you can resolve country cheaply from an edge header (Cloudflare CF-IPCountry, \
          Vercel x-vercel-ip-country, Fly Fly-Client-IP region), store the two-letter code and \
          DISCARD the IP. Never persist the IP itself.\n\
@@ -583,8 +505,10 @@ fn agent_prompt_for(
          the key in a query param.\n\
          - HOW OFTEN PERMAGENT CALLS THIS: once a day, plus once when the Permagent \
          daemon starts, plus whenever the user presses Refresh in the analytics panel. \
-         It is NOT polled continuously — this endpoint runs against your database, and \
-         a database that scales to zero has to be left alone long enough to do it. \
+         The collector writes a row on every visit, so a database that scales to zero is \
+         woken by visitors regardless; the drain schedule is the only part Permagent \
+         controls, and it is kept to once a day so the drain itself never keeps a quiet \
+         site's database awake. \
          Design the route for a once-a-day caller that expects to receive everything \
          since its last visit.\n\
          - Query: ?since=<id>&limit=<n> (default limit 500, cap 1000).\n\
@@ -645,7 +569,9 @@ fn agent_prompt_for(
          Run it against the DEPLOYED origin after the deploy finishes. It fetches the \
          served HTML, checks the Content-Security-Policy actually permits the snippet, \
          posts a real beacon, confirms one page load records exactly one pageview, and \
-         exercises the drain with a correct AND a deliberately wrong key. It returns \
+         exercises the drain with a correct AND a deliberately wrong key. It also checks that \
+         the served snippet is the current version (it contains `window.permagent.v`) and that \
+         a beacon carrying `b:1` is stored as a bot. It returns \
          pass/fail per assertion with what to change on each failure.\n\n\
          Do NOT report success because you got a drain URL, because the build passed, or \
          because you curled the collector yourself. Every failure mode here is silent — \
@@ -664,29 +590,11 @@ fn agent_prompt_for(
          permagent.event('list_item_added'). Dropping the second argument silently destroys the \
          data that answers every product question, and nothing will ever surface the loss. If \
          any call site's properties cannot be carried over, list it explicitly in your report.\n\n\
-         SESSION TRAFFIC ATTRIBUTION (optional but recommended for every project). \
-         Emit once per browser session, ideally BEFORE the first pageview, so Traffic \
-         sources and funnel slices work without relying on utm_* (organic search, \
-         social, and answer engines usually have empty UTMs):\n\
-         \n\
-         permagent.event('session_attribution', {{\n\
-           source: 'google',\n\
-           medium: 'organic',\n\
-           referrer_raw: (function () {{ try {{ var u = new URL(document.referrer); u.username = ''; u.password = ''; u.search = ''; u.hash = ''; return u.toString(); }} catch (_) {{ return ''; }} }})(),\n\
-           landing_path: location.pathname,\n\
-           timestamp: new Date().toISOString()\n\
-         }});\n\
-         \n\
-         When the referrer is an answer engine (chatgpt.com, …), also emit\n\
-         permagent.event('answer_engine_visit', {{ source: 'chatgpt' }});\n\
-         \n\
-         Permagent falls back to a shared referrer map when these events are absent:\n\
-         google→google/organic, bing→bing/organic, duckduckgo→duckduckgo/organic,\n\
-         chatgpt→chatgpt/aeo, reddit→reddit/social, yahoo→yahoo/organic,\n\
-         youtube→youtube/social, other host→host/referral, empty→direct/none.\n\
-         Bind session via beacon `s` / sessionId — do not require a project-specific \
-         cookie name.\n\
-         \n\
+         TRAFFIC SOURCES. Do not emit `session_attribution` or `answer_engine_visit` events. \
+         Permagent derives each session's source and medium on its own side from the session's \
+         first pageview (its referrer plus the utm fields). A site that already emits \
+         `session_attribution` from an earlier install can leave it in place; it still takes \
+         precedence.\n\n\
          WHERE THINGS GO, by stack (match the repo; these are the usual answers):\n\
          - Next.js app router: snippet in app/layout.tsx (next/script, strategy=afterInteractive \
          or a raw <script> in <head>); routes as app/api/permagent-analytics/{{collect,drain}}/route.ts; \
@@ -1716,7 +1624,8 @@ async fn first_party_stats(
     );
 
     // Traffic sources: first-touch source/medium per session. Prefer
-    // session_attribution; fall back to pageview.referrer. Never require utm_*.
+    // session_attribution; fall back to the first pageview (referrer +
+    // utm_source/utm_medium). Never require utm_*.
     let traffic =
         attribution::rollup_traffic_sources(&pool, &project.id, &since, including_bots).await;
     let top_sources: Vec<NamedCount> = traffic
@@ -1995,10 +1904,25 @@ async fn verify_install(
         .ok()
         .map(|r| r.status().as_u16());
 
+    // A second beacon carrying the v2 snippet's bot flag. Its user agent is
+    // deliberately NOT bot-like: the check must prove the collector honours `b`,
+    // not that the user-agent list happens to catch the verifier.
+    let _ = client
+        .post(format!("{origin}{COLLECT_PATH}"))
+        .header("content-type", "text/plain")
+        .header(
+            "user-agent",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+        )
+        .body(r#"{"k":"pv","p":"/__permagent_verify_bot","r":null,"n":null,"b":1}"#)
+        .send()
+        .await;
+
     // Give the site a moment to commit before re-reading.
     tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
 
     let mut pageview_delta: Option<i64> = None;
+    let mut bot_row: Option<Option<bool>> = None;
     if let Some(key) = secret.clone() {
         if let Ok(resp) = drain_get(before_max.clone(), Some(key)).await {
             if let Ok(body) = resp.text().await {
@@ -2008,6 +1932,14 @@ async fn verify_install(
                             .filter(|e| e["path"].as_str() == Some("/__permagent_verify"))
                             .count() as i64
                     });
+                    if let Some(events) = v["events"].as_array() {
+                        bot_row = Some(
+                            events
+                                .iter()
+                                .find(|e| e["path"].as_str() == Some("/__permagent_verify_bot"))
+                                .and_then(|e| e["isBot"].as_bool()),
+                        );
+                    }
                 }
             }
         }
@@ -2026,6 +1958,7 @@ async fn verify_install(
         pageview_delta,
         drain_result,
         wrong_key_status,
+        bot_row,
     );
     let verified = verify::verdict(&checks);
     let summary = verify::summarize(&checks);
@@ -2089,6 +2022,21 @@ struct BeaconBody {
     /// rate, pages-per-session and entry/exit pages computable at all.
     #[serde(default)]
     s: Option<String>,
+    /// Optional bot flag: the v2 snippet sends `1` when `navigator.webdriver`
+    /// is true (headless and automation browsers report it even with a normal
+    /// user agent). Older snippets never send it.
+    #[serde(default)]
+    b: Option<serde_json::Value>,
+}
+
+/// True only for the JSON number 1 or boolean true. Anything else (absent, 0,
+/// "1", null) leaves classification to the user agent.
+fn beacon_bot_flag(b: Option<&serde_json::Value>) -> bool {
+    match b {
+        Some(serde_json::Value::Bool(flag)) => *flag,
+        Some(serde_json::Value::Number(n)) => n.as_i64() == Some(1),
+        _ => false,
+    }
 }
 
 impl BeaconBody {
@@ -2209,15 +2157,28 @@ async fn collect(
             != classify::ReferrerClass::Internal
     });
     let name = clamp(beacon.n, 128);
-    let is_bot = classify::is_bot(Some(ua)) as i64;
+    let is_bot = (classify::is_bot(Some(ua)) || beacon_bot_flag(beacon.b.as_ref())) as i64;
     let properties = beacon.d.as_ref().and_then(classify::sanitize_properties);
-    let session_id = clamp(beacon.s, 64);
+    let incoming_session = clamp(beacon.s, 64);
+    // Same text format as the column default, so the stitch lookup and the
+    // stored time agree.
+    let created_at = chrono::Utc::now()
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string();
+    let session_id = crate::analytics_sessions::stitch_session_id(
+        &pool,
+        &project_id,
+        Some(&visitor_hash),
+        &created_at,
+        incoming_session.as_deref(),
+    )
+    .await;
 
     let inserted = sqlx::query(
         "INSERT INTO analytics_events
            (project_id, kind, path, referrer, name, visitor_hash,
-            properties, is_bot, session_id, utm_source, utm_medium, utm_campaign)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            properties, is_bot, session_id, utm_source, utm_medium, utm_campaign, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
     )
     .bind(&project_id)
     .bind(kind)
@@ -2231,6 +2192,7 @@ async fn collect(
     .bind(&utm.source)
     .bind(&utm.medium)
     .bind(&utm.campaign)
+    .bind(&created_at)
     .execute(&pool)
     .await;
 
@@ -2372,6 +2334,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn relay_snippet_renders_the_v2_script() {
+        let snippet = relay_snippet("/api/permagent-analytics/collect");
+        assert!(snippet.starts_with("<script>"));
+        assert!(snippet.ends_with("</script>"));
+        assert!(snippet.contains("/api/permagent-analytics/collect"));
+        assert!(snippet.contains("window.permagent.v = 2"));
+        assert!(!snippet.contains("__PERMAGENT_COLLECT_PATH__"));
+        assert!(!snippet.contains("referrer:"));
+    }
+
     async fn request(
         app: &Router,
         method: &str,
@@ -2421,6 +2394,30 @@ mod tests {
         response.status()
     }
 
+    const CHROME_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
+
+    /// Beacon POST with an explicit user agent.
+    async fn beacon_with_ua(
+        app: &Router,
+        uri: &str,
+        body: serde_json::Value,
+        user_agent: &str,
+    ) -> StatusCode {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .method("POST")
+                    .header("user-agent", user_agent)
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        response.status()
+    }
+
     async fn test_app() -> (Router, Router, Pool<Sqlite>, Arc<AppState>) {
         let state = AppState::new(true).await.unwrap();
         let pool = state.session_manager().pool_clone().await.unwrap();
@@ -2442,6 +2439,64 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn beacons_from_two_tabs_stitch_into_one_session() {
+        let root = crate::test_support::test_root();
+        let home = tempfile::tempdir().unwrap();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(home.path().to_str().unwrap())),
+            ("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap())),
+        ]);
+        let (app, collect_app, pool, _state) = test_app().await;
+        let project = seed_project(&pool, "fp-analytics-stitch").await;
+        let (_, setup) = request(
+            &app,
+            "POST",
+            &format!("/api/projects/{}/analytics/first_party/enable", project.id),
+            None,
+        )
+        .await;
+        let site_key = setup["siteKey"].as_str().unwrap().to_string();
+
+        for (path, tab) in [("/", "tab-a"), ("/pricing", "tab-b")] {
+            assert_eq!(
+                beacon_with_ua(
+                    &collect_app,
+                    &format!("/collect/{site_key}"),
+                    serde_json::json!({ "k": "pv", "p": path, "s": tab }),
+                    CHROME_UA,
+                )
+                .await,
+                StatusCode::ACCEPTED
+            );
+        }
+
+        let ids: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT session_id FROM analytics_events WHERE project_id = ?1 ORDER BY id",
+        )
+        .bind(&project.id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids[0].as_deref(), Some("tab-a"));
+        assert_eq!(ids[1].as_deref(), Some("tab-a"));
+
+        let (status, stats) = request(
+            &app,
+            "GET",
+            &format!(
+                "/api/projects/{}/analytics/first_party/stats?days=7",
+                project.id
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(stats["sessions"], serde_json::json!(1));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2892,6 +2947,84 @@ mod tests {
             last_error: None,
             relay_latest_id: latest.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn beacon_bot_flag_is_true_only_for_one_or_true() {
+        use serde_json::json;
+        assert!(beacon_bot_flag(Some(&json!(1))));
+        assert!(beacon_bot_flag(Some(&json!(true))));
+        assert!(!beacon_bot_flag(None));
+        assert!(!beacon_bot_flag(Some(&json!(0))));
+        assert!(!beacon_bot_flag(Some(&json!(2))));
+        assert!(!beacon_bot_flag(Some(&json!(false))));
+        assert!(!beacon_bot_flag(Some(&json!("1"))));
+        assert!(!beacon_bot_flag(Some(&serde_json::Value::Null)));
+        let body: BeaconBody = serde_json::from_str(r#"{"k":"pv","b":1}"#).unwrap();
+        assert!(beacon_bot_flag(body.b.as_ref()));
+        let body: BeaconBody = serde_json::from_str(r#"{"k":"pv"}"#).unwrap();
+        assert!(!beacon_bot_flag(body.b.as_ref()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn collector_honours_the_bot_flag_regardless_of_user_agent() {
+        let root = crate::test_support::test_root();
+        let home = tempfile::tempdir().unwrap();
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(home.path().to_str().unwrap())),
+            ("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap())),
+        ]);
+        let (app, collect_app, pool, _state) = test_app().await;
+        let project = seed_project(&pool, "fp-analytics-bot-flag").await;
+        let (status, setup) = request(
+            &app,
+            "POST",
+            &format!("/api/projects/{}/analytics/first_party/enable", project.id),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let site_key = setup["siteKey"].as_str().unwrap().to_string();
+        let uri = format!("/collect/{site_key}");
+
+        assert_eq!(
+            beacon_with_ua(
+                &collect_app,
+                &uri,
+                serde_json::json!({ "k": "pv", "p": "/flagged", "b": 1 }),
+                CHROME_UA,
+            )
+            .await,
+            StatusCode::ACCEPTED
+        );
+        assert_eq!(
+            beacon_with_ua(
+                &collect_app,
+                &uri,
+                serde_json::json!({ "k": "pv", "p": "/unflagged" }),
+                CHROME_UA,
+            )
+            .await,
+            StatusCode::ACCEPTED
+        );
+
+        let is_bot = |path: &'static str| {
+            let pool = pool.clone();
+            let project_id = project.id.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT is_bot FROM analytics_events WHERE project_id = ?1 AND path = ?2",
+                )
+                .bind(project_id)
+                .bind(path)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(is_bot("/flagged").await, 1);
+        assert_eq!(is_bot("/unflagged").await, 0);
     }
 
     #[test]
