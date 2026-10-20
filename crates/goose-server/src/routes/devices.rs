@@ -32,7 +32,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::device_registry::{DeviceScope, DeviceView};
+use crate::device_registry::DeviceView;
 use crate::middleware::auth::AuthPrincipal;
 use crate::state::AppState;
 
@@ -257,6 +257,6 @@ mod tests {
         assert!(listed.contains("\"scope\":\"full\""));
         assert!(!listed.contains(&tok));
         assert!(!listed.contains("token_hash"));
-        let _ = DeviceScope::VoiceOnly;
+        let _ = crate::device_registry::DeviceScope::VoiceOnly;
     }
 }
