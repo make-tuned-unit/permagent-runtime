@@ -199,7 +199,13 @@ pub fn list_installed_skills(working_dir: Option<&Path>) -> Vec<Source> {
 
 /// Config key for the most skills listed in the system-prompt index.
 const SKILLS_INDEX_MAX_KEY: &str = "skills_index_max";
-const DEFAULT_SKILLS_INDEX_MAX: usize = 60;
+const DEFAULT_SKILLS_INDEX_MAX: usize = 40;
+/// Config key for the most bytes the skills index may take (applied after the
+/// entry cap).
+const SKILLS_INDEX_MAX_BYTES_KEY: &str = "skills_index_max_bytes";
+const DEFAULT_SKILLS_INDEX_MAX_BYTES: usize = 4096;
+/// Room kept free for the overflow line when the byte cap decides the cut.
+const SKILLS_INDEX_OVERFLOW_RESERVE_BYTES: usize = 96;
 /// Hard cap on the description part of one index line.
 const SKILLS_INDEX_DESCRIPTION_MAX_CHARS: usize = 120;
 
@@ -234,17 +240,24 @@ fn short_skill_description(description: &str) -> String {
 /// The skills section of the extension instructions: one short line per skill,
 /// at most `max_entries` of them. Builtin skills and skills under one of
 /// `priority_dirs` (the working dir and the Permagent store) come first, then
-/// other libraries; each group stays sorted by name. Skills cut from the index
+/// other libraries, then skills whose description is a placeholder (empty,
+/// "test skill", or under 8 chars); each group stays sorted by name. The index
+/// stops at `max_entries` lines or `max_bytes` bytes, whichever comes first. Skills cut from the index
 /// are still loadable by name with `load_skill`, which discovers them afresh.
 fn build_skills_index(
     mut skills: Vec<&Source>,
     priority_dirs: &[PathBuf],
     max_entries: usize,
+    max_bytes: usize,
 ) -> String {
     if skills.is_empty() {
         return String::new();
     }
     let tier = |s: &Source| -> u8 {
+        let description = s.description.trim();
+        if description.chars().count() < 8 || description.eq_ignore_ascii_case("test skill") {
+            return 2;
+        }
         let first_party = s.path.as_os_str().is_empty()
             || priority_dirs.iter().any(|dir| s.path.starts_with(dir));
         if first_party {
@@ -258,18 +271,25 @@ fn build_skills_index(
     let mut index = String::from(
         "\n\nYou have these skills at your disposal, when it is clear they can help you solve a problem or you are asked to use them:",
     );
+    let line_budget = max_bytes.saturating_sub(SKILLS_INDEX_OVERFLOW_RESERVE_BYTES);
+    let mut listed = 0;
     for skill in skills.iter().take(max_entries) {
         let description = short_skill_description(&skill.description);
-        if description.is_empty() {
-            index.push_str(&format!("\n• {}", skill.name));
+        let line = if description.is_empty() {
+            format!("\n• {}", skill.name)
         } else {
-            index.push_str(&format!("\n• {} - {}", skill.name, description));
+            format!("\n• {} - {}", skill.name, description)
+        };
+        if index.len() + line.len() > line_budget {
+            break;
         }
+        index.push_str(&line);
+        listed += 1;
     }
-    if skills.len() > max_entries {
+    if skills.len() > listed {
         index.push_str(&format!(
             "\n{} more skills are installed; call load_skill with a name, or ask the user.",
-            skills.len() - max_entries
+            skills.len() - listed
         ));
     }
     index
@@ -302,8 +322,11 @@ impl SkillsClient {
             let max_entries = Config::global()
                 .get_param::<usize>(SKILLS_INDEX_MAX_KEY)
                 .unwrap_or(DEFAULT_SKILLS_INDEX_MAX);
+            let max_bytes = Config::global()
+                .get_param::<usize>(SKILLS_INDEX_MAX_BYTES_KEY)
+                .unwrap_or(DEFAULT_SKILLS_INDEX_MAX_BYTES);
             let priority_dirs = [working_dir.clone(), Paths::skills_dir()];
-            instructions = build_skills_index(skills, &priority_dirs, max_entries);
+            instructions = build_skills_index(skills, &priority_dirs, max_entries, max_bytes);
         }
 
         let info = InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
@@ -662,27 +685,38 @@ mod tests {
         let refs: Vec<&Source> = sources.iter().collect();
         let priority = [PathBuf::from("/store/skills")];
 
-        let index = build_skills_index(refs.clone(), &priority, 4);
+        let index = build_skills_index(refs.clone(), &priority, 4, 4096);
         let lines: Vec<&str> = index.lines().collect();
 
         // Two newlines, the intro line, four entries, one overflow line.
         assert_eq!(lines.len(), 2 + 1 + 4 + 1, "{index}");
         assert_eq!(lines[3], format!("• alpha - {}…", "x".repeat(119)));
-        assert_eq!(lines[4], "• beta");
-        assert_eq!(lines[5], "• gamma - Gamma helps.");
-        assert_eq!(lines[6], "• zeta - First sentence stays.");
+        assert_eq!(lines[4], "• gamma - Gamma helps.");
+        assert_eq!(lines[5], "• zeta - First sentence stays.");
+        assert_eq!(lines[6], "• other-lib - Lives in another library.");
         assert_eq!(
             lines[7],
             "1 more skills are installed; call load_skill with a name, or ask the user."
         );
-        assert!(!index.contains("other-lib"), "other libraries fall under the cap");
+        assert!(
+            !index.contains("• beta"),
+            "a placeholder description ranks after other libraries and falls under the cap"
+        );
         assert!(!index.contains("Second sentence"));
 
         // A cap at or above the count lists everything with no overflow line.
-        let all = build_skills_index(refs, &priority, 5);
-        assert!(all.contains("• other-lib - Lives in another library."));
+        let all = build_skills_index(refs.clone(), &priority, 5, 4096);
+        assert!(all.contains("• beta"));
         assert!(!all.contains("more skills are installed"));
-        assert!(build_skills_index(Vec::new(), &priority, 4).is_empty());
+        assert!(build_skills_index(Vec::new(), &priority, 4, 4096).is_empty());
+
+        // The byte cap cuts after the entry cap and the overflow line counts
+        // every skill it cut. 400 bytes leave room for the intro, the long line and one short one.
+        let tight = build_skills_index(refs, &priority, 5, 400);
+        assert!(tight.len() <= 400, "{} bytes", tight.len());
+        assert!(tight.contains("• alpha"));
+        assert!(tight.contains("more skills are installed"));
+        assert!(!tight.contains("• zeta"));
     }
 
     #[tokio::test]
@@ -702,7 +736,7 @@ mod tests {
             .iter()
             .filter(|s| s.kind == SourceKind::Skill || s.kind == SourceKind::BuiltinSkill)
             .collect();
-        let index = build_skills_index(skills, &[temp_dir.path().to_path_buf()], 1);
+        let index = build_skills_index(skills, &[temp_dir.path().to_path_buf()], 1, 4096);
         assert!(index.contains("• aaa-listed"));
         assert!(!index.contains("zzz-unlisted"), "the cap must cut it: {index}");
         assert!(index.contains("more skills are installed"));
@@ -731,5 +765,44 @@ mod tests {
             _ => panic!("expected text"),
         };
         assert!(text.contains("Body of zzz-unlisted."));
+    }
+
+    #[test]
+    fn the_skills_index_in_the_extension_instructions_honours_the_configured_cap_20261020() {
+        let temp_dir = TempDir::new().unwrap();
+        for name in ["aaa-listed", "zzz-unlisted"] {
+            let skill_dir = temp_dir.path().join(".goose/skills").join(name);
+            fs::create_dir_all(&skill_dir).unwrap();
+            fs::write(
+                skill_dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: A real skill for {name}.\n---\nBody."),
+            )
+            .unwrap();
+        }
+        let session = std::sync::Arc::new(crate::session::Session {
+            working_dir: temp_dir.path().to_path_buf(),
+            ..crate::session::Session::default()
+        });
+        // `get_param` checks the upper-cased env key first, so this exercises
+        // the real `skills_index_max` key and the working-dir priority wiring.
+        let client = {
+            let _env = env_lock::lock_env([("SKILLS_INDEX_MAX", Some("1"))]);
+            SkillsClient::new(PlatformExtensionContext {
+                extension_manager: None,
+                session_manager: Arc::new(crate::session::SessionManager::instance()),
+                session: Some(session),
+            })
+            .unwrap()
+        };
+
+        let instructions = client
+            .get_info()
+            .unwrap()
+            .instructions
+            .clone()
+            .unwrap_or_default();
+        assert!(instructions.contains("• aaa-listed - A real skill for aaa-listed."));
+        assert!(!instructions.contains("zzz-unlisted"), "{instructions}");
+        assert!(instructions.contains("more skills are installed"));
     }
 }
