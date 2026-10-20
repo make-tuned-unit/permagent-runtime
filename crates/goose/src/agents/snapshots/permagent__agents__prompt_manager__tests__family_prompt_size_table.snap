@@ -3,16 +3,16 @@ source: crates/goose/src/agents/prompt_manager.rs
 expression: table
 ---
 ## unscoped (GooseDesktop — full product-contract inventory)
-shared body (no family selected): 88859 bytes / ~22215 tokens
+shared body (no family selected): 88867 bytes / ~22217 tokens
 
 family        overlay_bytes  total_bytes  approx_total_tokens
-anthropic               233        89093                22274
-openai                  300        89160                22290
-deepseek                253        89113                22279
-glm                     287        89147                22287
-xai                     215        89075                22269
-qwen-local              465        89325                22332
-other                     0        88859                22215
+anthropic               233        89101                22276
+openai                  300        89168                22292
+deepseek                253        89121                22281
+glm                     287        89155                22289
+xai                     215        89083                22271
+qwen-local              465        89333                22334
+other                     0        88867                22217
 
 ## scoped (GooseCli — declares developer, analyze, summon)
 shared body (no family selected): 14365 bytes / ~3592 tokens
