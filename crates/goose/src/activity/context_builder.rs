@@ -834,7 +834,7 @@ mod tests {
         assert!(block.contains("ACTIVITY: current=true terminal=true browser=false"));
         assert!(block.contains("TERMINAL_LAST_COMMAND: cargo test"));
         // The instruction lives in a constant the prefix renders.
-        assert!(AMBIENT_CONTEXT_GUIDE.contains("You HAVE real-time access"));
+        assert!(AMBIENT_CONTEXT_GUIDE.contains("you HAVE real-time access"));
         assert!(AMBIENT_CONTEXT_GUIDE.contains("I can't see your terminal"));
     }
 

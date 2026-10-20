@@ -2013,7 +2013,7 @@ mod tests {
         let long = "x".repeat(480);
         let memories = format!(
             "Relevant memories from past context:\n{}",
-            (0..3)
+            (0..6)
                 .map(|i| format!("- [full] mem{i} {long}"))
                 .collect::<Vec<_>>()
                 .join("\n")
@@ -2035,8 +2035,10 @@ mod tests {
                 .with_scheduled_job_count(Some(2))
                 .with_agent_briefings(Some(vec![
                     attention("briefing0 first"),
-                    attention(&format!("briefing1 second {}", "b".repeat(80))),
-                    attention(&format!("briefing2 third {}", "c".repeat(80))),
+                    attention(&format!("briefing1 second {}", "b".repeat(100))),
+                    attention(&format!("briefing2 third {}", "c".repeat(100))),
+                    attention(&format!("briefing3 fourth {}", "d".repeat(100))),
+                    attention(&format!("briefing4 fifth {}", "e".repeat(100))),
                 ]))
                 .with_dispatchable_workers(vec![
                     worker("Claude Code", "available"),
@@ -2080,9 +2082,11 @@ mod tests {
         for budget in (300..full.len()).rev().step_by(20) {
             let out = render(Some(budget));
             let activity_left = (2..=7).filter(|i| out.contains(&format!("cmd{i}"))).count();
-            let memories_left = (0..3).filter(|i| out.contains(&format!("mem{i} "))).count();
-            let briefings_cut = !out.contains("briefing1") || !out.contains("briefing2");
-            let memories_cut = memories_left < 3;
+            let memories_left = (0..6)
+                .filter(|i| out.contains(&format!("mem{i} ")))
+                .count();
+            let briefings_cut = (1..5).any(|i| !out.contains(&format!("briefing{i}")));
+            let memories_cut = memories_left < 6;
             if memories_cut {
                 assert_eq!(
                     activity_left, 0,
