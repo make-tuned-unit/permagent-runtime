@@ -89,6 +89,11 @@ impl ProviderDef for AmpAcpProvider {
         acp_inventory_identity(AMP_ACP_PROVIDER_NAME, AMP_ACP_BINARY)
     }
 
+    /// Presence here is this adapter's own evidence check, never a default.
+    fn configured_only_by_defaults() -> bool {
+        false
+    }
+
     fn inventory_configured() -> bool {
         acp_adapter_installed(AMP_ACP_BINARY)
     }

@@ -239,13 +239,29 @@ async fn get_session_cost(
 )]
 async fn get_session_insights(
     State(state): State<Arc<AppState>>,
-) -> Result<Json<SessionInsights>, StatusCode> {
+) -> Result<Json<serde_json::Value>, StatusCode> {
     let insights = state
         .session_manager()
         .get_insights()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(insights))
+    Ok(Json(insights_wire(&insights)))
+}
+
+/// Wire body of `GET /api/sessions/insights`. The struct serialises as
+/// camelCase (`totalSessions`), but the shipped History UI reads the
+/// snake_case pair (`total_sessions`, `total_tokens`) and calls
+/// `.toLocaleString()` on it, so a body without them throws in render and the
+/// error boundary replaces the view. Both spellings are emitted: the camelCase
+/// keys stay for the generated client, the snake_case keys keep the shipped UI
+/// contract.
+fn insights_wire(insights: &SessionInsights) -> serde_json::Value {
+    serde_json::json!({
+        "totalSessions": insights.total_sessions,
+        "totalTokens": insights.total_tokens,
+        "total_sessions": insights.total_sessions,
+        "total_tokens": insights.total_tokens,
+    })
 }
 
 #[utoipa::path(
@@ -838,4 +854,30 @@ async fn search_sessions(
         .collect();
 
     Ok(Json(matching_sessions))
+}
+
+#[cfg(test)]
+mod hist_tests {
+    use super::*;
+
+    #[test]
+    fn hist_insights_wire_carries_both_key_spellings() {
+        let v = insights_wire(&SessionInsights {
+            total_sessions: 1204,
+            total_tokens: 345_694_905,
+        });
+        assert_eq!(v["total_sessions"], 1204);
+        assert_eq!(v["total_tokens"], 345_694_905_i64);
+        assert_eq!(v["totalSessions"], 1204);
+        assert_eq!(v["totalTokens"], 345_694_905_i64);
+    }
+
+    #[test]
+    fn hist_insights_wire_zero_is_a_number_never_null() {
+        let v = insights_wire(&SessionInsights {
+            total_sessions: 0,
+            total_tokens: 0,
+        });
+        assert!(v["total_sessions"].is_u64() && v["total_tokens"].is_i64());
+    }
 }

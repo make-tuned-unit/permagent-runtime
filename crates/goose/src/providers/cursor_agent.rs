@@ -280,6 +280,17 @@ impl CursorAgentProvider {
 impl ProviderDef for CursorAgentProvider {
     type Provider = Self;
 
+    /// Adapter contract: declared here, never inferred from the provider name.
+    fn adapter_contract() -> crate::providers::base::AdapterContract {
+        crate::providers::base::AdapterContract {
+            billing: crate::providers::base::BillingClass::Subscription,
+            locality: crate::providers::base::AdapterLocality::Remote,
+            auth: crate::providers::base::AdapterAuth::Session,
+            is_cli: true,
+            endpoint: None,
+        }
+    }
+
     fn metadata() -> ProviderMetadata {
         ProviderMetadata::new(
             CURSOR_AGENT_PROVIDER_NAME,
@@ -299,6 +310,23 @@ impl ProviderDef for CursorAgentProvider {
         _extensions: Vec<crate::config::ExtensionConfig>,
     ) -> BoxFuture<'static, Result<Self::Provider>> {
         Box::pin(Self::from_env(model))
+    }
+
+    /// Inventory presence = the configured CLI command resolves, the rule
+    /// `codex_acp` already uses; `CURSOR_AGENT_COMMAND`'s compiled default
+    /// otherwise makes the trait default vacuously true. Presence is not
+    /// login: `Session` auth keeps `authenticated` unknown.
+    /// Presence here is this adapter's own evidence check, never a default.
+    fn configured_only_by_defaults() -> bool {
+        false
+    }
+
+    fn inventory_configured() -> bool {
+        let command: String = crate::config::Config::global()
+            .get_cursor_agent_command()
+            .unwrap_or_default()
+            .into();
+        crate::providers::acp_tooling::acp_adapter_installed(&command)
     }
 }
 
@@ -358,5 +386,92 @@ impl Provider for CursorAgentProvider {
 
         let provider_usage = ProviderUsage::new(model_config.model_name.clone(), usage);
         Ok(stream_from_single_message(message, provider_usage))
+    }
+}
+
+/// `inventory_configured` through the real `Config::global()` path, in a
+/// re-invoked child of this test binary with `CURSOR_AGENT_COMMAND` set only
+/// in the child's environment — see `codex.rs`'s `inventory_presence_tests`.
+#[cfg(test)]
+mod inventory_presence_tests {
+    use super::*;
+
+    const CHILD_GATE: &str = "PERMAGENT_CURSOR_AGENT_PRESENCE_CHILD";
+
+    const VERDICT_PREFIX: &str = "PERMAGENT_CURSOR_AGENT_PRESENCE_VERDICT=";
+
+    #[test]
+    #[ignore = "subprocess helper: run only by inventory_configured_in_child with --ignored"]
+    fn presence_child() {
+        if std::env::var_os(CHILD_GATE).is_none() {
+            return;
+        }
+        println!(
+            // Leading newline: libtest --nocapture prints `test <name> ... ` on
+            // the same line first, so the verdict must start its own line.
+            "\n{VERDICT_PREFIX}{}",
+            <CursorAgentProvider as ProviderDef>::inventory_configured()
+        );
+    }
+
+    /// Runs the ignored helper in a child with its own temporary config root,
+    /// the keyring disabled, and `CURSOR_AGENT_COMMAND` set only in the
+    /// child's environment. Returns the single verdict the child printed.
+    fn inventory_configured_in_child(command: &std::path::Path) -> bool {
+        let root = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "providers::cursor_agent::inventory_presence_tests::presence_child",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD_GATE, "1")
+            .env("PERMAGENT_PATH_ROOT", root.path())
+            .env("PERMAGENT_DISABLE_KEYRING", "1")
+            .env("CURSOR_AGENT_COMMAND", command)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "child failed: {stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let verdicts: Vec<&str> = stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix(VERDICT_PREFIX))
+            .collect();
+        match verdicts.as_slice() {
+            ["true"] => true,
+            ["false"] => false,
+            other => panic!("expected exactly one verdict, got {other:?}: {stdout}"),
+        }
+    }
+
+    #[test]
+    fn cursor_agent_is_not_inventory_configured_when_its_command_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!inventory_configured_in_child(
+            &dir.path().join("cursor-agent")
+        ));
+    }
+
+    /// An installed absolute path stays allowed and is only resolved, never run.
+    #[cfg(unix)]
+    #[test]
+    fn cursor_agent_is_inventory_configured_when_its_command_is_an_installed_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("cursor-agent");
+        let ran = dir.path().join("ran");
+        std::fs::write(&exe, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(inventory_configured_in_child(&exe));
+        assert!(
+            !ran.exists(),
+            "the presence check must not execute the command"
+        );
     }
 }

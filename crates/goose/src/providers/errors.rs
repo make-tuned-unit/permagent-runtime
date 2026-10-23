@@ -319,7 +319,7 @@ fn looks_like_rate_limit(lowercased: &str) -> bool {
 
 /// An auth rejection that a provider chose to send as something other than a
 /// 401/403 (some send 400 `authentication_error`, some say "invalid x-api-key").
-fn is_auth_message(msg: &str) -> bool {
+pub(crate) fn is_auth_message(msg: &str) -> bool {
     let m = msg.to_ascii_lowercase();
     m.contains("authentication_error")
         || m.contains("permission_error")
@@ -338,6 +338,14 @@ fn is_auth_message(msg: &str) -> bool {
 /// path and the salvage reviewer path share one classifier instead of two
 /// that could disagree).
 pub fn classify_unavailable(msg: &str) -> Option<&'static str> {
+    // A worker attempt a provider refusal ended names its own class
+    // (`super::refusal::ProviderRefusal::attempt_failure_text`).
+    if msg.contains("provider_refused_billing") {
+        return Some("billing");
+    }
+    if msg.contains("provider_refused_auth") {
+        return Some("auth");
+    }
     if is_billing_message(msg) {
         return Some("billing");
     }

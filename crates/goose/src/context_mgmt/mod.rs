@@ -28,6 +28,48 @@ fn tool_pair_summarization_enabled() -> bool {
         .unwrap_or(true)
 }
 
+/// Smoke-run knob: force the normal compaction path once, after this many
+/// worker turns, regardless of context size. Unset (or blank, `0`, or not a
+/// whole number) is off; the reply loop then behaves exactly as before.
+pub const FORCE_COMPACTION_AFTER_TURNS_KEY: &str = "PERMAGENT_FORCE_COMPACTION_AFTER_TURNS";
+
+/// Pure: the forced-compaction turn from a raw config value.
+pub(crate) fn parse_force_compaction_after_turns(raw: Option<String>) -> Option<u32> {
+    let raw = raw?;
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    match raw.parse::<u32>() {
+        Ok(0) => None,
+        Ok(n) => Some(n),
+        Err(_) => {
+            warn!("ignoring {FORCE_COMPACTION_AFTER_TURNS_KEY}={raw:?}: must be a whole number >= 1");
+            None
+        }
+    }
+}
+
+/// Live read of [`FORCE_COMPACTION_AFTER_TURNS_KEY`] (config reads the
+/// environment first).
+pub(crate) fn force_compaction_after_turns() -> Option<u32> {
+    parse_force_compaction_after_turns(crate::cost_router::role_map::read_config_scalar(
+        FORCE_COMPACTION_AFTER_TURNS_KEY,
+    ))
+}
+
+/// Pure: true exactly once, on the first turn at or after `after`. `done` is
+/// the caller's latch so a re-entered turn cannot compact twice.
+pub(crate) fn force_compaction_due(after: Option<u32>, turns_taken: u32, done: &mut bool) -> bool {
+    match after {
+        Some(n) if !*done && turns_taken >= n => {
+            *done = true;
+            true
+        }
+        _ => false,
+    }
+}
+
 const CONVERSATION_CONTINUATION_TEXT: &str =
     "Your context was compacted. The previous message contains a summary of the conversation so far.
 Do not mention that you read a summary or that conversation summarization occurred.
@@ -534,27 +576,27 @@ async fn do_compact(
         // permagent-dispatch: seam=context_compaction_fast_v1 class=wrapped contract=accounted_fast_completion
         let result = completer
             .complete_fast(&system_prompt, &summarization_request, &[])
-            .await
-            .map_err(|error| ProviderError::ExecutionError(error.to_string()));
+            .await;
 
         match result {
-            Ok((mut response, mut provider_usage)) => {
-                response.role = Role::User;
-
+            Ok((response, mut provider_usage)) => {
                 provider_usage
                     .ensure_tokens(&system_prompt, &summarization_request, &response, &[])
                     .await
                     .map_err(|e| anyhow::anyhow!("Failed to ensure usage tokens: {}", e))?;
 
-                return Ok((response, provider_usage));
+                return Ok((text_only_compaction_summary(response)?, provider_usage));
             }
             Err(e) => {
-                if matches!(e, ProviderError::ContextLengthExceeded(_)) {
+                if matches!(
+                    e.downcast_ref::<ProviderError>(),
+                    Some(ProviderError::ContextLengthExceeded(_))
+                ) {
                     if attempt < removal_percentages.len() - 1 {
                         continue;
                     } else {
-                        return Err(anyhow::anyhow!(
-                            "Failed to compact: context limit exceeded even after removing all tool responses"
+                        return Err(e.context(
+                            "Failed to compact: context limit exceeded even after removing all tool responses",
                         ));
                     }
                 }
@@ -566,6 +608,28 @@ async fn do_compact(
     Err(anyhow::anyhow!(
         "Unexpected: exhausted all attempts without returning"
     ))
+}
+
+/// Compaction summaries become user-role context in the next provider request.
+/// Keep only portable, user-readable text; provider-specific reasoning,
+/// signatures, tool calls, and other structured output must not leak into a
+/// user message. The raw response is accounted before this projection.
+fn text_only_compaction_summary(mut response: Message) -> Result<Message> {
+    let text_content = response
+        .content
+        .into_iter()
+        .filter(|content| matches!(content, MessageContent::Text(_)))
+        .collect::<Vec<_>>();
+    let has_non_whitespace_text = text_content.iter().any(|content| {
+        matches!(content, MessageContent::Text(text) if !text.text.trim().is_empty())
+    });
+    if !has_non_whitespace_text {
+        anyhow::bail!("Compaction completion returned no usable text summary");
+    }
+
+    response.role = Role::User;
+    response.content = text_content;
+    Ok(response)
 }
 
 pub fn format_message_for_compacting(msg: &Message) -> String {
@@ -833,6 +897,85 @@ mod tests {
         AnnotateAble, CallToolRequestParams, CallToolResult, Content, RawContent, Tool,
     };
     use rmcp::object;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CompactionProbe {
+        calls: AtomicUsize,
+        context_failures_before_success: usize,
+        fail_non_context: bool,
+        prompts: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl CompactionProbe {
+        fn retrying(context_failures_before_success: usize) -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                context_failures_before_success,
+                fail_non_context: false,
+                prompts: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn non_context_failure() -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                context_failures_before_success: 0,
+                fail_non_context: true,
+                prompts: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    struct FixedSummaryCompletion {
+        response: Message,
+        usage: Usage,
+    }
+
+    #[async_trait]
+    impl AccountedFastCompletion for FixedSummaryCompletion {
+        async fn complete_fast(
+            &self,
+            _system: &str,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> Result<(Message, ProviderUsage)> {
+            Ok((
+                self.response.clone(),
+                ProviderUsage::new("fixed-summary-model".to_string(), self.usage),
+            ))
+        }
+    }
+
+    #[async_trait]
+    impl AccountedFastCompletion for CompactionProbe {
+        async fn complete_fast(
+            &self,
+            system: &str,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> Result<(Message, ProviderUsage)> {
+            let attempt = self.calls.fetch_add(1, Ordering::SeqCst);
+            self.prompts.lock().unwrap().push(system.to_string());
+            if self.fail_non_context {
+                return Err(anyhow::Error::new(ProviderError::NetworkError(
+                    "probe network failure".into(),
+                ))
+                .context("complete_fast physical attempt failed"));
+            }
+            if attempt < self.context_failures_before_success {
+                return Err(
+                    anyhow::Error::new(ProviderError::ContextLengthExceeded(format!(
+                        "probe prompt too long on attempt {attempt}"
+                    )))
+                    .context("complete_fast physical attempt failed"),
+                );
+            }
+            Ok((
+                Message::assistant().with_text("<mock summary>"),
+                ProviderUsage::new("mock-model".to_string(), Usage::default()),
+            ))
+        }
+    }
 
     fn create_tool_pair(
         call_id: &str,
@@ -861,7 +1004,6 @@ mod tests {
     struct MockProvider {
         message: Message,
         config: ModelConfig,
-        max_tool_responses: Option<usize>,
     }
 
     impl MockProvider {
@@ -879,13 +1021,7 @@ mod tests {
                     request_params: None,
                     reasoning: None,
                 },
-                max_tool_responses: None,
             }
-        }
-
-        fn with_max_tool_responses(mut self, max: usize) -> Self {
-            self.max_tool_responses = Some(max);
-            self
         }
     }
 
@@ -900,28 +1036,9 @@ mod tests {
             _model_config: &ModelConfig,
             _session_id: &str,
             _system: &str,
-            messages: &[Message],
+            _messages: &[Message],
             _tools: &[Tool],
         ) -> Result<MessageStream, ProviderError> {
-            // If max_tool_responses is set, fail if we have too many
-            if let Some(max) = self.max_tool_responses {
-                let tool_response_count = messages
-                    .iter()
-                    .filter(|m| {
-                        m.content
-                            .iter()
-                            .any(|c| matches!(c, MessageContent::ToolResponse(_)))
-                    })
-                    .count();
-
-                if tool_response_count > max {
-                    return Err(ProviderError::ContextLengthExceeded(format!(
-                        "Too many tool responses: {} > {}",
-                        tool_response_count, max
-                    )));
-                }
-            }
-
             let message = self.message.clone();
             let usage = ProviderUsage::new("mock-model".to_string(), Usage::default());
             Ok(stream_from_single_message(message, usage))
@@ -961,33 +1078,234 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_progressive_removal_on_context_exceeded() {
-        let response_message = Message::assistant().with_text("<mock summary>");
-        // Set max to 2 tool responses - will trigger progressive removal
-        let provider = MockProvider::new(response_message, 1000).with_max_tool_responses(2);
+    async fn context_overflow_retries_with_smaller_real_prompts_and_preserves_code_and_user_state()
+    {
+        let probe = CompactionProbe::retrying(4);
+        let mut messages = vec![Message::user().with_text("Initial user request")];
+        messages.push(
+            Message::assistant()
+                .with_tool_request(
+                    "write-call",
+                    Ok(CallToolRequestParams::new("developer__write")),
+                )
+                .with_id("write-call"),
+        );
+        messages.push(
+            Message::user()
+                .with_tool_response(
+                    "write-call",
+                    Ok(CallToolResult::success(vec![RawContent::text(
+                        "const preservedSource = 'do not compact me';",
+                    )
+                    .no_annotation()])),
+                )
+                .with_id("write-result"),
+        );
+        let original_write_request_content = messages[1].content.clone();
+        let original_write_response_content = messages[2].content.clone();
+        for i in 0..10 {
+            messages.push(Message::assistant().with_tool_request(
+                format!("log-call-{i}"),
+                Ok(CallToolRequestParams::new("developer__shell")),
+            ));
+            messages.push(Message::user().with_tool_response(
+                format!("log-call-{i}"),
+                Ok(CallToolResult::success(vec![RawContent::text(format!(
+                    "transient-log-{i}: {}",
+                    "x".repeat(512)
+                ))
+                .no_annotation()])),
+            ));
+        }
+        let unresolved = "UNRESOLVED USER REQUIREMENT: do not remove the compatibility path until its test passes.";
+        messages.push(Message::user().with_text(unresolved));
+        let conversation = Conversation::new_unvalidated(messages);
 
-        // Create a conversation with many tool responses
+        let (compacted, _) =
+            compact_messages_accounted("test-session-id", &conversation, false, &probe)
+                .await
+                .unwrap();
+
+        let prompts = probe.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 5, "four typed context errors then success");
+        let lengths = prompts.iter().map(String::len).collect::<Vec<_>>();
+        assert!(
+            lengths.windows(2).all(|pair| pair[0] > pair[1]),
+            "each retry must send a smaller actually formatted prompt: {lengths:?}"
+        );
+        assert!(prompts[0].contains("transient-log-0"));
+        assert!(!prompts[4].contains("transient-log-0"));
+        assert!(
+            prompts
+                .iter()
+                .all(|prompt| !prompt.contains("preservedSource")),
+            "code-bearing tool output is routed around lossy summarization"
+        );
+        drop(prompts);
+
+        let visible = compacted.agent_visible_messages();
+        let retained_write_request = visible
+            .iter()
+            .flat_map(|message| &message.content)
+            .find(|part| matches!(part, MessageContent::ToolRequest(request) if request.id == "write-call"))
+            .expect("the original code tool request remains in the live context");
+        assert_eq!(retained_write_request, &original_write_request_content[0]);
+        let retained_write_response = visible
+            .iter()
+            .flat_map(|message| &message.content)
+            .find(|part| matches!(part, MessageContent::ToolResponse(response) if response.id == "write-call"))
+            .expect("the paired code tool response remains in the live context");
+        assert_eq!(retained_write_response, &original_write_response_content[0]);
+        assert!(
+            visible
+                .iter()
+                .any(|message| message.content.iter().any(|part| matches!(
+                    part,
+                    MessageContent::Text(text) if text.text == unresolved
+                ))),
+            "the unresolved latest user message is preserved verbatim"
+        );
+    }
+
+    #[tokio::test]
+    async fn non_context_compaction_error_is_not_retried_or_retyped() {
+        let probe = CompactionProbe::non_context_failure();
+        let messages = vec![Message::user().with_text("small conversation")];
+        let error = do_compact(&messages, &probe).await.unwrap_err();
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            error.downcast_ref::<ProviderError>(),
+            Some(ProviderError::NetworkError(message)) if message == "probe network failure"
+        ));
+    }
+
+    #[tokio::test]
+    async fn compaction_persists_only_portable_text_after_accounting_raw_response() {
+        let completion = FixedSummaryCompletion {
+            response: Message::assistant()
+                .with_thinking("private provider reasoning", "sig")
+                .with_text("Portable summary text")
+                .with_text("\nAdditional retained summary text")
+                .with_redacted_thinking("provider signature")
+                .with_tool_request(
+                    "provider-tool-call",
+                    Ok(CallToolRequestParams::new("read_file")),
+                )
+                .with_tool_response(
+                    "provider-tool-call",
+                    Ok(CallToolResult::success(vec![
+                        RawContent::text("tool result must not become summary text")
+                            .no_annotation(),
+                    ])),
+                ),
+            usage: Usage::new(Some(101), Some(37), Some(138)),
+        };
+        let original = Conversation::new_unvalidated(vec![
+            Message::user().with_text("Original context remains available to the user"),
+            Message::assistant().with_text("Prior assistant response"),
+        ]);
+        let original_messages = original.messages().clone();
+
+        let (compacted, usage) =
+            compact_messages_accounted("test-session", &original, false, &completion)
+                .await
+                .unwrap();
+
+        assert_eq!(original.messages(), &original_messages);
+        assert_eq!(usage.usage.input_tokens, Some(101));
+        assert_eq!(usage.usage.output_tokens, Some(37));
+        let summary = compacted
+            .agent_visible_messages()
+            .into_iter()
+            .find(|message| {
+                message
+                    .content
+                    .iter()
+                    .any(|part| matches!(part, MessageContent::Text(text) if text.text == "Portable summary text"))
+            })
+            .expect("sanitized summary is in the compacted agent context");
+        assert_eq!(summary.role, Role::User);
+        assert_eq!(summary.content.len(), 2);
+        assert!(matches!(&summary.content[0], MessageContent::Text(text) if text.text == "Portable summary text"));
+        assert!(matches!(&summary.content[1], MessageContent::Text(text) if text.text == "\nAdditional retained summary text"));
+    }
+
+    #[tokio::test]
+    async fn empty_or_non_text_compaction_output_fails_without_changing_context() {
+        let invalid_responses = [
+            Message::assistant(),
+            Message::assistant().with_text(" \n\t "),
+            Message::assistant().with_thinking("reasoning only", "sig"),
+            Message::assistant().with_redacted_thinking("redacted-only"),
+            Message::assistant().with_tool_request(
+                "provider-tool-call",
+                Ok(CallToolRequestParams::new("read_file")),
+            ),
+            Message::assistant().with_tool_response(
+                "provider-tool-call",
+                Ok(CallToolResult::success(vec![
+                    RawContent::text("non-text result only").no_annotation(),
+                ])),
+            ),
+        ];
+
+        for response in invalid_responses {
+            let completion = FixedSummaryCompletion {
+                response,
+                usage: Usage::new(Some(13), Some(2), Some(15)),
+            };
+            let original = Conversation::new_unvalidated(vec![
+                Message::user().with_text("Do not lose this original context"),
+                Message::assistant().with_text("Existing assistant answer"),
+            ]);
+            let before = original.messages().clone();
+
+            let error = compact_messages_accounted(
+                "test-session",
+                &original,
+                false,
+                &completion,
+            )
+            .await
+            .expect_err("a compaction summary without meaningful text must fail closed");
+
+            assert!(
+                error.to_string().contains("no usable text summary"),
+                "unexpected error: {error:#}"
+            );
+            assert_eq!(original.messages(), &before);
+        }
+    }
+
+    #[tokio::test]
+    async fn context_overflow_stops_after_five_progressively_smaller_attempts() {
+        let probe = CompactionProbe::retrying(usize::MAX);
         let mut messages = vec![Message::user().with_text("start")];
         for i in 0..10 {
             messages.push(Message::assistant().with_tool_request(
-                format!("tool_{}", i),
+                format!("tool-{i}"),
                 Ok(CallToolRequestParams::new("read_file")),
             ));
             messages.push(Message::user().with_tool_response(
-                format!("tool_{}", i),
-                Ok(rmcp::model::CallToolResult::success(vec![
-                    RawContent::text(format!("response{}", i)).no_annotation(),
+                format!("tool-{i}"),
+                Ok(CallToolResult::success(vec![
+                    RawContent::text(format!("response-{i}: {}", "y".repeat(128))).no_annotation(),
                 ])),
             ));
         }
 
-        let conversation = Conversation::new_unvalidated(messages);
-        let result = compact_messages(&provider, "test-session-id", &conversation, false).await;
-
+        let error = do_compact(&messages, &probe).await.unwrap_err();
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 5);
+        assert!(matches!(
+            error.downcast_ref::<ProviderError>(),
+            Some(ProviderError::ContextLengthExceeded(_))
+        ));
+        let prompts = probe.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 5);
+        let lengths = prompts.iter().map(String::len).collect::<Vec<_>>();
         assert!(
-            result.is_ok(),
-            "Should succeed with progressive removal: {:?}",
-            result.err()
+            lengths.windows(2).all(|pair| pair[0] > pair[1]),
+            "all five bounded levels should shrink the actual prompt: {lengths:?}"
         );
     }
 
@@ -1269,5 +1587,33 @@ mod tests {
             ])),
         );
         assert!(!is_code_bearing_message(&shell_resp, &ids));
+    }
+
+    #[test]
+    fn force_compaction_knob_parsing() {
+        let p = |v: &str| parse_force_compaction_after_turns(Some(v.to_string()));
+        assert_eq!(parse_force_compaction_after_turns(None), None);
+        assert_eq!(p(""), None);
+        assert_eq!(p("0"), None);
+        assert_eq!(p("-3"), None);
+        assert_eq!(p("soon"), None);
+        assert_eq!(p(" 4 "), Some(4));
+    }
+
+    #[test]
+    fn force_compaction_triggers_once_at_n() {
+        let mut done = false;
+        // Off: never.
+        for turn in 1..=10 {
+            assert!(!force_compaction_due(None, turn, &mut done));
+        }
+        assert!(!done);
+        // On at 3: not before, once at 3, never again.
+        let fired: Vec<u32> = (1..=8)
+            .filter(|turn| force_compaction_due(Some(3), *turn, &mut done))
+            .collect();
+        assert_eq!(fired, vec![3]);
+        // A re-entered turn 3 does not fire again.
+        assert!(!force_compaction_due(Some(3), 3, &mut done));
     }
 }

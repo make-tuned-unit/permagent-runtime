@@ -9,6 +9,7 @@ import { readLiveConversation } from './voiceHandoff';
 import { appendTraceRecord, sessionFrameToRecord } from './traceEvents';
 import { startEventPruning } from './eventBus';
 import { runViewTransition } from './viewTransition';
+import { mergeModelLists } from '../components/settings/modelCatalog';
 import type { Person, PersonAssociation } from '../components/projects/types';
 import type { BrainMemoryTarget } from '../components/brain/brainMemoryFocus';
 
@@ -204,7 +205,14 @@ export interface ProviderInfo {
   displayName: string;
   description: string;
   defaultModel: string;
+  /** Models to offer: what the provider's API reported (newest refresh first),
+   *  then the built-in known list, de-duplicated. */
   knownModels: string[];
+  /** Models from the provider's last successful refresh, with price status.
+   *  Absent from a daemon without model discovery. */
+  discoveredModels?: Array<{ id: string; contextLimit: number | null; recommended: boolean; priced: boolean }>;
+  /** ISO time of that refresh, or null/absent when none has been stored. */
+  discoveredAt?: string | null;
   configKeys: Array<{ name: string; required: boolean; secret: boolean; description?: string }>;
   isConfigured: boolean;
   isDefault: boolean;
@@ -1112,7 +1120,17 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           displayName: p.metadata.display_name,
           description: p.metadata.description,
           defaultModel: p.metadata.default_model,
-          knownModels: p.metadata.known_models.map(m => m.name),
+          knownModels: mergeModelLists(
+            (p.discovered_models ?? []).map(m => m.id),
+            p.metadata.known_models.map(m => m.name),
+          ),
+          discoveredModels: (p.discovered_models ?? []).map(m => ({
+            id: m.id,
+            contextLimit: m.context_limit ?? null,
+            recommended: m.recommended ?? false,
+            priced: m.priced ?? true,
+          })),
+          discoveredAt: p.discovered_at ?? null,
           configKeys: p.metadata.config_keys,
           isConfigured: p.is_configured,
           isDefault: p.is_default ?? false,

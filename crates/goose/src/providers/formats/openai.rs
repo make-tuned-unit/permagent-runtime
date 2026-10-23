@@ -869,14 +869,54 @@ pub fn get_usage(usage: &Value) -> Usage {
         .with_cache_tokens(cache_read_input_tokens, cache_write_input_tokens)
 }
 
-fn extract_usage_with_output_tokens(chunk: &StreamingChunk) -> Option<ProviderUsage> {
+fn observe_stream_model(
+    model: Option<&str>,
+    observed_model: &mut Option<String>,
+    conflicted: &mut bool,
+) {
+    let Some(model) = model.filter(|model| !model.trim().is_empty()) else {
+        return;
+    };
+    match observed_model.as_deref() {
+        Some(previous) if previous != model => {
+            *conflicted = true;
+            *observed_model = None;
+        }
+        None if !*conflicted => *observed_model = Some(model.to_string()),
+        _ => {}
+    }
+}
+
+fn reconcile_stream_usage_model(
+    usage: &mut ProviderUsage,
+    observed_model: &Option<String>,
+    conflicted: bool,
+) {
+    usage.served_model_observed = if conflicted {
+        None
+    } else {
+        observed_model.clone()
+    };
+}
+
+fn extract_usage_with_output_tokens(
+    chunk: &StreamingChunk,
+    served_model_observed: Option<&str>,
+) -> Option<ProviderUsage> {
     chunk
         .usage
         .as_ref()
         .and_then(|u| {
-            chunk.model.as_ref().map(|model| ProviderUsage {
+            let model = chunk
+                .model
+                .as_deref()
+                .filter(|model| !model.trim().is_empty())
+                .or(served_model_observed)
+                .unwrap_or("unknown");
+            Some(ProviderUsage {
                 usage: get_usage(u),
-                model: model.clone(),
+                model: model.to_string(),
+                served_model_observed: served_model_observed.map(str::to_string),
                 invocation_id: None,
                 incomplete_reason: None,
             })
@@ -975,9 +1015,25 @@ where
         let mut accumulated_reasoning: Vec<Value> = Vec::new();
         let mut accumulated_reasoning_content = String::new();
         let mut last_signature: Option<String> = None;
+        let mut observed_model: Option<String> = None;
+        let mut model_observation_conflicted = false;
+        let mut final_usage: Option<ProviderUsage> = None;
 
         'outer: while let Some(response) = stream.next().await {
-            let response_str = response?;
+            let response_str = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    if let Some(mut usage) = final_usage.take() {
+                        reconcile_stream_usage_model(
+                            &mut usage,
+                            &observed_model,
+                            model_observation_conflicted,
+                        );
+                        yield (None, Some(usage));
+                    }
+                    Err(error)?
+                }
+            };
             let line = strip_data_prefix(&response_str);
 
             if line.is_some_and(|l| l == "[DONE]") {
@@ -988,9 +1044,30 @@ where
                 continue
             }
 
-            let chunk: StreamingChunk = parse_streaming_chunk(
+            let chunk: StreamingChunk = match parse_streaming_chunk(
                 line.ok_or_else(|| anyhow!("unexpected stream format"))?
-            )?;
+            ) {
+                Ok(chunk) => chunk,
+                Err(error) => {
+                    if let Some(mut usage) = final_usage.take() {
+                        reconcile_stream_usage_model(
+                            &mut usage,
+                            &observed_model,
+                            model_observation_conflicted,
+                        );
+                        yield (None, Some(usage));
+                    }
+                    Err(anyhow::Error::from(error))?
+                }
+            };
+            observe_stream_model(
+                chunk.model.as_deref(),
+                &mut observed_model,
+                &mut model_observation_conflicted,
+            );
+            let served_model = (!model_observation_conflicted)
+                .then_some(observed_model.as_deref())
+                .flatten();
 
             if !chunk.choices.is_empty() {
                 if let Some(details) = &chunk.choices[0].delta.reasoning_details {
@@ -1001,10 +1078,14 @@ where
                 }
             }
 
-            let mut usage = extract_usage_with_output_tokens(&chunk);
+            if let Some(usage) = extract_usage_with_output_tokens(&chunk, served_model) {
+                final_usage = Some(usage);
+            }
 
             if chunk.choices.is_empty() {
-                yield (None, usage)
+                // Usage is emitted after the full response so later conflicting
+                // model frames cannot leave stale served-model attribution.
+                yield (None, None)
             } else if chunk.choices[0].delta.tool_calls.as_ref().is_some_and(|tc| !tc.is_empty()) {
                 let mut tool_call_data: ToolCallData = HashMap::new();
 
@@ -1022,16 +1103,50 @@ where
                     let mut done = false;
                     while !done {
                         if let Some(response_chunk) = stream.next().await {
-                            let response_str = response_chunk?;
+                            let response_str = match response_chunk {
+                                Ok(response) => response,
+                                Err(error) => {
+                                    if let Some(mut usage) = final_usage.take() {
+                                        reconcile_stream_usage_model(
+                                            &mut usage,
+                                            &observed_model,
+                                            model_observation_conflicted,
+                                        );
+                                        yield (None, Some(usage));
+                                    }
+                                    Err(error)?
+                                }
+                            };
                             if let Some(line) = strip_data_prefix(&response_str) {
                                 if line == "[DONE]" {
                                     break 'outer;
                                 }
 
-                                let tool_chunk: StreamingChunk = parse_streaming_chunk(line)?;
+                                let tool_chunk: StreamingChunk = match parse_streaming_chunk(line) {
+                                    Ok(chunk) => chunk,
+                                    Err(error) => {
+                                        if let Some(mut usage) = final_usage.take() {
+                                            reconcile_stream_usage_model(
+                                                &mut usage,
+                                                &observed_model,
+                                                model_observation_conflicted,
+                                            );
+                                            yield (None, Some(usage));
+                                        }
+                                        Err(anyhow::Error::from(error))?
+                                    }
+                                };
+                                observe_stream_model(
+                                    tool_chunk.model.as_deref(),
+                                    &mut observed_model,
+                                    &mut model_observation_conflicted,
+                                );
+                                let served_model = (!model_observation_conflicted)
+                                    .then_some(observed_model.as_deref())
+                                    .flatten();
 
-                                if let Some(chunk_usage) = extract_usage_with_output_tokens(&tool_chunk) {
-                                    usage = Some(chunk_usage);
+                                if let Some(chunk_usage) = extract_usage_with_output_tokens(&tool_chunk, served_model) {
+                                    final_usage = Some(chunk_usage);
                                 }
 
                                 if !tool_chunk.choices.is_empty() {
@@ -1142,10 +1257,7 @@ where
                     msg = msg.with_id(id);
                 }
 
-                yield (
-                    Some(msg),
-                    usage,
-                )
+                yield (Some(msg), None)
             } else if chunk.choices[0].delta.content.is_some() || chunk.choices[0].delta.reasoning_text().is_some() {
                 let mut content = Vec::new();
 
@@ -1177,20 +1289,18 @@ where
                         msg = msg.with_id(id);
                     }
 
-                    yield (
-                        Some(msg),
-                        if chunk.choices[0].finish_reason.is_some() {
-                            usage
-                        } else {
-                            None
-                        },
-                    )
-                } else if usage.is_some() {
-                    yield (None, usage)
+                    yield (Some(msg), None)
                 }
-            } else if usage.is_some() {
-                yield (None, usage)
             }
+        }
+
+        if let Some(mut usage) = final_usage {
+            reconcile_stream_usage_model(
+                &mut usage,
+                &observed_model,
+                model_observation_conflicted,
+            );
+            yield (None, Some(usage));
         }
     }
 }
@@ -1307,7 +1417,9 @@ pub fn create_request_split(
         // when function tools are present on chat/completions (the responses
         // API is the intended route). Downgrade instead of letting the whole
         // request 400.
-        let effort = if model_name.starts_with("gpt-5.6")
+        let effort = if (model_name.starts_with("gpt-5.6")
+            || crate::providers::utils::gpt_generation(&model_name)
+                .is_some_and(|(major, _)| major >= 6))
             && !tools_spec.is_empty()
             && effort != "none"
         {
@@ -2364,6 +2476,63 @@ data: [DONE]
         assert_usage_yielded_once(&result, 7007, 49, 7056);
 
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn streamed_usage_inherits_only_a_consistent_model_observed_in_same_response() -> anyhow::Result<()> {
+        let response_lines = r#"
+data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"served-model-v2","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}
+data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}
+data: [DONE]
+"#;
+        let result = run_streaming_test(response_lines).await?;
+        assert_usage_yielded_once(&result, 10, 2, 12);
+        assert_eq!(
+            result.usage.as_ref().unwrap().served_model_observed.as_deref(),
+            Some("served-model-v2")
+        );
+
+        let conflicting_lines = r#"
+data: {"id":"chatcmpl-2","object":"chat.completion.chunk","created":1,"model":"served-model-v1","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}
+data: {"id":"chatcmpl-2","object":"chat.completion.chunk","created":1,"model":"served-model-v1","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}
+data: {"id":"chatcmpl-2","object":"chat.completion.chunk","created":1,"model":"served-model-v2","choices":[{"index":0,"delta":{"content":"later"},"finish_reason":null}]}
+data: [DONE]
+"#;
+        let conflicting = run_streaming_test(conflicting_lines).await?;
+        assert_usage_yielded_once(&conflicting, 10, 2, 12);
+        assert_eq!(
+            conflicting.usage.as_ref().unwrap().served_model_observed,
+            None,
+            "conflicting model identities must remain unattributed"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn streamed_usage_is_preserved_before_later_parse_error() {
+        let lines = vec![
+            r#"data: {"id":"chatcmpl-partial","object":"chat.completion.chunk","created":1,"model":"served-model","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}"#.to_string(),
+            r#"data: {"id":"chatcmpl-partial","object":"chat.completion.chunk","created":1,"model":"served-model","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}"#.to_string(),
+            "data: {not-json".to_string(),
+        ];
+        let stream = tokio_stream::iter(lines.into_iter().map(Ok));
+        let mut messages = std::pin::pin!(response_to_streaming_message(stream));
+        let mut usage = None;
+        let mut saw_error = false;
+        while let Some(item) = messages.next().await {
+            match item {
+                Ok((_, Some(observed))) => usage = Some(observed),
+                Ok(_) => {}
+                Err(_) => {
+                    saw_error = true;
+                    break;
+                }
+            }
+        }
+        let usage = usage.expect("authoritative usage is yielded before later parse failure");
+        assert_eq!(usage.usage.input_tokens, Some(10));
+        assert_eq!(usage.served_model_observed.as_deref(), Some("served-model"));
+        assert!(saw_error);
     }
 
     #[tokio::test]

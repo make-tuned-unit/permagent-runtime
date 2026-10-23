@@ -197,6 +197,13 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
     // Pull web analytics from each project's own site relay (outbound only —
     // the daemon is never reachable from the internet).
     crate::analytics_drain::spawn(app_state.clone());
+    // Keep the model price table current: a weekly fetch of models.dev, through
+    // the sovereignty egress guard. Pricing underlies every spend figure.
+    crate::pricing_refresh::spawn();
+    // Keep each configured provider's model list current (and refresh prices
+    // first when they are a week old) so new models appear without a manual
+    // refresh. Daily, per-provider timeout, egress-guarded.
+    crate::model_discovery::spawn();
     // Re-evaluate open growth-action measurement windows. Local arithmetic over
     // events the drain above already pulled; no model call, no network.
     crate::growth_sweep::spawn(app_state.clone());

@@ -386,6 +386,21 @@ pub fn infer_expects_change(acceptance_criteria: &[String], description: &str) -
         .any(|kw| matches_word_boundary(&haystack_words, kw))
 }
 
+/// Whether `text` itself asks for a change: a [`CHANGE_KEYWORDS`] entry at a
+/// whole-word boundary — the same vocabulary, and the same precedence,
+/// [`infer_expects_change`] consults first. Unlike that function this never
+/// defaults to `true` on silence and reads only the text it is given, so the
+/// roadmap plan guard (`agents::platform_extensions::roadmap_plan`) can ask
+/// "do this goal's own words ask for a change?" without a verification
+/// command in its acceptance criteria (`npm run build`) answering for it.
+pub fn text_has_change_keyword(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let words = word_tokens(&lower);
+    CHANGE_KEYWORDS
+        .iter()
+        .any(|kw| matches_word_boundary(&words, kw))
+}
+
 /// How long a worker's final report text must be, trimmed, to count as a
 /// genuine review artifact rather than a bare "done" claim. Deliberately
 /// low and generous — the reviewer, not this gate, judges whether the

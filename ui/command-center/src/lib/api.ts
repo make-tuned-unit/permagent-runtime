@@ -2133,10 +2133,27 @@ export const api = {
       is_configured: boolean;
       is_default?: boolean;
       provider_type: string;
+      /** Models the provider's own API reported on its last refresh. Absent
+       *  from a daemon that predates automatic model discovery. */
+      discovered_models?: Array<{ id: string; context_limit?: number | null; recommended?: boolean; priced?: boolean }>;
+      discovered_at?: string | null;
     }>>('/config/providers'),
 
   getProviderModels: (name: string) =>
     apiFetch<string[]>(`/config/providers/${encodeURIComponent(name)}/models`),
+
+  /** Ask the daemon to re-fetch every provider's model list now. Resolves
+   *  `{ available: false }` on a 404: a daemon without the route (the refresh
+   *  endpoint ships separately from the stored-inventory read path). */
+  refreshProviderModels: async (): Promise<{ available: boolean }> => {
+    try {
+      await apiFetch<unknown>('/config/models/refresh', { method: 'POST' });
+      return { available: true };
+    } catch (e) {
+      if ((e as { status?: number }).status === 404) return { available: false };
+      throw e;
+    }
+  },
 
   reloadConfig: () =>
     apiFetch<{ provider: string; keyTail: string }>('/config/reload', { method: 'POST' }),

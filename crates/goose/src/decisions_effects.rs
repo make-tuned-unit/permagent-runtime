@@ -69,31 +69,38 @@ fn write_regression_task_in(
         )));
     }
 
-    let spec = serde_yaml::to_string(
-        &serde_yaml::from_str::<serde_yaml::Value>(&format!(
-            "id: {}\ntitle: {}\ncategory: {}\ntest: {}\nprompt: |\n{}\n",
-            serde_yaml::to_string(&payload.task_id)
-                .unwrap_or_default()
-                .trim(),
-            serde_yaml::to_string(&payload.title)
-                .unwrap_or_default()
-                .trim(),
-            serde_yaml::to_string(payload.category.as_deref().unwrap_or("regression"))
-                .unwrap_or_default()
-                .trim(),
-            serde_yaml::to_string(&payload.test)
-                .unwrap_or_default()
-                .trim(),
-            payload
-                .prompt
-                .lines()
-                .map(|l| format!("  {l}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        ))
-        .map_err(|e| GuardError::Invalid(format!("could not build task.yaml: {e}")))?,
-    )
-    .map_err(|e| GuardError::Invalid(format!("could not serialize task.yaml: {e}")))?;
+    // Built as a value and serialized, never assembled as text: `test` is a
+    // sequence and `title`/`prompt` are free text, so spliced-in strings break
+    // the document (a block sequence after `test:` on one line does not parse).
+    let mut doc = serde_yaml::Mapping::new();
+    let mut put = |key: &str, value: serde_yaml::Value| {
+        doc.insert(serde_yaml::Value::String(key.to_string()), value);
+    };
+    put("id", payload.task_id.clone().into());
+    put("title", payload.title.clone().into());
+    put(
+        "category",
+        payload
+            .category
+            .as_deref()
+            .unwrap_or("regression")
+            .to_string()
+            .into(),
+    );
+    put(
+        "test",
+        serde_yaml::Value::Sequence(payload.test.iter().map(|a| a.clone().into()).collect()),
+    );
+    put(
+        "prompt",
+        format!(
+            "{}\n",
+            payload.prompt.lines().collect::<Vec<_>>().join("\n")
+        )
+        .into(),
+    );
+    let spec = serde_yaml::to_string(&serde_yaml::Value::Mapping(doc))
+        .map_err(|e| GuardError::Invalid(format!("could not serialize task.yaml: {e}")))?;
 
     let root = tasks_dir.join(&payload.task_id);
     if root.exists() {
@@ -568,7 +575,7 @@ async fn land_approved_goal(
     Option<(String, crate::goal_landing::LandOutcome)>,
     Option<String>,
 ) {
-    let Some(card) = crate::cards::get_card(pool, goal_id).await.ok().flatten() else {
+    let Some(mut card) = crate::cards::get_card(pool, goal_id).await.ok().flatten() else {
         return (None, None);
     };
     let project_id = project_id.unwrap_or(card.project_id.as_str()).to_string();
@@ -588,10 +595,48 @@ async fn land_approved_goal(
         .pointer("/dispatch_evidence/commits")
         .and_then(|v| v.as_array())
         .is_none_or(|commits| commits.is_empty());
-    let worktree_path_hint = card
+    // AO1 (b9 forensics, astropy-14309 / sphinx-9230): `dispatch_evidence.
+    // worktree_path` is written only when an attempt finishes, so a stalled or
+    // turn-capped attempt a reviewer APPROVED had no worktree to land from and
+    // was refused as `no_evidence`. Resolve it from the worker session's own
+    // recorded working directory, then the goal-worktree convention path, each
+    // only if it is a git worktree on the goal's branch. `worktree_tried`
+    // names what was tried when nothing resolves.
+    let evidence_worktree = card
         .metadata_json
         .pointer("/dispatch_evidence/worktree_path")
-        .and_then(|v| v.as_str());
+        .and_then(|v| v.as_str())
+        .filter(|path| !path.trim().is_empty())
+        .map(str::to_string);
+    let mut worktree_tried: Option<String> = None;
+    let mut fallback_source: Option<&'static str> = None;
+    let worktree_path_owned = match evidence_worktree {
+        Some(path) => Some(path),
+        None => {
+            match resolve_landing_worktree_fallback(
+                pool,
+                &card.metadata_json,
+                configured_root.as_deref(),
+            )
+            .await
+            {
+                Ok((path, source)) => {
+                    stamp_landing_worktree(&mut card.metadata_json, &path, source);
+                    fallback_source = Some(source);
+                    Some(path)
+                }
+                Err(tried) => {
+                    worktree_tried = Some(tried);
+                    None
+                }
+            }
+        }
+    };
+    let worktree_path_hint = worktree_path_owned.as_deref();
+    let worktree_unknown = match &worktree_tried {
+        Some(tried) => format!("unknown worktree; tried {tried}"),
+        None => "unknown worktree".to_string(),
+    };
 
     // R43a (A38 Miss 2): before refusing on an empty rolling gate, consult
     // the SAME trunk-relative question `maybe_hold_review` (R42a) and
@@ -727,7 +772,7 @@ async fn land_approved_goal(
     // Missing evidence or empty history cannot establish committed work.
     // Preserve an actionable refusal even if the upstream hold was bypassed.
     if rolling_commits_empty && trunk_relative_head.is_none() {
-        let worktree = worktree_path_hint.unwrap_or("unknown worktree");
+        let worktree = worktree_path_hint.unwrap_or(worktree_unknown.as_str());
         // R43a-c: the card note stays exactly the human sentence it always
         // was — `refusal_reason` is a machine diagnostic and goes to
         // tracing plus the persisted, structured landing outcome below,
@@ -746,7 +791,7 @@ async fn land_approved_goal(
             "land_refused reason={refusal_reason}: {note}"
         );
         let outcome = crate::goal_landing::LandOutcome::Skipped(note.clone());
-        persist_landing_outcome(pool, goal_id, &card, &outcome, Some(refusal_reason)).await;
+        persist_landing_outcome(pool, goal_id, &card, &outcome, Some(refusal_reason), None).await;
         crate::agents::platform_extensions::orchestrator::park_refused_goal(
             pool,
             &card,
@@ -766,7 +811,7 @@ async fn land_approved_goal(
     // nothing_has_nothing_to_land`) — exactly the trap this override exists
     // to see past. Only `commits`/`head_commit` are substituted; every
     // other field (worktree_path, baseline_commit, ...) is the card's own.
-    let landing_metadata = match &trunk_relative_head {
+    let mut landing_metadata = match &trunk_relative_head {
         Some(head) => {
             let mut evidence = card
                 .metadata_json
@@ -788,6 +833,11 @@ async fn land_approved_goal(
         }
         None => card.metadata_json.clone(),
     };
+    if let (Some(path), Some(source)) = (worktree_path_hint, fallback_source) {
+        // The trunk-relative view above is built from the evidence object
+        // alone; carry the resolved worktree into it.
+        stamp_landing_worktree(&mut landing_metadata, path, source);
+    }
 
     let Some((worktree_path, _head_commit)) =
         crate::goal_landing::evidence_head_and_worktree(&landing_metadata)
@@ -823,7 +873,7 @@ async fn land_approved_goal(
         // headless_auto_land`). Falls back to the ORIGINAL rolling-evidence
         // behaviour for that shape: report it honestly (never silent) but
         // never park a goal that has nothing of its own to land.
-        let worktree = worktree_path_hint.unwrap_or("unknown worktree");
+        let worktree = worktree_path_hint.unwrap_or(worktree_unknown.as_str());
         let head_commit_key_present = landing_metadata
             .pointer("/dispatch_evidence/head_commit")
             .is_some();
@@ -834,7 +884,7 @@ async fn land_approved_goal(
             );
             tracing::info!(goal_id, "{note}");
             let outcome = crate::goal_landing::LandOutcome::Skipped(note.clone());
-            persist_landing_outcome(pool, goal_id, &card, &outcome, None).await;
+            persist_landing_outcome(pool, goal_id, &card, &outcome, None, None).await;
             return (Some((project_id, outcome)), Some(note));
         }
         let note = format!(
@@ -843,7 +893,7 @@ async fn land_approved_goal(
         );
         tracing::warn!(goal_id, "{note}");
         let outcome = crate::goal_landing::LandOutcome::Skipped(note.clone());
-        persist_landing_outcome(pool, goal_id, &card, &outcome, None).await;
+        persist_landing_outcome(pool, goal_id, &card, &outcome, None, None).await;
         crate::agents::platform_extensions::orchestrator::park_refused_goal(
             pool,
             &card,
@@ -912,7 +962,7 @@ async fn land_approved_goal(
                              verification; refusing to land rather than trust an unverified \
                              fallback"
                         );
-                        persist_landing_outcome(pool, goal_id, &card, &outcome, None).await;
+                        persist_landing_outcome(pool, goal_id, &card, &outcome, None, None).await;
                         return (Some((project_id, outcome)), None);
                     }
                 }
@@ -939,7 +989,7 @@ async fn land_approved_goal(
             "land_approved_goal: no landing target could be resolved; recording an \
              honest failure instead of the old silent no-op"
         );
-        persist_landing_outcome(pool, goal_id, &card, &outcome, None).await;
+        persist_landing_outcome(pool, goal_id, &card, &outcome, None, None).await;
         return (Some((project_id, outcome)), None);
     };
 
@@ -959,7 +1009,7 @@ async fn land_approved_goal(
         );
         tracing::warn!(goal_id, "{note}");
         let outcome = crate::goal_landing::LandOutcome::Skipped(note.clone());
-        persist_landing_outcome(pool, goal_id, &card, &outcome, None).await;
+        persist_landing_outcome(pool, goal_id, &card, &outcome, None, None).await;
         crate::agents::platform_extensions::orchestrator::park_refused_goal(
             pool,
             &card,
@@ -1006,6 +1056,9 @@ async fn land_approved_goal(
             // landing receipt below never writes a stale evidence copy back.
             if let Some(fresh) = crate::cards::get_card(pool, goal_id).await.ok().flatten() {
                 card = fresh;
+                if let Some(source) = fallback_source {
+                    stamp_landing_worktree(&mut card.metadata_json, &worktree_path, source);
+                }
             }
             match attempt {
                 crate::agents::platform_extensions::orchestrator::HeadlessRebase::Verified {
@@ -1037,6 +1090,13 @@ async fn land_approved_goal(
                         &card,
                         &outcome,
                         Some("rebase_reverify_failed"),
+                        // No selected head: `req.head_commit` is still the
+                        // PRE-rebase head here (only the `Verified` arm reassigns
+                        // it). `card` was re-read after the rebase helper re-pointed
+                        // `dispatch_evidence.head_commit` at the rebased head, and
+                        // `persist_landing_outcome` falls back to that value for
+                        // `landing.source_head` and leaves `head_commit` untouched.
+                        None,
                     )
                     .await;
                     crate::agents::platform_extensions::orchestrator::park_refused_goal(
@@ -1076,7 +1136,15 @@ async fn land_approved_goal(
     // under the worker (e.g. a second goal in the same roadmap landing
     // first). Persist it onto the card so those readers can gate on whether
     // landing actually happened, not merely whether it was attempted.
-    persist_landing_outcome(pool, goal_id, &card, &outcome, rebase_refusal).await;
+    persist_landing_outcome(
+        pool,
+        goal_id,
+        &card,
+        &outcome,
+        rebase_refusal,
+        Some(&req.head_commit),
+    )
+    .await;
 
     // Feed the Brain: what landing this goal actually did (or honestly why
     // it did not) — the outcome future dispatches should recall.
@@ -1101,6 +1169,125 @@ async fn land_approved_goal(
     (Some((project_id, outcome)), warning)
 }
 
+/// AO1: where a landing's worktree came from, when not from the evidence.
+const WORKTREE_SOURCE_SESSION: &str = "session_working_dir";
+const WORKTREE_SOURCE_CONVENTION: &str = "convention";
+
+/// AO1: record a fallback-resolved worktree on a metadata view's
+/// `dispatch_evidence` (`worktree_path` plus `worktree_source`).
+fn stamp_landing_worktree(metadata: &mut serde_json::Value, path: &str, source: &str) {
+    let Some(root) = metadata.as_object_mut() else {
+        return;
+    };
+    let evidence = root
+        .entry("dispatch_evidence")
+        .or_insert_with(|| serde_json::json!({}));
+    if let Some(evidence) = evidence.as_object_mut() {
+        evidence.insert("worktree_path".to_string(), serde_json::json!(path));
+        evidence.insert("worktree_source".to_string(), serde_json::json!(source));
+    }
+}
+
+/// AO1: true when `dir` is a git worktree whose checked-out branch is the
+/// goal branch its own directory name implies (`goal/<dir name>`, the
+/// derivation `goal_landing::land_request_from_metadata` uses).
+async fn is_goal_branch_worktree(dir: &std::path::Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Err("not a directory".to_string());
+    }
+    let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+        return Err("no directory name".to_string());
+    };
+    let output = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .map_err(|e| format!("git failed: {e}"))?;
+    if !output.status.success() {
+        return Err("not a git worktree".to_string());
+    }
+    let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if branch == format!("goal/{name}") {
+        Ok(())
+    } else {
+        Err(format!("on branch '{branch}', not goal/{name}"))
+    }
+}
+
+/// AO1: resolve a goal's worktree when `dispatch_evidence.worktree_path` is
+/// absent: the worker sessions' recorded `working_dir` (current, then earlier
+/// attempts newest first), then `<project root parent>/.permagent-goal-
+/// worktrees/<session id>`. Each must be a git worktree on `goal/<name>`.
+/// `Err` names everything that was tried.
+async fn resolve_landing_worktree_fallback(
+    pool: &Pool<Sqlite>,
+    metadata: &serde_json::Value,
+    project_root: Option<&str>,
+) -> Result<(String, &'static str), String> {
+    let mut session_ids: Vec<String> = Vec::new();
+    if let Some(id) = metadata.get("worker_session_id").and_then(|v| v.as_str()) {
+        session_ids.push(id.to_string());
+    }
+    if let Some(ids) = metadata
+        .get("worker_session_ids")
+        .and_then(|v| v.as_array())
+    {
+        for id in ids.iter().rev().filter_map(|v| v.as_str()) {
+            if !session_ids.iter().any(|seen| seen == id) {
+                session_ids.push(id.to_string());
+            }
+        }
+    }
+    let mut tried: Vec<String> = vec!["dispatch_evidence (no worktree_path)".to_string()];
+    if session_ids.is_empty() {
+        tried.push("session_working_dir (no worker session recorded)".to_string());
+    }
+    for id in &session_ids {
+        let dir = sqlx::query_scalar::<_, String>("SELECT working_dir FROM sessions WHERE id = ?")
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .filter(|dir| !dir.trim().is_empty());
+        match dir {
+            Some(dir) => match is_goal_branch_worktree(std::path::Path::new(&dir)).await {
+                Ok(()) => return Ok((dir, WORKTREE_SOURCE_SESSION)),
+                Err(why) => tried.push(format!("session_working_dir {dir} ({why})")),
+            },
+            None => tried.push(format!("session_working_dir (session {id} has none)")),
+        }
+    }
+    match project_root {
+        Some(root) => {
+            let base = std::path::Path::new(root)
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new(root))
+                .join(crate::agents::platform_extensions::goal_engine::GOAL_WORKTREES_DIR);
+            for id in &session_ids {
+                let dir = base.join(id);
+                match is_goal_branch_worktree(&dir).await {
+                    Ok(()) => {
+                        return Ok((
+                            dir.to_string_lossy().to_string(),
+                            WORKTREE_SOURCE_CONVENTION,
+                        ))
+                    }
+                    Err(why) => tried.push(format!("convention {} ({why})", dir.display())),
+                }
+            }
+            if session_ids.is_empty() {
+                tried.push("convention (no session id to name a worktree)".to_string());
+            }
+        }
+        None => tried.push("convention (project has no root_path)".to_string()),
+    }
+    Err(tried.join("; "))
+}
+
 /// Lane R63b: how many rebase + re-verify rounds one headless landing may
 /// spend when siblings keep moving the trunk underneath it.
 const HEADLESS_REBASE_MAX_ATTEMPTS: usize = 3;
@@ -1118,6 +1305,7 @@ async fn persist_landing_outcome(
     card: &crate::cards::Card,
     outcome: &crate::goal_landing::LandOutcome,
     refusal_reason: Option<&str>,
+    selected_head: Option<&str>,
 ) {
     let landing_json = serde_json::json!({
         "outcome": outcome.outcome_key(),
@@ -1129,6 +1317,14 @@ async fn persist_landing_outcome(
         // genuine land apart from a fix that stayed in the working tree.
         "trunk_state": outcome.trunk_state(),
         "landed_head": outcome.landed_head(),
+        // Bind this outcome to the worker head whose landing was attempted.
+        // For `AlreadyLanded`, `landed_head` is the current trunk tip, which
+        // can be a descendant of the worker's own accepted head.
+        "source_head": selected_head.or_else(|| {
+            card.metadata_json
+                .pointer("/dispatch_evidence/head_commit")
+                .and_then(|value| value.as_str())
+        }),
         "describe": outcome.describe(),
         // R43a-c (M38 gate, 2026-09-15 20:20): machine diagnostics never go
         // into the human-readable card note (two pre-existing tests want
@@ -1138,14 +1334,62 @@ async fn persist_landing_outcome(
         // as `null`) for every non-refusal outcome and for refusals that
         // predate this field's introduction.
         "refusal_reason": refusal_reason,
+        // AO1: which source named the worktree the landing used.
+        "worktree_source": card
+            .metadata_json
+            .pointer("/dispatch_evidence/worktree_source")
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                card.metadata_json
+                    .pointer("/dispatch_evidence/worktree_path")
+                    .and_then(|v| v.as_str())
+                    .map(|_| "dispatch_evidence")
+            }),
         "at": chrono::Utc::now().to_rfc3339(),
     });
+    // X0a: `dispatch_evidence.landing` holds only the latest attempt; the
+    // candidate log keeps each landing attempt and its refusal, on the entry
+    // of the head that was landed.
+    let landed_tip = selected_head.or_else(|| {
+        card.metadata_json
+            .pointer("/dispatch_evidence/head_commit")
+            .and_then(|v| v.as_str())
+    });
+    crate::agents::platform_extensions::orchestrator::record_candidate_log(
+        pool,
+        goal_id,
+        None,
+        landed_tip,
+        serde_json::json!({
+            "landed": outcome.is_landed(),
+            "landing": {
+                "outcome": landing_json["outcome"],
+                "landed_head": landing_json["landed_head"],
+                "refusal_reason": landing_json["refusal_reason"],
+            },
+            "refusal": refusal_reason,
+            "decisions": [{
+                "kind": "landing",
+                "outcome": landing_json["outcome"],
+                "landed_head": landing_json["landed_head"],
+                "refusal_reason": landing_json["refusal_reason"],
+                "at": landing_json["at"],
+            }],
+        }),
+    )
+    .await;
     if let Some(mut evidence) = card
         .metadata_json
         .get("dispatch_evidence")
         .and_then(|value| value.as_object())
         .cloned()
     {
+        if let Some(selected_head) = selected_head {
+            evidence.insert(
+                "head_commit".to_string(),
+                serde_json::Value::String(selected_head.to_string()),
+            );
+        }
         evidence.insert("landing".to_string(), landing_json);
         if let Err(error) = crate::cards::merge_card_metadata(
             pool,
@@ -3522,6 +3766,13 @@ mod tests {
     }
 
     async fn goal_in_review(pool: &Pool<Sqlite>) -> crate::cards::Card {
+        goal_in_review_with_delivery(pool, None).await
+    }
+
+    async fn goal_in_review_with_delivery(
+        pool: &Pool<Sqlite>,
+        no_write_delivery: Option<&str>,
+    ) -> crate::cards::Card {
         crate::cards::seed_goal_columns(pool, PERSONAL_PROJECT_ID)
             .await
             .unwrap();
@@ -3536,6 +3787,12 @@ mod tests {
             "dispatch_evidence".to_string(),
             serde_json::json!({"verdict": {"status": "pass"}}),
         );
+        if let Some(delivery) = no_write_delivery {
+            meta.insert(
+                "program".to_string(),
+                serde_json::json!({"delivery": delivery}),
+            );
+        }
         crate::cards::create_card(
             pool,
             crate::cards::CreateCard {
@@ -4296,24 +4553,15 @@ mod tests {
         test_dispatch_recorder::install();
 
         let pool = test_pool().await;
-        let parent = goal_in_review(&pool).await;
-        // Y15 refuses to land a goal whose dispatch evidence carries no
-        // commits past the baseline. This pin is about dependent promotion,
-        // not about that refusal, so give the parent the one thing Y15's
-        // precondition asks for. Deliberately no `worktree_path` /
-        // `head_commit`: `evidence_head_and_worktree` then still returns
-        // None, so `land_approved_goal` has no worktree of the parent's OWN
-        // to land from — R43a-b: that shape is reported (never silent) but
-        // never PARKED (parking would undo the Review→Complete transition
-        // `advance_goal_checked_with_auto_land` already made), so this test
-        // exercises the same promotion path it always did.
+        let parent = goal_in_review_with_delivery(&pool, Some("no_write")).await;
+        // This test isolates dependent dispatch after approving a read-only
+        // goal. Its typed no-write contract and passing-review fixture mean
+        // the dependency has no code landing prerequisite; code-producing
+        // dependencies are covered by the landing-receipt tests below.
         crate::cards::set_goal_dispatch_evidence(
             &pool,
             &parent.id,
-            serde_json::json!({
-                "verdict": {"status": "pass"},
-                "commits": ["deadbeef"],
-            }),
+            serde_json::json!({ "verdict": {"status": "pass"} }),
         )
         .await
         .unwrap();
@@ -4543,6 +4791,11 @@ mod tests {
             landing.get("landed_head").and_then(|v| v.as_str()),
             Some(head.as_str())
         );
+        assert_eq!(
+            landing.get("source_head").and_then(|v| v.as_str()),
+            Some(head.as_str()),
+            "landing receipt must bind to the accepted worktree head"
+        );
         // E1 (harness loop, Round E, from Lane F9 forensics 2026-09-10):
         // pin the new explicit trunk-reached field. Pre-fix: the
         // `trunk_state` key does not exist (this assertion fails on `None`
@@ -4740,6 +4993,36 @@ mod tests {
     #[tokio::test]
     async fn land_approved_goal_lands_trunk_unlanded_work_despite_empty_rolling_evidence() {
         let (repo, head) = repo_with_finished_goal_branch();
+        // The last persisted rolling head is stale: the branch has a newer
+        // committed head than the worker's rolling metadata. First establish a
+        // genuine PASS at the stale trunk head; approval may proceed on that
+        // durable verdict, but landing must re-run the criterion against the
+        // actual worktree HEAD and bind its receipt to that newer head.
+        let stale_rolling_head = git_in(repo.path(), &["rev-parse", "main"]);
+        assert_ne!(stale_rolling_head, head);
+        let baseline_verification =
+            crate::agents::platform_extensions::developer::verify::VerifyTool::new()
+                .verify_with_cwd(
+                    crate::agents::platform_extensions::developer::verify::VerifyParams {
+                        command: None,
+                        path: None,
+                        timeout_secs: Some(30),
+                        scope: None,
+                        risk: None,
+                        changed_paths: None,
+                        acceptance_criteria: Some(vec!["README.md exists".to_string()]),
+                        reproduced: None,
+                    },
+                    Some(repo.path()),
+                    None,
+                )
+                .await;
+        assert!(
+            crate::agents::platform_extensions::developer::verify::is_genuine_pass(
+                &baseline_verification
+            ),
+            "the persisted pre-approval PASS must come from a real verifier run at the stale trunk head"
+        );
         let root = repo.path().to_string_lossy().into_owned();
 
         // A REAL linked worktree checked out on the goal branch — the
@@ -4790,11 +5073,12 @@ mod tests {
                     "goal_state": "review",
                     "dispatch_evidence": {
                         "worktree_path": worktree_path.to_string_lossy(),
-                        "baseline_commit": head,
-                        "head_commit": head,
+                        "baseline_commit": stale_rolling_head,
+                        "head_commit": stale_rolling_head,
                         "commits": [],
                         "verdict": {"status": "pass"},
                     },
+                    "acceptance_criteria": ["README.md exists"],
                 })),
             },
         )
@@ -4864,12 +5148,216 @@ mod tests {
             landing.get("outcome").and_then(|v| v.as_str()),
             Some("landed")
         );
+        assert_eq!(
+            landing.get("source_head").and_then(|v| v.as_str()),
+            Some(head.as_str()),
+            "trunk-relative recovery must bind the receipt to the verified worktree head, not stale rolling evidence"
+        );
+        assert_eq!(
+            card.metadata_json
+                .pointer("/dispatch_evidence/head_commit")
+                .and_then(|value| value.as_str()),
+            Some(head.as_str()),
+            "the accepted dispatch head must advance with the selected trunk-relative head"
+        );
         assert!(
             decisions::find_open_decision_for_goal(&pool, &goal.id, "unblock")
                 .await
                 .unwrap()
                 .is_none(),
             "a goal that actually lands must never also be left parked with an unblock decision"
+        );
+    }
+
+    /// AO3 fixture: a review-column goal whose evidence names NO
+    /// `worktree_path` (the shape a stalled attempt leaves), with the trunk
+    /// project and an optional worker session recorded on the card.
+    async fn ao_goal_without_worktree_path(
+        pool: &Pool<Sqlite>,
+        root: &str,
+        head: &str,
+        worker_session: Option<&str>,
+        evidence_worktree: Option<&str>,
+    ) -> crate::cards::Card {
+        let project = crate::projects::create_project(
+            pool,
+            crate::projects::CreateProject {
+                name: "AO landing test".to_string(),
+                root_path: Some(root.to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        crate::cards::seed_goal_columns(pool, &project.id)
+            .await
+            .unwrap();
+        let review = crate::cards::get_goal_column(pool, &project.id, "review")
+            .await
+            .unwrap()
+            .unwrap();
+        let mut evidence = serde_json::json!({
+            "baseline_commit": head,
+            "head_commit": head,
+            "commits": [],
+            "verdict": {"status": "pass"},
+        });
+        if let Some(path) = evidence_worktree {
+            evidence["worktree_path"] = serde_json::json!(path);
+        }
+        let mut meta = serde_json::json!({
+            "attempt_count": 1,
+            "goal_state": "review",
+            "dispatch_evidence": evidence,
+        });
+        if let Some(id) = worker_session {
+            meta["worker_session_id"] = serde_json::json!(id);
+        }
+        crate::cards::create_card(
+            pool,
+            crate::cards::CreateCard {
+                project_id: project.id.clone(),
+                title: "Stalled attempt, approved".to_string(),
+                description: Some("test".to_string()),
+                card_type: Some("goal".to_string()),
+                column_id: Some(review.id),
+                created_by: None,
+                metadata_json: Some(meta),
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn ao_session_with_working_dir(pool: &Pool<Sqlite>, id: &str, dir: &std::path::Path) {
+        sqlx::query("INSERT INTO sessions (id, working_dir) VALUES (?, ?)")
+            .bind(id)
+            .bind(dir.to_string_lossy().into_owned())
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// AO1: no `worktree_path`, but the worker session's `working_dir` is a
+    /// worktree on `goal/<its name>` -> lands, and the record names the source.
+    #[tokio::test]
+    async fn ao_lands_from_the_worker_sessions_working_dir_when_evidence_has_no_worktree() {
+        let (repo, head) = repo_with_finished_goal_branch();
+        let root = repo.path().to_string_lossy().into_owned();
+        let worktrees_root = tempfile::tempdir().unwrap();
+        let worktree_path = worktrees_root.path().join("run-1");
+        git_in(
+            repo.path(),
+            &[
+                "worktree",
+                "add",
+                worktree_path.to_str().unwrap(),
+                "goal/run-1",
+            ],
+        );
+        let pool = test_pool().await;
+        ao_session_with_working_dir(&pool, "ao-session", &worktree_path).await;
+        let goal =
+            ao_goal_without_worktree_path(&pool, &root, &head, Some("ao-session"), None).await;
+
+        let (landing, note) = land_approved_goal(&pool, &goal.id, None, false).await;
+
+        assert_eq!(note, None, "a resolvable worktree must not be refused");
+        assert!(matches!(
+            landing,
+            Some((_, crate::goal_landing::LandOutcome::FastForwarded { .. }))
+        ));
+        assert_eq!(git_in(repo.path(), &["rev-parse", "HEAD"]), head);
+        let card = crate::cards::get_card(&pool, &goal.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let landing = card
+            .metadata_json
+            .pointer("/dispatch_evidence/landing")
+            .expect("landing outcome must be persisted");
+        assert_eq!(
+            landing.get("outcome").and_then(|v| v.as_str()),
+            Some("landed")
+        );
+        assert_eq!(
+            landing.get("worktree_source").and_then(|v| v.as_str()),
+            Some("session_working_dir")
+        );
+    }
+
+    /// AO1: nothing resolves -> the same refusal as before, now naming every
+    /// source that was tried.
+    #[tokio::test]
+    async fn ao_refuses_naming_the_sources_tried_when_no_worktree_resolves() {
+        let (repo, head) = repo_with_finished_goal_branch();
+        let root = repo.path().to_string_lossy().into_owned();
+        let pool = test_pool().await;
+        // A session whose working_dir is the trunk checkout itself: a git
+        // worktree, but on `main`, not the goal branch.
+        ao_session_with_working_dir(&pool, "ao-session", repo.path()).await;
+        let goal =
+            ao_goal_without_worktree_path(&pool, &root, &head, Some("ao-session"), None).await;
+
+        let (landing, note) = land_approved_goal(&pool, &goal.id, None, false).await;
+
+        assert!(matches!(
+            landing,
+            Some((_, crate::goal_landing::LandOutcome::Skipped(_)))
+        ));
+        let note = note.unwrap();
+        assert!(note.contains("note: not landed"));
+        assert!(note.contains("unknown worktree"));
+        assert!(note.contains("dispatch_evidence"), "{note}");
+        assert!(note.contains("session_working_dir"), "{note}");
+        assert!(note.contains("not goal/"), "{note}");
+        assert!(note.contains("convention"), "{note}");
+        assert_eq!(goal_state_of(&pool, &goal.id).await, "failed");
+    }
+
+    /// AO1: `worktree_path` present -> today's path, untouched; the record
+    /// says `dispatch_evidence`.
+    #[tokio::test]
+    async fn ao_a_recorded_worktree_path_is_used_as_before() {
+        let (repo, head) = repo_with_finished_goal_branch();
+        let root = repo.path().to_string_lossy().into_owned();
+        let worktrees_root = tempfile::tempdir().unwrap();
+        let worktree_path = worktrees_root.path().join("run-1");
+        git_in(
+            repo.path(),
+            &[
+                "worktree",
+                "add",
+                worktree_path.to_str().unwrap(),
+                "goal/run-1",
+            ],
+        );
+        let pool = test_pool().await;
+        let goal = ao_goal_without_worktree_path(
+            &pool,
+            &root,
+            &head,
+            None,
+            Some(worktree_path.to_str().unwrap()),
+        )
+        .await;
+
+        let (landing, note) = land_approved_goal(&pool, &goal.id, None, false).await;
+
+        assert_eq!(note, None);
+        assert!(matches!(
+            landing,
+            Some((_, crate::goal_landing::LandOutcome::FastForwarded { .. }))
+        ));
+        let card = crate::cards::get_card(&pool, &goal.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            card.metadata_json
+                .pointer("/dispatch_evidence/landing/worktree_source")
+                .and_then(|v| v.as_str()),
+            Some("dispatch_evidence")
         );
     }
 
@@ -5765,6 +6253,10 @@ mod tests {
         assert_eq!(evidence["verdict"]["status"], "fail");
         assert_eq!(evidence["head_commit"], serde_json::json!(rebased));
         assert_eq!(evidence["rebased_onto_trunk"]["reverify"], "fail");
+        // The refused landing is bound to the rebased head too, never the
+        // pre-rebase one it was attempted from.
+        assert_eq!(landing["source_head"], serde_json::json!(rebased));
+        assert_ne!(landing["source_head"], serde_json::json!(fx.head_b));
 
         // Fix-as-found (2026-09-25): the early return on this exact path used
         // to skip the landing-outcome Brain feed entirely, so a headless
@@ -7075,6 +7567,40 @@ mod tests {
             dir.ends_with("permagent-eval/tasks") || dir.ends_with("eval-tasks"),
             "{}",
             dir.display()
+        );
+    }
+
+    /// The task.yaml must parse back to exactly the payload's values, including
+    /// a multi-line prompt and a title/test full of YAML-special characters.
+    #[test]
+    fn a_regression_task_yaml_round_trips_special_characters() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut payload = regression_payload("special-chars");
+        payload.title = "Colon: # hash, \"quotes\" & 'apostrophes' - dash".to_string();
+        payload.prompt =
+            "Line one: has a colon\n  indented line\n- looks like a list\n# not a comment\nlast"
+                .to_string();
+        payload.test = vec![
+            "python3".to_string(),
+            "oracle/check.py".to_string(),
+            "--flag=a: b".to_string(),
+        ];
+        write_regression_task_in(tmp.path(), &payload).unwrap();
+        let text = std::fs::read_to_string(tmp.path().join("special-chars/task.yaml")).unwrap();
+        let v: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+        assert_eq!(v["id"].as_str(), Some("special-chars"));
+        assert_eq!(v["title"].as_str(), Some(payload.title.as_str()));
+        assert_eq!(v["category"].as_str(), Some("regression"));
+        let test: Vec<&str> = v["test"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_str().unwrap())
+            .collect();
+        assert_eq!(test, ["python3", "oracle/check.py", "--flag=a: b"]);
+        assert_eq!(
+            v["prompt"].as_str().unwrap().trim_end(),
+            payload.prompt.trim_end()
         );
     }
 

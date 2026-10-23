@@ -2431,24 +2431,27 @@ mod tests {
         assert_eq!(next_program.nodes.len(), 3);
     }
 
-    #[tokio::test]
-    async fn maintenance_tick_retries_due_registered_claim_exactly_once() {
-        let pool = bridge_pool().await;
+    /// Builds the registered A -> B -> C chain with A complete and its claim
+    /// durable (`PendingDispatch`) and due for the maintenance tick. `landed`
+    /// controls whether A's `dispatch_evidence` carries a trunk-landing
+    /// receipt: `register_program` stamps `delivery: code` on A, and the
+    /// dependency-landing guard refuses B without one. Returns (A, B).
+    async fn due_registered_chain(pool: &Pool<Sqlite>, landed: bool) -> (cards::Card, cards::Card) {
         let program = chain_program();
         // Registered, not in-place: the maintenance tick has no caller to hand
         // it a manifest, so the claim is only replayable when registration
         // embedded one on the card.
-        let a = mapped_goal(&pool, "a", "triage", &[], &program).await;
-        let b = mapped_goal(&pool, "b", "triage", std::slice::from_ref(&a.id), &program).await;
-        let c = mapped_goal(&pool, "c", "triage", std::slice::from_ref(&b.id), &program).await;
+        let a = mapped_goal(pool, "a", "triage", &[], &program).await;
+        let b = mapped_goal(pool, "b", "triage", std::slice::from_ref(&a.id), &program).await;
+        let c = mapped_goal(pool, "c", "triage", std::slice::from_ref(&b.id), &program).await;
         // Go through the real approval + registration path. Hand-stamping the
         // card metadata reaches pending_dispatch but not a claim the
         // maintenance tick may settle: consumption re-checks live Council
         // provenance and the registered manifest, so a fixture that skips
         // registration fails closed exactly as production would.
-        approve_council_program(&pool, &program, &[(&a, "a"), (&b, "b"), (&c, "c")]).await;
+        approve_council_program(pool, &program, &[(&a, "a"), (&b, "b"), (&c, "c")]).await;
         register_program(
-            &pool,
+            pool,
             ProgramRegistrationRequest {
                 manifest: serde_yaml::to_string(&program).unwrap(),
                 node_to_goal: BTreeMap::from([
@@ -2460,14 +2463,14 @@ mod tests {
         )
         .await
         .unwrap();
-        mark_complete(&pool, &a).await;
+        mark_complete(pool, &a).await;
         // Gate receipts are persisted by the verification pipeline, not handed
         // over by the completion caller, and they must match the current
         // verdict identity when one is present. The maintenance tick has no
         // caller to re-supply them, so a claim whose receipts were only ever in
         // the request is durable but unsettleable — persist them exactly the way
         // the completion seam does.
-        let current = cards::get_card(&pool, &a.id).await.unwrap().unwrap();
+        let current = cards::get_card(pool, &a.id).await.unwrap().unwrap();
         let mut metadata = current.metadata_json.as_object().cloned().unwrap();
         metadata.insert(
             "program_receipts".to_string(),
@@ -2477,10 +2480,32 @@ mod tests {
                 "verification_id": "fixture-verification"
             }]),
         );
+        if landed {
+            // A registered `delivery: code` dependency must be confirmed landed
+            // on trunk before its successor dispatches
+            // (`goal_transition::dependency_landing_receipt_matches_current_head`).
+            // Mirror the keys that function reads: `head_commit` plus a
+            // `landing` receipt whose `trunk_state` is `landed_on_trunk`, with a
+            // non-empty `landed_head` and a `source_head` equal to `head_commit`.
+            let evidence = metadata
+                .get_mut("dispatch_evidence")
+                .and_then(|value| value.as_object_mut())
+                .expect("mark_complete writes dispatch_evidence");
+            evidence.insert("head_commit".to_string(), serde_json::json!("fixture-head"));
+            evidence.insert(
+                "landing".to_string(),
+                serde_json::json!({
+                    "outcome": "landed",
+                    "trunk_state": "landed_on_trunk",
+                    "landed_head": "fixture-head",
+                    "source_head": "fixture-head"
+                }),
+            );
+        }
         sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
             .bind(serde_json::to_string(&metadata).unwrap())
             .bind(&a.id)
-            .execute(&pool)
+            .execute(pool)
             .await
             .unwrap();
         // Complete through the REGISTERED seam with no dispatcher installed, so
@@ -2489,7 +2514,7 @@ mod tests {
         // digest the maintenance retry cannot reproduce, and the retry then
         // fails closed with "already has a different transition digest" on
         // every tick — a durable claim nothing can ever settle.
-        let pending = handoff_registered_goal_with_dispatch(&pool, &a.id, None)
+        let pending = handoff_registered_goal_with_dispatch(pool, &a.id, None)
             .await
             .unwrap()
             .unwrap();
@@ -2500,18 +2525,27 @@ mod tests {
         // writes it inside its own validated transaction. So backdate the retry
         // clock through that same direct seam — going through the guarded
         // `update_card` is exactly what the guard exists to stop.
-        let current = cards::get_card(&pool, &a.id).await.unwrap().unwrap();
+        let current = cards::get_card(pool, &a.id).await.unwrap().unwrap();
         let mut metadata = current.metadata_json.as_object().cloned().unwrap();
         metadata["program_transition"]["next_attempt_at"] = serde_json::json!(0);
         let backdated = serde_json::to_string(&serde_json::Value::Object(metadata)).unwrap();
         let changed = sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
             .bind(backdated)
             .bind(&a.id)
-            .execute(&pool)
+            .execute(pool)
             .await
             .unwrap()
             .rows_affected();
         assert_eq!(changed, 1, "backdating the retry clock must hit the claim");
+
+        (a, b)
+    }
+
+    #[tokio::test]
+    async fn maintenance_tick_retries_due_registered_claim_exactly_once() {
+        let pool = bridge_pool().await;
+        // A is landed on trunk, so the guarded dispatch hook may start B.
+        let (_a, b) = due_registered_chain(&pool, true).await;
 
         let seen = Arc::new(Mutex::new(Vec::new()));
         let hook = guarded_recorder(pool.clone(), Arc::clone(&seen));
@@ -2527,6 +2561,31 @@ mod tests {
             orchestrator::reconcile_pending_registered_dispatches(&pool, Some(&hook)).await;
         assert_eq!(replay.examined, 0);
         assert_eq!(seen.lock().unwrap().as_slice(), &[b.id]);
+    }
+
+    /// The same due chain WITHOUT a landing receipt on A: A is a registered
+    /// `delivery: code` node, so the dependency-landing guard keeps B from
+    /// dispatching. The maintenance tick defers (it neither dispatches nor
+    /// errors the claim away) and the claim stays `pending_dispatch`.
+    #[tokio::test]
+    async fn maintenance_tick_defers_a_claim_whose_code_dependency_is_not_landed() {
+        let pool = bridge_pool().await;
+        let (a, _b) = due_registered_chain(&pool, false).await;
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let hook = guarded_recorder(pool.clone(), Arc::clone(&seen));
+        let recovered =
+            orchestrator::reconcile_pending_registered_dispatches(&pool, Some(&hook)).await;
+        assert_eq!(recovered.examined, 1);
+        assert_eq!(recovered.auto_dispatched, 0);
+        assert_eq!(recovered.deferred, 1);
+        assert!(seen.lock().unwrap().is_empty());
+
+        let claim = cards::get_card(&pool, &a.id).await.unwrap().unwrap();
+        assert_eq!(
+            claim.metadata_json["program_transition"]["status"],
+            "pending_dispatch"
+        );
     }
 
     #[tokio::test]

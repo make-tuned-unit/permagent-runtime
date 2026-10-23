@@ -62,7 +62,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::derived::DerivedRoleMap;
-use super::knowledge::{lookup_with_confidence, KB_SNAPSHOT_STALE_AFTER_DAYS};
+use super::knowledge::{KB_SNAPSHOT_STALE_AFTER_DAYS, lookup_with_confidence};
 use super::recommend::{AvailableModel, WorkflowRole};
 use super::role_map::RoleModel;
 use crate::config::agent_identity::WorkerBillingClass;
@@ -2018,6 +2018,8 @@ mod tests {
                 cost_hint: 5.0,
             },
         );
+        derived.inventory_snapshot_id = None;
+        derived.inventory_candidates = std::collections::HashMap::new();
         derived
     }
 

@@ -407,6 +407,72 @@ pub fn detect_in_run(harness_log_text: &str, data_root: &Path) -> Option<String>
 /// task) is.
 pub const CONSECUTIVE_STOP_THRESHOLD: usize = 2;
 
+/// Exit status the harness CLI returns when the provider refused the run for
+/// billing or authentication with no fallback
+/// (`permagent_cli::session::run_outcome::PROVIDER_REFUSED_EXIT_CODE`). This
+/// crate does not depend on the CLI crate, so the value is mirrored here.
+pub const PROVIDER_REFUSED_HARNESS_EXIT: i32 = 4;
+
+/// First token of the one line the harness prints at the end of a run that
+/// ended on a terminal provider refusal:
+/// `provider_refusal class=billing provider=<id> role=<role> model=<m> outcome=provider_refused_billing`
+/// (`permagent::providers::refusal::ProviderRefusal::line`). Not a `receipt`
+/// line.
+pub const REFUSAL_LINE_PREFIX: &str = "provider_refusal ";
+
+/// What a run's `provider_refusal …` line says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusalEvidence {
+    /// `billing` or `auth`.
+    pub class: String,
+    pub provider: String,
+    pub role: String,
+}
+
+impl RefusalEvidence {
+    /// One phrase for a task note and the tracker's stop message.
+    pub fn describe(&self) -> String {
+        format!(
+            "{} refusal by provider {} ({} role)",
+            self.class, self.provider, self.role
+        )
+    }
+}
+
+/// The run's structured refusal evidence: the last `provider_refusal …` line
+/// of the harness log whose class is `billing` or `auth`. Other classes are
+/// not terminal and never make a task `provider_refused`.
+pub fn parse_refusal_line(harness_log_text: &str) -> Option<RefusalEvidence> {
+    harness_log_text.lines().rev().find_map(|line| {
+        let rest = line.trim().strip_prefix(REFUSAL_LINE_PREFIX)?;
+        let field = |key: &str| {
+            rest.split_whitespace()
+                .find_map(|token| token.strip_prefix(key))
+                .map(str::to_string)
+        };
+        let class = field("class=")?;
+        if class != "billing" && class != "auth" {
+            return None;
+        }
+        Some(RefusalEvidence {
+            class,
+            provider: field("provider=").unwrap_or_default(),
+            role: field("role=").unwrap_or_default(),
+        })
+    })
+}
+
+/// Whether a run ended on a terminal provider refusal: its structured line,
+/// or the harness's distinct exit status when the line was lost (a killed
+/// process). Returns the phrase to record, or `None`.
+pub fn refusal_in_run(harness_log_text: &str, harness_exit: Option<i32>) -> Option<String> {
+    if let Some(evidence) = parse_refusal_line(harness_log_text) {
+        return Some(evidence.describe());
+    }
+    (harness_exit == Some(PROVIDER_REFUSED_HARNESS_EXIT))
+        .then(|| "provider refusal (harness exit 4)".to_string())
+}
+
 /// Tracks CONSECUTIVE provider-unavailable task results within one round
 /// (one [`crate::runner::run_tier`] call) and decides when the round must
 /// stop launching further tasks. Mirrors
@@ -419,11 +485,31 @@ pub struct ConsecutiveTracker {
     attempted: usize,
     consecutive: usize,
     stopped_marker: Option<String>,
+    /// `0` means [`CONSECUTIVE_STOP_THRESHOLD`].
+    threshold: usize,
 }
 
 impl ConsecutiveTracker {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A tracker that trips after `threshold` consecutive results
+    /// (`--provider-refusal-stop-after`); `None` or `0` keeps
+    /// [`CONSECUTIVE_STOP_THRESHOLD`].
+    pub fn with_threshold(threshold: Option<usize>) -> Self {
+        Self {
+            threshold: threshold.unwrap_or(0),
+            ..Self::default()
+        }
+    }
+
+    fn effective_threshold(&self) -> usize {
+        if self.threshold == 0 {
+            CONSECUTIVE_STOP_THRESHOLD
+        } else {
+            self.threshold
+        }
     }
 
     /// The marker the round stopped on, once tripped. `None` means the
@@ -444,7 +530,7 @@ impl ConsecutiveTracker {
         match provider_error {
             Some(marker) => {
                 self.consecutive += 1;
-                if self.consecutive >= CONSECUTIVE_STOP_THRESHOLD && self.stopped_marker.is_none() {
+                if self.consecutive >= self.effective_threshold() && self.stopped_marker.is_none() {
                     self.stopped_marker = Some(marker.to_string());
                     return Some(format!(
                         "PROVIDER UNAVAILABLE: {tier_name} {marker} after {} tasks",

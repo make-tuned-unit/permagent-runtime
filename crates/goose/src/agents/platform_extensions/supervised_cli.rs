@@ -57,9 +57,9 @@ use once_cell::sync::Lazy;
 use tokio::sync::oneshot;
 
 use super::goal_engine::{
-    collect_evidence, create_goal_worktree, install_work_base_hooks, push_clean_work,
-    scan_committed_changes, worker_git_env, DispatchedWork, GoalEngine, GoalKill, GoalOutcome,
-    GoalTask, COMMIT_ONLY_BRIEF,
+    collect_evidence, create_goal_worktree, credential_scan_disposition, install_work_base_hooks,
+    push_clean_work, scan_committed_changes, scan_committed_changes_graded, worker_git_env,
+    DispatchedWork, GoalEngine, GoalKill, GoalOutcome, GoalTask, COMMIT_ONLY_BRIEF,
 };
 
 /// Prefix of every supervised-session id (`sup-<uuid>`). Distinct from #424's
@@ -351,7 +351,23 @@ impl GoalEngine for SupervisedCliEngine {
         let hooks_dir = install_work_base_hooks(&worktree).await;
         let git_env = worker_git_env(hooks_dir.as_ref());
 
-        let prompt = self.build_prompt(&task.instructions);
+        // K1: a supervised session is gated by the person in its terminal, so
+        // the bootstrap policy treats it as an approval-asking worker: the host
+        // installs nothing on its behalf, and the brief says so (plus the
+        // scratch directory and the install rules).
+        let environment = super::worktree_env::bootstrap_worktree(
+            &worktree,
+            &session_id,
+            crate::config::GooseMode::Approve,
+        )
+        .await;
+        let code_map = super::goal_engine::worktree_code_map_section(&task, &worktree).await;
+        let prompt = self.build_prompt(&format!(
+            "{}\n\n{}{}",
+            environment.brief_section(),
+            task.instructions,
+            code_map
+        ));
         let prompt_file = write_prompt_file(&session_id, &prompt).await?;
         let shell_command = compose_supervised_command(&self.bin, Some(&prompt_file), &git_env)?;
 
@@ -412,10 +428,19 @@ async fn await_supervised_completion(
 ) -> GoalOutcome {
     match tokio::time::timeout(timeout, rx).await {
         Ok(Ok(SupervisedOutcome::Completed { summary })) => {
-            if let Some(reason) = scan_committed_changes(&worktree, &baseline).await {
-                return GoalOutcome::Blocked { reason };
+            let review_note = match credential_scan_disposition(
+                scan_committed_changes_graded(&worktree, &baseline).await,
+            ) {
+                Ok(note) => note,
+                Err(reason) => return GoalOutcome::Blocked { reason },
+            };
+            if review_note.is_none() {
+                push_clean_work(&worktree, &baseline).await;
             }
-            push_clean_work(&worktree, &baseline).await;
+            let summary = match review_note {
+                Some(note) => format!("{summary}{note}"),
+                None => summary,
+            };
             let evidence = collect_evidence(&worktree, &baseline, summary).await;
             GoalOutcome::Success(Some(evidence))
         }
@@ -727,6 +752,7 @@ mod tests {
             model: None,
             cli_identity: Some("claude".to_string()),
             project_id: None,
+            code_map: None,
         }
     }
 

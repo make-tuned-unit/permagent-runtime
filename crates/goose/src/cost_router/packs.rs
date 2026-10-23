@@ -650,9 +650,11 @@ mod tests {
         let available = [am("openai", "gpt-5.6"), am("zai", "glm-5.2")];
         let hard = derive_hard_pack(&available, keyed).expect("two floor-clearers");
         assert_ne!(hard.provider, "anthropic");
-        assert!(available
-            .iter()
-            .any(|a| a.provider == hard.provider && a.model == hard.model));
+        assert!(
+            available
+                .iter()
+                .any(|a| a.provider == hard.provider && a.model == hard.model)
+        );
         // gpt-5.6 (0.83) and glm-5.2 (0.81) sit inside the planner band, so cost
         // decides: GLM 5.2 at $5.80/Mtok over GPT-5.6 at $35.
         assert_eq!(hard, ModelPack::new("zai", "glm-5.2"));

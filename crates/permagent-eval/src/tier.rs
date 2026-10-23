@@ -40,6 +40,17 @@ const WORKER_PACK_ROLES: [&str; 2] = ["MECHANICAL", "LOCAL"];
 /// `provider`/`model`, mixed tier or not.
 const COORDINATOR_PACK_ROLES: [&str; 2] = ["HARD", "EDIT"];
 
+/// AR1: the config keys of the harness's `worker_escalation` role
+/// (`permagent`'s `cost_router::worker_escalation::WORKER_ESCALATION_PROVIDER_KEY`
+/// / `..._MODEL_KEY`). Not scrubbed by the run's env policy (only the router
+/// families `PERMAGENT_PACK_*`/`_CHEAP_*`/`_BUDGET_*` are), so a tier sets them
+/// for the child and an operator's own export outside a run never leaks in
+/// because the tier's value is set on top.
+pub const ESCALATION_WORKER_PROVIDER_ENV: &str = "PERMAGENT_ROLE_WORKER_ESCALATION_PROVIDER";
+
+/// See [`ESCALATION_WORKER_PROVIDER_ENV`].
+pub const ESCALATION_WORKER_MODEL_ENV: &str = "PERMAGENT_ROLE_WORKER_ESCALATION_MODEL";
+
 // The worker and coordinator role sets partition every pinned pack role, so a
 // role added to `PACK_ROLES` must be assigned to one side explicitly.
 const _: () = assert!(PACK_ROLES.len() == WORKER_PACK_ROLES.len() + COORDINATOR_PACK_ROLES.len());
@@ -94,6 +105,14 @@ pub struct Tier {
     /// The worker model string, paired with [`Self::worker_provider`]. Both
     /// are `Some` or both `None` -- every constructor keeps them together.
     pub worker_model: Option<String>,
+    /// AR1: the stronger worker a goal's final attempt is escalated to after
+    /// the cheaper worker failed it (the harness's `worker_escalation` role).
+    /// `None` (every built-in tier) leaves the feature off. Set with
+    /// [`Self::with_escalation_worker`]; both fields are `Some` or both `None`.
+    pub escalation_worker_provider: Option<String>,
+    /// The escalation worker's model string, paired with
+    /// [`Self::escalation_worker_provider`].
+    pub escalation_worker_model: Option<String>,
 }
 
 impl Tier {
@@ -108,6 +127,8 @@ impl Tier {
             harness_timeout_secs: None,
             worker_provider: None,
             worker_model: None,
+            escalation_worker_provider: None,
+            escalation_worker_model: None,
         };
         match name {
             "local" => Some(t("local", "ollama", "qwen3", None)),
@@ -289,6 +310,73 @@ impl Tier {
                     Some("DEEPSEEK_API_KEY"),
                 )
             }),
+            // Roster refresh 2026-10-12: current models for every configured
+            // provider (names only; prices live in the canonical registry).
+            "dsflash" => Some(t(
+                "dsflash",
+                "custom_deepseek",
+                "deepseek-flash",
+                Some("DEEPSEEK_API_KEY"),
+            )),
+            "dsv4pro" => Some(t(
+                "dsv4pro",
+                "custom_deepseek",
+                "deepseek-v4-pro",
+                Some("DEEPSEEK_API_KEY"),
+            )),
+            "minimax3" => Some(t(
+                "minimax3",
+                "minimax",
+                "MiniMax-M3",
+                Some("MINIMAX_API_KEY"),
+            )),
+            "kimi26" => Some(t(
+                "kimi26",
+                "moonshot",
+                "kimi-k2.6",
+                Some("MOONSHOT_API_KEY"),
+            )),
+            "kimi3" => Some(t("kimi3", "moonshot", "kimi-k3", Some("MOONSHOT_API_KEY"))),
+            "sonnet55" => Some(t(
+                "sonnet55",
+                "anthropic",
+                "claude-sonnet-5-5",
+                Some("ANTHROPIC_API_KEY"),
+            )),
+            "opus55" => Some(t(
+                "opus55",
+                "anthropic",
+                "claude-opus-5-5",
+                Some("ANTHROPIC_API_KEY"),
+            )),
+            "fable51" => Some(t(
+                "fable51",
+                "anthropic",
+                "claude-fable-5-1",
+                Some("ANTHROPIC_API_KEY"),
+            )),
+            "gpt6luna" => Some(t(
+                "gpt6luna",
+                "openai",
+                "gpt-6-luna",
+                Some("OPENAI_API_KEY"),
+            )),
+            "gpt56terra" => Some(t(
+                "gpt56terra",
+                "openai",
+                "gpt-5.6-terra",
+                Some("OPENAI_API_KEY"),
+            )),
+            "glm53flash" => Some(Tier {
+                harness_timeout_secs: Some(900),
+                ..t("glm53flash", "zai", "glm-5.3-flash", Some("ZAI_API_KEY"))
+            }),
+            // Standalone local coder tier (previously only a dschat worker);
+            // long timeout like `minicpm5` since it shares 16 GB hardware.
+            "qwencoder7b" => Some(Tier {
+                harness_timeout_secs: Some(1200),
+                ..t("qwencoder7b", "ollama", "qwen2.5-coder:7b", None)
+            }),
             _ => None,
         }
     }
@@ -315,6 +403,18 @@ impl Tier {
             "dschat+minicpm",
             "dschat+qwen-coder",
             "dschat+ornith",
+            "dsflash",
+            "dsv4pro",
+            "minimax3",
+            "kimi26",
+            "kimi3",
+            "sonnet55",
+            "opus55",
+            "fable51",
+            "gpt6luna",
+            "gpt56terra",
+            "glm53flash",
+            "qwencoder7b",
         ]
     }
 
@@ -333,6 +433,37 @@ impl Tier {
             harness_timeout_secs: None,
             worker_provider: None,
             worker_model: None,
+            escalation_worker_provider: None,
+            escalation_worker_model: None,
+        }
+    }
+
+    /// AR1: return a copy that escalates a goal's final attempt to
+    /// `provider`/`model`.
+    pub fn with_escalation_worker(
+        mut self,
+        provider: impl Into<String>,
+        model: impl Into<String>,
+    ) -> Tier {
+        self.escalation_worker_provider = Some(provider.into());
+        self.escalation_worker_model = Some(model.into());
+        self
+    }
+
+    /// AR1: the environment that configures the harness's `worker_escalation`
+    /// role for this run; empty unless BOTH fields are set (a half pair is
+    /// off, as for every other role). Independent of `pin_packs`: the
+    /// escalation worker is an explicit request, not a routing pin.
+    pub fn escalation_env(&self) -> Vec<(String, String)> {
+        match (
+            &self.escalation_worker_provider,
+            &self.escalation_worker_model,
+        ) {
+            (Some(provider), Some(model)) => vec![
+                (ESCALATION_WORKER_PROVIDER_ENV.to_string(), provider.clone()),
+                (ESCALATION_WORKER_MODEL_ENV.to_string(), model.clone()),
+            ],
+            _ => Vec::new(),
         }
     }
 
@@ -422,6 +553,29 @@ mod tests {
     }
 
     #[test]
+    fn roster_refresh_tiers_resolve_to_current_models() {
+        for (name, provider, model) in [
+            ("dsflash", "custom_deepseek", "deepseek-flash"),
+            ("dsv4pro", "custom_deepseek", "deepseek-v4-pro"),
+            ("minimax3", "minimax", "MiniMax-M3"),
+            ("kimi26", "moonshot", "kimi-k2.6"),
+            ("kimi3", "moonshot", "kimi-k3"),
+            ("sonnet55", "anthropic", "claude-sonnet-5-5"),
+            ("opus55", "anthropic", "claude-opus-5-5"),
+            ("fable51", "anthropic", "claude-fable-5-1"),
+            ("gpt6luna", "openai", "gpt-6-luna"),
+            ("gpt56terra", "openai", "gpt-5.6-terra"),
+            ("glm53flash", "zai", "glm-5.3-flash"),
+            ("qwencoder7b", "ollama", "qwen2.5-coder:7b"),
+        ] {
+            let t = Tier::builtin(name).unwrap_or_else(|| panic!("{name} missing"));
+            assert_eq!((t.provider.as_str(), t.model.as_str()), (provider, model));
+        }
+        assert_eq!(Tier::builtin("glm53flash").unwrap().harness_timeout_secs, Some(900));
+        assert_eq!(Tier::builtin("qwencoder7b").unwrap().required_key_env, None);
+    }
+
+    #[test]
     fn unknown_tier_is_none() {
         assert!(Tier::builtin("nope").is_none());
     }
@@ -429,7 +583,7 @@ mod tests {
     #[test]
     fn builtin_names_lists_every_tier_and_each_one_resolves() {
         let names = Tier::builtin_names();
-        assert_eq!(names.len(), 18, "{names:?}");
+        assert_eq!(names.len(), 31, "{names:?}");
         for &name in names {
             let t = Tier::builtin(name)
                 .unwrap_or_else(|| panic!("{name} is in builtin_names() but does not resolve"));
@@ -598,7 +752,7 @@ mod tests {
     /// own cap or `DEFAULT_HARNESS_TIMEOUT_SECS`, unchanged by the tier).
     #[test]
     fn zai_tiers_default_harness_timeout_to_900_others_are_unset() {
-        for name in ["glm47", "glm53"] {
+        for name in ["glm47", "glm53", "glm53flash"] {
             let t = Tier::builtin(name).unwrap();
             assert_eq!(t.harness_timeout_secs, Some(900), "{name}");
         }
@@ -607,6 +761,8 @@ mod tests {
                 name,
                 "glm47"
                     | "glm53"
+                    | "glm53flash"
+                    | "qwencoder7b"
                     | "minicpm5"
                     | "minicpm5-hf"
                     | "dschat+minicpm"
@@ -718,5 +874,41 @@ mod tests {
                         && v == "deepseek-chat")
             );
         }
+    }
+
+    /// AR1: a tier with no escalation worker (every built-in) adds no env;
+    /// one with both fields exports the role's two keys, pinned packs or not.
+    #[test]
+    fn ar_tier_escalation_worker_exports_the_role_env_only_when_set() {
+        for name in Tier::builtin_names() {
+            assert!(
+                Tier::builtin(name).unwrap().escalation_env().is_empty(),
+                "{name}: the feature is off by default"
+            );
+        }
+        let t = Tier::builtin("dschat")
+            .unwrap()
+            .with_escalation_worker("fake-prov", "fake-strong");
+        assert_eq!(
+            t.escalation_env(),
+            vec![
+                (
+                    "PERMAGENT_ROLE_WORKER_ESCALATION_PROVIDER".to_string(),
+                    "fake-prov".to_string()
+                ),
+                (
+                    "PERMAGENT_ROLE_WORKER_ESCALATION_MODEL".to_string(),
+                    "fake-strong".to_string()
+                ),
+            ]
+        );
+        assert_eq!(t.clone().with_pin_packs(false).escalation_env().len(), 2);
+        assert_eq!(t.pack_env().len(), 8, "the pack pins are unchanged");
+
+        let half = Tier {
+            escalation_worker_model: None,
+            ..t
+        };
+        assert!(half.escalation_env().is_empty(), "a half pair is off");
     }
 }

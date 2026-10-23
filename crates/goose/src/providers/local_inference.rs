@@ -421,6 +421,17 @@ impl LocalInferenceProvider {
 impl ProviderDef for LocalInferenceProvider {
     type Provider = Self;
 
+    /// Adapter contract: declared here, never inferred from the provider name.
+    fn adapter_contract() -> crate::providers::base::AdapterContract {
+        crate::providers::base::AdapterContract {
+            billing: crate::providers::base::BillingClass::SelfHosted,
+            locality: crate::providers::base::AdapterLocality::Local,
+            auth: crate::providers::base::AdapterAuth::Keyless,
+            is_cli: false,
+            endpoint: None,
+        }
+    }
+
     fn metadata() -> ProviderMetadata
     where
         Self: Sized,

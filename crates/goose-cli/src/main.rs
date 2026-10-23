@@ -1,8 +1,25 @@
+// Deep async state machines (headless run + checkpoint resume) exceed the default query depth.
+#![recursion_limit = "512"]
 use anyhow::Result;
 use permagent_cli::cli::cli;
 
-#[tokio::main]
-async fn main() -> Result<()> {
+// The runtime comes from `permagent::runtime::build_runtime`, not `#[tokio::main]`:
+// a headless reviewer round needs more than tokio's default 2 MiB worker stack
+// (see that module's documentation).
+fn main() -> Result<()> {
+    permagent::runtime::build_runtime()?.block_on(async_main())
+}
+
+async fn async_main() -> Result<()> {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--permagent-code-mode-worker") {
+        #[cfg(feature = "code-mode")]
+        return permagent::agents::platform_extensions::code_mode_worker::run_worker_stdio()
+            .await
+            .map_err(anyhow::Error::msg);
+        #[cfg(not(feature = "code-mode"))]
+        anyhow::bail!("Code Mode worker requested from a binary built without code-mode");
+    }
+
     // Eval-only monotonic clock, anchored before CLI configuration/startup.
     permagent::session::run_timing::begin_from_env();
     // Y16c (harness loop, G19 HIGH): stamp process start (unix seconds) as
@@ -35,6 +52,25 @@ async fn main() -> Result<()> {
     if permagent::otel::otlp::is_otlp_initialized() {
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
         permagent::otel::otlp::shutdown_otlp();
+    }
+
+    // A headless coding-harness run whose goals only await the user's review
+    // is not an error: say so and exit with its own documented code
+    // (`permagent_cli::session::run_outcome`), never anyhow's "Error: …" / 1.
+    if let Some(code) = permagent_cli::session::run_outcome::awaiting_review_exit_code(&result) {
+        if let Err(error) = &result {
+            eprintln!("{error}");
+        }
+        std::process::exit(code);
+    }
+
+    // A run the provider refused for billing or authentication (no fallback)
+    // exits with its own code, naming the provider and what to do.
+    if let Some(code) = permagent_cli::session::run_outcome::provider_refused_exit_code(&result) {
+        if let Err(error) = &result {
+            eprintln!("{error}");
+        }
+        std::process::exit(code);
     }
 
     result

@@ -17,7 +17,8 @@
 //! case, never onto a guess.
 
 use crate::model::ModelConfig;
-use crate::providers::canonical::{maybe_get_pricing, worst_case_pricing, Pricing};
+use crate::providers::canonical::published_prices::cache_write_reservation_factor;
+use crate::providers::canonical::{Pricing, maybe_get_pricing, worst_case_pricing};
 use crate::session::CostTier;
 use thiserror::Error;
 
@@ -169,6 +170,17 @@ pub enum ReservationBoundError {
     MissingContextLimit,
     #[error("maximum output tokens are required for a paid reservation")]
     MissingMaxOutput,
+    /// [`ReservationBoundError::MissingMaxOutput`], naming the caller so a
+    /// refusal is diagnosable (see [`plan_reservation_bound_for_purpose`]).
+    #[error(
+        "maximum output tokens are required for a paid reservation (purpose: {purpose}; \
+         model: {provider}/{model})"
+    )]
+    MissingMaxOutputFor {
+        purpose: String,
+        provider: String,
+        model: String,
+    },
     #[error("context limit must be positive")]
     InvalidContextLimit,
     #[error("maximum output tokens must be positive")]
@@ -273,6 +285,35 @@ pub fn plan_reservation_bound(
         max_physical_attempts,
         None,
     )
+}
+
+/// [`plan_reservation_bound`] for a caller that names itself: a missing
+/// output bound comes back as [`ReservationBoundError::MissingMaxOutputFor`],
+/// carrying `purpose` and the provider/model, instead of the anonymous
+/// [`ReservationBoundError::MissingMaxOutput`]. Pricing is unchanged.
+pub fn plan_reservation_bound_for_purpose(
+    purpose: &str,
+    provider: &str,
+    model: &str,
+    cost_tier: CostTier,
+    model_config: &ModelConfig,
+    max_physical_attempts: u32,
+) -> Result<Option<ReservationBound>, ReservationBoundError> {
+    plan_reservation_bound(
+        provider,
+        model,
+        cost_tier,
+        model_config,
+        max_physical_attempts,
+    )
+    .map_err(|e| match e {
+        ReservationBoundError::MissingMaxOutput => ReservationBoundError::MissingMaxOutputFor {
+            purpose: purpose.to_string(),
+            provider: provider.to_string(),
+            model: model.to_string(),
+        },
+        other => other,
+    })
 }
 
 /// Fixed allowance, in tokens, added to every counted prompt before it bounds
@@ -390,7 +431,7 @@ pub fn plan_reservation_bound_for_prompt(
     calculate_bound_for_prompt(
         model_config,
         max_physical_attempts,
-        pricing,
+        reservation_pricing(provider, pricing),
         provenance,
         counted_prompt_tokens,
     )
@@ -444,6 +485,27 @@ pub(crate) fn resolve_pricing(
         })?,
         PricingProvenance::WorstCase,
     ))
+}
+
+/// `pricing` as the RESERVATION sees it: a pair with no `cache_write` rate is
+/// bounded at `input * cache_write_reservation_factor(provider)` for its writes,
+/// so an unknown write premium cannot slip under the hold.
+///
+/// This is a reservation upper bound, never a billed rate, and the returned
+/// value goes ONLY into [`calculate_bound_for_prompt`]. [`resolve_pricing`]
+/// (which feeds the strict-governor check, the routing matrix and settlement's
+/// `Pricing`) is left alone: filling `cache_write` there would bill premiums a
+/// vendor never charges. A pair that already carries a `cache_write` rate
+/// (including an explicit `0.0`, which [`optional_positive_rate`] reads as
+/// "free") is returned unchanged, as is one whose input rate is unusable, so the
+/// existing `InvalidRate` refusal still fires.
+fn reservation_pricing(provider: &str, mut pricing: Pricing) -> Pricing {
+    if pricing.cache_write.is_none() {
+        if let Some(input) = pricing.input.filter(|rate| rate.is_finite() && *rate > 0.0) {
+            pricing.cache_write = Some(input * cache_write_reservation_factor(provider));
+        }
+    }
+    pricing
 }
 
 fn validate_attempts(max_physical_attempts: u32) -> Result<(), ReservationBoundError> {
@@ -602,6 +664,38 @@ mod tests {
             cache_read: Some(0.5),
             cache_write: Some(3.0),
         }
+    }
+
+    #[test]
+    fn ak_missing_output_bound_names_the_purpose() {
+        let cfg = config(Some(1_000_000), None);
+        let err = plan_reservation_bound_for_purpose(
+            "independent_reviewer",
+            "openai",
+            "gpt-4o",
+            CostTier::PaidApi,
+            &cfg,
+            1,
+        )
+        .unwrap_err();
+        let text = err.to_string();
+        assert!(
+            text.contains("maximum output tokens are required for a paid reservation"),
+            "{text}"
+        );
+        assert!(text.contains("independent_reviewer"), "{text}");
+        assert!(text.contains("openai/gpt-4o"), "{text}");
+        // With a bound the purpose-naming entry point prices identically.
+        let ok = plan_reservation_bound_for_purpose(
+            "independent_reviewer",
+            "openai",
+            "gpt-4o",
+            CostTier::PaidApi,
+            &config(Some(1_000_000), Some(4_096)),
+            1,
+        )
+        .unwrap();
+        assert!(ok.is_some());
     }
 
     #[test]
@@ -1000,7 +1094,7 @@ mod tests {
     /// cannot leak across to a lookalike id.
     #[test]
     fn a_cloud_provider_with_a_local_sounding_name_is_not_freed() {
-        assert!(crate::cost_router::is_local_provider("ollama_cloud"));
+        assert!(!crate::cost_router::is_local_provider("ollama_cloud"));
         assert!(
             !is_free_local_pair("ollama_cloud", "qwen3-coder"),
             "a hosted, metered endpoint must not inherit a local row's $0 price"
@@ -1126,6 +1220,114 @@ mod tests {
                     field: "cache_write"
                 }),
                 "cache_write = {bad:?} must still fail closed"
+            );
+        }
+    }
+
+    /// `custom_deepseek`/`deepseek-chat` publishes no cache-write rate
+    /// (`cache_write: None`), and DeepSeek charges none (factor 1.0), so the
+    /// reservation through the public entry point is exactly the plain
+    /// input-rate bound. This is the pair the iter-38 staging smoke refused.
+    #[test]
+    fn deepseek_reservation_without_a_cache_write_rate_equals_the_plain_input_rate_bound() {
+        let cfg = config(Some(131_072), Some(8_192));
+        let published = Pricing {
+            input: Some(0.30),
+            output: Some(1.20),
+            cache_read: Some(0.006),
+            cache_write: None,
+        };
+        let plain = calculate_bound(&cfg, 1, published, PricingProvenance::CanonicalExact).unwrap();
+        let planned = plan_reservation_bound(
+            "custom_deepseek",
+            "deepseek-chat",
+            CostTier::PaidApi,
+            &cfg,
+            1,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            planned.pricing_provenance,
+            PricingProvenance::CanonicalExact
+        );
+        assert_eq!(planned.input_tokens, plain.input_tokens);
+        assert_eq!(planned.amount_usd, plain.amount_usd);
+    }
+
+    /// An unknown vendor with no `cache_write` rate is reserved at 1.25x the
+    /// input rate on the input side; the output side is untouched.
+    #[test]
+    fn unknown_vendor_without_a_cache_write_rate_reserves_a_quarter_over_the_input_rate() {
+        let cfg = config(Some(100_000), Some(10_000));
+        let no_write = Pricing {
+            input: Some(2.0),
+            output: Some(8.0),
+            cache_read: None,
+            cache_write: None,
+        };
+        let plain = calculate_bound(&cfg, 1, no_write, PricingProvenance::CanonicalExact).unwrap();
+        let reserved = calculate_bound(
+            &cfg,
+            1,
+            reservation_pricing("some-new-vendor", no_write),
+            PricingProvenance::CanonicalExact,
+        )
+        .unwrap();
+        assert_eq!(reserved.input_tokens, plain.input_tokens);
+        assert_eq!(reserved.output_tokens, plain.output_tokens);
+        let expected = (plain.input_tokens as f64 / 1_000_000.0) * 2.0 * 1.25
+            + (plain.output_tokens as f64 / 1_000_000.0) * 8.0;
+        assert!(
+            (reserved.amount_usd - expected).abs() < 1e-12,
+            "expected ${expected:.9}, got ${:.9}",
+            reserved.amount_usd
+        );
+        assert!(reserved.amount_usd > plain.amount_usd);
+    }
+
+    /// A pair that already carries a `cache_write` rate is bounded by it and the
+    /// factor is never consulted: the pricing passes through untouched for every
+    /// vendor, the explicit-zero "free" rate included.
+    #[test]
+    fn a_vendor_with_a_cache_write_rate_is_unaffected_by_the_reservation_factor() {
+        let cfg = config(Some(100_000), Some(10_000));
+        for provider in ["anthropic", "some-new-vendor", "moonshot", "zai"] {
+            for write in [Some(3.0), Some(0.0)] {
+                let mut p = pricing();
+                p.cache_write = write;
+                assert_eq!(reservation_pricing(provider, p), p, "{provider} {write:?}");
+                let direct =
+                    calculate_bound(&cfg, 1, p, PricingProvenance::CanonicalExact).unwrap();
+                let via_reservation = calculate_bound(
+                    &cfg,
+                    1,
+                    reservation_pricing(provider, p),
+                    PricingProvenance::CanonicalExact,
+                )
+                .unwrap();
+                assert_eq!(via_reservation.amount_usd, direct.amount_usd);
+            }
+        }
+    }
+
+    /// An unusable input rate is left for [`calculate_bound_for_prompt`] to
+    /// refuse as before; the factor must not paper over it.
+    #[test]
+    fn the_reservation_factor_does_not_hide_an_invalid_input_rate() {
+        let cfg = config(Some(100), Some(20));
+        for bad in [Some(0.0), Some(-1.0), Some(f64::NAN), None] {
+            let mut p = pricing();
+            p.input = bad;
+            p.cache_write = None;
+            assert_eq!(
+                calculate_bound(
+                    &cfg,
+                    1,
+                    reservation_pricing("some-new-vendor", p),
+                    PricingProvenance::CanonicalExact
+                ),
+                Err(ReservationBoundError::InvalidRate { field: "input" })
             );
         }
     }

@@ -414,6 +414,28 @@ pub struct RunBehavior {
         hide = true
     )]
     pub scheduled_job_id: Option<String>,
+
+    /// G5b measurement only: resume a single-owner trajectory from a sealed
+    /// decision-boundary checkpoint directory
+    #[arg(
+        long = "resume-checkpoint",
+        value_name = "DIR",
+        requires = "branch",
+        conflicts_with_all = ["resume", "interactive"],
+        hide = true,
+        help = "Resume from a sealed checkpoint directory (measurement only; requires --branch)"
+    )]
+    pub resume_checkpoint: Option<PathBuf>,
+
+    /// G5b measurement only: the branch to run from the checkpoint
+    #[arg(
+        long = "branch",
+        value_name = "BRANCH",
+        requires = "resume_checkpoint",
+        hide = true,
+        help = "Branch to run from the checkpoint: stop | continue_same | continue_with:<provider>/<model> | fallback"
+    )]
+    pub branch: Option<String>,
 }
 
 async fn get_or_create_session_id(
@@ -861,6 +883,16 @@ enum ExportCommand {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Astra review 2026-10-07: deterministic bridge; no agent or model is created.
+    #[command(hide = true)]
+    EnvAudit {
+        #[arg(long)]
+        workspace: PathBuf,
+        #[arg(long)]
+        prompt_file: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Manage agent identity (name, tone, traits)
     #[command(about = "Manage agent identity", visible_alias = "a")]
     Agent {
@@ -873,6 +905,13 @@ enum Command {
     Worker {
         #[command(subcommand)]
         command: crate::commands::worker::WorkerCommand,
+    },
+
+    /// Discover new provider models
+    #[command(about = "Discover the latest models from your configured providers")]
+    Models {
+        #[command(subcommand)]
+        command: crate::commands::models::ModelsCommand,
     },
 
     /// Recommend best-fit models per workflow role (objective, no vendor bias)
@@ -1014,7 +1053,13 @@ enum Command {
     Projects,
 
     /// Execute commands from an instruction file
-    #[command(about = "Execute commands from an instruction file or stdin")]
+    #[command(
+        about = "Execute commands from an instruction file or stdin",
+        after_help = "Exit status: 0 success; 1 error (including any goal that failed, was \
+                      parked, or never ran); 2 usage error; 3 a coding-harness run that \
+                      finished with work awaiting your review (auto-land off) and nothing \
+                      failed."
+    )]
     Run {
         #[command(flatten)]
         input_opts: InputOptions,
@@ -1280,10 +1325,63 @@ pub struct InputConfig {
     pub additional_system_prompt: Option<String>,
 }
 
+#[cfg(test)]
+mod e4_env_audit_tests {
+    use super::*;
+
+    #[test]
+    fn e4_hidden_audit_bridge_parses_without_run_or_provider_options() {
+        let cli = Cli::try_parse_from([
+            "permagent", "env-audit", "--workspace", "/tmp/work space",
+            "--prompt-file", "/tmp/prompt", "--out", "/tmp/audit.json",
+        ]).unwrap();
+        assert!(matches!(cli.command, Some(Command::EnvAudit { .. })));
+    }
+}
+
+#[cfg(test)]
+mod g5b_resume_flag_tests {
+    use super::*;
+
+    fn run_behavior(args: &[&str]) -> Result<RunBehavior, clap::Error> {
+        let mut argv = vec!["permagent", "run", "-t", "x"];
+        argv.extend_from_slice(args);
+        match Cli::try_parse_from(argv)?.command {
+            Some(Command::Run { run_behavior, .. }) => Ok(run_behavior),
+            _ => unreachable!("parsed a run command"),
+        }
+    }
+
+    #[test]
+    fn a_plain_run_carries_no_resume_request() {
+        let rb = run_behavior(&[]).unwrap();
+        assert!(rb.resume_checkpoint.is_none() && rb.branch.is_none());
+    }
+
+    #[test]
+    fn resume_checkpoint_and_branch_come_as_a_pair() {
+        let rb = run_behavior(&["--resume-checkpoint", "/tmp/c", "--branch", "stop"]).unwrap();
+        assert_eq!(rb.resume_checkpoint, Some(PathBuf::from("/tmp/c")));
+        assert_eq!(rb.branch.as_deref(), Some("stop"));
+        assert!(run_behavior(&["--resume-checkpoint", "/tmp/c"]).is_err());
+        assert!(run_behavior(&["--branch", "stop"]).is_err());
+        assert!(run_behavior(&[
+            "--resume-checkpoint",
+            "/tmp/c",
+            "--branch",
+            "stop",
+            "--resume"
+        ])
+        .is_err());
+    }
+}
+
 fn get_command_name(command: &Option<Command>) -> &'static str {
     match command {
+        Some(Command::EnvAudit { .. }) => "env-audit",
         Some(Command::Agent { .. }) => "agent",
         Some(Command::Worker { .. }) => "worker",
+        Some(Command::Models { .. }) => "models",
         Some(Command::Packs { .. }) => "packs",
         Some(Command::Configure {}) => "configure",
         Some(Command::Setup { .. }) => "setup",
@@ -1638,6 +1736,17 @@ async fn handle_run_command(
         return Ok(());
     };
 
+    // G5b (measurement only, default absent): validate the checkpoint and the
+    // branch and apply the branch's pins BEFORE any session is built, so a
+    // mismatched resume fails closed before it can dispatch anything.
+    if let Some(dir) = &run_behavior.resume_checkpoint {
+        permagent::agents::platform_extensions::checkpoint::prepare_branch_run(
+            dir,
+            run_behavior.branch.as_deref().unwrap_or_default(),
+        )
+        .map_err(anyhow::Error::msg)?;
+    }
+
     if let Some(Identifier {
         session_id: Some(_),
         ..
@@ -1765,7 +1874,18 @@ async fn handle_run_command(
             .await;
         let goal_result = session.headless_goal_result(run_started_at).await;
         result = final_headless_result(result, drain_result, goal_result);
-        let succeeded = result.is_ok();
+        // A run the provider refused for billing or authentication (no
+        // fallback) is that, not a coordinator failure: it keeps its own
+        // outcome and exit code (`run_outcome::PROVIDER_REFUSED_EXIT_CODE`).
+        result = crate::session::run_outcome::with_provider_refusal(
+            result,
+            permagent::providers::refusal::terminal_refusal(),
+        );
+        // Work handed to a human is not a failed run: the lease and the
+        // completion log say "completed", and `main` exits with the distinct
+        // awaiting-review code (`crate::session::run_outcome`).
+        let succeeded = result.is_ok()
+            || crate::session::run_outcome::awaiting_review_exit_code(&result).is_some();
         if let Err(error) = permagent::session::run_timing::finish_to_sidecar(session.session_id())
         {
             tracing::debug!(%error, "failed to write eval run timing sidecar");
@@ -1811,6 +1931,39 @@ mod headless_verdict_tests {
         )
         .unwrap_err();
         assert_eq!(error.to_string(), "turn");
+    }
+
+    /// Run 2026-09-29: awaiting review gets its own exit code only when the
+    /// turn and the drain both succeeded — a real failure is never masked.
+    #[test]
+    fn awaiting_review_exit_code_only_when_nothing_else_failed() {
+        use crate::session::run_outcome::{
+            awaiting_review_exit_code, HeadlessAwaitingReview, AWAITING_REVIEW_EXIT_CODE,
+        };
+        let awaiting = || {
+            Err(anyhow::Error::new(HeadlessAwaitingReview {
+                summary: "1 awaiting your review".to_string(),
+            }))
+        };
+        let result = final_headless_result(Ok(()), Ok(()), awaiting());
+        assert_eq!(
+            awaiting_review_exit_code(&result),
+            Some(AWAITING_REVIEW_EXIT_CODE)
+        );
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .starts_with("awaiting review"));
+        for (turn, drain) in [
+            (Err(anyhow::anyhow!("turn")), Ok(())),
+            (Ok(()), Err(anyhow::anyhow!("drain"))),
+        ] {
+            let result = final_headless_result(turn, drain, awaiting());
+            assert_eq!(awaiting_review_exit_code(&result), None);
+        }
+        let failed = final_headless_result(Ok(()), Ok(()), Err(anyhow::anyhow!("goal")));
+        assert_eq!(awaiting_review_exit_code(&failed), None);
+        assert_eq!(awaiting_review_exit_code(&Ok(())), None);
     }
 }
 
@@ -2128,6 +2281,14 @@ pub async fn cli() -> anyhow::Result<()> {
     );
 
     match cli.command {
+        Some(Command::EnvAudit { workspace, prompt_file, out }) => {
+            let prompt = std::fs::read_to_string(prompt_file)?;
+            let report = permagent::agents::platform_extensions::baseline_tests::audit_environment(
+                &workspace, &prompt,
+            ).await?;
+            std::fs::write(out, serde_json::to_vec_pretty(&report)?)?;
+            Ok(())
+        }
         Some(Command::Completion { shell, bin_name }) => {
             let mut cmd = Cli::command();
             generate(shell, &mut cmd, bin_name, &mut std::io::stdout());
@@ -2138,6 +2299,9 @@ pub async fn cli() -> anyhow::Result<()> {
         }
         Some(Command::Worker { command }) => {
             crate::commands::worker::handle_worker_command(command).await
+        }
+        Some(Command::Models { command }) => {
+            crate::commands::models::handle_models_command(command).await
         }
         Some(Command::Packs { command }) => {
             crate::commands::packs::handle_packs_command(command).await

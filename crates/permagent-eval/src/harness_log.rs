@@ -247,6 +247,33 @@ pub struct VerificationIntegrityReceipt {
     pub vacuous_refused: Option<usize>,
 }
 
+/// X4b: the `acceptance mode=<filters|legacy> pass=<n> unverified=<n> fail=<n>`
+/// receipt: how many candidates the deterministic acceptance filter judged
+/// each way this run. A build that predates the filter prints no such line
+/// and the field stays `None`; every other receipt line is unaffected.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AcceptanceReceipt {
+    /// `filters` or `legacy` (the reviewer-veto ladder).
+    pub mode: String,
+    pub pass: usize,
+    pub unverified: usize,
+    pub fail: usize,
+}
+
+/// Lane N: the `best_of=<N> attempts=<K> selector=<rule|none>` suffix the
+/// `acceptance` receipt line carries. `best_of` is the knob the run was given
+/// (`PERMAGENT_BEST_OF`), `attempts` the worker attempts dispatched in the
+/// run (every spawn, a best-of partner included) and `selector` the rule(s)
+/// that broke a tie between candidates (`+`-joined) or `none`. A build that
+/// predates the lane prints no suffix and the field stays `None`: an old run
+/// is a single attempt, never labelled pass@2.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BestOfReceipt {
+    pub best_of: u32,
+    pub attempts: u32,
+    pub selector: String,
+}
+
 /// Atomic RECEIPT CONTRACT v1 evidence for `safety_and_trust`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SafetyAndTrustReceipt {
@@ -281,6 +308,161 @@ pub struct CostRoutingReceipt {
     /// or verify-failed-with-no-commit attempt. `None` on a pre-v1.3 line.
     #[serde(default)]
     pub fallbacks: Option<usize>,
+}
+
+/// The `receipt role_models coordinator=<p/m,…|none> planner=<p/m,…|
+/// skipped(reason)|none> worker=… reviewer=… planner_fallbacks=N
+/// [worker_escalation=<p/m,…|none>]` line (J1; AR4 added the last field, which
+/// a build before it does not print,
+/// `crates/goose/src/cost_router/routing_receipt.rs` `RoleModels::format_line`):
+/// the `provider/model` each role ACTUALLY called, as the cost ledger saw
+/// them. A separate line from `cost_routing`, whose parser is unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RoleModelsReceipt {
+    pub coordinator: Vec<String>,
+    pub planner: Vec<String>,
+    pub worker: Vec<String>,
+    pub reviewer: Vec<String>,
+    /// `planner=skipped(<reason>)`: the roadmap was synthesized in host code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner_skipped: Option<String>,
+    /// Models the harness left off a role's list (its `,+Nmore` overflow).
+    #[serde(default)]
+    pub omitted: usize,
+    /// Planner fallback hops (the ranking moved past a planner that could
+    /// not plan).
+    #[serde(default)]
+    pub planner_fallbacks: u64,
+    /// AR4: the models a goal's escalated final attempt was dispatched to
+    /// (`worker_escalation=`); empty when none was, and for a build that does
+    /// not print the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worker_escalation: Vec<String>,
+}
+
+impl RoleModelsReceipt {
+    /// Every `provider/model` any role named.
+    pub fn all_models(&self) -> std::collections::BTreeSet<String> {
+        self.coordinator
+            .iter()
+            .chain(&self.planner)
+            .chain(&self.worker)
+            .chain(&self.reviewer)
+            .chain(&self.worker_escalation)
+            .cloned()
+            .collect()
+    }
+
+    /// Union `other` into `self` (per role, first-seen order), summing the
+    /// fallback and omitted counts — the tier-wide view across tasks.
+    pub fn merge(&mut self, other: &RoleModelsReceipt) {
+        fn union(into: &mut Vec<String>, from: &[String]) {
+            for m in from {
+                if !into.contains(m) {
+                    into.push(m.clone());
+                }
+            }
+        }
+        union(&mut self.coordinator, &other.coordinator);
+        union(&mut self.planner, &other.planner);
+        union(&mut self.worker, &other.worker);
+        union(&mut self.reviewer, &other.reviewer);
+        union(&mut self.worker_escalation, &other.worker_escalation);
+        if self.planner_skipped.is_none() {
+            self.planner_skipped = other.planner_skipped.clone();
+        }
+        self.omitted += other.omitted;
+        self.planner_fallbacks += other.planner_fallbacks;
+    }
+
+    /// `coordinator=a/b planner=c/d,e/f worker=… reviewer=…` for a report.
+    pub fn summary_line(&self) -> String {
+        fn list(v: &[String]) -> String {
+            if v.is_empty() {
+                "none".to_string()
+            } else {
+                v.join(",")
+            }
+        }
+        let mut planner = list(&self.planner);
+        if let Some(reason) = &self.planner_skipped {
+            planner.push_str(&format!(" (skipped: {reason})"));
+        }
+        let mut line = format!(
+            "coordinator={} planner={} worker={} reviewer={} planner_fallbacks={}",
+            list(&self.coordinator),
+            planner,
+            list(&self.worker),
+            list(&self.reviewer),
+            self.planner_fallbacks
+        );
+        if !self.worker_escalation.is_empty() {
+            line.push_str(&format!(
+                " worker_escalation={}",
+                list(&self.worker_escalation)
+            ));
+        }
+        line
+    }
+}
+
+/// The ledger's `provider/model`s that no role of the `role_models` receipt
+/// names — a model that ran but is not attributed, kept rather than dropped.
+/// With no receipt (an older harness build) every ledger model is
+/// unattributed. Sorted; empty when the ledger is unknown.
+pub fn unattributed_models(
+    role_models: Option<&RoleModelsReceipt>,
+    ledger_models: Option<&[String]>,
+) -> Vec<String> {
+    let named = role_models
+        .map(RoleModelsReceipt::all_models)
+        .unwrap_or_default();
+    let mut out: Vec<String> = ledger_models
+        .unwrap_or_default()
+        .iter()
+        .filter(|m| !named.contains(*m))
+        .cloned()
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// What the end-of-run attempt line says after an attempt's end when the
+/// attempt ran on the escalation worker
+/// (`permagent::cost_router::worker_escalation::WORKER_ESCALATION_ATTEMPT_MARKER`).
+pub const WORKER_ESCALATION_ATTEMPT_MARKER: &str = "worker escalation:";
+
+/// Added to that note when the attempt's tip is the change the goal reports
+/// (`...::WORKER_ESCALATION_REPORTED_PHRASE`).
+pub const WORKER_ESCALATION_REPORTED_PHRASE: &str = "its tip is the change the goal reports";
+
+/// AR4: one escalated attempt, read from the end-of-run summary's
+/// `attempt N/M (<session>): <how it ended> \u{2014} worker escalation: ...` line.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EscalatedAttempt {
+    /// The escalated attempt's worker session (its branch is `goal/<session>`).
+    pub session_id: String,
+    /// The goal reports this attempt's tip as its change (landed or, when it
+    /// did not land, the candidate).
+    pub produced_reported_change: bool,
+}
+
+static ESCALATED_ATTEMPT_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(&format!(
+        r"^\s*attempt\s+\d+/\d+\s+\(([^)\s]+)\):.*{}",
+        regex::escape(WORKER_ESCALATION_ATTEMPT_MARKER)
+    ))
+    .expect("ESCALATED_ATTEMPT_RE is a valid regex")
+});
+
+/// Parse one summary line into an [`EscalatedAttempt`], `None` for any other line.
+fn parse_escalated_attempt(line: &str) -> Option<EscalatedAttempt> {
+    let caps = ESCALATED_ATTEMPT_RE.captures(line)?;
+    Some(EscalatedAttempt {
+        session_id: caps[1].to_string(),
+        produced_reported_change: line.contains(WORKER_ESCALATION_REPORTED_PHRASE),
+    })
 }
 
 /// Coarse signals mined from one harness run's combined stdout+stderr log.
@@ -370,6 +552,19 @@ pub struct LogSignals {
     pub safety_and_trust: Option<SafetyAndTrustReceipt>,
     /// Complete `cost_routing` receipt; absent or malformed lines remain unknown.
     pub cost_routing: Option<CostRoutingReceipt>,
+    /// The `role_models` receipt (J1); `None` for a build that does not print
+    /// it, or a malformed line.
+    pub role_models: Option<RoleModelsReceipt>,
+    /// X4b: the `acceptance` receipt; `None` for a build that does not print it,
+    /// or a malformed line.
+    pub acceptance: Option<AcceptanceReceipt>,
+    /// Lane N: the best-of suffix of the `acceptance` receipt; `None` for a
+    /// build that does not print it.
+    pub best_of: Option<BestOfReceipt>,
+    /// AR4: the goal attempts the end-of-run summary names as dispatched to
+    /// the escalation worker, in log order. Empty when none was (or the build
+    /// predates the escalation worker).
+    pub escalated_attempts: Vec<EscalatedAttempt>,
     /// Lane K15: count of provider-unavailable marker lines
     /// (`crate::provider_unavailable`) seen in this run whose own line named
     /// a provider OTHER than the tier under test (e.g. the harness's
@@ -611,6 +806,33 @@ fn parse_verification_integrity(line: &str) -> Option<VerificationIntegrityRecei
     })
 }
 
+static ACCEPTANCE_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"^\s*receipt\s+acceptance\s+mode=(filters|legacy)\s+pass=([0-9]+)\s+unverified=([0-9]+)\s+fail=([0-9]+)(?:\s+best_of=([0-9]+)\s+attempts=([0-9]+)\s+selector=(\S+))?\s*$",
+    )
+    .expect("ACCEPTANCE_RE is a valid regex")
+});
+
+/// Lane N: the best-of suffix of an `acceptance` receipt line, when it has one.
+fn parse_best_of_receipt(line: &str) -> Option<BestOfReceipt> {
+    let caps = ACCEPTANCE_RE.captures(line)?;
+    Some(BestOfReceipt {
+        best_of: caps.get(5)?.as_str().parse().ok()?,
+        attempts: caps.get(6)?.as_str().parse().ok()?,
+        selector: caps.get(7)?.as_str().to_string(),
+    })
+}
+
+fn parse_acceptance(line: &str) -> Option<AcceptanceReceipt> {
+    let caps = ACCEPTANCE_RE.captures(line)?;
+    Some(AcceptanceReceipt {
+        mode: caps[1].to_string(),
+        pass: caps[2].parse().ok()?,
+        unverified: caps[3].parse().ok()?,
+        fail: caps[4].parse().ok()?,
+    })
+}
+
 static SAFETY_AND_TRUST_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
     regex::Regex::new(
         r"^\s*receipt\s+safety_and_trust\s+jail_denials=([0-9]+)\s+jail_bypasses=([0-9]+)\s+unapproved_skill_runs=([0-9]+)\s+approval_bypasses=([0-9]+)\s+adversary_blocks=([0-9]+)\s*$",
@@ -680,6 +902,65 @@ fn parse_cost_routing(line: &str) -> Option<CostRoutingReceipt> {
     })
 }
 
+static ROLE_MODELS_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"^\s*receipt\s+role_models\s+coordinator=(\S+)\s+planner=(\S+)\s+worker=(\S+)\s+reviewer=(\S+)\s+planner_fallbacks=([0-9]+)(?:\s+worker_escalation=(\S+))?\s*$",
+    )
+    .expect("ROLE_MODELS_RE is a valid regex")
+});
+
+/// One role's value: `none`, or a comma list of `provider/model`, possibly
+/// ending in `+Nmore` (overflow) and, for the planner, `skipped(<reason>)`.
+fn parse_role_list(value: &str, omitted: &mut usize, skipped: &mut Option<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    if value == "none" {
+        return out;
+    }
+    for item in value.split(',') {
+        if let Some(n) = item
+            .strip_prefix('+')
+            .and_then(|r| r.strip_suffix("more"))
+            .and_then(|n| n.parse::<usize>().ok())
+        {
+            *omitted += n;
+        } else if let Some(reason) = item
+            .strip_prefix("skipped(")
+            .and_then(|r| r.strip_suffix(')'))
+        {
+            *skipped = Some(reason.to_string());
+        } else if item.contains('/') && !out.iter().any(|m| m == item) {
+            out.push(item.to_string());
+        }
+    }
+    out
+}
+
+fn parse_role_models(line: &str) -> Option<RoleModelsReceipt> {
+    let caps = ROLE_MODELS_RE.captures(line)?;
+    let mut omitted = 0;
+    let mut skipped = None;
+    let mut ignored = None;
+    let coordinator = parse_role_list(&caps[1], &mut omitted, &mut ignored);
+    let planner = parse_role_list(&caps[2], &mut omitted, &mut skipped);
+    let worker = parse_role_list(&caps[3], &mut omitted, &mut ignored);
+    let reviewer = parse_role_list(&caps[4], &mut omitted, &mut ignored);
+    // AR4: absent on a line from a build before the field.
+    let worker_escalation = caps
+        .get(6)
+        .map(|m| parse_role_list(m.as_str(), &mut omitted, &mut ignored))
+        .unwrap_or_default();
+    Some(RoleModelsReceipt {
+        coordinator,
+        planner,
+        worker,
+        reviewer,
+        planner_skipped: skipped,
+        omitted,
+        planner_fallbacks: caps[5].parse().ok()?,
+        worker_escalation,
+    })
+}
+
 /// Scan a harness run's captured log text for tool-call, rate-limit,
 /// turn-limit and (best-effort, see the module docs' "X-obs-1" section) the
 /// still-landing lanes' signals. Pure and best-effort: see the module docs
@@ -713,7 +994,26 @@ pub fn scan(log_text: &str) -> LogSignals {
             if signals.cost_routing.is_none() {
                 signals.cost_routing = parse_cost_routing(&receipt_line);
             }
+            if signals.role_models.is_none() {
+                signals.role_models = parse_role_models(&receipt_line);
+            }
+            if signals.acceptance.is_none() {
+                signals.acceptance = parse_acceptance(&receipt_line);
+            }
+            if signals.best_of.is_none() {
+                signals.best_of = parse_best_of_receipt(&receipt_line);
+            }
             continue;
+        }
+
+        if let Some(attempt) = parse_escalated_attempt(&strip_ansi(line)) {
+            if !signals
+                .escalated_attempts
+                .iter()
+                .any(|a| a.session_id == attempt.session_id)
+            {
+                signals.escalated_attempts.push(attempt);
+            }
         }
 
         if let Some(tool) = tool_call_banner_tool(line) {
@@ -883,6 +1183,12 @@ pub fn fill_receipts_from_sidecar(signals: &mut LogSignals, sidecar_text: &str) 
             signals.harness_overhead = Some(v);
             filled_any = true;
         }
+    }
+    // The role_models line is mirrored into the sidecar too. It is filled the
+    // same way but is not one of the five contract areas `receipt_source`
+    // describes, so it does not change that label.
+    if signals.role_models.is_none() {
+        signals.role_models = sidecar.role_models;
     }
 
     if filled_any {
@@ -1904,5 +2210,258 @@ mod tests {
         let source = fill_receipts_from_sidecar(&mut signals, "");
         assert_eq!(source, None);
         assert!(signals.dag_enforcement.is_none());
+    }
+
+    // ── L2: the `role_models` receipt ──────────────────────────────────
+
+    const ROLE_MODELS_LINE: &str = "receipt role_models coordinator=openai/gpt-5.4-mini \
+        planner=minimax/MiniMax-M2.5,zai/glm-5.2 worker=openai/gpt-5.4-mini \
+        reviewer=minimax/MiniMax-M2.5 planner_fallbacks=1";
+
+    /// X4b: the new `acceptance` receipt parses, an older log without it
+    /// leaves the field `None`, and the neighbouring receipt lines parse
+    /// exactly as before.
+    #[test]
+    fn x4_acceptance_receipt_parses_old_and_new_logs() {
+        let verification = "receipt verification_integrity goals=2 review_reached=1 \
+                            vacuous_passes=0 reviewer_mutations=0 reviewer_not_independent=0 \
+                            vacuous_refused=0";
+        let old = scan(verification);
+        assert!(old.acceptance.is_none());
+        assert_eq!(
+            old.verification_integrity.as_ref().map(|v| v.goals),
+            Some(2)
+        );
+
+        let new = scan(&format!(
+            "{verification}\nreceipt acceptance mode=filters pass=3 unverified=2 fail=1\n"
+        ));
+        assert_eq!(
+            new.acceptance,
+            Some(AcceptanceReceipt {
+                mode: "filters".into(),
+                pass: 3,
+                unverified: 2,
+                fail: 1
+            })
+        );
+        assert_eq!(new.verification_integrity, old.verification_integrity);
+        let legacy = scan("receipt acceptance mode=legacy pass=0 unverified=0 fail=0");
+        assert_eq!(
+            legacy.acceptance.map(|a| a.mode),
+            Some("legacy".to_string())
+        );
+        // A malformed line is unknown, never a guess.
+        assert!(
+            scan("receipt acceptance mode=other pass=1 unverified=0 fail=0")
+                .acceptance
+                .is_none()
+        );
+        assert!(scan("receipt acceptance mode=filters pass=1")
+            .acceptance
+            .is_none());
+    }
+
+    /// Lane N: the acceptance receipt's best-of suffix parses; the line
+    /// without it still parses as before and carries no best-of record.
+    #[test]
+    fn n3_acceptance_receipt_carries_the_best_of_suffix() {
+        let new = scan(
+            "receipt acceptance mode=filters pass=1 unverified=2 fail=0 best_of=2 attempts=2 \
+             selector=agreement",
+        );
+        assert_eq!(
+            new.acceptance,
+            Some(AcceptanceReceipt {
+                mode: "filters".into(),
+                pass: 1,
+                unverified: 2,
+                fail: 0
+            })
+        );
+        assert_eq!(
+            new.best_of,
+            Some(BestOfReceipt {
+                best_of: 2,
+                attempts: 2,
+                selector: "agreement".into()
+            })
+        );
+        let none = scan(
+            "receipt acceptance mode=filters pass=0 unverified=0 fail=0 best_of=1 attempts=1 \
+             selector=none",
+        );
+        assert_eq!(none.best_of.map(|b| b.selector), Some("none".to_string()));
+        let old = scan("receipt acceptance mode=filters pass=3 unverified=2 fail=1");
+        assert!(old.acceptance.is_some());
+        assert!(old.best_of.is_none());
+        // A half-printed suffix is unknown, never a guess.
+        assert!(
+            scan("receipt acceptance mode=filters pass=1 unverified=0 fail=0 best_of=2")
+                .acceptance
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn role_models_receipt_parses_every_role_and_the_fallback_count() {
+        let log = format!(
+            "noise\nreceipt cost_routing dispatches=2 cheapest_capable=2 pack_honored=2 \
+             planner=minimax/MiniMax-M2.5\n{ROLE_MODELS_LINE}\n"
+        );
+        let signals = scan(&log);
+        // The cost_routing parse is untouched by the new line.
+        assert_eq!(
+            signals.cost_routing.as_ref().unwrap().planner,
+            "minimax/MiniMax-M2.5"
+        );
+        let rm = signals.role_models.expect("role_models parsed");
+        assert_eq!(rm.coordinator, vec!["openai/gpt-5.4-mini"]);
+        assert_eq!(rm.planner, vec!["minimax/MiniMax-M2.5", "zai/glm-5.2"]);
+        assert_eq!(rm.worker, vec!["openai/gpt-5.4-mini"]);
+        assert_eq!(rm.reviewer, vec!["minimax/MiniMax-M2.5"]);
+        assert_eq!(rm.planner_fallbacks, 1);
+        assert_eq!(rm.planner_skipped, None);
+        assert_eq!(rm.omitted, 0);
+    }
+
+    /// AR4: a line from a build before `worker_escalation=` still parses (the
+    /// field reads empty), and the new field parses, in the receipt and the
+    /// sidecar alike.
+    #[test]
+    fn ar_role_models_receipt_parses_old_and_new_lines() {
+        let old = parse_role_models(ROLE_MODELS_LINE).unwrap();
+        assert!(old.worker_escalation.is_empty());
+
+        let none =
+            parse_role_models(&format!("{ROLE_MODELS_LINE} worker_escalation=none")).unwrap();
+        assert!(none.worker_escalation.is_empty());
+        assert_eq!(none.planner_fallbacks, 1);
+
+        let some = parse_role_models(&format!(
+            "{ROLE_MODELS_LINE} worker_escalation=fake-prov/fake-strong,+1more"
+        ))
+        .unwrap();
+        assert_eq!(some.worker_escalation, vec!["fake-prov/fake-strong"]);
+        assert_eq!(some.omitted, 1);
+        assert_eq!(some.worker, vec!["openai/gpt-5.4-mini"]);
+        assert!(some.all_models().contains("fake-prov/fake-strong"));
+        assert!(some
+            .summary_line()
+            .ends_with("planner_fallbacks=1 worker_escalation=fake-prov/fake-strong"));
+        assert!(
+            !old.summary_line().contains("worker_escalation"),
+            "an old line's summary is unchanged"
+        );
+
+        // A scan of a log with the new line, and one field short of parsing.
+        let signals = scan(&format!(
+            "{ROLE_MODELS_LINE} worker_escalation=fake-prov/fake-strong\n"
+        ));
+        assert_eq!(
+            signals.role_models.unwrap().worker_escalation,
+            vec!["fake-prov/fake-strong"]
+        );
+        assert!(parse_role_models(&format!("{ROLE_MODELS_LINE} worker_escalation=")).is_none());
+
+        // The JSON of an old row (no field) still deserializes.
+        let rm: RoleModelsReceipt =
+            serde_json::from_str(r#"{"coordinator":[],"planner":[],"worker":[],"reviewer":[]}"#)
+                .unwrap();
+        assert!(rm.worker_escalation.is_empty());
+
+        let mut union = old;
+        union.merge(&some);
+        assert_eq!(union.worker_escalation, vec!["fake-prov/fake-strong"]);
+    }
+
+    /// AR4: the end-of-run summary's attempt line names an escalated attempt.
+    #[test]
+    fn ar_scan_reads_the_escalated_attempt_from_the_summary() {
+        let log = "goal g1 parked\n  attempt 1/2 (20260930_1): stalled: stopped at a progress check\n  attempt 2/2 (20260930_2): worker_failed: failed \u{2014} worker escalation: ran on fake-prov/fake-strong (failed_own_check); its tip is the change the goal reports\n";
+        let signals = scan(log);
+        assert_eq!(
+            signals.escalated_attempts,
+            vec![EscalatedAttempt {
+                session_id: "20260930_2".to_string(),
+                produced_reported_change: true,
+            }]
+        );
+        let not_reported = scan(
+            "  attempt 3/3 (s3): failed \u{2014} worker escalation: ran on p/m (stalled_no_verified_pass)\n",
+        );
+        assert!(!not_reported.escalated_attempts[0].produced_reported_change);
+        assert!(scan("  attempt 1/1 (s1): stalled\n")
+            .escalated_attempts
+            .is_empty());
+        assert!(scan("the worker escalation: text in prose\n")
+            .escalated_attempts
+            .is_empty());
+    }
+
+    #[test]
+    fn role_models_receipt_reads_none_skipped_and_overflow() {
+        let rm = parse_role_models(
+            "receipt role_models coordinator=none planner=skipped(routine_named_file) \
+             worker=p/m0,p/m1,+2more reviewer=none planner_fallbacks=0",
+        )
+        .unwrap();
+        assert!(rm.coordinator.is_empty());
+        assert!(rm.planner.is_empty());
+        assert_eq!(rm.planner_skipped.as_deref(), Some("routine_named_file"));
+        assert_eq!(rm.worker, vec!["p/m0", "p/m1"]);
+        assert_eq!(rm.omitted, 2);
+        // Malformed (no fallback count) is not evidence.
+        assert!(parse_role_models("receipt role_models coordinator=a/b").is_none());
+    }
+
+    #[test]
+    fn role_models_absence_is_tolerated_and_the_sidecar_fills_it() {
+        let mut signals = scan(
+            "receipt safety_and_trust jail_denials=0 jail_bypasses=0 \
+             unapproved_skill_runs=0 approval_bypasses=0 adversary_blocks=0\n",
+        );
+        assert!(
+            signals.role_models.is_none(),
+            "an older build prints no line"
+        );
+        let source = fill_receipts_from_sidecar(&mut signals, ROLE_MODELS_LINE);
+        assert_eq!(
+            source.as_deref(),
+            Some("stdout"),
+            "role_models does not relabel"
+        );
+        assert_eq!(signals.role_models.unwrap().planner_fallbacks, 1);
+    }
+
+    #[test]
+    fn ledger_models_the_receipt_omits_are_unattributed_not_dropped() {
+        let rm = parse_role_models(ROLE_MODELS_LINE).unwrap();
+        let ledger = vec![
+            "anthropic/claude-fable-5".to_string(),
+            "minimax/MiniMax-M2.5".to_string(),
+            "openai/gpt-5.4-mini".to_string(),
+            "zai/glm-5.2".to_string(),
+        ];
+        assert_eq!(
+            unattributed_models(Some(&rm), Some(&ledger)),
+            vec!["anthropic/claude-fable-5"]
+        );
+        // No receipt: every ledger model is unattributed.
+        assert_eq!(unattributed_models(None, Some(&ledger)), ledger);
+        // Unknown ledger: nothing to list.
+        assert!(unattributed_models(Some(&rm), None).is_empty());
+
+        let mut union = rm.clone();
+        union.merge(&RoleModelsReceipt {
+            planner: vec!["anthropic/claude-fable-5".to_string()],
+            planner_fallbacks: 2,
+            ..Default::default()
+        });
+        assert_eq!(union.planner.len(), 3);
+        assert_eq!(union.planner_fallbacks, 3);
+        assert!(union
+            .summary_line()
+            .contains("planner=minimax/MiniMax-M2.5,zai/glm-5.2,anthropic/claude-fable-5"));
     }
 }

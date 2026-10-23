@@ -251,7 +251,7 @@ pub fn corroborating_consecutive(
 pub fn extract_from_messages(
     messages: &[crate::conversation::message::Message],
 ) -> ToolTranscriptSignals {
-    use crate::conversation::message::{tool_requests_by_id, MessageContent};
+    use crate::conversation::message::{MessageContent, tool_requests_by_id};
 
     // Lane R62a: index requests first, then pair, so a response persisted
     // ahead of its own request still pairs (see `tool_requests_by_id`).

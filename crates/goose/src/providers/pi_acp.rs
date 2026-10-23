@@ -86,6 +86,11 @@ impl ProviderDef for PiAcpProvider {
         acp_inventory_identity(PI_ACP_PROVIDER_NAME, PI_ACP_BINARY)
     }
 
+    /// Presence here is this adapter's own evidence check, never a default.
+    fn configured_only_by_defaults() -> bool {
+        false
+    }
+
     fn inventory_configured() -> bool {
         acp_adapter_installed(PI_ACP_BINARY)
     }

@@ -29,12 +29,27 @@
 //! 3. **Enumerated requirements** — more than [`super::assess::MANY_CRITERIA`]
 //!    bulleted/numbered requirement lines (the same "multi-part" line
 //!    `assess_goal` draws for acceptance criteria).
-//! 4. **Unscoped in a large repo** — the objective names no file and the repo has
-//!    at least [`LARGE_REPO_FILE_THRESHOLD`] files, so the planner must locate the
-//!    change from a tree alone. This one is the only signal prose can DEFUSE, and
-//!    only downward: when the objective reads as mechanical work
+//! 4. **Unscoped AND multi-area in a large repo** — the objective names no
+//!    file, the repo has at least [`LARGE_REPO_FILE_THRESHOLD`] files, and the
+//!    request itself spans several areas: at least
+//!    [`UNSCOPED_MULTI_PART_REQUIREMENTS`] enumerated requirements, or named
+//!    identifiers defined in at least [`UNSCOPED_MULTI_AREA_THRESHOLD`]
+//!    distinct areas of the repo. Repo size alone never promotes (2026-09-29:
+//!    a two-line fix whose traceback named the file was sent to the expert
+//!    planner as "names no file in a 1547-file repo"). Prose can DEFUSE this
+//!    signal, and only downward: when the objective reads as mechanical work
 //!    ([`super::assess::MECHANICAL_SIGNALS`] — typo, rename, bump, …) it stays
 //!    ROUTINE.
+//!
+//! **What "names a file" means.** A path the prose names directly (in text,
+//! inline code or a code fence) counts toward the multi-file and
+//! cross-language lines. A path read out of a traceback or stack frame
+//! (`File "…/x.py", line N`, `at f (src/x.ts:12:3)`, `src/x.rs:12:5`, an
+//! absolute path that ends in a repo path) and a module path that resolves to
+//! exactly one repo file (`pkg.sub.mod`, `./lib/util`, `crate::a::b`) only
+//! SCOPE the request: they say where the change lives but never count toward
+//! the multi-file line, because a stack trace crosses many files the change
+//! does not. Every such path counts only when it resolves to a real repo file.
 //! 5. **Signature change with a fan-out** — the objective asks to add, remove or
 //!    reorder a parameter ([`requests_parameter_change`]) and names a code
 //!    identifier that the repo defines in exactly one non-test source file and
@@ -66,6 +81,19 @@ pub const PLANNING_CROSS_LANGUAGE_THRESHOLD: usize = 2;
 /// which an objective that names no file is unscoped enough to need the expert
 /// planner.
 pub const LARGE_REPO_FILE_THRESHOLD: usize = 500;
+
+/// Enumerated requirements at or above which an unscoped objective in a large
+/// repo is a multi-part request (signal 4). Below [`super::assess::MANY_CRITERIA`],
+/// which promotes on its own at any repo size.
+pub const UNSCOPED_MULTI_PART_REQUIREMENTS: usize = 2;
+
+/// Distinct repo areas (a defining file's first two directory components)
+/// among the named identifiers' definitions at or above which an unscoped
+/// objective in a large repo is multi-area (signal 4).
+pub const UNSCOPED_MULTI_AREA_THRESHOLD: usize = 3;
+
+/// Most module-path candidates from one objective resolved against the repo.
+const PLANNING_MAX_MODULE_CANDIDATES: usize = 32;
 
 /// Other non-test source files (besides the defining one) that must reference
 /// an identifier the objective asks to change the parameters of before the
@@ -274,6 +302,41 @@ pub(crate) fn objectives_overlap(new_objective: &str, prior_title: &str) -> bool
     (intersection as f64 / union as f64) >= HISTORY_OVERLAP_JACCARD_THRESHOLD
 }
 
+/// Most referencing files [`PlanningComplexityVerdict::identifier_reference_paths`]
+/// records: enough to seed a goal's map, small enough not to bloat the record.
+pub const PLANNER_REFERENCE_PATHS_MAX: usize = 24;
+
+/// The files [`scan_identifier_references`] found, most relevant first:
+/// every definition, then referencing files ordered by how many of the named
+/// identifiers they reference (ties keep scan order); deduplicated, capped at
+/// [`PLANNER_REFERENCE_PATHS_MAX`].
+pub fn identifier_reference_paths(references: &[IdentifierReferences]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for refs in references {
+        for file in &refs.defined_in {
+            if !out.contains(file) {
+                out.push(file.clone());
+            }
+        }
+    }
+    let mut counted: Vec<(String, usize)> = Vec::new();
+    for refs in references {
+        for file in &refs.referenced_in {
+            if out.contains(file) {
+                continue;
+            }
+            match counted.iter_mut().find(|(f, _)| f == file) {
+                Some((_, n)) => *n += 1,
+                None => counted.push((file.clone(), 1)),
+            }
+        }
+    }
+    counted.sort_by(|a, b| b.1.cmp(&a.1)); // stable: ties keep scan order
+    out.extend(counted.into_iter().map(|(f, _)| f));
+    out.truncate(PLANNER_REFERENCE_PATHS_MAX);
+    out
+}
+
 /// Where one code identifier the objective names lives in the repo — read from
 /// the files, never from the objective ([`scan_identifier_references`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -353,15 +416,50 @@ pub struct PlanningComplexityVerdict {
     pub identifiers: Vec<IdentifierSignal>,
     /// Distinct non-test source files that reference any named identifier.
     pub identifier_reference_files: usize,
+    /// Those files themselves (relative paths), definitions first, then the
+    /// files referencing the most named identifiers; at most
+    /// [`PLANNER_REFERENCE_PATHS_MAX`]. Recorded — not used by the verdict — so
+    /// a dispatched goal's code map can start the worker at them instead of
+    /// the worker re-deriving the same list with searches.
+    pub identifier_reference_paths: Vec<String>,
     /// Identifiers whose parameter change fans out to
     /// [`SIGNATURE_CHANGE_CALLER_FILES_THRESHOLD`] or more caller files.
     pub signature_changes: Vec<String>,
+    /// Repo files (relative paths, as the repo spells them) the objective
+    /// names through a traceback/stack frame or a module path — they scope
+    /// the request but never count toward the multi-file line. Only paths
+    /// that resolve to a real repo file.
+    pub referenced_files: Vec<String>,
+    /// Which "names a file" signals fired, one plain line each (`traceback
+    /// path sympy/x.py`, `module path a.b -> a/b.py`, `named path src/x.rs`).
+    pub file_signals: Vec<String>,
 }
 
 impl PlanningComplexityVerdict {
     /// The JSON recorded on the roadmap proposal.
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+    }
+
+    /// Whether the objective names at least one real, non-test repo file —
+    /// directly, through a traceback, or through a module path.
+    pub fn names_a_file(&self) -> bool {
+        !self.named_files.is_empty() || !self.referenced_files.is_empty()
+    }
+
+    /// The single repo file an identifier the objective names is defined in,
+    /// when exactly one named identifier resolves to exactly one non-test
+    /// definition file (the "symbol that resolves to one file" target).
+    pub fn single_definition_target(&self) -> Option<&str> {
+        let mut files = self
+            .identifiers
+            .iter()
+            .filter_map(|i| match i.defined_in.as_slice() {
+                [one] => Some(one.as_str()),
+                _ => None,
+            });
+        let first = files.next()?;
+        files.all(|f| f == first).then_some(first)
     }
 }
 
@@ -411,10 +509,19 @@ const FRAMEWORK_NAMES: &[&str] = &[
 
 /// The file path a whitespace-separated token names, lowercased, or `None`.
 fn file_token(raw: &str) -> Option<(String, Option<&'static str>)> {
-    let token = raw
-        .trim_matches(|c: char| !(c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-')))
-        .trim_end_matches('.')
-        .to_lowercase();
+    // Trim until stable: "`src/x.py`." needs the period, then the backtick,
+    // removed.
+    let mut trimmed = raw;
+    loop {
+        let next = trimmed
+            .trim_matches(|c: char| !(c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-')))
+            .trim_end_matches('.');
+        if next == trimmed {
+            break;
+        }
+        trimmed = next;
+    }
+    let token = trimmed.to_lowercase();
     if token.is_empty() || token.contains("://") || FRAMEWORK_NAMES.contains(&token.as_str()) {
         return None;
     }
@@ -454,6 +561,156 @@ fn path_resolves(named: &str, repo_files: &[String]) -> bool {
         let file = file.replace('\\', "/").to_lowercase();
         file == named || file.ends_with(&suffix)
     })
+}
+
+/// A token with a trailing `:line` or `:line:col` (a compiler diagnostic or a
+/// stack frame) split into the path and whether the suffix was there. Outer
+/// punctuation (quotes, brackets, commas) is trimmed first.
+fn strip_line_suffix(raw: &str) -> (&str, bool) {
+    let token = raw.trim_matches(|c: char| {
+        !(c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':' | '@' | '\\'))
+    });
+    let mut rest = token;
+    let mut stripped = false;
+    for _ in 0..2 {
+        match rest.rsplit_once(':') {
+            Some((head, tail)) if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) => {
+                rest = head;
+                stripped = true;
+            }
+            _ => break,
+        }
+    }
+    (if stripped { rest } else { token }, stripped)
+}
+
+/// Whether a line of the objective is a traceback / stack-trace frame: a
+/// Python `File "…", line N` frame, a JavaScript/JVM `at …` frame, or a
+/// compiler's `--> path:line:col` pointer.
+fn is_traceback_frame_line(line: &str) -> bool {
+    let t = line.trim_start();
+    t.starts_with("File \"")
+        || t.starts_with("at ")
+        || t.starts_with("--> ")
+        || t.contains("\", line ")
+}
+
+/// The repo file a lowercased named path resolves to, spelled as the repo
+/// spells it: the same relative path, else the one repo file whose path ends
+/// with `/<named>`, else — for a longer path such as an absolute path out of a
+/// traceback (`/usr/lib/python3/site-packages/pkg/mod.py`) — the LONGEST repo
+/// path of at least two components that the named path ends with. `None`
+/// when nothing (or, for the suffix match, more than one file) resolves.
+fn resolve_repo_file(named: &str, repo_files: &[String]) -> Option<String> {
+    let named = named.replace('\\', "/");
+    let named = named.strip_prefix("./").unwrap_or(&named).to_string();
+    if named.is_empty() {
+        return None;
+    }
+    let suffix = format!("/{named}");
+    let mut suffix_hit: Option<&String> = None;
+    let mut ambiguous = false;
+    let mut longest_tail: Option<&String> = None;
+    for file in repo_files {
+        let lower = file.replace('\\', "/").to_lowercase();
+        if lower == named {
+            return Some(file.clone());
+        }
+        if lower.ends_with(&suffix) {
+            if suffix_hit.is_some() {
+                ambiguous = true;
+            }
+            suffix_hit = Some(file);
+        }
+        if lower.contains('/')
+            && named.ends_with(&format!("/{lower}"))
+            && longest_tail.is_none_or(|best| best.len() < file.len())
+        {
+            longest_tail = Some(file);
+        }
+    }
+    if let Some(hit) = suffix_hit.filter(|_| !ambiguous) {
+        return Some(hit.clone());
+    }
+    longest_tail.cloned()
+}
+
+/// A module path a token may name, as a `/`-separated candidate without an
+/// extension: a dotted module (`sympy.physics.vector`), a Rust path
+/// (`crate::a::b`), or an import specifier (`./lib/util`, `@/lib/util`,
+/// `pkg/sub/mod`). At least two components, each identifier-like, at least one
+/// of three or more characters — so `e.g.`, `N.x` and `v22.1` are not modules.
+/// `None` for anything that already has a file extension (that is a file
+/// path, read by [`file_token`]) or a URL.
+fn module_candidate(raw: &str) -> Option<String> {
+    let token = raw
+        .trim_matches(|c: char| {
+            !(c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':' | '@'))
+        })
+        .trim_end_matches(['.', ':']);
+    if token.is_empty() || token.contains("://") {
+        return None;
+    }
+    let body = token
+        .trim_start_matches("./")
+        .trim_start_matches("@/")
+        .trim_start_matches("~/")
+        .trim_start_matches("crate::");
+    let parts: Vec<&str> = if body.contains("::") {
+        body.split("::").collect()
+    } else if body.contains('/') {
+        body.split('/').collect()
+    } else {
+        body.split('.').collect()
+    };
+    let ident_like = |p: &str| {
+        !p.is_empty()
+            && p.chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    };
+    if parts.len() < 2
+        || !parts.iter().all(|p| ident_like(p))
+        || !parts.iter().any(|p| p.len() >= 3)
+    {
+        return None;
+    }
+    // A slash path whose last part has an extension is a file, not a module.
+    if body.contains('/') && parts.last().is_some_and(|p| p.contains('.')) {
+        return None;
+    }
+    Some(parts.join("/").to_lowercase())
+}
+
+/// The ONE repo file a module candidate resolves to: a file whose path minus
+/// its extension is the candidate (or ends with `/<candidate>`), or the
+/// package entry inside a directory of that name (`__init__`, `index`, `mod`).
+/// Only programming-language files; `None` when zero or several match.
+fn resolve_module(candidate: &str, repo_files: &[String]) -> Option<String> {
+    let suffix = format!("/{candidate}");
+    let mut hit: Option<&String> = None;
+    for file in repo_files {
+        let lower = file.replace('\\', "/").to_lowercase();
+        let Some((stem, ext)) = lower.rsplit_once('.') else {
+            continue;
+        };
+        if !language_of_extension(ext).is_some_and(|language| language.is_some()) {
+            continue;
+        }
+        let stem = ["/__init__", "/index", "/mod"]
+            .iter()
+            .find_map(|entry| stem.strip_suffix(entry))
+            .unwrap_or(stem);
+        if stem == candidate || stem.ends_with(&suffix) {
+            if hit.is_some_and(|h| h != file) {
+                return None;
+            }
+            hit = Some(file);
+        }
+    }
+    hit.cloned()
 }
 
 /// The objective's sentences: lines are joined into paragraphs (a blank line or
@@ -638,26 +895,88 @@ pub fn assess_planning_complexity(facts: &PlanningFacts<'_>) -> PlanningComplexi
     let mut named_languages: Vec<String> = Vec::new();
     let mut unresolved_named_files: Vec<String> = Vec::new();
     let mut named_test_files: Vec<String> = Vec::new();
-    for raw in facts.objective.split_whitespace() {
-        if let Some((path, language)) = file_token(raw) {
-            if grounded && !path_resolves(&path, facts.repo_files) {
-                if !unresolved_named_files.contains(&path) {
-                    unresolved_named_files.push(path);
+    let mut referenced_files: Vec<String> = Vec::new();
+    let mut file_signals: Vec<String> = Vec::new();
+    let mut module_candidates = 0usize;
+    let already_named = |named: &[String], referenced: &[String], file: &str| {
+        let lower = file.to_lowercase();
+        named
+            .iter()
+            .any(|n| *n == lower || lower.ends_with(&format!("/{n}")))
+            || referenced.iter().any(|r| r.eq_ignore_ascii_case(file))
+    };
+    for line in facts.objective.lines() {
+        let frame_line = is_traceback_frame_line(line);
+        for raw in line.split_whitespace() {
+            let (path_part, had_line_suffix) = strip_line_suffix(raw);
+            if let Some((path, language)) = file_token(path_part) {
+                let absolute = path.starts_with('/') || path.starts_with('~');
+                // A path the prose names directly: counted toward the
+                // multi-file and cross-language lines, as before.
+                let direct = !had_line_suffix && !frame_line && !absolute;
+                if !grounded || (direct && path_resolves(&path, facts.repo_files)) {
+                    if crate::tool_monitor::is_test_path(&path) {
+                        if !named_test_files.contains(&path) {
+                            named_test_files.push(path);
+                        }
+                        continue;
+                    }
+                    if !named_files.contains(&path) {
+                        file_signals.push(format!("named path {path}"));
+                        named_files.push(path);
+                    }
+                    if let Some(lang) = language {
+                        if !named_languages.iter().any(|l| l == lang) {
+                            named_languages.push(lang.to_string());
+                        }
+                    }
+                    continue;
+                }
+                // A traceback frame, a `path:line` pointer or an absolute
+                // path: resolved against the repo, it scopes the request but
+                // never counts toward the multi-file line.
+                match resolve_repo_file(&path, facts.repo_files) {
+                    Some(file) if crate::tool_monitor::is_test_path(&file) => {
+                        let lower = file.to_lowercase();
+                        if !named_test_files.contains(&lower) {
+                            named_test_files.push(lower);
+                        }
+                    }
+                    Some(file) => {
+                        if !already_named(&named_files, &referenced_files, &file) {
+                            file_signals.push(format!(
+                                "{} path {file}",
+                                if had_line_suffix || frame_line {
+                                    "traceback"
+                                } else {
+                                    "absolute"
+                                }
+                            ));
+                            referenced_files.push(file);
+                        }
+                    }
+                    None => {
+                        // A frame in another library (site-packages, node
+                        // internals) is not a claim about this repo.
+                        if direct && !unresolved_named_files.contains(&path) {
+                            unresolved_named_files.push(path);
+                        }
+                    }
                 }
                 continue;
             }
-            if crate::tool_monitor::is_test_path(&path) {
-                if !named_test_files.contains(&path) {
-                    named_test_files.push(path);
-                }
+            if !grounded || module_candidates >= PLANNING_MAX_MODULE_CANDIDATES {
                 continue;
             }
-            if !named_files.contains(&path) {
-                named_files.push(path);
-            }
-            if let Some(lang) = language {
-                if !named_languages.iter().any(|l| l == lang) {
-                    named_languages.push(lang.to_string());
+            if let Some(candidate) = module_candidate(raw) {
+                module_candidates += 1;
+                if let Some(file) = resolve_module(&candidate, facts.repo_files) {
+                    if !crate::tool_monitor::is_test_path(&file)
+                        && !already_named(&named_files, &referenced_files, &file)
+                    {
+                        file_signals.push(format!("module path {candidate} -> {file}"));
+                        referenced_files.push(file);
+                    }
                 }
             }
         }
@@ -696,11 +1015,15 @@ pub fn assess_planning_complexity(facts: &PlanningFacts<'_>) -> PlanningComplexi
     let mut signature_changes: Vec<String> = Vec::new();
     let mut reference_files: Vec<&String> = Vec::new();
     let mut identifiers: Vec<IdentifierSignal> = Vec::new();
+    let mut definition_areas: std::collections::BTreeSet<String> = Default::default();
     for refs in facts.identifier_references {
         for file in &refs.referenced_in {
             if !reference_files.contains(&file) {
                 reference_files.push(file);
             }
+        }
+        for file in &refs.defined_in {
+            definition_areas.insert(repo_area(file));
         }
         identifiers.push(IdentifierSignal {
             identifier: refs.identifier.clone(),
@@ -728,15 +1051,40 @@ pub fn assess_planning_complexity(facts: &PlanningFacts<'_>) -> PlanningComplexi
     let reads_mechanical = super::assess::MECHANICAL_SIGNALS
         .iter()
         .any(|s| lowered.contains(s));
-    let unscoped_large =
-        named_files.is_empty() && facts.repo_file_count >= LARGE_REPO_FILE_THRESHOLD;
-    if unscoped_large && !reads_mechanical {
+    let names_a_file = !named_files.is_empty() || !referenced_files.is_empty();
+    let unscoped_large = !names_a_file && facts.repo_file_count >= LARGE_REPO_FILE_THRESHOLD;
+    let multi_part = enumerated_requirements >= UNSCOPED_MULTI_PART_REQUIREMENTS;
+    let multi_area = definition_areas.len() >= UNSCOPED_MULTI_AREA_THRESHOLD;
+    if unscoped_large && (multi_part || multi_area) && !reads_mechanical {
         complex.push(format!(
-            "names no file in a large repo ({} files >= {LARGE_REPO_FILE_THRESHOLD}): the planner \
-             must locate the change from the tree",
-            facts.repo_file_count
+            "names no file in a large repo ({} files >= {LARGE_REPO_FILE_THRESHOLD}) and spans \
+             several areas ({}): the planner must locate and split the change",
+            facts.repo_file_count,
+            match (multi_part, multi_area) {
+                (true, true) => format!(
+                    "{enumerated_requirements} enumerated requirements; named identifiers \
+                     defined in {} areas",
+                    definition_areas.len()
+                ),
+                (true, false) => format!("{enumerated_requirements} enumerated requirements"),
+                _ => format!(
+                    "named identifiers defined in {} areas: {}",
+                    definition_areas.len(),
+                    definition_areas
+                        .iter()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            }
         ));
     }
+    let file_signal_line = if file_signals.is_empty() {
+        "names no real repo file (no direct path, traceback path or module path resolved)"
+            .to_string()
+    } else {
+        format!("names a file: {}", file_signals.join("; "))
+    };
 
     let complexity = if complex.is_empty() {
         PlanningComplexity::Routine
@@ -744,15 +1092,19 @@ pub fn assess_planning_complexity(facts: &PlanningFacts<'_>) -> PlanningComplexi
         PlanningComplexity::Complex
     };
     let reasons = if complexity == PlanningComplexity::Complex {
+        complex.push(file_signal_line);
         complex
     } else {
         let mut reasons = vec![
+            file_signal_line,
             format!(
                 "names {} non-test file(s) in {} language(s) (multi-file at \
                  {PLANNING_MULTI_FILE_THRESHOLD}, cross-language at \
-                 {PLANNING_CROSS_LANGUAGE_THRESHOLD})",
+                 {PLANNING_CROSS_LANGUAGE_THRESHOLD}); {} more referenced through a traceback \
+                 or module path (scope only, not counted)",
                 named_files.len(),
-                named_languages.len()
+                named_languages.len(),
+                referenced_files.len()
             ),
             format!(
                 "{enumerated_requirements} enumerated requirement(s) (multi-part above {})",
@@ -779,11 +1131,19 @@ pub fn assess_planning_complexity(facts: &PlanningFacts<'_>) -> PlanningComplexi
             ));
         }
         if unscoped_large {
-            reasons.push(
-                "names no file in a large repo, but reads as mechanical work — prose may only \
-                 route a plan down"
-                    .to_string(),
-            );
+            reasons.push(if reads_mechanical && (multi_part || multi_area) {
+                "names no file in a large repo and spans several areas, but reads as mechanical \
+                 work — prose may only route a plan down"
+                    .to_string()
+            } else {
+                format!(
+                    "names no file in a large repo ({} files), but the request is one area \
+                     ({enumerated_requirements} enumerated requirement(s); named identifiers \
+                     defined in {} area(s)) — repo size alone never makes a plan complex",
+                    facts.repo_file_count,
+                    definition_areas.len()
+                )
+            });
         }
         reasons
     };
@@ -798,7 +1158,23 @@ pub fn assess_planning_complexity(facts: &PlanningFacts<'_>) -> PlanningComplexi
         parameter_change_requested,
         identifiers,
         identifier_reference_files,
+        identifier_reference_paths: identifier_reference_paths(facts.identifier_references),
         signature_changes,
+        referenced_files,
+        file_signals,
+    }
+}
+
+/// A repo file's area: its first two directory components (`.` for a file at
+/// the root) — the same granularity the plan guard compares goals at.
+fn repo_area(file: &str) -> String {
+    let file = file.replace('\\', "/");
+    let mut dirs: Vec<&str> = file.split('/').filter(|c| !c.is_empty()).collect();
+    dirs.pop();
+    if dirs.is_empty() {
+        ".".to_string()
+    } else {
+        dirs.into_iter().take(2).collect::<Vec<_>>().join("/")
     }
 }
 
@@ -832,7 +1208,10 @@ pub(crate) const R64_S5_FIXTURE_FILES: &[(&str, &str)] = &[
         "import { quoteShipping } from \"../shipping/quote.ts\";\nimport type { Order } from \"../types.ts\";\n\nexport interface CheckoutSummary {\n  itemsTotalCents: number;\n  shippingCents: number;\n  grandTotalCents: number;\n}\n\nexport function buildCheckoutSummary(order: Order): CheckoutSummary {\n  const itemsTotalCents = 5000; // placeholder demo total, not under test\n  const shippingCents = quoteShipping(order.weightKg, order.zone);\n  return {\n    itemsTotalCents,\n    shippingCents,\n    grandTotalCents: itemsTotalCents + shippingCents,\n  };\n}\n",
     ),
     ("README.md", "# Shipping quotes\n"),
-    ("package.json", "{ \"name\": \"shipping\", \"type\": \"module\" }\n"),
+    (
+        "package.json",
+        "{ \"name\": \"shipping\", \"type\": \"module\" }\n",
+    ),
 ];
 
 /// r64 s5: the fixture task's own prompt — it names surfaces and
@@ -1027,17 +1406,275 @@ mod tests {
         assert_eq!(v.complexity, PlanningComplexity::Complex);
     }
 
-    /// Unscoped in a large repo is complex — unless the objective reads as
-    /// mechanical, which may only route DOWN.
+    /// 2026-09-29: repo size alone never makes a plan complex. An unscoped
+    /// objective in a large repo is complex only when it also spans several
+    /// areas (several enumerated requirements, or named identifiers defined
+    /// across several areas) — and mechanical prose still routes it down.
     #[test]
-    fn unscoped_objective_in_a_large_repo_is_complex_unless_mechanical() {
+    fn unscoped_objective_in_a_large_repo_is_complex_only_when_multi_area() {
         let v = assess_planning_complexity(&facts("Add offline sync for notes", 2400));
-        assert_eq!(v.complexity, PlanningComplexity::Complex);
-        let v = assess_planning_complexity(&facts("Fix the typo in the settings banner", 2400));
         assert_eq!(v.complexity, PlanningComplexity::Routine, "{:?}", v.reasons);
-        // The same unscoped objective in a small repo is routine.
-        let v = assess_planning_complexity(&facts("Add offline sync for notes", 20));
+        assert!(
+            v.reasons
+                .iter()
+                .any(|r| r.contains("repo size alone never makes a plan complex")),
+            "{:?}",
+            v.reasons
+        );
+        let multi_part = "Add offline sync for notes:\n- queue edits while offline\n- replay \
+                          them on reconnect";
+        let v = assess_planning_complexity(&facts(multi_part, 2400));
+        assert_eq!(v.complexity, PlanningComplexity::Complex, "{:?}", v.reasons);
+        assert!(v.reasons.iter().any(|r| r.contains("spans several areas")));
+        // Mechanical prose may only route down.
+        let mechanical = "Fix the typo in the settings banner:\n- the header\n- the footer";
+        let v = assess_planning_complexity(&facts(mechanical, 2400));
+        assert_eq!(v.complexity, PlanningComplexity::Routine, "{:?}", v.reasons);
+        // The same multi-part objective in a small repo is routine.
+        let v = assess_planning_complexity(&facts(multi_part, 20));
         assert_eq!(v.complexity, PlanningComplexity::Routine);
+    }
+
+    /// A genuinely multi-area request — named identifiers defined in three
+    /// distinct areas of a large repo, no file named — keeps the expert
+    /// planner.
+    #[test]
+    fn a_multi_area_unscoped_request_in_a_large_repo_is_complex() {
+        let refs = vec![
+            IdentifierReferences {
+                identifier: "sync_queue".to_string(),
+                defined_in: vec!["client/offline/queue.ts".to_string()],
+                referenced_in: vec!["client/offline/queue.ts".to_string()],
+            },
+            IdentifierReferences {
+                identifier: "replay_edits".to_string(),
+                defined_in: vec!["server/api/replay.rs".to_string()],
+                referenced_in: vec!["server/api/replay.rs".to_string()],
+            },
+            IdentifierReferences {
+                identifier: "notes_schema".to_string(),
+                defined_in: vec!["db/migrations/notes.sql".to_string()],
+                referenced_in: vec!["db/migrations/notes.sql".to_string()],
+            },
+        ];
+        let v = assess_planning_complexity(&PlanningFacts {
+            objective: "Make sync_queue, replay_edits and notes_schema agree on edit ids",
+            repo_file_count: 2400,
+            repo_files: &[],
+            identifier_references: &refs,
+            history: PriorPlanHistory::default(),
+        });
+        assert_eq!(v.complexity, PlanningComplexity::Complex, "{:?}", v.reasons);
+        assert!(
+            v.reasons.iter().any(|r| r.contains("defined in 3 areas")),
+            "{:?}",
+            v.reasons
+        );
+    }
+
+    /// A repo big enough to have once tripped the "unscoped" line.
+    fn large_repo(extra: &[(&str, &str)]) -> (tempfile::TempDir, Vec<String>) {
+        let mut files: Vec<(String, String)> = (0..LARGE_REPO_FILE_THRESHOLD + 20)
+            .map(|i| {
+                (
+                    format!("pkg/area{}/mod_{i:04}.py", i % 40),
+                    format!("x_{i} = {i}\n"),
+                )
+            })
+            .collect();
+        files.extend(extra.iter().map(|(p, c)| (p.to_string(), c.to_string())));
+        let borrowed: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, c)| (p.as_str(), c.as_str()))
+            .collect();
+        write_fixture(&borrowed)
+    }
+
+    /// The 2026-09-29 sympy case: an issue whose IPython traceback names the
+    /// file through an absolute site-packages path. That names a file, so a
+    /// 500+-file repo no longer makes the two-line fix complex.
+    #[test]
+    fn a_traceback_path_names_a_file_and_keeps_a_large_repo_fix_routine() {
+        let (dir, files) = large_repo(&[
+            (
+                "sympy/physics/vector/vector.py",
+                "class Vector(object):\n    def __add__(self, other):\n        return other\n",
+            ),
+            (
+                "sympy/physics/vector/__init__.py",
+                "from .vector import Vector\n",
+            ),
+        ]);
+        let objective = "vector add 0 error\n```python\nsum([N.x, (0 * N.x)])\n```\ngives\n```\n\
+            TypeError                                 Traceback (most recent call last)\n\
+            /usr/local/lib/python3.6/site-packages/sympy/physics/vector/vector.py in \
+            __add__(self, other)\n     60         #if other == 0: return self\n\
+            TypeError: A Vector must be supplied\n```";
+        let v = assess_in_repo(objective, dir.path(), &files);
+        assert_eq!(v.complexity, PlanningComplexity::Routine, "{:?}", v.reasons);
+        assert_eq!(
+            v.referenced_files,
+            vec!["sympy/physics/vector/vector.py".to_string()]
+        );
+        assert!(v.names_a_file());
+        assert!(v.named_files.is_empty(), "scope only: {:?}", v.named_files);
+        assert!(
+            v.reasons.iter().any(
+                |r| r.contains("traceback path sympy/physics/vector/vector.py")
+                    || r.contains("absolute path sympy/physics/vector/vector.py")
+            ),
+            "{:?}",
+            v.reasons
+        );
+        assert!(
+            v.unresolved_named_files.is_empty(),
+            "{:?}",
+            v.unresolved_named_files
+        );
+    }
+
+    /// Python `File "…", line N`, JavaScript `at f (src/x.ts:12:3)` and a
+    /// compiler's `src/x.rs:12:5` frames all name a file; a stack trace
+    /// through several repo files still does not make a multi-file change.
+    #[test]
+    fn stack_frame_paths_name_files_without_counting_toward_multi_file() {
+        let (dir, files) = large_repo(&[
+            ("app/billing/invoice.py", "def total():\n    return 1\n"),
+            ("web/src/cart.ts", "export function sum() { return 1; }\n"),
+            ("core/src/money.rs", "pub fn round() {}\n"),
+            ("core/src/lib.rs", "pub mod money;\n"),
+        ]);
+        let objective = "Rounding is wrong.\n\
+            Traceback (most recent call last):\n\
+              File \"/srv/app/app/billing/invoice.py\", line 2, in total\n\
+            Error: bad\n    at sum (web/src/cart.ts:12:3)\n\
+            error[E0308]: mismatched types\n --> core/src/money.rs:12:5\n\
+            also see core/src/lib.rs:1:1";
+        let v = assess_in_repo(objective, dir.path(), &files);
+        assert_eq!(v.complexity, PlanningComplexity::Routine, "{:?}", v.reasons);
+        for expected in [
+            "app/billing/invoice.py",
+            "web/src/cart.ts",
+            "core/src/money.rs",
+            "core/src/lib.rs",
+        ] {
+            assert!(
+                v.referenced_files.iter().any(|f| f == expected),
+                "{expected}: {:?}",
+                v.referenced_files
+            );
+        }
+        assert!(v.named_files.is_empty(), "{:?}", v.named_files);
+        assert!(v.named_languages.is_empty());
+    }
+
+    /// Inline code and code-fence paths name a file directly; a dotted module
+    /// path and an import specifier that resolve to exactly one file name it
+    /// too; a module path matching two files, or none, does not.
+    #[test]
+    fn inline_code_and_module_paths_name_files() {
+        let (dir, files) = large_repo(&[
+            (
+                "sympy/physics/vector/vector.py",
+                "class Vector:\n    pass\n",
+            ),
+            ("sympy/physics/vector/__init__.py", "\n"),
+            ("web/lib/util.ts", "export const u = 1;\n"),
+            ("dup/a/shared.py", "\n"),
+            ("dup/b/a/shared.py", "\n"),
+        ]);
+        let inline = assess_in_repo(
+            "The bug is in `sympy/physics/vector/vector.py`.",
+            dir.path(),
+            &files,
+        );
+        assert_eq!(
+            inline.named_files,
+            vec!["sympy/physics/vector/vector.py".to_string()]
+        );
+        assert_eq!(inline.complexity, PlanningComplexity::Routine);
+
+        let fenced = assess_in_repo(
+            "Fix it:\n```\nsympy/physics/vector/vector.py\n```",
+            dir.path(),
+            &files,
+        );
+        assert_eq!(fenced.named_files.len(), 1, "{:?}", fenced.named_files);
+
+        let dotted = assess_in_repo(
+            "`from sympy.physics.vector import Vector` fails on add",
+            dir.path(),
+            &files,
+        );
+        assert_eq!(
+            dotted.referenced_files,
+            vec!["sympy/physics/vector/__init__.py".to_string()],
+            "{:?}",
+            dotted.file_signals
+        );
+        assert!(dotted.names_a_file());
+        assert_eq!(
+            dotted.complexity,
+            PlanningComplexity::Routine,
+            "{:?}",
+            dotted.reasons
+        );
+
+        let dotted_file = assess_in_repo("sympy.physics.vector.vector breaks", dir.path(), &files);
+        assert_eq!(
+            dotted_file.referenced_files,
+            vec!["sympy/physics/vector/vector.py".to_string()]
+        );
+
+        let import = assess_in_repo("import { u } from './web/lib/util'", dir.path(), &files);
+        assert_eq!(import.referenced_files, vec!["web/lib/util.ts".to_string()]);
+
+        let ambiguous = assess_in_repo("a.shared is broken", dir.path(), &files);
+        assert!(
+            ambiguous.referenced_files.is_empty(),
+            "{:?}",
+            ambiguous.referenced_files
+        );
+        for not_modules in ["e.g. N.x is v22.1", "https://example.com/a/b"] {
+            let v = assess_in_repo(not_modules, dir.path(), &files);
+            assert!(!v.names_a_file(), "{not_modules}: {:?}", v.file_signals);
+        }
+    }
+
+    #[test]
+    fn single_definition_target_names_the_one_defining_file() {
+        let refs = vec![IdentifierReferences {
+            identifier: "_check_vector".to_string(),
+            defined_in: vec!["sympy/physics/vector/vector.py".to_string()],
+            referenced_in: vec!["sympy/physics/vector/vector.py".to_string()],
+        }];
+        let v = assess_planning_complexity(&PlanningFacts {
+            objective: "_check_vector rejects 0",
+            repo_file_count: 10,
+            repo_files: &[],
+            identifier_references: &refs,
+            history: PriorPlanHistory::default(),
+        });
+        assert_eq!(
+            v.single_definition_target(),
+            Some("sympy/physics/vector/vector.py")
+        );
+        let two = vec![
+            refs[0].clone(),
+            IdentifierReferences {
+                identifier: "other_fn".to_string(),
+                defined_in: vec!["b.py".to_string()],
+                referenced_in: vec![],
+            },
+        ];
+        let v = assess_planning_complexity(&PlanningFacts {
+            objective: "_check_vector and other_fn",
+            repo_file_count: 10,
+            repo_files: &[],
+            identifier_references: &two,
+            history: PriorPlanHistory::default(),
+        });
+        assert_eq!(v.single_definition_target(), None);
     }
 
     #[test]
@@ -1049,6 +1686,24 @@ mod tests {
         ));
         assert_eq!(v.named_files, vec!["package.json".to_string()]);
         assert!(v.named_languages.is_empty());
+    }
+
+    #[test]
+    fn identifier_reference_paths_put_definitions_first_and_are_capped() {
+        let refs: Vec<IdentifierReferences> = (0..3)
+            .map(|i| IdentifierReferences {
+                identifier: format!("id{i}"),
+                defined_in: vec![format!("def{i}.rs")],
+                referenced_in: (0..30).map(|f| format!("ref{f:02}.rs")).collect(),
+            })
+            .collect();
+        let paths = identifier_reference_paths(&refs);
+        assert_eq!(&paths[..3], ["def0.rs", "def1.rs", "def2.rs"]);
+        assert_eq!(paths.len(), PLANNER_REFERENCE_PATHS_MAX);
+        let mut dedup = paths.clone();
+        dedup.dedup();
+        assert_eq!(dedup, paths);
+        assert!(identifier_reference_paths(&[]).is_empty());
     }
 
     fn write_fixture(files: &[(&str, &str)]) -> (tempfile::TempDir, Vec<String>) {
@@ -1101,6 +1756,28 @@ mod tests {
             .expect("quoteShipping is resolved");
         assert_eq!(quote.defined_in, vec!["src/shipping/quote.ts".to_string()]);
         assert_eq!(quote.referencing_files, 5);
+        // The referencing files themselves are recorded (R3), definition
+        // first, relative, and they ride the verdict's JSON onto the goal.
+        assert_eq!(
+            v.identifier_reference_paths.len(),
+            v.identifier_reference_files
+                .min(PLANNER_REFERENCE_PATHS_MAX)
+        );
+        assert_eq!(v.identifier_reference_paths[0], "src/shipping/quote.ts");
+        assert!(
+            v.identifier_reference_paths
+                .iter()
+                .any(|p| p == "src/checkout/checkout.ts")
+        );
+        assert!(
+            v.identifier_reference_paths
+                .iter()
+                .all(|p| !p.starts_with('/'))
+        );
+        assert_eq!(
+            v.to_json()["identifier_reference_paths"][0],
+            "src/shipping/quote.ts"
+        );
         assert!(
             v.reasons.iter().any(|r| r.contains("fans out")),
             "{:?}",
@@ -1148,9 +1825,10 @@ mod tests {
             v.named_test_files,
             vec!["tests/test_checkout.py".to_string()]
         );
-        assert!(v
-            .unresolved_named_files
-            .contains(&"src/ghost.py".to_string()));
+        assert!(
+            v.unresolved_named_files
+                .contains(&"src/ghost.py".to_string())
+        );
     }
 
     /// A widely-called identifier is not a signature change unless the

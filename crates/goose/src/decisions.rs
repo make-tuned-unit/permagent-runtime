@@ -3123,6 +3123,11 @@ fn stopped_by_run_sentence(headline: &str, detail: &str) -> String {
     .to_string()
 }
 
+/// How an `approve_review` headline begins when the attempt under review did
+/// not end with its worker declaring it done
+/// (`dispatch_brief::unfinished_review_wording`).
+pub const UNFINISHED_REVIEW_HEADLINE_PREFIX: &str = "Review unfinished work:";
+
 /// The plain-language cause for a decision (the modal's ④). A small
 /// classifier over `kind` + `payload`, falling back to the legacy `detail`
 /// text for rows minted before the structured fields existed. At most two
@@ -3305,6 +3310,14 @@ pub fn summarize_decision(
             };
             Some(join(first, salvage))
         }
+        // A review of an attempt that stopped before its worker declared it
+        // done (`dispatch_brief::unfinished_review_wording`) must not be
+        // summarised as finished.
+        "approve_review" if headline.starts_with(UNFINISHED_REVIEW_HEADLINE_PREFIX) => Some(
+            "The worker stopped before saying this was done, so it is waiting for review as \
+             unfinished work."
+                .to_string(),
+        ),
         "approve_review" => Some("The work is finished and waiting for your review.".to_string()),
         // No persona name in these: the agent's name is per-user
         // (`PrimaryPersona::display_name()`), and the sentences read fine

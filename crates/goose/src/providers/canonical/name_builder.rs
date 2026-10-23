@@ -48,6 +48,9 @@ pub fn map_provider_name(provider: &str) -> &str {
         "gcp_vertex_ai" => "google-vertex",
         "gemini_oauth" => "google",
         "zhipu" => "zhipuai",
+        // models.dev files Kimi under `moonshotai` (the 2026-10-02 scrape has no
+        // `moonshot/` rows at all); the declarative provider is still `moonshot`.
+        "moonshot" => "moonshotai",
         "novita" => "novita-ai",
         // I1 (harness loop, 2026-09-10, from M10's forensics): "zai-org" is
         // the org-qualified spelling some surfaces report for Z.AI's hosted
@@ -338,8 +341,8 @@ mod tests {
 
         // === Direct provider (non-hosting) ===
         assert_eq!(
-            map_to_canonical_model("anthropic", "claude-3-5-sonnet-20241022", r),
-            Some("anthropic/claude-3.5-sonnet".to_string())
+            map_to_canonical_model("anthropic", "claude-sonnet-4-5-20250929", r),
+            Some("anthropic/claude-sonnet-4.5".to_string())
         );
         assert_eq!(
             map_to_canonical_model("openai", "gpt-4o-latest", r),
@@ -358,28 +361,28 @@ mod tests {
 
         // === Anthropic Claude - basic ===
         assert_eq!(
-            map_to_canonical_model("databricks", "claude-3-5-sonnet", r),
-            Some("anthropic/claude-3.5-sonnet".to_string())
+            map_to_canonical_model("databricks", "claude-sonnet-4-5", r),
+            Some("anthropic/claude-sonnet-4.5".to_string())
         );
         assert_eq!(
-            map_to_canonical_model("databricks", "claude-3-5-sonnet-20241022", r),
-            Some("anthropic/claude-3.5-sonnet".to_string())
+            map_to_canonical_model("databricks", "claude-sonnet-4-5-20250929", r),
+            Some("anthropic/claude-sonnet-4.5".to_string())
         );
         assert_eq!(
-            map_to_canonical_model("databricks", "claude-3-5-sonnet-latest", r),
-            Some("anthropic/claude-3.5-sonnet".to_string())
+            map_to_canonical_model("databricks", "claude-sonnet-4-5-latest", r),
+            Some("anthropic/claude-sonnet-4.5".to_string())
         );
 
         // 3.x: {model}-{version} → {version}-{model}
         assert_eq!(
-            map_to_canonical_model("databricks", "claude-haiku-3-5", r),
-            Some("anthropic/claude-3.5-haiku".to_string())
+            map_to_canonical_model("databricks", "claude-haiku-4-5", r),
+            Some("anthropic/claude-haiku-4.5".to_string())
         );
 
-        // 4.x: {version}-{model} → {model}-{version}
+        // {version}-{model} (retired 3.x/4.0 rows left the registry on 2026-10-02; the rule is the same for current names) → {model}-{version}
         assert_eq!(
-            map_to_canonical_model("databricks", "claude-4-sonnet", r),
-            Some("anthropic/claude-sonnet-4".to_string())
+            map_to_canonical_model("databricks", "claude-5-sonnet", r),
+            Some("anthropic/claude-sonnet-5".to_string())
         );
 
         // 4.x with minor version + prefix stripping
@@ -390,16 +393,16 @@ mod tests {
 
         // === Claude with platform suffixes ===
         assert_eq!(
-            map_to_canonical_model("databricks", "claude-4-sonnet-bedrock", r),
-            Some("anthropic/claude-sonnet-4".to_string())
+            map_to_canonical_model("databricks", "claude-5-sonnet-bedrock", r),
+            Some("anthropic/claude-sonnet-5".to_string())
         );
         assert_eq!(
-            map_to_canonical_model("databricks", "goose-claude-4-sonnet-bedrock", r),
-            Some("anthropic/claude-sonnet-4".to_string())
+            map_to_canonical_model("databricks", "goose-claude-5-sonnet-bedrock", r),
+            Some("anthropic/claude-sonnet-5".to_string())
         );
         assert_eq!(
-            map_to_canonical_model("bedrock", "claude-3-5-sonnet", r),
-            Some("anthropic/claude-3.5-sonnet".to_string())
+            map_to_canonical_model("bedrock", "claude-sonnet-4-5", r),
+            Some("anthropic/claude-sonnet-4.5".to_string())
         );
 
         // === OpenAI GPT ===
@@ -462,26 +465,26 @@ mod tests {
 
         // === DeepSeek ===
         assert_eq!(
-            map_to_canonical_model("databricks", "databricks-deepseek-chat", r),
-            Some("deepseek/deepseek-chat".to_string())
+            map_to_canonical_model("databricks", "databricks-deepseek-flash", r),
+            Some("deepseek/deepseek-flash".to_string())
         );
         assert_eq!(
-            map_to_canonical_model("databricks", "deepseek-reasoner", r),
-            Some("deepseek/deepseek-reasoner".to_string())
+            map_to_canonical_model("databricks", "deepseek-v4-pro", r),
+            Some("deepseek/deepseek-v4-pro".to_string())
         );
 
         // === Grok (X.AI) ===
         assert_eq!(
-            map_to_canonical_model("databricks", "grok-3", r),
-            Some("x-ai/grok-3".to_string())
+            map_to_canonical_model("databricks", "grok-4-7", r),
+            Some("x-ai/grok-4.7".to_string())
         );
         assert_eq!(
-            map_to_canonical_model("databricks", "databricks-grok-4-fast", r),
-            Some("x-ai/grok-4-fast".to_string())
+            map_to_canonical_model("databricks", "databricks-grok-4-5", r),
+            Some("x-ai/grok-4.5".to_string())
         );
         assert_eq!(
-            map_to_canonical_model("databricks", "kgoose-grok-4-fast", r),
-            Some("x-ai/grok-4-fast".to_string())
+            map_to_canonical_model("databricks", "kgoose-grok-4-5", r),
+            Some("x-ai/grok-4.5".to_string())
         );
 
         // === Cohere Command ===
@@ -497,8 +500,8 @@ mod tests {
 
         // === Provider-prefixed extraction ===
         assert_eq!(
-            map_to_canonical_model("databricks", "anthropic-claude-3-5-sonnet", r),
-            Some("anthropic/claude-3.5-sonnet".to_string())
+            map_to_canonical_model("databricks", "anthropic-claude-sonnet-4-5", r),
+            Some("anthropic/claude-sonnet-4.5".to_string())
         );
         assert_eq!(
             map_to_canonical_model("databricks", "openai-gpt-4o", r),
@@ -513,12 +516,12 @@ mod tests {
             Some("mistralai/codestral".to_string())
         );
         assert_eq!(
-            map_to_canonical_model("databricks", "deepseek-deepseek-chat", r),
-            Some("deepseek/deepseek-chat".to_string())
+            map_to_canonical_model("databricks", "deepseek-deepseek-flash", r),
+            Some("deepseek/deepseek-flash".to_string())
         );
         assert_eq!(
-            map_to_canonical_model("databricks", "x-ai-grok-3", r),
-            Some("x-ai/grok-3".to_string())
+            map_to_canonical_model("databricks", "x-ai-grok-4-7", r),
+            Some("x-ai/grok-4.7".to_string())
         );
 
         // === Zhipu AI ===
@@ -540,29 +543,31 @@ mod tests {
             map_to_canonical_model("gcp_vertex_ai", "gemini-2.5-pro", r),
             Some("google-vertex/gemini-2.5-pro".to_string())
         );
+        // Vertex lists its own Claude rows since the 2026-10-02 regeneration, so
+        // the hosting provider's row wins (it is the rate a Vertex customer pays).
         assert_eq!(
-            map_to_canonical_model("gcp_vertex_ai", "claude-3-5-sonnet", r),
-            Some("anthropic/claude-3.5-sonnet".to_string())
+            map_to_canonical_model("gcp_vertex_ai", "claude-sonnet-4-5", r),
+            Some("google-vertex/claude-sonnet-4.5".to_string())
         );
         assert_eq!(
             map_to_canonical_model("gcp_vertex_ai", "claude-sonnet-4@20250514", r),
-            Some("anthropic/claude-sonnet-4".to_string())
+            Some("google-vertex/claude-sonnet-4".to_string())
         );
         assert_eq!(
-            map_to_canonical_model("gcp_vertex_ai", "claude-3-5-haiku@20241022", r),
-            Some("anthropic/claude-3.5-haiku".to_string())
+            map_to_canonical_model("gcp_vertex_ai", "claude-haiku-4-5@20241022", r),
+            Some("google-vertex/claude-haiku-4.5".to_string())
         );
         assert_eq!(
             map_to_canonical_model("gcp_vertex_ai", "claude-sonnet-4-5@20250929", r),
-            Some("anthropic/claude-sonnet-4.5".to_string())
+            Some("google-vertex/claude-sonnet-4.5".to_string())
         );
         assert_eq!(
             map_to_canonical_model("gcp_vertex_ai", "claude-opus-4-5@20251101", r),
-            Some("anthropic/claude-opus-4.5".to_string())
+            Some("google-vertex/claude-opus-4.5".to_string())
         );
         assert_eq!(
             map_to_canonical_model("gcp_vertex_ai", "claude-haiku-4-5@20251001", r),
-            Some("anthropic/claude-haiku-4.5".to_string())
+            Some("google-vertex/claude-haiku-4.5".to_string())
         );
     }
 

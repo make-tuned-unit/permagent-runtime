@@ -11,6 +11,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rmcp::model::Role;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Pool, Sqlite};
 use std::collections::HashMap;
@@ -227,6 +228,27 @@ pub enum CallPurpose {
     /// escalation's cost back to its cause required manual ledger
     /// archaeology instead of a `call_purpose` filter.
     Planning,
+    /// G1 (step journal): the per-step purposes a router can join the ledger
+    /// on. Each is set only at a site that genuinely knows its step; every
+    /// other call keeps its earlier purpose or `Unknown`. `call_purpose` is a
+    /// TEXT column, so new names need no migration.
+    ///
+    /// Reading the repo before an edit (a scout / "start here" pass).
+    Scout,
+    /// The generated-reproducer step (`reproduce_step`).
+    Reproduce,
+    /// A worker's editing attempt.
+    Edit,
+    /// Choosing which tests to run.
+    TestSelect,
+    /// An independent reviewer's round.
+    Review,
+    /// A reviewer round used only as a score.
+    Score,
+    /// A call made by an escalated attempt.
+    Escalation,
+    /// A coordinator turn that routes or summarises goals.
+    Coordinate,
     /// The caller did not know. The honest default.
     #[default]
     Unknown,
@@ -242,6 +264,14 @@ impl CallPurpose {
             CallPurpose::Verification => "verification",
             CallPurpose::ContextMaintenance => "context_maintenance",
             CallPurpose::Planning => "planning",
+            CallPurpose::Scout => "scout",
+            CallPurpose::Reproduce => "reproduce",
+            CallPurpose::Edit => "edit",
+            CallPurpose::TestSelect => "test_select",
+            CallPurpose::Review => "review",
+            CallPurpose::Score => "score",
+            CallPurpose::Escalation => "escalation",
+            CallPurpose::Coordinate => "coordinate",
             CallPurpose::Unknown => "unknown",
         }
     }
@@ -388,9 +418,22 @@ impl PreCallEvidence {
 
 /// Caller-supplied, pre-dispatch provenance for one provider call. The
 /// default is all-unknown, so a call site that does not know stays honest.
+/// The multiplier a vendor's time-of-day schedule put on this call's list
+/// (peak) price, e.g. `0.5` for a DeepSeek off-peak call. `cost_usd` is the
+/// billed (scaled) value; `cost_usd / factor` recovers the list-price cost, so
+/// analyses can use either view. Always finite and positive; the `Eq` impl is
+/// sound for that reason.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PriceFactor(pub f64);
+
+impl Eq for PriceFactor {}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CallProvenance {
     pub purpose: CallPurpose,
+    /// Time-of-day price factor applied to `cost_usd`; `None` = none applied
+    /// (persisted as 1.0).
+    pub price_factor: Option<PriceFactor>,
     /// The user event, tool result, schedule tick or state change that caused
     /// this call, e.g. `message:<id>`, `tool_result:<tool_call_id>`,
     /// `schedule:<schedule_id>:<tick>`. `None` when not known.
@@ -1420,7 +1463,7 @@ impl SessionManager {
             });
         };
         let evidence: ReservationExtension = serde_json::from_str(&json)?;
-        self.storage
+        let outcome = self.storage
             .reserve_provider_invocation_inner(
                 invocation_id,
                 &session_id,
@@ -1430,7 +1473,27 @@ impl SessionManager {
                 &evidence.config,
                 ReservationRequest::Extend(additional_attempts),
             )
+            .await?;
+        if matches!(outcome, CostReservationOutcome::Granted { .. }) {
+            crate::cost_router::spend_governor::extend_from_env_async(
+                invocation_id,
+                additional_attempts,
+            )
             .await
+            .map_err(|error| {
+                // A holds-only refusal is transient and was not latched; keep
+                // the terminal marker off it so the runner does not stop the run.
+                if matches!(
+                    error,
+                    crate::cost_router::spend_governor::SpendGovernorError::HoldsPending(_)
+                ) {
+                    anyhow::anyhow!("{error}")
+                } else {
+                    anyhow::anyhow!("SPEND_GOVERNOR_STOP: {error}")
+                }
+            })?;
+        }
+        Ok(outcome)
     }
 
     /// Directly grant a reservation for an invocation whose gate a headless
@@ -1688,6 +1751,165 @@ impl SessionManager {
                 delta_output,
             )
             .await
+    }
+
+    /// Persist a physical provider attempt before dispatch. No row is created
+    /// for calls that do not carry a reservation authorization scope.
+    pub(crate) async fn begin_provider_attempt(
+        &self,
+        invocation_id: &str,
+        provider: &str,
+    ) -> Result<u32> {
+        let pool = self.storage.pool().await?;
+        let now = Utc::now().to_rfc3339();
+        // Allocate under the same SQLite write statement that inserts the row.
+        // The invocation's next ordinal therefore remains unique across
+        // separately authorized retry scopes and concurrent callers.
+        let ordinal: Option<i64> = sqlx::query_scalar(
+            "INSERT INTO provider_attempts
+             (invocation_id, ordinal, provider, outcome, started_at)
+             SELECT ?, COALESCE((
+                        SELECT MAX(ordinal) + 1 FROM provider_attempts
+                        WHERE invocation_id = ?
+                    ), 1), ?, 'started', ?
+             WHERE EXISTS (SELECT 1 FROM cost_reservations WHERE invocation_id = ?)
+             RETURNING ordinal",
+        )
+        .bind(invocation_id)
+        .bind(invocation_id)
+        .bind(provider.chars().take(128).collect::<String>())
+        .bind(&now)
+        .bind(invocation_id)
+        .fetch_optional(pool)
+        .await?;
+        let Some(ordinal) = ordinal else {
+            anyhow::bail!("provider attempt has no matching durable reservation");
+        };
+        u32::try_from(ordinal).map_err(Into::into)
+    }
+
+    /// Attach safe response metadata to an already-started physical attempt.
+    /// `served_model` deliberately remains nullable until a provider explicitly
+    /// reports it through an authoritative usage receipt.
+    pub(crate) async fn record_provider_attempt_response(
+        &self,
+        invocation_id: &str,
+        ordinal: u32,
+        endpoint_host: Option<&str>,
+        requested_model: Option<&str>,
+        http_status: u16,
+        request_id: Option<&str>,
+    ) -> Result<()> {
+        let pool = self.storage.pool().await?;
+        // Accept only short opaque identifiers; never persist arbitrary header
+        // contents that could contain credentials or other sensitive values.
+        let endpoint_host = endpoint_host.filter(|value| {
+            value.len() <= 255
+                && value.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:%".contains(&b))
+        });
+        let requested_model = requested_model.filter(|value| {
+            value.len() <= 256
+                && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/@+-".contains(&b))
+        });
+        let request_id_hash = request_id
+            .filter(|value| value.len() <= 1024)
+            .map(|value| hex::encode(Sha256::digest(value.as_bytes())));
+        let result = sqlx::query(
+            "UPDATE provider_attempts
+             SET endpoint_host = ?, requested_model = ?, http_status = ?, request_id_hash = ?,
+                 outcome = 'response_received'
+             WHERE invocation_id = ? AND ordinal = ? AND outcome = 'started'",
+        )
+        .bind(endpoint_host)
+        .bind(requested_model)
+        .bind(i64::from(http_status))
+        .bind(request_id_hash)
+        .bind(invocation_id)
+        .bind(i64::from(ordinal))
+        .execute(pool)
+        .await?;
+        if result.rows_affected() != 1 {
+            anyhow::bail!("provider response has no active physical-attempt row");
+        }
+        Ok(())
+    }
+
+    /// Attach a response-reported model only to the latest successful
+    /// physical attempt whose persisted request identity matches this call.
+    pub(crate) async fn record_provider_attempt_served_model(
+        &self,
+        invocation_id: &str,
+        provider: &str,
+        requested_model: &str,
+        served_model: &str,
+    ) -> Result<bool> {
+        let valid_model = |value: &str| {
+            !value.is_empty()
+                && value.len() <= 256
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._:/@+-".contains(&b))
+        };
+        if !valid_model(invocation_id)
+            || !valid_model(provider)
+            || !valid_model(requested_model)
+            || !valid_model(served_model)
+        {
+            return Ok(false);
+        }
+        let pool = self.storage.pool().await?;
+        let result = sqlx::query(
+            "UPDATE provider_attempts
+             SET served_model = ?
+             WHERE invocation_id = ? AND provider = ? AND requested_model = ?
+               AND outcome = 'returned' AND http_status >= 200 AND http_status < 300
+               AND served_model IS NULL
+               AND ordinal = (
+                   SELECT MAX(ordinal) FROM provider_attempts
+                   WHERE invocation_id = ?
+               )
+               AND (
+                   SELECT COUNT(*) FROM provider_attempts
+                   WHERE invocation_id = ? AND outcome = 'returned'
+                     AND http_status >= 200 AND http_status < 300
+               ) = 1",
+        )
+        .bind(served_model)
+        .bind(invocation_id)
+        .bind(provider)
+        .bind(requested_model)
+        .bind(invocation_id)
+        .bind(invocation_id)
+        .execute(pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Mark transport completion while preserving any status/request metadata.
+    pub(crate) async fn finish_provider_attempt(
+        &self,
+        invocation_id: &str,
+        ordinal: u32,
+        returned_response: bool,
+    ) -> Result<()> {
+        let pool = self.storage.pool().await?;
+        let now = Utc::now().to_rfc3339();
+        let outcome = if returned_response { "returned" } else { "provider_error" };
+        let result = sqlx::query(
+            "UPDATE provider_attempts
+             SET outcome = ?, finished_at = ?
+             WHERE invocation_id = ? AND ordinal = ? AND outcome IN ('started', 'response_received')",
+        )
+        .bind(outcome)
+        .bind(now)
+        .bind(invocation_id)
+        .bind(i64::from(ordinal))
+        .execute(pool)
+        .await?;
+        if result.rows_affected() != 1 {
+            anyhow::bail!("physical-attempt row could not be finalized");
+        }
+        Ok(())
     }
 
     /// Release a reservation after a provider invocation failed before it
@@ -2766,6 +2988,19 @@ impl SessionStorage {
                     // enter a numbered migration and otherwise fail their first
                     // paid invocation with `no such table`.
                     spectral_schema::apply_cost_reservations_schema(&self.pool).await?;
+                    spectral_schema::apply_provider_attempts_schema(&self.pool).await?;
+
+                    // G1b: `cost_ledger.step_id` (the step journal's per-call
+                    // step attribution). Version-independent for the same
+                    // reason: a DB already stamped past the numbered cost
+                    // migrations would otherwise fail every ledger insert with
+                    // `no such column`. Additive and idempotent.
+                    spectral_schema::apply_cost_ledger_step_id_column(&self.pool).await?;
+
+                    // G3c: `cost_ledger.price_factor` (the time-of-day price
+                    // factor folded into `cost_usd`). Same posture as above.
+                    spectral_schema::apply_cost_ledger_price_factor_column(&self.pool).await?;
+                    spectral_schema::apply_provider_inventory_model_columns(&self.pool).await?;
 
                     // Version-independent: the Brain feed outbox + per-source
                     // status tables (crates/goose/src/brain_feed.rs). New
@@ -4113,7 +4348,7 @@ impl SessionStorage {
                 cache_write_tokens, input_cost, output_cost, cache_read_cost,
                 cache_write_cost, cost_usd, is_estimated, late_settlement,
                 call_purpose, trigger_ref, retry_of_call_id, pre_call_evidence,
-                tool_call_count, completion_kind
+                tool_call_count, completion_kind, step_id, price_factor
             ) VALUES (
                 ?, ?, ?, ?, ?, ?,
                 ?, (SELECT COUNT(*) FROM cost_ledger WHERE session_id = ?), ?, ?, ?, ?,
@@ -4121,7 +4356,7 @@ impl SessionStorage {
                 ?, ?, ?, ?,
                 ?, ?, ?, ?,
                 ?, ?, ?, ?,
-                ?, ?
+                ?, ?, ?, ?
             ) ON CONFLICT(call_id) DO NOTHING",
         )
         .bind(&row.call_id)
@@ -4162,6 +4397,18 @@ impl SessionStorage {
         )
         .bind(row.outcome.tool_call_count)
         .bind(row.outcome.completion_kind.as_str())
+        // G1b: the workflow step this physical call belongs to (the step in
+        // scope in this task, else the step bound to the row's session), so a
+        // leaf step's cost is the sum of its own rows. NULL = no step; the
+        // writer never invents one, and `CallPurpose` is not touched.
+        .bind(
+            crate::agents::platform_extensions::step_journal::current_step_id_for_session(
+                &row.session_id,
+            ),
+        )
+        // The time-of-day factor already folded into `cost_usd` (1.0 when
+        // none), so `cost_usd / price_factor` is the list-price cost.
+        .bind(row.provenance.price_factor.map_or(1.0, |f| f.0))
         .execute(&mut *tx)
         .await?
         .rows_affected()
@@ -4203,6 +4450,18 @@ impl SessionStorage {
             tx.commit().await?;
             return Ok(false);
         }
+
+        // J1 receipts: the models each role actually called this run, and
+        // each provider's measured prompt-cache behaviour, read off the row
+        // the ledger just accepted.
+        crate::cost_router::routing_receipt::observe_ledger_call(
+            row.provider.as_deref(),
+            row.model.as_deref(),
+            row.provenance.purpose.as_str(),
+            row.parent_session_id.is_some(),
+            row.input_tokens,
+            row.cache_read_tokens,
+        );
 
         if let Some((
             schedule_id,
@@ -4331,10 +4590,11 @@ impl SessionStorage {
     async fn get_conversation(&self, session_id: &str) -> Result<Conversation> {
         let pool = self.pool().await?;
         let rows = sqlx::query_as::<_, (String, String, i64, Option<String>, Option<String>)>(
-            // Order by created_timestamp, then by id to break ties. created_timestamp is in seconds,
-            // so messages created in the same second (e.g., tool request and response) need to
-            // maintain their insertion order via the auto-increment id.
-            "SELECT role, content_json, created_timestamp, metadata_json, message_id FROM messages WHERE session_id = ? ORDER BY created_timestamp, id",
+            // The messages table's row id is the append sequence. Timestamps
+            // are caller-supplied and seconds-resolution; a tool response may
+            // therefore be timestamped before the request that caused it.
+            // Conversation and export order must follow durable append order.
+            "SELECT role, content_json, created_timestamp, metadata_json, message_id FROM messages WHERE session_id = ? ORDER BY id",
         )
             .bind(session_id)
             .fetch_all(pool)
@@ -5401,6 +5661,99 @@ mod tests {
         assert_eq!(insights.total_sessions, NUM_CONCURRENT_SESSIONS as usize);
         let expected_tokens = 100 * NUM_CONCURRENT_SESSIONS * (NUM_CONCURRENT_SESSIONS - 1) / 2;
         assert_eq!(insights.total_tokens, expected_tokens as i64);
+    }
+
+    #[tokio::test]
+    async fn get_and_export_conversation_preserve_append_order_for_inverted_tool_timestamps() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let session = sm
+            .create_session(
+                PathBuf::from("/tmp/message-order"),
+                "message order fixture".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+
+        // The assistant request is appended first but has a later timestamp.
+        // This mirrors the native harness session where timestamp sorting
+        // returned the tool response before its call.
+        let call_id = "append-ordered-call";
+        let request = Message {
+            id: Some("request-row".to_string()),
+            role: Role::Assistant,
+            created: 1_792_070_222,
+            content: vec![MessageContent::tool_request(
+                call_id,
+                Ok(rmcp::model::CallToolRequestParams::new("developer__verify")),
+            )],
+            metadata: Default::default(),
+        };
+        let response = Message {
+            id: Some("response-row".to_string()),
+            role: Role::User,
+            created: 1_792_070_221,
+            content: vec![MessageContent::tool_response(
+                call_id,
+                Ok(rmcp::model::CallToolResult::success(vec![
+                    rmcp::model::Content::text("verification output"),
+                ])),
+            )],
+            metadata: Default::default(),
+        };
+        sm.add_message(&session.id, &request).await.unwrap();
+        sm.add_message(&session.id, &response).await.unwrap();
+
+        let assert_pair_order = |messages: &[Message]| {
+            assert_eq!(messages.len(), 2);
+            assert!(matches!(messages[0].content.first(), Some(MessageContent::ToolRequest(req)) if req.id == call_id));
+            assert!(matches!(messages[1].content.first(), Some(MessageContent::ToolResponse(resp)) if resp.id == call_id));
+        };
+
+        let loaded = sm.get_session(&session.id, true).await.unwrap();
+        assert_pair_order(loaded.conversation.as_ref().unwrap().messages());
+
+        let exported = sm.export_session(&session.id).await.unwrap();
+        let exported: Session = serde_json::from_str(&exported).unwrap();
+        assert_pair_order(exported.conversation.as_ref().unwrap().messages());
+    }
+
+    #[tokio::test]
+    async fn replace_conversation_preserves_vector_order_when_timestamps_invert() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let session = sm
+            .create_session(
+                PathBuf::from("/tmp/replaced-message-order"),
+                "replacement order fixture".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        let compacted = Conversation::new_unvalidated(vec![
+            Message::new(
+                Role::Assistant,
+                1_792_070_300,
+                vec![MessageContent::text("compaction summary")],
+            ),
+            Message::new(
+                Role::User,
+                1_792_070_200,
+                vec![MessageContent::text("retained user context")],
+            ),
+        ]);
+
+        sm.replace_conversation(&session.id, &compacted)
+            .await
+            .unwrap();
+        let loaded = sm.get_session(&session.id, true).await.unwrap();
+        let messages = loaded.conversation.as_ref().unwrap().messages();
+        assert_eq!(messages.len(), 2);
+        assert!(matches!(messages[0].content.first(), Some(MessageContent::Text(text)) if text.text == "compaction summary"));
+        assert!(matches!(messages[1].content.first(), Some(MessageContent::Text(text)) if text.text == "retained user context"));
     }
 
     #[tokio::test]
@@ -9892,6 +10245,59 @@ mod call_provenance_tests {
                 None,
                 Some("unknown".to_string()),
             )
+        );
+    }
+
+    /// G1b: a ledger row written inside a step carries that step's id, one
+    /// written outside any step carries NULL, and `call_purpose` is untouched
+    /// (step attribution is orthogonal to the physical call's purpose).
+    #[tokio::test]
+    async fn cost_ledger_insert_stamps_the_current_step_id() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let session = sm
+            .create_session(
+                temp_dir.path().to_path_buf(),
+                "g1b".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+
+        let mut in_step = row("call-in-step", &session.id);
+        in_step.provenance = CallProvenance::with_purpose(CallPurpose::Verification);
+        crate::agents::platform_extensions::step_journal::in_step_id("step-abc", async {
+            sm.append_cost_ledger(&in_step).await.unwrap();
+        })
+        .await;
+        sm.append_cost_ledger(&row("call-no-step", &session.id))
+            .await
+            .unwrap();
+
+        let pool = sm.pool_clone().await.unwrap();
+        let read = |call_id: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (Option<String>, Option<String>)>(
+                    "SELECT step_id, call_purpose FROM cost_ledger WHERE call_id = ?",
+                )
+                .bind(call_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(
+            read("call-in-step").await,
+            (
+                Some("step-abc".to_string()),
+                Some("verification".to_string())
+            )
+        );
+        assert_eq!(
+            read("call-no-step").await,
+            (None, Some("unknown".to_string()))
         );
     }
 }

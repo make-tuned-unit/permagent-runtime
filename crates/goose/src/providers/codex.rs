@@ -623,6 +623,17 @@ fn codex_mcp_config_overrides(extensions: &[ExtensionConfig]) -> Vec<String> {
 impl ProviderDef for CodexProvider {
     type Provider = Self;
 
+    /// Adapter contract: declared here, never inferred from the provider name.
+    fn adapter_contract() -> crate::providers::base::AdapterContract {
+        crate::providers::base::AdapterContract {
+            billing: crate::providers::base::BillingClass::Subscription,
+            locality: crate::providers::base::AdapterLocality::Remote,
+            auth: crate::providers::base::AdapterAuth::Session,
+            is_cli: true,
+            endpoint: None,
+        }
+    }
+
     fn metadata() -> ProviderMetadata {
         ProviderMetadata::new(
             CODEX_PROVIDER_NAME,
@@ -688,6 +699,24 @@ impl ProviderDef for CodexProvider {
                 mode_by_session: tokio::sync::RwLock::new(HashMap::new()),
             })
         })
+    }
+
+    /// Inventory presence = the configured CLI command resolves, the rule
+    /// `codex_acp` already uses. The trait default is vacuously true here
+    /// because `CODEX_COMMAND` carries a compiled default, so a machine
+    /// without the CLI listed every `codex/*` model as configured. Presence
+    /// is not login: `Session` auth keeps `authenticated` unknown.
+    /// Presence here is this adapter's own evidence check, never a default.
+    fn configured_only_by_defaults() -> bool {
+        false
+    }
+
+    fn inventory_configured() -> bool {
+        let command: String = Config::global()
+            .get_codex_command()
+            .unwrap_or_default()
+            .into();
+        crate::providers::acp_tooling::acp_adapter_installed(&command)
     }
 }
 
@@ -1358,6 +1387,96 @@ mod tests {
                 .get_args()
                 .any(|a| a.to_string_lossy() == "--full-auto"),
             "{mode:?} emits --full-auto, which codex exec no longer accepts"
+        );
+    }
+}
+
+/// `inventory_configured` through the real `Config::global()` path, in a
+/// re-invoked child of this test binary (the `storage_health` lock-child
+/// pattern). The child gets `CODEX_COMMAND` from its environment, which
+/// `Config::get_param` reads before any config file, so nothing is written
+/// to any config and no concurrent reader in this process sees a change.
+#[cfg(test)]
+mod inventory_presence_tests {
+    use super::*;
+
+    const CHILD_GATE: &str = "PERMAGENT_CODEX_PRESENCE_CHILD";
+
+    const VERDICT_PREFIX: &str = "PERMAGENT_CODEX_PRESENCE_VERDICT=";
+
+    #[test]
+    #[ignore = "subprocess helper: run only by inventory_configured_in_child with --ignored"]
+    fn presence_child() {
+        if std::env::var_os(CHILD_GATE).is_none() {
+            return;
+        }
+        println!(
+            // Leading newline: libtest --nocapture prints `test <name> ... ` on
+            // the same line first, so the verdict must start its own line.
+            "\n{VERDICT_PREFIX}{}",
+            <CodexProvider as ProviderDef>::inventory_configured()
+        );
+    }
+
+    /// Runs the ignored helper in a child with its own temporary config root,
+    /// the keyring disabled, and `CODEX_COMMAND` set only in the child's
+    /// environment. Returns the single verdict the child printed.
+    fn inventory_configured_in_child(command: &Path) -> bool {
+        let root = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "providers::codex::inventory_presence_tests::presence_child",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD_GATE, "1")
+            .env("PERMAGENT_PATH_ROOT", root.path())
+            .env("PERMAGENT_DISABLE_KEYRING", "1")
+            .env("CODEX_COMMAND", command)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "child failed: {stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let verdicts: Vec<&str> = stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix(VERDICT_PREFIX))
+            .collect();
+        match verdicts.as_slice() {
+            ["true"] => true,
+            ["false"] => false,
+            other => panic!("expected exactly one verdict, got {other:?}: {stdout}"),
+        }
+    }
+
+    /// The compiled `CODEX_COMMAND` default used to satisfy the presence
+    /// check on its own; a command that does not resolve must now refuse.
+    #[test]
+    fn codex_is_not_inventory_configured_when_its_command_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!inventory_configured_in_child(&dir.path().join("codex")));
+    }
+
+    /// A configured absolute path to an installed executable stays allowed,
+    /// and the presence check only resolves it — never runs it.
+    #[cfg(unix)]
+    #[test]
+    fn codex_is_inventory_configured_when_its_command_is_an_installed_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("codex");
+        let ran = dir.path().join("ran");
+        std::fs::write(&exe, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(inventory_configured_in_child(&exe));
+        assert!(
+            !ran.exists(),
+            "the presence check must not execute the command"
         );
     }
 }

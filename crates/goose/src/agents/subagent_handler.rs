@@ -189,6 +189,10 @@ fn get_agent_messages(params: SubagentRunParams) -> AgentMessagesFuture {
 
         let compact_worker_profile = config.compact_worker_profile;
         let agent = build_subagent_agent(config);
+        // A dispatched goal worker's soft budget may be extended while it is
+        // making progress; an explicit `max_turns` (`with_max_turns`) leaves
+        // `hard_max_turns` unset and stays a hard limit.
+        agent.set_turn_backstop(task_config.hard_max_turns.map(|v| v as u32));
 
         agent
             .update_provider(task_config.provider.clone(), &session_id)
@@ -302,6 +306,15 @@ fn get_agent_messages(params: SubagentRunParams) -> AgentMessagesFuture {
             // yielded message (already captured in `conversation`, above)
             // as a fallback for the OTHER provider-unavailable classes.
             let context_length_failure = agent.take_context_length_failure().await;
+            // W6: a billing/authentication refusal the reply ended on is the
+            // attempt's end reason — not "the worker failed". The text names
+            // the class and how many calls the provider accepted
+            // (`providers::refusal::never_served_failure_text`).
+            if let Some((refusal, accepted_calls)) = agent.take_provider_refusal().await {
+                if outcome == AgentRuntimeOutcome::Failed {
+                    return Err(anyhow!(refusal.attempt_failure_text(accepted_calls)));
+                }
+            }
             let last_text = last_message_failure_text(&conversation);
             if let Some(error) =
                 runtime_outcome_error(outcome, context_length_failure, last_text.as_deref())
@@ -976,5 +989,30 @@ mod tests {
         let (a, b) = tokio::join!(h1, h2);
         assert_eq!(a.unwrap(), "one");
         assert_eq!(b.unwrap(), "two");
+    }
+
+    /// A dispatched goal worker (`TaskConfig::new`) gets an extendable
+    /// budget; an explicit per-delegate `max_turns` stays a hard limit.
+    #[test]
+    fn explicit_max_turns_drops_the_extension() {
+        let provider: std::sync::Arc<dyn crate::providers::base::Provider> =
+            std::sync::Arc::new(HintSensitiveProvider {
+                model_config: crate::model::ModelConfig::new_or_fail("turn-budget-test"),
+                seen_system: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            });
+        let dir = std::path::Path::new("/tmp");
+        let worker = crate::agents::subagent_task_config::TaskConfig::new(
+            provider.clone(),
+            "s",
+            dir,
+            Vec::new(),
+        );
+        assert!(worker.hard_max_turns.is_some());
+        assert!(worker.hard_max_turns >= worker.max_turns);
+        let reviewer =
+            crate::agents::subagent_task_config::TaskConfig::new(provider, "s", dir, Vec::new())
+                .with_max_turns(Some(3));
+        assert_eq!(reviewer.max_turns, Some(3));
+        assert_eq!(reviewer.hard_max_turns, None);
     }
 }

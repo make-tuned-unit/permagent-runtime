@@ -25,8 +25,8 @@
 use chrono::NaiveDate;
 
 use super::capability_directory::{
-    validate_graduation, CapabilityDirectory, RoleEvidence, DAG_SELECTION_PASS_FLOOR,
-    MICRO_SUITE_PASS_FLOOR, SCHEMA_VERSION,
+    CapabilityDirectory, DAG_SELECTION_PASS_FLOOR, MICRO_SUITE_PASS_FLOOR, RoleEvidence,
+    SCHEMA_VERSION, validate_graduation,
 };
 use super::knowledge::KB_SNAPSHOT_STALE_AFTER_DAYS;
 use super::recommend::{AvailableModel, WorkflowRole};

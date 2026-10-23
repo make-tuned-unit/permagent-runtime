@@ -258,6 +258,15 @@ fn read_role_cost(conn: &Connection) -> Result<(Option<f64>, Option<f64>, Option
 pub trait CostReader {
     /// Total cost for the run whose session DB lives under `data_root`.
     fn read_total(&self, data_root: &Path) -> Result<CostReading>;
+
+    /// The distinct `provider/model`s the run's ledger recorded (L2's
+    /// cross-check against the `role_models` receipt). `None` = unknown (no
+    /// ledger, or one without provider/model columns). The default knows
+    /// nothing, so a test double need not implement it.
+    fn read_models(&self, data_root: &Path) -> Result<Option<Vec<String>>> {
+        let _ = data_root;
+        Ok(None)
+    }
 }
 
 /// The production reader: opens the ledger SQLite DB under a data root.
@@ -279,6 +288,54 @@ impl CostReader for LedgerCostReader {
         }
         read_ledger_db(&db)
     }
+
+    fn read_models(&self, data_root: &Path) -> Result<Option<Vec<String>>> {
+        let db = Self::db_path(data_root);
+        if !db.exists() {
+            return Ok(None);
+        }
+        read_ledger_models(&db)
+    }
+}
+
+/// The distinct non-empty `provider/model` pairs in a ledger DB, sorted.
+/// `None` when the DB has no `cost_ledger` table or it lacks the
+/// `provider`/`model` columns.
+pub fn read_ledger_models(db_path: &Path) -> Result<Option<Vec<String>>> {
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("opening cost-ledger db {}", db_path.display()))?;
+    let table_exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='cost_ledger'",
+            [],
+            |row| row.get(0),
+        )
+        .context("probing for cost_ledger table")?;
+    if table_exists == 0
+        || !has_column(&conn, "cost_ledger", "provider")?
+        || !has_column(&conn, "cost_ledger", "model")?
+    {
+        return Ok(None);
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT DISTINCT provider, model FROM cost_ledger \
+             WHERE provider IS NOT NULL AND provider != '' AND model IS NOT NULL AND model != ''",
+        )
+        .context("preparing ledger model listing")?;
+    let mut rows = stmt.query([]).context("listing ledger models")?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let provider: String = row.get(0)?;
+        let model: String = row.get(1)?;
+        out.push(format!("{provider}/{model}"));
+    }
+    out.sort();
+    out.dedup();
+    Ok(Some(out))
 }
 
 /// Sum the `cost_ledger` of an existing SQLite database. A database without the
@@ -675,5 +732,45 @@ mod tests {
         let one = worker_offset_usd(Some(1_000)).unwrap();
         let ten = worker_offset_usd(Some(10_000)).unwrap();
         assert!((ten - one * 10.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn ledger_models_are_listed_distinct_and_unknown_without_columns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("permagent.db");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute(
+            "CREATE TABLE cost_ledger (call_id TEXT PRIMARY KEY, provider TEXT, model TEXT, \
+             cost_usd REAL NOT NULL DEFAULT 0)",
+            [],
+        )
+        .unwrap();
+        for (i, (p, m)) in [
+            ("openai", "gpt-5.4-mini"),
+            ("openai", "gpt-5.4-mini"),
+            ("anthropic", "claude-fable-5"),
+            ("", "x"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            conn.execute(
+                "INSERT INTO cost_ledger (call_id, provider, model) VALUES (?1, ?2, ?3)",
+                params![format!("c{i}"), p, m],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        assert_eq!(
+            read_ledger_models(&db).unwrap(),
+            Some(vec![
+                "anthropic/claude-fable-5".to_string(),
+                "openai/gpt-5.4-mini".to_string()
+            ])
+        );
+        // The reduced fixture schema (no provider/model) reads as unknown.
+        let old = tmp.path().join("old.db");
+        seed_db(&old, &[(0.1, 0)]);
+        assert_eq!(read_ledger_models(&old).unwrap(), None);
     }
 }

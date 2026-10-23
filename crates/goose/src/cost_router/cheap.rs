@@ -77,7 +77,7 @@
 
 use super::tier::Tier;
 use crate::providers::base::Usage;
-use crate::providers::canonical::{cost_of, maybe_get_canonical_model};
+use crate::providers::canonical::{cost_of, maybe_get_pricing};
 
 // ── Config keys (all optional; unset ⇒ the derived default) ───────────────────
 
@@ -149,8 +149,11 @@ fn reference_workload() -> Usage {
 /// the ranking and the cost ledger). This is the single ranking key; it reads the
 /// same [`crate::providers::canonical`] table `cost_of` bills against.
 pub fn reference_cost_for(provider: &str, model: &str) -> Option<f64> {
-    let m = maybe_get_canonical_model(provider, model)?;
-    cost_of(&reference_workload(), &m.cost)
+    // `maybe_get_pricing`, not the canonical row: it also reaches models the
+    // registry has no row for (Kimi's `kimi-k2.5` and `deepseek-chat` left
+    // upstream's table), which the ledger bills and the ladder must rank.
+    let pricing = maybe_get_pricing(provider, model)?;
+    cost_of(&reference_workload(), &pricing)
 }
 
 // ── A cheap-cloud candidate ──────────────────────────────────────────────────
@@ -376,14 +379,12 @@ pub fn discover_priced_candidates(is_key_set: &impl Fn(&str) -> bool) -> Vec<Pri
         if key_env.is_empty() || !is_key_set(key_env) {
             continue;
         }
-        for model in &provider.models {
-            if let Some(cost) = reference_cost_for(&provider.name, &model.name) {
-                out.push(PricedCandidate::new(
-                    &provider.name,
-                    &model.name,
-                    key_env,
-                    cost,
-                ));
+        // Discovered ∪ declarative ∪ knowledge base; an unpriced model has no
+        // cost to rank by, so it never reaches the ladder.
+        let declared: Vec<String> = provider.models.iter().map(|m| m.name.clone()).collect();
+        for model in super::discovered::available_models_with(&provider.name, &declared) {
+            if let Some(cost) = reference_cost_for(&provider.name, &model) {
+                out.push(PricedCandidate::new(&provider.name, &model, key_env, cost));
             }
         }
     }
@@ -728,7 +729,7 @@ mod tests {
     fn end_to_end_cheap_path_then_tier_escalation() {
         // The full "cheapest but required path, escalate on failure" story:
         // start cheapest keyed → walk the cheap ladder → then the TIER ladder.
-        use crate::cost_router::tier::{next_after, Attempt, Next, Tier};
+        use crate::cost_router::tier::{Attempt, Next, Tier, next_after};
 
         let l = build_ladder(
             vec![cheap_a(), cheap_b()],

@@ -6,6 +6,8 @@
   "api_key_env": "MOONSHOT_API_KEY",
   "base_url": "https://api.moonshot.ai/v1/chat/completions",
   "models": [
+    {"name": "kimi-k3", "context_limit": 262144},
+    {"name": "kimi-k2.7-code", "context_limit": 262144},
     {"name": "kimi-k2.6", "context_limit": 262144},
     {"name": "kimi-k2.5", "context_limit": 262144},
     {"name": "kimi-k2-thinking", "context_limit": 262144},

@@ -268,6 +268,7 @@ pub fn test_config_root() -> PathBuf {
 /// loud and immediate, not silent corruption.
 #[doc(hidden)]
 pub fn pin_config_to_temp_root_for_tests() {
+    preserve_real_toolchain_homes();
     let root = test_config_root();
     // A pid can be reused; start from an empty directory so a previous run's
     // leftovers cannot decide this one's results.
@@ -275,6 +276,51 @@ pub fn pin_config_to_temp_root_for_tests() {
     std::fs::create_dir_all(&root).expect("test config root");
     env::set_var("PERMAGENT_PATH_ROOT", &root);
     Config::init_for_tests(&root);
+}
+
+/// Pin the toolchain managers to their real homes, before any test points
+/// `HOME` at a temporary directory.
+///
+/// Many tests redirect the process-wide `HOME` (`env_lock`, `set_var`) while
+/// other tests in the same process run `cargo`, `rustc` or `rustfmt` through
+/// the repository's hermit shims. A shim finds its state and its rustup
+/// toolchain under `HOME`, so under a temporary `HOME` it downloaded hermit,
+/// rustup and a whole toolchain (about 1.5 GiB) into that temporary directory,
+/// which then could not be removed while the download was still writing. Each
+/// leaked directory held a full toolchain (18 of them, 26 GiB, on 2026-09-29).
+/// Exporting the real locations once, at process start, makes every child
+/// process reuse them whatever `HOME` is later. A variable already set, or a
+/// location that does not exist, is left alone.
+///
+/// Public because the lib ctor below covers only this crate's own unit tests:
+/// every integration-test binary (`crates/*/tests/*.rs`) links the library
+/// without `cfg(test)`, so one that points `HOME` at a tempdir must call this
+/// first, before it sets `HOME`.
+#[doc(hidden)]
+pub fn preserve_real_toolchain_homes() {
+    let Some(home) = env::var_os("HOME").map(PathBuf::from) else {
+        return;
+    };
+    let homes: [(&str, &[&str]); 3] = [
+        ("RUSTUP_HOME", &[".rustup"]),
+        ("CARGO_HOME", &[".cargo"]),
+        (
+            "HERMIT_STATE_DIR",
+            &["Library/Caches/hermit", ".cache/hermit"],
+        ),
+    ];
+    for (var, candidates) in homes {
+        if env::var_os(var).is_some() {
+            continue;
+        }
+        if let Some(dir) = candidates
+            .iter()
+            .map(|candidate| home.join(candidate))
+            .find(|dir| dir.is_dir())
+        {
+            env::set_var(var, dir);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -338,6 +384,17 @@ fn announce_config_change<S: AsRef<str>>(keys: &[S], change: &str, secret: bool,
     if !changed || keys.is_empty() {
         return;
     }
+    // Keep routing caches coherent for every successful config writer, not
+    // only the Settings HTTP handlers. In particular, approved config/model
+    // changes and CLI/configure flows write through this same Config API.
+    // Only key names are inspected; secret values never cross this boundary.
+    // Config is also the input to adapter endpoint/auth/billing resolvers and
+    // inventory policy keys; provider config-key schemas evolve independently
+    // from this module. Invalidate after every actual Config mutation so new
+    // routing-relevant keys cannot leave a stale candidate snapshot behind.
+    // This runs only after a successful, non-noop mutation; values are never
+    // logged here.
+    crate::cost_router::invalidate_derived_role_map();
     crate::events::emit(crate::events::config_changed(keys, change, secret));
 }
 
@@ -2886,6 +2943,37 @@ mod tests {
         std::env::remove_var("TEST_PRECEDENCE");
 
         Ok(())
+    }
+
+    #[test]
+    fn toolchain_homes_guard_keeps_preset_vars_and_pins_only_existing_real_dirs() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(".rustup")).unwrap();
+        std::fs::create_dir(home.path().join(".cargo")).unwrap();
+        // Neither Library/Caches/hermit nor .cache/hermit exists under this HOME.
+        let _guard = env_lock::lock_env([
+            ("HOME", Some(home.path().to_str().unwrap())),
+            ("RUSTUP_HOME", None),
+            ("CARGO_HOME", Some("/already/chosen")),
+            ("HERMIT_STATE_DIR", None),
+        ]);
+
+        preserve_real_toolchain_homes();
+
+        assert_eq!(
+            env::var_os("RUSTUP_HOME"),
+            Some(home.path().join(".rustup").into_os_string()),
+            "a missing variable is pinned to the real directory that exists"
+        );
+        assert_eq!(
+            env::var("CARGO_HOME").unwrap(),
+            "/already/chosen",
+            "a variable already set is left alone even when ~/.cargo exists"
+        );
+        assert!(
+            env::var_os("HERMIT_STATE_DIR").is_none(),
+            "a location that does not exist is not pinned"
+        );
     }
 
     #[test]

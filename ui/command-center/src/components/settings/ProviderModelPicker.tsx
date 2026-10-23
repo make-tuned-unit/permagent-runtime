@@ -6,6 +6,7 @@ import { useCommandCenter, type ProviderInfo } from '../../lib/store';
 import { font, radius, space, type as typeScale } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
+import { ModelFreshness } from './ModelFreshness';
 import { catalogue, describeModel, matchesQuery, mergeModelLists, type ModelEntry } from './modelCatalog';
 
 export type ProviderModelValue = { provider: string | null; model: string | null };
@@ -328,6 +329,7 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
               || provider.displayName.toLowerCase().includes(q.toLowerCase()));
           const entries = q && !providerNameMatches ? all.filter(m => matchesQuery(m, q)) : all;
           const isExpanded = expanded === provider.name;
+          const unpriced = new Set((provider.discoveredModels ?? []).filter(m => !m.priced).map(m => m.id));
           return <div key={provider.name}>
             <button
               type="button"
@@ -352,6 +354,16 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
                 <FiChevronDown size={11} className={isExpanded ? 'rotate-180' : ''} />
               </span>
             </button>
+
+            {isExpanded && <div
+              className="flex justify-end px-3 py-1"
+              style={{ backgroundColor: colors.bg }}
+            >
+              <ModelFreshness
+                updatedAt={provider.discoveredAt}
+                onRefreshed={() => setModels(prev => { const next = { ...prev }; delete next[provider.name]; return next; })}
+              />
+            </div>}
 
             {isExpanded && modelErrors[provider.name] && <div
               role="status"
@@ -381,6 +393,9 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
                 <span className="flex flex-col min-w-0 items-start">
                   <span className="truncate w-full" style={{ ...typeScale.caption, fontFamily: font.body }}>
                     {entry.label}
+                    {unpriced.has(entry.id) && <span
+                      style={{ ...typeScale.micro, fontFamily: font.body, color: colors.textMuted, marginLeft: space.md }}
+                    >no price yet</span>}
                   </span>
                   {/* The id stays visible — it is what gets configured, logged
                       and quoted in a bug report — but it is secondary now,

@@ -133,12 +133,258 @@ pub(crate) fn worktree_scope_brief(worktree: &Path) -> String {
 
 /// Put the actual execution directory before any preserved task paths. The
 /// original contract remains byte-for-byte task data, not a cwd override.
-fn scoped_worker_prompt(instructions: &str, worktree: &Path) -> String {
+/// `environment` is [`worker_environment_block`]'s output: it sits between
+/// the scope brief and the task, so before the codebase map the task carries.
+fn scoped_worker_prompt(instructions: &str, worktree: &Path, environment: &str) -> String {
     format!(
         "{}{}\n\n{}",
         worktree_scope_brief(worktree),
-        dependency_setup_brief(worktree),
+        environment,
         instructions
+    )
+}
+
+/// K3: the brief's ENVIRONMENT section for a worktree the host bootstrapped
+/// ([`super::worktree_env::bootstrap_worktree`]), as `"\n\n<section>"`. The
+/// older Node preflight ("run `npm ci` here yourself") is kept only when the
+/// root Node project was NOT prepared, so the two never contradict.
+pub(crate) fn worker_environment_block(
+    report: &super::worktree_env::EnvironmentReport,
+    worktree: &Path,
+) -> String {
+    worker_environment_block_for(report, worktree, &[])
+}
+
+/// 2026-09-29 (M2): [`worker_environment_block`] for a goal whose likely
+/// files are known ([`goal_likely_files`]). The Node preflight ("run `npm ci`
+/// here") and the Environment section's description of other ecosystems'
+/// projects appear only when the goal's files are in that ecosystem, or when
+/// nothing is known yet (`likely_files` empty or naming no ecosystem). b0
+/// sphinx: a karma `package.json` made every brief of a Python fix say "run
+/// `npm ci`", which failed, three attempts running.
+pub(crate) fn worker_environment_block_for(
+    report: &super::worktree_env::EnvironmentReport,
+    worktree: &Path,
+    likely_files: &[String],
+) -> String {
+    let relevant =
+        super::worktree_env::ecosystems_of_paths(likely_files.iter().map(String::as_str));
+    let relevant = (!relevant.is_empty()).then_some(relevant);
+    // 2026-09-29 (b1 forensics, django-11964): with the goal's files not
+    // known, a repository that is ALSO another language's project (Django
+    // ships a `package.json` for its JS tests) is not told to `npm install`:
+    // that created an untracked 3,197-line lockfile which was committed and
+    // blew the review window. A Node-only repository still gets it.
+    let node_relevant = match relevant.as_ref() {
+        Some(set) => set.contains(&super::worktree_env::Ecosystem::Node),
+        None => !root_has_non_node_project(worktree),
+    };
+    let preflight = if report.node_ready() || !node_relevant {
+        String::new()
+    } else {
+        dependency_setup_brief(worktree)
+    };
+    format!(
+        "\n\n{}{}",
+        report.brief_section_for(relevant.as_ref()),
+        preflight
+    )
+}
+
+/// Whether `worktree`'s root is also a project of a language other than Node
+/// (a Python, Rust or Go marker next to its `package.json`).
+fn root_has_non_node_project(worktree: &Path) -> bool {
+    [
+        "pyproject.toml",
+        "setup.py",
+        "setup.cfg",
+        "requirements.txt",
+        "tox.ini",
+        "Cargo.toml",
+        "go.mod",
+    ]
+    .iter()
+    .any(|marker| worktree.join(marker).is_file())
+}
+
+/// 2026-09-29 (M2/M5): the environment part of a goal worker's brief —
+/// [`worker_environment_block_for`] with the goal's likely files, then
+/// [`acceptance_commands_block`] for the commands the task names, checked
+/// against the PATH this worktree's worker will have.
+pub(crate) async fn worker_environment_brief(
+    task: &GoalTask,
+    report: &super::worktree_env::EnvironmentReport,
+    worktree: &Path,
+) -> String {
+    #[cfg(not(windows))]
+    let login_path = super::developer::shell::shared_login_path()
+        .get()
+        .await
+        .map(|p| p.to_string());
+    #[cfg(windows)]
+    let login_path: Option<String> = None;
+    format!(
+        "{}{}",
+        worker_environment_block_for(report, worktree, &goal_likely_files(task)),
+        acceptance_commands_block(&task.instructions, worktree, login_path.as_deref(), report)
+    )
+}
+
+/// Path-like tokens with a source or manifest extension.
+static LIKELY_PATH_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?:^|[\s`'(\[])((?:[\w.-]+/)*[\w.-]+\.[A-Za-z]{1,6})\b").expect("static regex")
+});
+
+/// 2026-09-29 (M2): the files a goal is likely to change: the planner's
+/// identifier scan, plus every source-file path in the goal's instructions
+/// (the goal text, the previous attempt's diff). Manifests and the previous
+/// attempt's list of files it merely READ do not count: b0 sphinx's third
+/// attempt read `package.json`, which says nothing about what the fix
+/// touches. Empty when nothing is known.
+pub(crate) fn goal_likely_files(task: &GoalTask) -> Vec<String> {
+    likely_files_from(
+        task.code_map
+            .as_ref()
+            .map(|request| request.planner_files.as_slice())
+            .unwrap_or_default(),
+        &task.instructions,
+    )
+}
+
+pub(crate) fn likely_files_from(planner_files: &[String], instructions: &str) -> Vec<String> {
+    let mut files: Vec<String> = planner_files.to_vec();
+    for line in instructions.lines().filter(|line| {
+        !line
+            .trim_start()
+            .starts_with("Files the previous attempt read")
+    }) {
+        for caps in LIKELY_PATH_RE.captures_iter(line) {
+            let path = caps[1].trim_matches('.').to_string();
+            if super::worktree_env::source_ecosystem_for_path(&path).is_some()
+                && !files.contains(&path)
+            {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
+/// 2026-09-29 (M5): the commands the task names, checked against the PATH
+/// this worktree's worker will have (the prepared environment first — its
+/// planned entries while the install is still running — then the login
+/// PATH). A command that runs as written is not mentioned; a rewrite to an
+/// equivalent that exists is stated; a command whose program cannot be found
+/// is named as NOT something the worker must make pass. Empty when there is
+/// nothing to say.
+pub(crate) fn acceptance_commands_block(
+    instructions: &str,
+    worktree: &Path,
+    login_path: Option<&str>,
+    report: &super::worktree_env::EnvironmentReport,
+) -> String {
+    use super::developer::verify::{commands_named_in, ground_command, GroundedCommand};
+    use super::worktree_env::{Ecosystem, ProjectOutcome, ReportState};
+    // The brief's own "dropped" line names its commands; do not announce them
+    // a second time.
+    let instructions = instructions
+        .lines()
+        .filter(|line| {
+            !line
+                .trim_start()
+                .starts_with(super::dispatch_brief::DROPPED_CRITERIA_LINE_PREFIX)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let commands = commands_named_in(&instructions);
+    if commands.is_empty() {
+        return String::new();
+    }
+    // U4: a command of an ecosystem whose bootstrap failed here is dropped
+    // (the S2 rule, `criterion_drop_reason`), not handed to the worker.
+    let bootstrap_failed = |ecosystem: Ecosystem| {
+        report.projects.iter().any(|p| {
+            p.ecosystem == ecosystem
+                && matches!(
+                    p.outcome,
+                    ProjectOutcome::Failed { .. } | ProjectOutcome::Blocked(_)
+                )
+        })
+    };
+    let no_changed_files = std::collections::BTreeSet::new();
+    let mut dropped: Vec<String> = Vec::new();
+    let activation = super::worktree_env::process_activation(worktree);
+    let inherited = std::env::var("PATH").ok();
+    let path_value = activation
+        .as_ref()
+        .map(|a| a.child_env(login_path.or(inherited.as_deref())))
+        .and_then(|env| env.into_iter().find(|(k, _)| k == "PATH").map(|(_, v)| v))
+        .or_else(|| login_path.map(str::to_string))
+        .or(inherited);
+    // While the install runs, the environment's own programs do not exist
+    // yet; do not call them missing.
+    let python_pending = report.state == ReportState::Installing
+        && report
+            .projects
+            .iter()
+            .any(|p| p.ecosystem == Ecosystem::Python);
+    let resolves = |program: &str| {
+        (python_pending
+            && matches!(
+                program,
+                "python" | "python3" | "pip" | "pip3" | "pytest" | "py.test"
+            ))
+            || super::worktree_env::resolve_program(program, path_value.as_deref(), worktree)
+                .is_some()
+    };
+    let mut lines: Vec<String> = Vec::new();
+    // AI4: the commands as criteria, so a bare whole-suite one can be judged
+    // against the targeted ones beside it.
+    let as_criteria: Vec<String> = commands.iter().map(|c| format!("run `{c}`")).collect();
+    for (command, as_criterion) in commands.iter().zip(&as_criteria) {
+        if let Some(reason) = super::developer::verify::criterion_drop_reason(
+            as_criterion,
+            &no_changed_files,
+            &bootstrap_failed,
+        )
+        .or_else(|| {
+            super::developer::verify::whole_suite_superseded_reason(as_criterion, &as_criteria)
+        }) {
+            dropped.push(reason);
+            continue;
+        }
+        if let Some(note) =
+            super::developer::verify::whole_suite_scope_note(as_criterion, &as_criteria)
+        {
+            lines.push(format!(
+                "- `{command}` runs the whole suite: {note}, and run that check instead."
+            ));
+        }
+        match ground_command(command, &resolves) {
+            GroundedCommand::Runnable => {}
+            GroundedCommand::Rewritten {
+                command: rewritten,
+                note,
+            } => lines.push(format!(
+                "- `{command}` cannot run here as written ({note}): run `{rewritten}` instead; \
+                 it checks the same thing."
+            )),
+            GroundedCommand::Unrunnable { reason, .. } => lines.push(format!(
+                "- `{command}` is UN-RUNNABLE here: {reason}. It is not something you must make \
+                 pass — do not spend turns trying to make it run; say in your report that it \
+                 could not run, and why."
+            )),
+        }
+    }
+    if let Some(line) = super::dispatch_brief::dropped_criteria_line(&dropped) {
+        lines.push(line.trim_end().to_string());
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\nCOMMANDS IN YOUR TASK, CHECKED AGAINST THIS WORKTREE'S PATH BY THE HOST:\n{}",
+        lines.join("\n")
     )
 }
 
@@ -158,6 +404,52 @@ pub(crate) fn worker_git_env(hooks_dir: Option<&PathBuf>) -> Vec<(String, String
         ));
     }
     pairs
+}
+
+/// The [`GoalOutcome::Failed`] text for an in-process worker whose reply loop
+/// ended at its turn cap (`subagent_task_config::DEFAULT_SUBAGENT_MAX_TURNS`)
+/// with the attempt unfinished. The run itself only reports a bare runtime
+/// failure for that stop, the same one every unclassified failure gets, so
+/// [`InternalSubagentEngine`] substitutes this exact text when the run's last
+/// message was the loop's own turn-cap notice. `orchestrator`'s checkpoint
+/// reason matches on it. Worded to trip none of the orchestrator's
+/// failure-text classifiers (it is neither a transport failure nor a wall
+/// ceiling), so retry routing is unchanged.
+pub const TURN_CAP_FAILURE: &str = "worker stopped at its turn cap with the attempt unfinished";
+
+/// The [`GoalOutcome::Failed`] text for an in-process worker that reached a
+/// turn-budget progress check without recent progress (no file edit or
+/// passing check in its last few turns — `after_turn::WorkerTurnBudget`),
+/// so its budget was not extended. `orchestrator`'s checkpoint reason tags
+/// it `stalled`. Like [`TURN_CAP_FAILURE`], it trips none of the
+/// orchestrator's failure-text classifiers.
+pub const STALLED_FAILURE: &str =
+    "worker stopped at a turn-budget progress check with no recent progress";
+
+/// The failure text a turn-limit stop maps to, when `msg` is the reply
+/// loop's own stop notice ([`crate::agents::agent::MAX_TURNS_REACHED_TEXT`]
+/// or [`crate::agents::agent::MAX_TURNS_STALLED_TEXT`]).
+fn turn_stop_failure(msg: &Message) -> Option<&'static str> {
+    if msg.role != rmcp::model::Role::Assistant {
+        return None;
+    }
+    let text = msg.as_concat_text();
+    if text == crate::agents::agent::MAX_TURNS_REACHED_TEXT {
+        Some(TURN_CAP_FAILURE)
+    } else if text == crate::agents::agent::MAX_TURNS_STALLED_TEXT {
+        Some(STALLED_FAILURE)
+    } else {
+        None
+    }
+}
+
+/// The failure text an in-process run reports: the turn-stop text when its
+/// last message was a turn-limit stop notice, otherwise the run's own error.
+fn internal_run_failure_text(error: String, turn_stop: Option<&'static str>) -> String {
+    match turn_stop {
+        Some(text) => text.to_string(),
+        None => error,
+    }
 }
 
 /// Terminal outcome of a dispatched goal, produced by every engine.
@@ -379,6 +671,74 @@ pub struct GoalTask {
     /// re-derived inside the engine from a working dir that may be a worktree.
     /// `None` leaves the worker with no bridge, as before.
     pub project_id: Option<String>,
+    /// What the worker's codebase map needs besides its worktree. The map is
+    /// built from the worktree right after it is cut
+    /// ([`worktree_code_map_section`]) — per dispatch, never reused from an
+    /// earlier build — and appended to the task. `None`: no map section.
+    pub code_map: Option<WorkerMapRequest>,
+}
+
+impl GoalTask {
+    /// Lane N: the task of a best-of partner attempt — the same brief, seed,
+    /// time bound, identities and budget task as `self`, and nothing of the
+    /// first attempt's run: no progress channel (the receipt tracker belongs
+    /// to the primary), so the engine cuts its own fresh worktree off the same
+    /// baseline and opens its own session.
+    pub fn independent_copy(&self) -> GoalTask {
+        GoalTask {
+            card_title: self.card_title.clone(),
+            instructions: self.instructions.clone(),
+            working_dir: self.working_dir.clone(),
+            baseline_commit: self.baseline_commit.clone(),
+            timeout: self.timeout,
+            output_tx: None,
+            parent_session_id: self.parent_session_id.clone(),
+            goal_id: self.goal_id.clone(),
+            budget_task_id: self.budget_task_id.clone(),
+            billing_class: self.billing_class,
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            cli_identity: self.cli_identity.clone(),
+            project_id: self.project_id.clone(),
+            code_map: self.code_map.clone(),
+        }
+    }
+}
+
+/// What a goal worker's map needs besides the worktree itself. Built by the
+/// orchestrator at dispatch from the goal card; rendered by the engine once
+/// the worktree exists (`code_map::worker_code_map_block`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkerMapRequest {
+    pub project_id: String,
+    /// The goal's title and description.
+    pub goal_text: String,
+    /// Files the planner's identifier scan found (relative to the project
+    /// root), from `roadmap_planning.planner_complexity_signals`.
+    pub planner_files: Vec<String>,
+    /// The identifiers that scan resolved.
+    pub planner_identifiers: Vec<String>,
+    /// The file a skipped planner's decision rested on
+    /// (`roadmap_planning.planner_skipped.target`) and, in a few words, why —
+    /// it leads the worker's "Start here" list. Also in `planner_files`.
+    pub planner_target: Option<(String, String)>,
+    /// Compact worker profile bounds `(max_lines, max_chars)`; `None` for the
+    /// default profile.
+    pub compact_bounds: Option<(usize, usize)>,
+}
+
+/// The worker's codebase-map section, built from `worktree` — the tree it
+/// will edit — at spawn: `"\n\n<block>"`, or empty when the task carries no
+/// map request. The block is always present for a goal dispatch: a map, the
+/// stored fallback, or one line saying there is none and why.
+pub(crate) async fn worktree_code_map_section(task: &GoalTask, worktree: &Path) -> String {
+    match &task.code_map {
+        Some(request) => format!(
+            "\n\n{}",
+            super::code_map::worker_code_map_block(request, worktree).await
+        ),
+        None => String::new(),
+    }
 }
 
 /// Timestamped evidence that an external worker produced stdout. The timestamp
@@ -582,6 +942,41 @@ pub struct InternalSubagentEngine {
     /// tools` layer, outside the extension-grant mechanism entirely — see
     /// that function's own doc comment) is dropped for a compact worker too.
     pub compact_worker_profile: bool,
+    /// Role-scoped sampling temperature (`PERMAGENT_ROLE_<ROLE>_TEMPERATURE`)
+    /// for this worker, resolved by the dispatching orchestrator; `None` for an
+    /// escalation-worker attempt or when the role's variable is unset. Takes
+    /// precedence over `GOOSE_TEMPERATURE`.
+    pub temperature: Option<f32>,
+    /// Persistent dispatch barrier: every attempt of this engine, including a
+    /// best-of partner started later, waits until the orchestrator has
+    /// persisted and bound the primary attempt-start event.
+    pub dispatch_start_signal: Option<CancellationToken>,
+}
+
+async fn wait_for_dispatch_start(
+    start_signal: Option<CancellationToken>,
+    cancellation: &CancellationToken,
+) -> Result<(), String> {
+    let Some(start_signal) = start_signal else {
+        return Ok(());
+    };
+    if cancellation.is_cancelled() {
+        return Err("dispatch_cancelled_before_worker_start".to_string());
+    }
+    if start_signal.is_cancelled() {
+        return Ok(());
+    }
+    tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => Err("dispatch_cancelled_before_worker_start".to_string()),
+        _ = start_signal.cancelled() => {
+            if cancellation.is_cancelled() {
+                Err("dispatch_cancelled_before_worker_start".to_string())
+            } else {
+                Ok(())
+            }
+        },
+    }
 }
 
 #[async_trait]
@@ -639,6 +1034,12 @@ impl GoalEngine for InternalSubagentEngine {
         // the worker's own assigned worktree.
         point_session_at_worktree(&self.session_manager, &session_id, &worktree).await?;
 
+        // K1: a runnable, isolated environment for the worktree before the
+        // worker's first turn — bounded, never fatal, reported in the brief.
+        // `GooseMode::Auto` is this worker's own mode (the session above).
+        let environment =
+            super::worktree_env::bootstrap_worktree(&worktree, &session_id, GooseMode::Auto).await;
+
         // Route this goal to its workflow role's model (#730 wiring — configured,
         // else derived) when the orchestrator resolved one; otherwise clone the parent session's
         // provider+model — the single-model fallback, never a baked-in default.
@@ -652,6 +1053,10 @@ impl GoalEngine for InternalSubagentEngine {
                             rm.provider, rm.model, e
                         )
                     })?;
+                let mc = match self.temperature {
+                    Some(t) => mc.with_temperature(Some(t)),
+                    None => mc,
+                };
                 (rm.provider.clone(), mc)
             }
             None => (
@@ -669,6 +1074,26 @@ impl GoalEngine for InternalSubagentEngine {
         // the old default happened to resolve to a registry-creatable model,
         // and nothing else was holding this path up.
         let task_provider = match &self.model_override {
+            // A role temperature on the session's own model needs a provider
+            // built with it; keep the live provider if that cannot be built.
+            None if self.temperature.is_some() => {
+                match providers::create(
+                    &provider_name,
+                    model_config.with_temperature(self.temperature),
+                    self.extensions.clone(),
+                )
+                .await
+                {
+                    Ok(p) => p,
+                    Err(e) => {
+                        tracing::warn!(
+                            target: "permagentd::brain",
+                            "role temperature not applied to the session model: {e}"
+                        );
+                        Arc::clone(&self.provider)
+                    }
+                }
+            }
             None => Arc::clone(&self.provider),
             Some(_) => providers::create(&provider_name, model_config, self.extensions.clone())
                 .await
@@ -679,7 +1104,12 @@ impl GoalEngine for InternalSubagentEngine {
         // non-caching provider forfeits the warm-prefix saving. Fires only when the
         // role map selected this provider (not the parent-model fallback).
         if let Some(role) = self.role {
-            let supports_cache = task_provider.supports_cache_control().await;
+            // J3: `supports_cache_control` means "takes explicit cache
+            // markers"; a provider that caches automatically answers false
+            // yet caches (2026-09-29: 72-86% measured hit rates under this
+            // warning). Warn only when this process MEASURED no caching.
+            let supports_cache = task_provider.supports_cache_control().await
+                || !crate::cost_router::routing_receipt::cache_absence_measured(&provider_name);
             if crate::cost_router::cache_guard_should_warn(
                 role,
                 self.model_override.is_some(),
@@ -713,9 +1143,11 @@ impl GoalEngine for InternalSubagentEngine {
         )
         .with_compact_worker_profile(self.compact_worker_profile);
 
+        let code_map = worktree_code_map_section(&task, &work_dir).await;
         let worker_prompt = scoped_worker_prompt(
-            &format!("{}{}", task.instructions, COMMIT_ONLY_BRIEF),
+            &format!("{}{}{}", task.instructions, code_map, COMMIT_ONLY_BRIEF),
             &work_dir,
+            &worker_environment_brief(&task, &environment, &work_dir).await,
         );
         let recipe = Recipe::builder()
             .version("1.0.0")
@@ -737,10 +1169,20 @@ impl GoalEngine for InternalSubagentEngine {
         // `on_message` is a synchronous `Fn` invoked from inside the agent's
         // own reply loop (`subagent_handler::get_agent_messages`), not from
         // an async task that could `.await` a lock.
+        let dispatch_start_signal = self.dispatch_start_signal.clone();
         let captured_plan: Arc<std::sync::Mutex<(Option<String>, bool)>> =
             Arc::new(std::sync::Mutex::new((None, false)));
         let captured_plan_for_hook = Arc::clone(&captured_plan);
+        // Whether the LATEST message was one of the reply loop's turn-limit
+        // stop notices, so a failed run can say how it stopped
+        // (`TURN_CAP_FAILURE` / `STALLED_FAILURE`).
+        let ended_at_turn_stop: Arc<std::sync::Mutex<Option<&'static str>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let ended_at_turn_stop_for_hook = Arc::clone(&ended_at_turn_stop);
         let on_message: OnMessageCallback = Arc::new(move |msg: &Message| {
+            if let Ok(mut slot) = ended_at_turn_stop_for_hook.lock() {
+                *slot = turn_stop_failure(msg);
+            }
             let mut slot = captured_plan_for_hook.lock().unwrap();
             if slot.0.is_none() && !slot.1 {
                 slot.0 = worker_plan_from_message(msg, MIN_PLAN_CHARS);
@@ -751,6 +1193,12 @@ impl GoalEngine for InternalSubagentEngine {
             }
         });
         let join = tokio::spawn(async move {
+            // Keep the first model call behind the dispatch journal/session binding.
+            // A cancelled or failed dispatch must not leave this task waiting forever.
+            if let Err(error) = wait_for_dispatch_start(dispatch_start_signal, &cancel_token).await
+            {
+                return GoalOutcome::Blocked { reason: error };
+            }
             // GM6 (dagK): `return_last_only: true` makes the Ok value the
             // worker's own closing message — the in-process counterpart to
             // what `worker_closing_summary` extracts for the external-CLI
@@ -770,7 +1218,12 @@ impl GoalEngine for InternalSubagentEngine {
                 persona_override,
             })
             .await
-            .map_err(|e| e.to_string());
+            .map_err(|e| {
+                internal_run_failure_text(
+                    e.to_string(),
+                    ended_at_turn_stop.lock().ok().and_then(|slot| *slot),
+                )
+            });
             let worker_plan = captured_plan.lock().unwrap().0.clone();
             finalize_internal_run(&worktree, &baseline, run, worker_plan).await
         });
@@ -812,30 +1265,40 @@ async fn finalize_internal_run(
         // then deterministic evidence from the worktree so verification diffs
         // THE WORKER'S commits.
         Ok(closing_message) => {
-            if let Some(reason) = scan_committed_changes(worktree, baseline).await {
-                GoalOutcome::Blocked { reason }
-            } else {
-                // #522: the scan passed — Permagent owns the push. Best-effort:
-                // a push failure leaves the work reviewable-but-unpushed rather
-                // than failing the goal.
-                push_clean_work(worktree, baseline).await;
-                // GM6: the worker's own words when it left any, tail-capped to
-                // match the external engine's cap (`worker_closing_summary`'s
-                // `max`); the old placeholder only when it said nothing at all.
-                let worker_summary = {
-                    let trimmed = closing_message.trim();
-                    if trimmed.is_empty() {
-                        "in-process subagent run".to_string()
-                    } else {
-                        tail(trimmed, 4000)
+            match credential_scan_disposition(
+                scan_committed_changes_graded(worktree, baseline).await,
+            ) {
+                Err(reason) => GoalOutcome::Blocked { reason },
+                Ok(review_note) => {
+                    // #522: the scan passed — Permagent owns the push. Best-effort:
+                    // a push failure leaves the work reviewable-but-unpushed rather
+                    // than failing the goal. Assignment-only hits go to review
+                    // unpushed.
+                    if review_note.is_none() {
+                        push_clean_work(worktree, baseline).await;
                     }
-                };
-                let mut evidence = collect_evidence(worktree, baseline, worker_summary).await;
-                // dagK Q2: whatever `on_message` captured during the run (see
-                // `InternalSubagentEngine::spawn`), `None` when no turn ever
-                // qualified as a plan.
-                evidence.worker_plan = worker_plan.map(String::into_boxed_str);
-                GoalOutcome::Success(Some(evidence))
+                    // GM6: the worker's own words when it left any, tail-capped to
+                    // match the external engine's cap (`worker_closing_summary`'s
+                    // `max`); the old placeholder only when it said nothing at all.
+                    let worker_summary = {
+                        let trimmed = closing_message.trim();
+                        if trimmed.is_empty() {
+                            "in-process subagent run".to_string()
+                        } else {
+                            tail(trimmed, 4000)
+                        }
+                    };
+                    let worker_summary = match review_note {
+                        Some(note) => format!("{worker_summary}{note}"),
+                        None => worker_summary,
+                    };
+                    let mut evidence = collect_evidence(worktree, baseline, worker_summary).await;
+                    // dagK Q2: whatever `on_message` captured during the run (see
+                    // `InternalSubagentEngine::spawn`), `None` when no turn ever
+                    // qualified as a plan.
+                    evidence.worker_plan = worker_plan.map(String::into_boxed_str);
+                    GoalOutcome::Success(Some(evidence))
+                }
             }
         }
         // W4: failure must not destroy the work either. Whatever the subagent
@@ -1046,7 +1509,17 @@ impl GoalEngine for ExternalCliEngine {
         // and the verifier records Uncertain rather than guessing a stale base.
         let work_base_hooks = install_work_base_hooks(&worktree).await;
 
-        let prompt = scoped_worker_prompt(&self.build_prompt(&task.instructions), &worktree);
+        // K1: prepare the worktree's environment before the worker starts.
+        // The worker session above was created in `GooseMode::Auto`.
+        let environment =
+            super::worktree_env::bootstrap_worktree(&worktree, &run_id, GooseMode::Auto).await;
+
+        let code_map = worktree_code_map_section(&task, &worktree).await;
+        let prompt = scoped_worker_prompt(
+            &self.build_prompt(&format!("{}{}", task.instructions, code_map)),
+            &worktree,
+            &worker_environment_brief(&task, &environment, &worktree).await,
+        );
         let mut args: Vec<String> = self
             .args
             .iter()
@@ -1150,6 +1623,23 @@ impl GoalEngine for ExternalCliEngine {
             task.budget_task_id.as_deref(),
         ) {
             cmd.env(key, value);
+        }
+        // K2: the external CLI's own shell inherits the environment (venv /
+        // node_modules first on PATH — the PLANNED one, since the install may
+        // still be running in the background) and the host-install hardening.
+        if let Some(activation) = super::worktree_env::process_activation(&worktree) {
+            // Prepend to the search-path PATH `build_cli_command` set, not to
+            // the daemon's own (launchd's PATH lacks Homebrew and npm).
+            let base_path = cmd
+                .as_std()
+                .get_envs()
+                .find(|(key, _)| *key == "PATH")
+                .and_then(|(_, value)| value)
+                .map(|value| value.to_string_lossy().into_owned())
+                .or_else(|| std::env::var("PATH").ok());
+            for (key, value) in activation.child_env(base_path.as_deref()) {
+                cmd.env(key, value);
+            }
         }
         let mut child = cmd
             // permagent-dispatch: seam=goal_external_worker_v1 class=excluded reason=goal_task_supervision authority=goal_task_billing_gate
@@ -1335,6 +1825,139 @@ pub(crate) fn is_generated_artefact_path(path: &str) -> bool {
     segments
         .windows(2)
         .any(|pair| pair[0] == "node_modules" && pair[1] == ".cache")
+}
+
+/// 2026-09-29 (b1 forensics, django-11964): lockfiles a package manager
+/// writes. `npm install`, told to by the brief, created a 3,197-line
+/// `package-lock.json`; the session-end checkpoint committed it and the review
+/// window refused the 119,323-character diff. Deliberately NOT part of
+/// [`is_generated_artefact_path`]: a task may legitimately change a tracked
+/// lockfile (a dependency bump), and that predicate unstages tracked matches
+/// at the checkpoint. These names are left out of the measured review diff
+/// and listed there by name ([`is_review_excluded_artefact_path`]), and a
+/// NEW one no edit/write tool created is never checkpointed. The names are
+/// the brief's own lockfile set (`dispatch_brief::LOCKFILE_NAMES`) plus
+/// `pdm.lock`.
+pub(crate) fn is_lockfile_path(path: &str) -> bool {
+    let path = path.trim().trim_matches('"');
+    let name = path.rsplit('/').next().unwrap_or(path);
+    super::dispatch_brief::LOCKFILE_NAMES.contains(&name) || name == "pdm.lock"
+}
+
+/// Everything the diff measured for review (and for its size window) leaves
+/// out of the diff text, naming each file with its size instead: regenerated
+/// artefacts ([`is_generated_artefact_path`]), lockfiles
+/// ([`is_lockfile_path`]), and anything under an installed-dependency or
+/// packaging-metadata directory (`node_modules/`, `*.egg-info/`).
+pub(crate) fn is_review_excluded_artefact_path(path: &str) -> bool {
+    if is_generated_artefact_path(path) || is_lockfile_path(path) {
+        return true;
+    }
+    let path = path.trim().trim_matches('"');
+    path.split('/')
+        .any(|seg| seg == "node_modules" || seg.ends_with(".egg-info"))
+}
+
+// ── 2026-09-29 (b1 forensics, sympy-14711): the run's own wall clock ────────
+//
+// A correct fix sat committed from 09:17:36 while a bare `pytest` criterion
+// ran the whole sympy suite for 600 s and a worker's model call then hung for
+// 14.5 minutes, until the bench's wall killed the process. Nothing in the
+// process knew how much of the run was left. It does: the eval (and any
+// headless run) sets `PERMAGENT_HEADLESS_DRAIN_SECS`, measured from process
+// start (`PERMAGENT_HEADLESS_STARTED_AT`), and the process is killed shortly
+// after it runs out. Verification, provider calls and the worker's turn loop
+// read the remaining wall from here and keep a reserve for review and landing.
+
+/// Env override for [`DEFAULT_RUN_WALL_RESERVE_SECS`].
+pub const RUN_WALL_RESERVE_SECS_ENV: &str = "PERMAGENT_RUN_WALL_RESERVE_SECS";
+
+/// How much of the run's wall clock is kept back for review and landing: a
+/// check is time-boxed to leave it, and a worker with a verified, committed
+/// candidate stops starting turns once less than this remains. Sized for one
+/// review ladder step (a reviewer answer within about two minutes) plus the
+/// landing's git work.
+pub const DEFAULT_RUN_WALL_RESERVE_SECS: u64 = 180;
+
+/// What a check run as part of landing itself (the hold's fresh verify,
+/// salvage — any verify without a worker session) keeps back of the run's
+/// wall clock: enough for the landing's own git work, not the whole
+/// [`DEFAULT_RUN_WALL_RESERVE_SECS`] a worker's checks leave for review and
+/// landing — the reserve exists for exactly this check.
+pub const LANDING_CHECK_WALL_MARGIN_SECS: u64 = 30;
+
+/// [`LANDING_CHECK_WALL_MARGIN_SECS`], never more than the configured
+/// reserve.
+pub fn landing_check_wall_margin() -> Duration {
+    Duration::from_secs(LANDING_CHECK_WALL_MARGIN_SECS).min(run_wall_reserve())
+}
+
+/// The configured reserve ([`RUN_WALL_RESERVE_SECS_ENV`], else
+/// [`DEFAULT_RUN_WALL_RESERVE_SECS`]).
+pub fn run_wall_reserve() -> Duration {
+    let secs = std::env::var(RUN_WALL_RESERVE_SECS_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_RUN_WALL_RESERVE_SECS);
+    Duration::from_secs(secs)
+}
+
+/// Pure: the wall left of a `drain_secs` run started at `started_at_unix`,
+/// at `now_unix`. Never more than `drain_secs`; zero once it is spent.
+pub fn remaining_run_wall_at(drain_secs: u64, started_at_unix: i64, now_unix: i64) -> Duration {
+    let elapsed = now_unix.saturating_sub(started_at_unix).max(0) as u64;
+    Duration::from_secs(drain_secs.saturating_sub(elapsed))
+}
+
+/// How much of this run's wall clock is left, or `None` when this process is
+/// not a bounded headless run (interactive, tests, a drain of `0`, or a CLI
+/// that did not stamp its start). The same two env vars and arithmetic the
+/// drain's own cap uses.
+pub fn remaining_run_wall() -> Option<Duration> {
+    let drain_secs: u64 = std::env::var("PERMAGENT_HEADLESS_DRAIN_SECS")
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|secs| *secs > 0)?;
+    let started_at: i64 = std::env::var(super::orchestrator::PERMAGENT_HEADLESS_STARTED_AT_ENV)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(remaining_run_wall_at(
+        drain_secs,
+        started_at,
+        chrono::Utc::now().timestamp(),
+    ))
+}
+
+/// Pure: whether `remaining` wall is below `reserve` (`None`: unbounded run,
+/// never below).
+pub fn wall_below_reserve(remaining: Option<Duration>, reserve: Duration) -> bool {
+    remaining.is_some_and(|remaining| remaining < reserve)
+}
+
+/// Whether this run's remaining wall has fallen below the reserve.
+pub fn run_wall_below_reserve() -> bool {
+    wall_below_reserve(remaining_run_wall(), run_wall_reserve())
+}
+
+/// Pure: the time box for one check: `min(configured, remaining − reserve)`.
+/// `configured` of `None` means no configured timeout. Returns `None` for "no
+/// bound at all" (unbounded run and no configured timeout); `Some(ZERO)`
+/// when the run has no time left for the check beyond its reserve.
+pub fn check_time_box(
+    configured: Option<Duration>,
+    remaining: Option<Duration>,
+    reserve: Duration,
+) -> Option<Duration> {
+    let wall = remaining.map(|remaining| remaining.saturating_sub(reserve));
+    match (configured, wall) {
+        (Some(configured), Some(wall)) => Some(configured.min(wall)),
+        (Some(configured), None) => Some(configured),
+        (None, wall) => wall,
+    }
 }
 
 /// R62d (A61 Miss 5, s4 `select-failing-test-decompose-before-create`): the
@@ -1784,7 +2407,16 @@ pub async fn reap_goal_worktree(repo: &Path, run_id: &str, allow_unpushed: bool)
         }
     }
 
-    remove_worktree_dir(repo, &dest).await
+    let outcome = remove_worktree_dir(repo, &dest).await;
+    // K1: the worktree's own environment (venv, scratch, log) goes with it;
+    // the shared package caches stay.
+    if matches!(
+        outcome,
+        ReapOutcome::RemovedTracked | ReapOutcome::RemovedOrphaned
+    ) {
+        super::worktree_env::remove_run_env(run_id).await;
+    }
+    outcome
 }
 
 /// Commit-message reason for [`checkpoint_before_forced_reap`].
@@ -1964,6 +2596,11 @@ pub async fn sweep_orphaned_worktrees(repo: &Path, active_run_ids: &[String]) ->
 /// - `git push`: the #522 rule — Permagent owns the push after the scan. The
 ///   pushurl sentinel already blocks the push itself; blocking the attempt
 ///   here means the worker LEARNS instead of burning a turn on a git error.
+/// - host installs (K2, B0 forensics: `pip install --user mpmath` wrote into
+///   the user's `~/Library/Python` and persists across runs): the common
+///   literal forms, matching `security::write_jail`'s rules for in-process
+///   workers; the activated environment's `PIP_REQUIRE_VIRTUALENV` and npm
+///   prefix catch the rest.
 ///
 /// Exit 2 blocks the call and the stderr message reaches the model. Grep on
 /// the raw hook JSON keeps the script dependency-free (no jq): PreToolUse is
@@ -1978,6 +2615,10 @@ case "$payload" in
     ;;
 *"git push"*)
     echo "Blocked by worker policy: workers never push. Commit locally; Permagent scans and pushes clean work itself." >&2
+    exit 2
+    ;;
+*"pip install --user"*|*"pip3 install --user"*|*"--break-system-packages"*|*"npm install -g "*|*"npm i -g "*|*"npm install --global"*|*"brew install "*)
+    echo "Blocked by worker policy: this installs outside the worktree's environment and would change the user's machine. Install into the environment named in the ENVIRONMENT section of your task (plain pip install, or npm install --save-dev)." >&2
     exit 2
     ;;
 esac
@@ -2134,17 +2775,26 @@ async fn await_external_child(
                 // committed changes BEFORE declaring success; a credential-shaped
                 // file blocks the goal (terminal, non-retriable) instead of
                 // advancing it to Review. Fail-closed: an unverifiable file blocks.
-                if let Some(reason) = scan_committed_changes(&working_dir, &baseline).await {
-                    return GoalOutcome::Blocked { reason };
-                }
+                let review_note = match credential_scan_disposition(
+                    scan_committed_changes_graded(&working_dir, &baseline).await,
+                ) {
+                    Ok(note) => note,
+                    Err(reason) => return GoalOutcome::Blocked { reason },
+                };
                 // #522: the scan passed and the worker itself cannot push (its
                 // pushurl is the block sentinel) — Permagent owns the push.
                 // Best-effort: a push failure (e.g. non-fast-forward from a
                 // concurrent push) leaves the work reviewable-but-unpushed in
                 // the worktree rather than failing the goal.
-                push_clean_work(&working_dir, &baseline).await;
+                if review_note.is_none() {
+                    push_clean_work(&working_dir, &baseline).await;
+                }
                 let redacted_stdout = redact_secrets(&String::from_utf8_lossy(&output.stdout));
                 let worker_summary = worker_closing_summary(&redacted_stdout, 4000);
+                let worker_summary = match review_note {
+                    Some(note) => format!("{worker_summary}{note}"),
+                    None => worker_summary,
+                };
                 // dagK Q2: same buffered stdout `worker_closing_summary` just
                 // scanned backward — scan it forward for the worker's own
                 // FIRST plan-shaped turn instead of its last one.
@@ -2409,6 +3059,81 @@ pub(crate) async fn push_clean_work(worktree: &Path, baseline: &str) {
 /// is scanned in full; binary data is inspected as lossy UTF-8 because an
 /// incomplete inspection must never be reported clean.
 pub(crate) async fn scan_committed_changes(worktree: &Path, baseline: &str) -> Option<String> {
+    match scan_committed_changes_graded(worktree, baseline).await {
+        CredentialScan::Clean => None,
+        CredentialScan::Blocked(reason) => Some(reason),
+        // Callers that cannot route a review note stay strict.
+        CredentialScan::Review(hits) => Some(format!(
+            "Commit blocked by the credential guard (content_secret_assignment): {}",
+            hits.join("; ")
+        )),
+    }
+}
+
+/// Outcome of the credential guard, graded by confidence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CredentialScan {
+    /// Nothing credential-shaped.
+    Clean,
+    /// Only low-confidence generic-assignment hits on lines the change ADDED.
+    /// Each entry names the file, the added line and the rule. Not terminal: the
+    /// goal goes to review with these listed for the reviewer.
+    Review(Vec<String>),
+    /// A high-confidence hit (filename, PEM block, key id, token prefix, ...) or
+    /// a fail-closed error. Terminal.
+    Blocked(String),
+}
+
+/// The added lines of one file's diff (`git show --unified=0`) as
+/// `(line number in the new file, text)`.
+fn added_lines(diff: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut in_hunk = false;
+    let mut next = 0usize;
+    for line in diff.lines() {
+        if line.starts_with("diff ") {
+            in_hunk = false;
+        } else if let Some(rest) = line.strip_prefix("@@") {
+            in_hunk = true;
+            next = rest
+                .split_whitespace()
+                .find_map(|part| part.strip_prefix('+'))
+                .and_then(|new| new.split(',').next())
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+        } else if in_hunk {
+            if let Some(text) = line.strip_prefix('+') {
+                out.push((next, text));
+                next += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Like [`scan_committed_changes`], but graded: whole blobs get only the
+/// high-confidence rules; the generic `<name> = <value>` rule runs on ADDED
+/// lines of `baseline..HEAD` only, and its hits are reviewable, not terminal.
+pub(crate) async fn scan_committed_changes_graded(
+    worktree: &Path,
+    baseline: &str,
+) -> CredentialScan {
+    let mut review = Vec::new();
+    if let Some(reason) = scan_committed_range(worktree, baseline, &mut review).await {
+        return CredentialScan::Blocked(reason);
+    }
+    if review.is_empty() {
+        CredentialScan::Clean
+    } else {
+        CredentialScan::Review(review)
+    }
+}
+
+async fn scan_committed_range(
+    worktree: &Path,
+    baseline: &str,
+    review: &mut Vec<String>,
+) -> Option<String> {
     let range = format!("{}..HEAD", baseline);
     let Some(changes) = git_try(
         worktree,
@@ -2477,11 +3202,56 @@ pub(crate) async fn scan_committed_changes(worktree: &Path, baseline: &str) -> O
                 sha.get(..8).unwrap_or(sha)
             ));
         };
-        if let Some(finding) = crate::steward::secret_scan::scan_content(&blob) {
+        if let Some(finding) = crate::steward::secret_scan::scan_content_high_confidence(&blob) {
             return Some(block_message(path, &finding));
+        }
+        // The generic assignment rule looks only at what this commit ADDED, so a
+        // pre-existing line in a touched file can never trip it.
+        let Some(diff) = git_try(
+            worktree,
+            &["show", "--format=", "--unified=0", sha, "--", path],
+        )
+        .await
+        else {
+            return Some(format!(
+                "Commit blocked by the credential guard: could not read the diff of `{path}` at \
+                 `{}`. The guard fails closed.",
+                sha.get(..8).unwrap_or(sha)
+            ));
+        };
+        for (line_no, text) in added_lines(&diff) {
+            if let Some(finding) = crate::steward::secret_scan::scan_assignment_line(text) {
+                review.push(format!(
+                    "`{path}` line {line_no} (ADDED in commit {}) matched rule {}: {}",
+                    sha.get(..8).unwrap_or(sha),
+                    finding.rule,
+                    finding.detail
+                ));
+            }
         }
     }
     None
+}
+
+/// Split a graded scan for a completion arm: `Err(reason)` is terminal, `Ok(None)`
+/// is clean, `Ok(Some(note))` goes to review with the note on the summary.
+pub(crate) fn credential_scan_disposition(scan: CredentialScan) -> Result<Option<String>, String> {
+    match scan {
+        CredentialScan::Clean => Ok(None),
+        CredentialScan::Review(hits) => Ok(Some(credential_review_note(&hits))),
+        CredentialScan::Blocked(reason) => Err(reason),
+    }
+}
+
+/// The note appended to a worker summary when the guard found only reviewable
+/// assignment hits, so the reviewer sees exactly what to check.
+fn credential_review_note(hits: &[String]) -> String {
+    format!(
+        "\n\n[credential guard: review needed — {} added line(s) look like a credential \
+         assignment; not blocked, the work was NOT pushed. Confirm none is a real secret: {}]",
+        hits.len(),
+        hits.join("; ")
+    )
 }
 
 /// Render the human-readable block message for a credential finding.
@@ -2810,7 +3580,7 @@ fn worker_plan_from_message(msg: &Message, min_chars: usize) -> Option<String> {
 /// Applied uniformly at all three capture points (worker_summary + the two stderr
 /// tails). Always redact BEFORE [`tail`] so truncation can't leave a secret
 /// fragment that no longer matches a pattern.
-fn redact_secrets(s: &str) -> String {
+pub(crate) fn redact_secrets(s: &str) -> String {
     static RULES: Lazy<Vec<(Regex, &'static str)>> = Lazy::new(|| {
         vec![
             // KEY=VALUE assignments whose key names a secret (case-insensitive).
@@ -3165,6 +3935,87 @@ pub async fn run_stalled_gate_grant_watchdog(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn internal_worker_start_signal_is_reusable_and_cancellation_wins() {
+        let start_signal = CancellationToken::new();
+        let cancellation = CancellationToken::new();
+        let wait_cancellation = cancellation.clone();
+        let first_signal = start_signal.clone();
+        let waiting = tokio::spawn(async move {
+            wait_for_dispatch_start(Some(first_signal), &wait_cancellation).await
+        });
+        let second_signal = start_signal.clone();
+        let second_cancellation = cancellation.clone();
+        let partner_waiting = tokio::spawn(async move {
+            wait_for_dispatch_start(Some(second_signal), &second_cancellation).await
+        });
+
+        tokio::task::yield_now().await;
+        assert!(
+            !waiting.is_finished() && !partner_waiting.is_finished(),
+            "primary and best-of workers must wait before dispatch binding"
+        );
+        // CancellationToken is a level-triggered latch: this waiter and a
+        // best-of partner started after release both proceed.
+        start_signal.cancel();
+        assert!(waiting.await.unwrap().is_ok());
+        assert!(partner_waiting.await.unwrap().is_ok());
+        assert!(
+            wait_for_dispatch_start(Some(start_signal.clone()), &cancellation)
+                .await
+                .is_ok()
+        );
+
+        let start_signal = CancellationToken::new();
+        let cancellation = CancellationToken::new();
+        let wait_cancellation = cancellation.clone();
+        let waiter_signal = start_signal.clone();
+        let waiting = tokio::spawn(async move {
+            wait_for_dispatch_start(Some(waiter_signal), &wait_cancellation).await
+        });
+        cancellation.cancel();
+        assert_eq!(
+            waiting.await.unwrap().unwrap_err(),
+            "dispatch_cancelled_before_worker_start"
+        );
+        start_signal.cancel();
+    }
+
+    /// Lane N: a best-of partner's task is the first attempt's brief and seed
+    /// and budget identity, and shares nothing of its run: no progress
+    /// channel, so the engine opens its own session and cuts its own worktree.
+    #[test]
+    fn n1_a_partner_task_is_the_same_brief_without_the_progress_channel() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let task = GoalTask {
+            card_title: "Fix the bug".to_string(),
+            instructions: "the one brief".to_string(),
+            working_dir: PathBuf::from("/repo"),
+            baseline_commit: Some("abc123".to_string()),
+            timeout: Duration::from_secs(90),
+            output_tx: Some(tx),
+            parent_session_id: Some("parent".to_string()),
+            goal_id: Some("goal-1".to_string()),
+            budget_task_id: Some("task-1".to_string()),
+            billing_class: None,
+            provider: Some("p".to_string()),
+            model: Some("m".to_string()),
+            cli_identity: None,
+            project_id: Some("proj".to_string()),
+            code_map: None,
+        };
+        let copy = task.independent_copy();
+        assert_eq!(copy.instructions, task.instructions);
+        assert_eq!(copy.baseline_commit, task.baseline_commit);
+        assert_eq!(copy.working_dir, task.working_dir);
+        assert_eq!(copy.goal_id, task.goal_id);
+        assert_eq!(copy.budget_task_id, task.budget_task_id);
+        assert_eq!(copy.timeout, task.timeout);
+        assert_eq!(copy.parent_session_id, task.parent_session_id);
+        assert!(copy.output_tx.is_none());
+        assert!(task.output_tx.is_some());
+    }
+
     // ── E2b: per-attempt wall budget ────────────────────────────────────
 
     /// Ample remaining budget (well over 1.2x the last attempt) → proceed.
@@ -3503,6 +4354,45 @@ mod tests {
         assert_eq!(worker_plan_from_message(&msg, MIN_PLAN_CHARS), None);
     }
 
+    /// 2026-09-28 (goal `01a0e95a`): a worker that ran out of turns mid-edit
+    /// was reported as a bare runtime failure and checkpointed as
+    /// `provider_error`. Only the reply loop's own turn-cap notice, as the
+    /// run's last message, makes a failed run a turn-cap stop.
+    #[test]
+    fn a_failed_run_ending_on_the_turn_cap_notice_reports_the_turn_cap() {
+        let cap = Message::assistant().with_text(crate::agents::agent::MAX_TURNS_REACHED_TEXT);
+        assert_eq!(turn_stop_failure(&cap), Some(TURN_CAP_FAILURE));
+        let stalled = Message::assistant().with_text(crate::agents::agent::MAX_TURNS_STALLED_TEXT);
+        assert_eq!(turn_stop_failure(&stalled), Some(STALLED_FAILURE));
+        assert_eq!(
+            turn_stop_failure(
+                &Message::user().with_text(crate::agents::agent::MAX_TURNS_REACHED_TEXT)
+            ),
+            None
+        );
+        assert_eq!(
+            turn_stop_failure(&Message::assistant().with_text("I need to keep going on this.")),
+            None
+        );
+
+        assert_eq!(
+            internal_run_failure_text(
+                "Subagent runtime failed".to_string(),
+                Some(TURN_CAP_FAILURE)
+            ),
+            TURN_CAP_FAILURE
+        );
+        assert_eq!(
+            internal_run_failure_text("Subagent runtime failed".to_string(), Some(STALLED_FAILURE)),
+            STALLED_FAILURE
+        );
+        assert_eq!(
+            internal_run_failure_text("subagent failed: rate_limit (429)".to_string(), None),
+            "subagent failed: rate_limit (429)",
+            "any other failure keeps its own text"
+        );
+    }
+
     /// Same bare-acknowledgement filter as the external path.
     #[test]
     fn worker_plan_from_message_rejects_a_short_acknowledgement() {
@@ -3663,8 +4553,24 @@ mod tests {
     fn worker_execution_scope_precedes_and_preserves_original_contract_paths() {
         let worktree = tempfile::tempdir().unwrap();
         let original = "Project root: /repos/CityCircle\nOriginal task contract: \"Working directory: /repos/CityCircle; viewport_position: above_fold|below_fold\"";
-        let prompt = scoped_worker_prompt(original, worktree.path());
+        let report = super::super::worktree_env::EnvironmentReport {
+            state: super::super::worktree_env::ReportState::NothingDetected,
+            projects: Vec::new(),
+            toolchain_only: Vec::new(),
+            scratch_dir: PathBuf::from("/state/worker-env/runs/r/scratch"),
+            log_path: PathBuf::from("/state/worker-env/runs/r/bootstrap.log"),
+            ready_marker: PathBuf::from("/state/worker-env/runs/r/env-ready"),
+            timeout: Duration::from_secs(300),
+        };
+        let environment = worker_environment_block(&report, worktree.path());
+        let prompt = scoped_worker_prompt(original, worktree.path(), &environment);
         assert!(prompt.starts_with("EXECUTION DIRECTORY / WRITABLE ROOT:"));
+        // K3: the ENVIRONMENT section sits between the scope brief and the
+        // task (so before the codebase map the task carries at its end).
+        let env_at = prompt.find("ENVIRONMENT (prepared by the host").unwrap();
+        assert!(prompt.find("ONLY directory").unwrap() < env_at);
+        assert!(env_at < prompt.find("Project root: /repos/CityCircle").unwrap());
+        assert!(prompt.contains("/state/worker-env/runs/r/scratch"));
         assert!(prompt.contains(&worktree.path().display().to_string()));
         assert!(
             prompt.ends_with(original),
@@ -3674,6 +4580,249 @@ mod tests {
         assert!(prompt.contains("source-reference context, not your execution directory"));
         assert!(
             prompt.contains("dependency setup, tests and commits against this execution directory")
+        );
+    }
+
+    fn env_nothing_prepared_report() -> super::super::worktree_env::EnvironmentReport {
+        super::super::worktree_env::EnvironmentReport {
+            state: super::super::worktree_env::ReportState::Skipped("unit test".into()),
+            projects: Vec::new(),
+            toolchain_only: Vec::new(),
+            scratch_dir: PathBuf::from("/state/worker-env/runs/r/scratch"),
+            log_path: PathBuf::from("/state/worker-env/runs/r/bootstrap.log"),
+            ready_marker: PathBuf::from("/state/worker-env/runs/r/env-ready"),
+            timeout: Duration::from_secs(300),
+        }
+    }
+
+    /// b0 sphinx: every brief of a Python fix said "run `npm ci`" because the
+    /// repository carries a karma `package.json`.
+    #[test]
+    fn env_the_npm_preflight_is_absent_for_a_python_goal() {
+        let worktree = tempfile::tempdir().unwrap();
+        std::fs::write(
+            worktree.path().join("package.json"),
+            r#"{"scripts":{"test":"karma start"}}"#,
+        )
+        .unwrap();
+        std::fs::write(worktree.path().join("package-lock.json"), "{}").unwrap();
+        let report = env_nothing_prepared_report();
+
+        let python_goal = likely_files_from(
+            &[],
+            "Goal: fix dedent\nDescription: Edit sphinx/directives/code.py so that ...\n\
+             Files the previous attempt read (most-read first): package.json (1), karma.conf.js (1)",
+        );
+        assert_eq!(python_goal, vec!["sphinx/directives/code.py".to_string()]);
+        let block = worker_environment_block_for(&report, worktree.path(), &python_goal);
+        assert!(!block.contains("DEPENDENCY PREFLIGHT"), "{block}");
+        assert!(!block.contains("npm ci"), "{block}");
+
+        // A JS goal, or one whose files are not known yet, keeps it.
+        let js_goal = vec!["web/app.js".to_string()];
+        let block = worker_environment_block_for(&report, worktree.path(), &js_goal);
+        assert!(block.contains("DEPENDENCY PREFLIGHT"), "{block}");
+        let unknown = worker_environment_block_for(&report, worktree.path(), &[]);
+        assert_eq!(unknown, worker_environment_block(&report, worktree.path()));
+        assert!(unknown.contains("DEPENDENCY PREFLIGHT"), "{unknown}");
+    }
+
+    /// b1 django-11964: a Python project that also ships a `package.json`,
+    /// with the goal's files not yet known, is not told to `npm install`.
+    #[test]
+    fn env_no_npm_preflight_for_a_mixed_repo_when_the_goal_files_are_unknown() {
+        let worktree = tempfile::tempdir().unwrap();
+        std::fs::write(
+            worktree.path().join("package.json"),
+            r#"{"scripts":{"test":"grunt"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            worktree.path().join("setup.py"),
+            "from setuptools import setup\n",
+        )
+        .unwrap();
+        let report = env_nothing_prepared_report();
+        let unknown = worker_environment_block_for(&report, worktree.path(), &[]);
+        assert!(!unknown.contains("DEPENDENCY PREFLIGHT"), "{unknown}");
+        let js_goal = vec!["js_tests/admin/core.test.js".to_string()];
+        let block = worker_environment_block_for(&report, worktree.path(), &js_goal);
+        assert!(block.contains("DEPENDENCY PREFLIGHT"), "{block}");
+    }
+
+    #[test]
+    fn lockfiles_are_review_excluded_but_not_generated_artefacts() {
+        for path in [
+            "package-lock.json",
+            "web/yarn.lock",
+            "poetry.lock",
+            "Cargo.lock",
+            "\"pnpm-lock.yaml\"",
+        ] {
+            assert!(is_lockfile_path(path), "{path}");
+            assert!(is_review_excluded_artefact_path(path), "{path}");
+            assert!(!is_generated_artefact_path(path), "{path}");
+        }
+        for path in ["node_modules/left-pad/index.js", "Django.egg-info/PKG-INFO"] {
+            assert!(is_review_excluded_artefact_path(path), "{path}");
+        }
+        for path in [
+            "src/package.py",
+            "lock.json",
+            "docs/yarn.md",
+            "django/db/models/enums.py",
+        ] {
+            assert!(!is_review_excluded_artefact_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn run_wall_arithmetic_and_check_time_box() {
+        assert_eq!(
+            remaining_run_wall_at(1740, 1_000, 1_600),
+            Duration::from_secs(1140)
+        );
+        assert_eq!(remaining_run_wall_at(1740, 1_000, 9_000), Duration::ZERO);
+        // A start stamp in the future counts as no time spent.
+        assert_eq!(
+            remaining_run_wall_at(100, 2_000, 1_000),
+            Duration::from_secs(100)
+        );
+
+        let reserve = Duration::from_secs(150);
+        assert!(!wall_below_reserve(None, reserve));
+        assert!(!wall_below_reserve(Some(Duration::from_secs(151)), reserve));
+        assert!(wall_below_reserve(Some(Duration::from_secs(149)), reserve));
+
+        let s = Duration::from_secs;
+        // min(configured, remaining − reserve)
+        assert_eq!(
+            check_time_box(Some(s(600)), Some(s(400)), reserve),
+            Some(s(250))
+        );
+        assert_eq!(
+            check_time_box(Some(s(60)), Some(s(400)), reserve),
+            Some(s(60))
+        );
+        assert_eq!(check_time_box(Some(s(600)), None, reserve), Some(s(600)));
+        assert_eq!(check_time_box(None, None, reserve), None);
+        assert_eq!(check_time_box(None, Some(s(400)), reserve), Some(s(250)));
+        assert_eq!(
+            check_time_box(Some(s(600)), Some(s(100)), reserve),
+            Some(Duration::ZERO)
+        );
+    }
+
+    fn env_report_with_project(
+        ecosystem: super::super::worktree_env::Ecosystem,
+        outcome: super::super::worktree_env::ProjectOutcome,
+    ) -> super::super::worktree_env::EnvironmentReport {
+        let mut report = env_nothing_prepared_report();
+        report.state = super::super::worktree_env::ReportState::Ran;
+        report
+            .projects
+            .push(super::super::worktree_env::ProjectReport {
+                ecosystem,
+                rel: ".".into(),
+                runtime: None,
+                install_summary: String::new(),
+                test_command: None,
+                environment_path: None,
+                activated: false,
+                outcome,
+                notes: Vec::new(),
+                warnings: Vec::new(),
+                commands_run: Vec::new(),
+            });
+        report
+    }
+
+    /// U4 (b3 sphinx-10323): a Node command whose bootstrap failed is not
+    /// handed to the worker; one line says which was dropped and why. The
+    /// same command with a prepared environment is left alone.
+    #[test]
+    fn u4_a_command_of_a_failed_bootstrap_is_dropped_with_one_line() {
+        use super::super::worktree_env::{Ecosystem, ProjectOutcome};
+        let worktree = tempfile::tempdir().unwrap();
+        let instructions = "Acceptance criteria:\n- run `npm run test`";
+        let failed = env_report_with_project(
+            Ecosystem::Node,
+            ProjectOutcome::Failed {
+                step: "install".into(),
+                command: "npm ci".into(),
+                log_tail: String::new(),
+            },
+        );
+        let block = acceptance_commands_block(instructions, worktree.path(), None, &failed);
+        assert!(
+            block.contains("Acceptance commands dropped by the host"),
+            "{block}"
+        );
+        assert!(
+            block.contains("the Node environment bootstrap failed"),
+            "{block}"
+        );
+        assert!(!block.contains("UN-RUNNABLE"), "{block}");
+        assert_eq!(
+            block.matches("dropped by the host").count(),
+            1,
+            "one line: {block}"
+        );
+        // The brief's own dropped line is not announced a second time.
+        let with_brief_line = format!(
+            "{instructions}\nAcceptance commands dropped by the host (x): the Node environment \
+             bootstrap failed, so `npm run test` cannot run here.\n"
+        );
+        let again = acceptance_commands_block(&with_brief_line, worktree.path(), None, &failed);
+        assert_eq!(again.matches("dropped by the host").count(), 1, "{again}");
+        // A prepared Node environment: nothing is dropped.
+        let ready = env_report_with_project(Ecosystem::Node, ProjectOutcome::Prepared);
+        let block = acceptance_commands_block(instructions, worktree.path(), None, &ready);
+        assert!(!block.contains("dropped by the host"), "{block}");
+    }
+
+    /// U2: prior work that is a checkpoint commit on a goal branch is
+    /// committed work; the refusal never says no attempt produced any.
+    #[test]
+    fn u2_a_committed_partial_state_is_not_reported_as_no_committed_work() {
+        let outcome = wall_budget_exhausted_outcome(
+            Duration::from_secs(732),
+            Duration::from_secs(656),
+            Some(
+                "committed_on_goal_branch (goal/20260929_2 @ 65d0a24, checkpoint_with_diff)".into(),
+            ),
+        );
+        assert!(outcome.reason.contains("committed_on_goal_branch"));
+        assert!(
+            !outcome.reason.contains("no prior attempt"),
+            "{}",
+            outcome.reason
+        );
+    }
+
+    /// M5: a command the task names whose program is not on this worktree's
+    /// PATH is marked un-runnable (never promised), and nothing is said about
+    /// a command that runs as written.
+    #[test]
+    fn env_task_commands_are_checked_against_the_worktree_path() {
+        let worktree = tempfile::tempdir().unwrap();
+        let report = env_nothing_prepared_report();
+        let instructions = "Acceptance criteria:\n- `env-m5-no-such-runner tests/x.py` exits 0\n\
+                            - `sh -c true` exits 0";
+        let block = acceptance_commands_block(instructions, worktree.path(), None, &report);
+        assert!(block.contains("UN-RUNNABLE"), "{block}");
+        assert!(block.contains("env-m5-no-such-runner"), "{block}");
+        assert!(
+            block.contains("not something you must make pass"),
+            "{block}"
+        );
+        assert!(
+            !block.contains("`sh -c true`"),
+            "a runnable command is not mentioned: {block}"
+        );
+        assert_eq!(
+            acceptance_commands_block("No commands here.", worktree.path(), None, &report),
+            ""
         );
     }
 
@@ -3708,6 +4857,7 @@ mod tests {
             model: Some("configured-model".to_string()),
             cli_identity: Some("configured-cli".to_string()),
             project_id: None,
+            code_map: None,
         }
     }
 
@@ -3808,6 +4958,7 @@ mod tests {
             model: Some("gpt-5-codex".to_string()),
             cli_identity: Some("codex".to_string()),
             project_id: None,
+            code_map: None,
         };
         let engine = ExternalCliEngine {
             bin: "codex".to_string(),
@@ -4384,6 +5535,123 @@ mod tests {
         );
     }
 
+    /// AF1-AF4 fixture: a repo with `forms.py` holding a pre-existing
+    /// expression assignment, and its baseline sha.
+    fn af_repo() -> (tempfile::TempDir, std::path::PathBuf, String) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let repo = tmp.path().join("proj");
+        std::fs::create_dir(&repo).unwrap();
+        af_git(&repo, &["init", "-q"]);
+        af_git(&repo, &["config", "user.email", "t@t.t"]);
+        af_git(&repo, &["config", "user.name", "t"]);
+        std::fs::write(
+            repo.join("forms.py"),
+            "def save(self):\n    password = self.cleaned_data[\"new_password1\"]\n",
+        )
+        .unwrap();
+        af_git(&repo, &["add", "."]);
+        af_git(&repo, &["commit", "-q", "-m", "base"]);
+        let baseline = String::from_utf8(af_git(&repo, &["rev-parse", "HEAD"]).stdout)
+            .unwrap()
+            .trim()
+            .to_string();
+        (tmp, repo, baseline)
+    }
+
+    fn af_git(repo: &std::path::Path, args: &[&str]) -> std::process::Output {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn af_commit_append(repo: &std::path::Path, file: &str, text: &str) {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(repo.join(file))
+            .unwrap();
+        f.write_all(text.as_bytes()).unwrap();
+        af_git(repo, &["add", "."]);
+        af_git(repo, &["commit", "-q", "-m", "change"]);
+    }
+
+    #[tokio::test]
+    async fn af_preexisting_assignment_line_is_not_flagged() {
+        let (_tmp, repo, baseline) = af_repo();
+        af_commit_append(&repo, "forms.py", "    return password\n");
+        assert_eq!(
+            scan_committed_changes_graded(&repo, &baseline).await,
+            CredentialScan::Clean
+        );
+        assert!(scan_committed_changes(&repo, &baseline).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn af_added_expression_assignment_is_clean() {
+        let (_tmp, repo, baseline) = af_repo();
+        af_commit_append(&repo, "forms.py", "    password = config.password_value\n");
+        assert_eq!(
+            scan_committed_changes_graded(&repo, &baseline).await,
+            CredentialScan::Clean
+        );
+    }
+
+    #[tokio::test]
+    async fn af_added_literal_assignment_goes_to_review_naming_file_line_rule() {
+        let (_tmp, repo, baseline) = af_repo();
+        af_commit_append(
+            &repo,
+            "forms.py",
+            "    password = \"kX9mQ2vLp7RzTn4Wb8Hc\"\n",
+        );
+        let CredentialScan::Review(hits) = scan_committed_changes_graded(&repo, &baseline).await
+        else {
+            panic!("assignment-only hit must go to review, not block");
+        };
+        assert_eq!(hits.len(), 1, "hits: {hits:?}");
+        assert!(hits[0].contains("forms.py"), "names the file: {}", hits[0]);
+        assert!(hits[0].contains("line 3"), "names the line: {}", hits[0]);
+        assert!(hits[0].contains("ADDED"), "says added: {}", hits[0]);
+        assert!(
+            hits[0].contains("content_secret_assignment"),
+            "names the rule: {}",
+            hits[0]
+        );
+        assert!(
+            !hits[0].contains("kX9mQ2vLp7RzTn4Wb8Hc"),
+            "never echoes the value"
+        );
+        // The strict entry point still refuses, for callers that cannot route a note.
+        assert!(scan_committed_changes(&repo, &baseline).await.is_some());
+        // A review disposition carries the hits as a note; it is not terminal.
+        let note = credential_scan_disposition(CredentialScan::Review(hits))
+            .expect("review is not terminal")
+            .expect("review carries a note");
+        assert!(note.contains("forms.py") && note.contains("review needed"));
+    }
+
+    #[tokio::test]
+    async fn af_pem_block_stays_blocked() {
+        let (_tmp, repo, baseline) = af_repo();
+        af_commit_append(
+            &repo,
+            "forms.py",
+            "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n",
+        );
+        let scan = scan_committed_changes_graded(&repo, &baseline).await;
+        assert!(matches!(scan, CredentialScan::Blocked(_)), "got {scan:?}");
+        assert!(credential_scan_disposition(scan).is_err());
+    }
+
+    #[test]
+    fn af_added_lines_tracks_new_file_line_numbers() {
+        let diff = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,0 +2,2 @@\n+a\n+b\n@@ -9 +11 @@\n-old\n+c\n";
+        assert_eq!(added_lines(diff), vec![(2, "a"), (3, "b"), (11, "c")]);
+    }
+
     /// Defect 2 (worktree isolation): with no git baseline the external engine
     /// must fail fast with a clear reason — never silently fall back to running
     /// the CLI in the user's project root.
@@ -4410,6 +5678,7 @@ mod tests {
             model: None,
             cli_identity: Some("claude".to_string()),
             project_id: None,
+            code_map: None,
         };
         match engine.spawn(task).await {
             Err(err) => assert!(
@@ -4778,7 +6047,47 @@ mod tests {
             model: None,
             cli_identity: None,
             project_id: None,
+            code_map: None,
         }
+    }
+
+    /// The map section every goal dispatch appends is built from the worktree
+    /// the engine hands it, with no Brain in the process: a worktree with
+    /// source gets the instruction line and the map; one with none gets the
+    /// explicit one-line "no map" reason. A task without a request gets
+    /// nothing (non-goal callers are unchanged).
+    #[tokio::test]
+    async fn worktree_code_map_section_is_built_from_the_worktree() {
+        let worktree = tempfile::tempdir().unwrap();
+        std::fs::write(
+            worktree.path().join("ledger_wt.rs"),
+            "pub fn settle_ledger_wt(x: i64) -> i64 { x }\n",
+        )
+        .unwrap();
+        let mut task = internal_worker_task(worktree.path(), "unused");
+        assert_eq!(worktree_code_map_section(&task, worktree.path()).await, "");
+
+        task.code_map = Some(WorkerMapRequest {
+            project_id: "p-wt".to_string(),
+            goal_text: "Make settle_ledger_wt reject negative amounts".to_string(),
+            ..Default::default()
+        });
+        let section = worktree_code_map_section(&task, worktree.path()).await;
+        assert!(
+            section.starts_with("\n\nCodebase map, built at dispatch"),
+            "{section}"
+        );
+        assert!(
+            section.contains("ledger_wt.rs — defines `settle_ledger_wt`"),
+            "{section}"
+        );
+
+        let empty = tempfile::tempdir().unwrap();
+        let none = worktree_code_map_section(&task, empty.path()).await;
+        assert!(
+            none.starts_with("\n\nCodebase map: none for this dispatch"),
+            "{none}"
+        );
     }
 
     /// The end-to-end defect: `InternalSubagentEngine::spawn`, run for real,
@@ -4812,6 +6121,8 @@ mod tests {
                 model: "y3-test-model".to_string(),
             }),
             compact_worker_profile: false,
+            temperature: None,
+            dispatch_start_signal: None,
         };
 
         let error = match engine.spawn(internal_worker_task(&repo, &baseline)).await {

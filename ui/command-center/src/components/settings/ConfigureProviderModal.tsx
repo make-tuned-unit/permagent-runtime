@@ -7,6 +7,7 @@ import type { ProviderInfo } from '../../lib/store';
 import { font, radius, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { ModelFreshness } from './ModelFreshness';
 import {
   REFERENCE_HINTS,
   SOURCE_KINDS,
@@ -56,6 +57,7 @@ export function ConfigureProviderModal({
   const [showKey, setShowKey] = useState(false);
   const [selectedModel, setSelectedModel] = useState(provider.defaultModel);
   const [models, setModels] = useState<string[]>(provider.knownModels);
+  const unpricedModels = new Set((provider.discoveredModels ?? []).filter(m => !m.priced).map(m => m.id));
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState(false);
   const [reloadModels, setReloadModels] = useState(0);
@@ -490,9 +492,14 @@ export function ConfigureProviderModal({
               onBlur={e => { e.currentTarget.style.borderColor = colors.border; }}
             >
               {models.map(m => (
-                <option key={m} value={m}>{m}</option>
+                <option key={m} value={m}>{unpricedModels.has(m) ? `${m} (no price yet)` : m}</option>
               ))}
             </select>
+            {provider.isConfigured && (
+              <div className="mt-1.5">
+                <ModelFreshness updatedAt={provider.discoveredAt} onRefreshed={() => setReloadModels(n => n + 1)} />
+              </div>
+            )}
             {modelsLoading && (
               <div className="text-[11px] mt-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
                 Loading models…

@@ -95,6 +95,11 @@ impl ProviderDef for ClaudeAcpProvider {
         acp_inventory_identity(CLAUDE_ACP_PROVIDER_NAME, CLAUDE_ACP_BINARY)
     }
 
+    /// Presence here is this adapter's own evidence check, never a default.
+    fn configured_only_by_defaults() -> bool {
+        false
+    }
+
     fn inventory_configured() -> bool {
         acp_adapter_installed(CLAUDE_ACP_BINARY)
     }

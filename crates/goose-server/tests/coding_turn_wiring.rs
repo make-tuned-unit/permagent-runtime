@@ -67,6 +67,10 @@ async fn await_memory(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_harness_turn_becomes_a_brain_memory_behind_the_daemon_token() {
+    // This integration binary links the library WITHOUT cfg(test), so the lib
+    // ctor never ran. Pin the toolchain homes before HOME is faked, or a hermit
+    // shim run under the fake HOME installs a 1.4 GB toolchain into the tempdir.
+    permagent::config::base::preserve_real_toolchain_homes();
     let tmp = tempfile::tempdir().unwrap();
     std::env::set_var("PERMAGENT_PATH_ROOT", tmp.path());
     std::env::set_var("HOME", tmp.path());

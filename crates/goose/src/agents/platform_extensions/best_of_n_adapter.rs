@@ -370,6 +370,7 @@ impl CandidateVerifier for VerifyToolVerifier {
                     risk: None,
                     changed_paths: None,
                     acceptance_criteria: None,
+                    reproduced: None,
                 },
                 Some(candidate.worktree.as_path()),
                 // R21c-b: a best-of-N candidate is not a registered goal

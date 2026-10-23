@@ -34,6 +34,9 @@ pub const OLLAMA_KNOWN_MODELS: &[&str] = &[
     "qwen3-vl",
     "qwen3-coder:30b",
     "qwen3-coder:480b-cloud",
+    "qwen2.5-coder:7b",
+    "minicpm5-2b-q8",
+    "openbmb/minicpm5:q8_0",
 ];
 pub const OLLAMA_DOC_URL: &str = "https://ollama.com/library";
 
@@ -938,15 +941,22 @@ fn apply_ollama_options(payload: &mut Value, model_config: &ModelConfig) {
             obj.remove("stream_options");
         }
 
-        // Convert max_completion_tokens / max_tokens to Ollama's options.num_predict.
-        // Reasoning models emit max_completion_tokens; non-reasoning models emit max_tokens.
+        // The OpenAI-compatible Ollama endpoint honors the standard output
+        // cap. The native `/api/chat` endpoint instead reads `options.num_predict`.
+        // Keep one authoritative cap on both wire formats; `native_chat_request`
+        // builds its body from native fields and does not forward `max_tokens`.
+        // Reasoning models emit `max_completion_tokens`, so normalize that field
+        // to `max_tokens` for Ollama's OpenAI-compatible API.
         let max_tokens = obj
             .remove("max_completion_tokens")
-            .or_else(|| obj.remove("max_tokens"));
+            .or_else(|| obj.get("max_tokens").cloned());
         if let Some(max_tokens) = max_tokens {
+            obj.insert("max_tokens".to_string(), max_tokens.clone());
             let options = obj.entry("options").or_insert_with(|| json!({}));
             if let Some(options_obj) = options.as_object_mut() {
-                options_obj.entry("num_predict").or_insert(max_tokens);
+                // The configured/model-reserved cap wins over any stale or
+                // conflicting num_predict value in the prepared payload.
+                options_obj.insert("num_predict".to_string(), max_tokens);
             }
         }
 
@@ -1199,6 +1209,30 @@ impl OllamaProvider {
 impl ProviderDef for OllamaProvider {
     type Provider = Self;
 
+    /// Adapter contract: a loopback host is self-hosted and local. Any other
+    /// host is remote and its billing is unknown (never assumed free) until an
+    /// operator declares otherwise.
+    fn adapter_contract() -> crate::providers::base::AdapterContract {
+        let host = crate::config::Config::global()
+            .get_param::<String>("OLLAMA_HOST")
+            .ok();
+        let base = crate::cost_router::recommend::ollama_base_url(host);
+        let endpoint = crate::providers::base::normalize_endpoint(&base, None);
+        let locality = crate::providers::base::endpoint_locality(endpoint.as_deref());
+        let billing = if locality == crate::providers::base::AdapterLocality::Local {
+            crate::providers::base::BillingClass::SelfHosted
+        } else {
+            crate::providers::base::BillingClass::Unknown
+        };
+        crate::providers::base::AdapterContract {
+            billing,
+            locality,
+            auth: crate::providers::base::AdapterAuth::Keyless,
+            is_cli: false,
+            endpoint,
+        }
+    }
+
     fn metadata() -> ProviderMetadata {
         ProviderMetadata::new(
             OLLAMA_PROVIDER_NAME,
@@ -1309,7 +1343,11 @@ impl Provider for OllamaProvider {
             Some(native) => ("api/chat", native),
             None => ("v1/chat/completions", &payload),
         };
-        let mut log = RequestLog::start(model_config, body)?;
+        let mut log = RequestLog::start_with_provenance(
+            model_config,
+            body,
+            self.api_client.endpoint_host(),
+        )?;
         if let Some(window) = window {
             if let Err(refusal) = self
                 .preflight_request_window(&model_config.model_name, &payload, window)
@@ -1481,6 +1519,7 @@ fn stream_ollama(
             .map_err(Error::from);
 
         let chunk_timeout = resolve_ollama_chunk_timeout();
+        let framed = log.observe_stream(framed);
         let timed_lines = with_line_timeout(framed, chunk_timeout);
         // `/api/chat` streams NDJSON; the parser below reads OpenAI SSE.
         let sse_lines = match transport {
@@ -1559,7 +1598,7 @@ mod tests {
     }
 
     #[test]
-    fn test_raw_create_request_contains_unsupported_ollama_fields() {
+    fn test_raw_create_request_contains_ollama_stream_and_output_fields() {
         use crate::providers::formats::ollama::create_request;
         use crate::providers::utils::ImageFormat;
 
@@ -1584,7 +1623,7 @@ mod tests {
         );
         assert!(
             payload.get("max_tokens").is_some(),
-            "create_request should produce max_tokens (unsupported by Ollama)"
+            "create_request should produce the standard output-token cap"
         );
     }
 
@@ -1619,8 +1658,8 @@ mod tests {
             "stream_options should be preserved by default for usage tracking"
         );
         assert!(
-            payload.get("max_tokens").is_none(),
-            "max_tokens should be removed for Ollama"
+            payload.get("max_tokens").is_some(),
+            "the OpenAI-compatible endpoint needs its standard output cap"
         );
         assert!(
             payload.get("max_completion_tokens").is_none(),
@@ -1628,9 +1667,30 @@ mod tests {
         );
         assert_eq!(
             payload["options"]["num_predict"], 4096,
-            "max_tokens should be moved to options.num_predict"
+            "the native endpoint also needs options.num_predict"
         );
         assert_eq!(payload["stream"], true, "stream field should be preserved");
+    }
+
+    #[test]
+    fn test_apply_ollama_options_normalizes_reasoning_cap_and_overrides_native_option() {
+        let _guard = env_lock::lock_env([
+            ("GOOSE_INPUT_LIMIT", None::<&str>),
+            ("OLLAMA_STREAM_USAGE", None::<&str>),
+        ]);
+        let model_config = ModelConfig::new("o1")
+            .unwrap()
+            .with_max_tokens(Some(4096));
+        let mut payload = json!({
+            "max_completion_tokens": 4096,
+            "options": { "num_predict": 8192 }
+        });
+
+        apply_ollama_options(&mut payload, &model_config);
+
+        assert_eq!(payload["max_tokens"], 4096);
+        assert!(payload.get("max_completion_tokens").is_none());
+        assert_eq!(payload["options"]["num_predict"], 4096);
     }
 
     #[test]
@@ -2167,6 +2227,7 @@ mod tests {
                 "description": "run", "parameters": { "type": "object", "properties": {} } } }],
             "temperature": 0.2,
             "stream": true,
+            "max_tokens": 4096,
             "stream_options": { "include_usage": true },
             "options": { "num_predict": 4096, "num_ctx": 32768 }
         });
@@ -2177,6 +2238,7 @@ mod tests {
         assert_eq!(body["options"]["num_predict"], 4096);
         assert_eq!(body["options"]["temperature"], 0.2);
         assert!(body.get("stream_options").is_none());
+        assert!(body.get("max_tokens").is_none());
         assert_eq!(body["tools"], payload["tools"]);
 
         let messages = body["messages"].as_array().unwrap();
@@ -2324,7 +2386,8 @@ mod tests {
         let provider = provider_at(server.uri());
         let model_config = ModelConfig::new("qwen2.5:7b")
             .unwrap()
-            .with_context_limit(Some(32_768));
+            .with_context_limit(Some(32_768))
+            .with_max_tokens(Some(4096));
         // ~15k tokens: over 4096, inside 32768.
         let system = "Agent tool inventory line. ".repeat(3_000);
         let messages = vec![Message::user().with_text("Reply with the single word: ok")];
@@ -2340,6 +2403,14 @@ mod tests {
             }
         }
         assert_eq!(text, "ok");
+        let requests = server.received_requests().await.unwrap();
+        let native = requests
+            .iter()
+            .find(|request| request.url.path() == "/api/chat")
+            .expect("native request was captured");
+        let native_body: Value = serde_json::from_slice(&native.body).unwrap();
+        assert_eq!(native_body["options"]["num_predict"], 4096);
+        assert!(native_body.get("max_tokens").is_none());
         // `expect(1)` / `expect(0)` are verified when `server` drops.
     }
 
@@ -2452,7 +2523,9 @@ mod tests {
             .await;
 
         let provider = provider_at(server.uri());
-        let mut model_config = ModelConfig::new("llama3.1:8b").unwrap();
+        let mut model_config = ModelConfig::new("llama3.1:8b")
+            .unwrap()
+            .with_max_tokens(Some(4096));
         model_config.context_limit = None;
         assert_eq!(
             provider.request_context_window(&model_config).await,
@@ -2466,6 +2539,14 @@ mod tests {
         while let Some(item) = stream.next().await {
             item.expect("stream item");
         }
+        let requests = server.received_requests().await.unwrap();
+        let compatible = requests
+            .iter()
+            .find(|request| request.url.path() == "/v1/chat/completions")
+            .expect("OpenAI-compatible request was captured");
+        let compatible_body: Value = serde_json::from_slice(&compatible.body).unwrap();
+        assert_eq!(compatible_body["max_tokens"], 4096);
+        assert!(compatible_body.get("max_completion_tokens").is_none());
     }
 
     /// The reported case end to end: an unconfigured `qwen2.5-coder:14b` on a

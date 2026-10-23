@@ -7729,12 +7729,14 @@ dependencies = [
  "chrono",
  "clap",
  "dirs",
+ "hex",
  "regex",
  "reqwest 0.13.4",
  "rusqlite",
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2 0.11.0",
  "tempfile",
 ]
 

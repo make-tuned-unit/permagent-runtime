@@ -202,6 +202,24 @@ pub struct ProviderDetails {
     /// clients can warn about the stale env value.
     #[serde(default)]
     pub env_override_active: bool,
+    /// Models the provider's own API reported on its last successful refresh
+    /// (the stored inventory). Empty until a refresh has stored something.
+    /// `metadata.known_models` is unchanged; clients show the union.
+    #[serde(default)]
+    pub discovered_models: Vec<DiscoveredModelDetails>,
+    /// RFC 3339 time of that refresh, when there is one.
+    #[serde(default)]
+    pub discovered_at: Option<String>,
+}
+
+/// One discovered model, as served next to `metadata.known_models`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DiscoveredModelDetails {
+    pub id: String,
+    pub context_limit: Option<usize>,
+    pub recommended: bool,
+    /// False when no price is known for this model yet.
+    pub priced: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -674,6 +692,16 @@ pub async fn providers() -> Result<Json<Vec<ProviderDetails>>, ErrorResponse> {
     let default_provider_name = config.get_goose_provider().ok();
     let stored_secrets = config.all_secrets().unwrap_or_default();
 
+    // One read of the stored inventory serves every provider. It also warms the
+    // router's cache so the sync ladder/recommender see the same models.
+    let discovered = permagent::providers::inventory::all_discovered_snapshots().await;
+    permagent::cost_router::discovered::set_cache(
+        discovered
+            .iter()
+            .map(|(provider, snapshot)| (provider.clone(), snapshot.models.clone()))
+            .collect(),
+    );
+
     let providers = get_providers().await;
     let providers_response: Vec<ProviderDetails> = providers
         .into_iter()
@@ -681,6 +709,7 @@ pub async fn providers() -> Result<Json<Vec<ProviderDetails>>, ErrorResponse> {
             let is_configured = check_provider_configured(&metadata, provider_type);
             let is_default = default_provider_name.as_deref() == Some(metadata.name.as_str());
             let env_override_active = env_override_active(&metadata, &stored_secrets);
+            let snapshot = discovered.get(&metadata.name);
 
             ProviderDetails {
                 name: metadata.name.clone(),
@@ -689,6 +718,20 @@ pub async fn providers() -> Result<Json<Vec<ProviderDetails>>, ErrorResponse> {
                 is_default,
                 provider_type,
                 env_override_active,
+                discovered_models: snapshot
+                    .map(|s| {
+                        s.models
+                            .iter()
+                            .map(|m| DiscoveredModelDetails {
+                                id: m.id.clone(),
+                                context_limit: m.context_limit,
+                                recommended: m.recommended,
+                                priced: m.priced,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                discovered_at: snapshot.map(|s| s.last_updated_at.to_rfc3339()),
             }
         })
         .collect();
@@ -1046,14 +1089,77 @@ pub async fn get_provider_models(
         )));
     }
 
+    // The stored inventory is the source of truth while it is fresh; the live
+    // fetch below only runs when it is stale or empty.
+    let stored = permagent::providers::inventory::discovered_snapshot(&name)
+        .await
+        .map(|s| {
+            (
+                s.models.into_iter().map(|m| m.id).collect::<Vec<String>>(),
+                s.last_updated_at,
+            )
+        });
+    let stale = match choose_models_source(stored, chrono::Utc::now()) {
+        ModelsSource::Stored(models) => return Ok(Json(models)),
+        ModelsSource::Live { stale } => stale,
+    };
+
     let model_config = ModelConfig::new(&metadata.default_model)?.with_canonical_limits(&name);
     let provider = permagent::providers::create(&name, model_config, Vec::new()).await?;
 
     let models_result = provider.fetch_recommended_models().await;
 
     match models_result {
-        Ok(models) => Ok(Json(models)),
+        Ok(models) => {
+            store_live_models(&name, &models).await;
+            Ok(Json(models))
+        }
+        // A stale list beats an error: the provider is unreachable right now
+        // but the models it listed last time are still the best answer.
+        Err(_) if stale.as_ref().is_some_and(|s| !s.is_empty()) => {
+            Ok(Json(stale.unwrap_or_default()))
+        }
         Err(provider_error) => Err(provider_error.into()),
+    }
+}
+
+/// Where `GET /config/providers/{name}/models` gets its answer.
+#[derive(Debug, PartialEq)]
+pub(crate) enum ModelsSource {
+    /// The stored list, fresh enough to serve as is.
+    Stored(Vec<String>),
+    /// Ask the provider. `stale` is the older stored list, kept as a fallback.
+    Live { stale: Option<Vec<String>> },
+}
+
+/// Pure freshness decision: a stored list is served only when it is non-empty
+/// and was refreshed within the inventory's staleness window.
+pub(crate) fn choose_models_source(
+    stored: Option<(Vec<String>, chrono::DateTime<chrono::Utc>)>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> ModelsSource {
+    match stored {
+        Some((models, updated_at))
+            if !models.is_empty()
+                && permagent::providers::inventory::discovered_is_fresh(updated_at, now) =>
+        {
+            ModelsSource::Stored(models)
+        }
+        Some((models, _)) => ModelsSource::Live { stale: Some(models) },
+        None => ModelsSource::Live { stale: None },
+    }
+}
+
+/// Persist a live fetch so the next call is served from the store, and refresh
+/// the router's cache. Best-effort: a store failure never fails the request.
+async fn store_live_models(name: &str, models: &[String]) {
+    let storage = permagent::session::session_manager::SessionManager::instance()
+        .storage()
+        .clone();
+    let service = permagent::providers::inventory::ProviderInventoryService::new(storage);
+    match service.store_refreshed_models(name, models).await {
+        Ok(()) => permagent::cost_router::discovered::warm_cache().await,
+        Err(error) => tracing::warn!(provider = name, %error, "could not store fetched models"),
     }
 }
 
@@ -1854,6 +1960,34 @@ pub fn routes(state: Arc<AppState>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn models_route_serves_store_when_fresh_and_goes_live_when_stale() {
+        let now = chrono::Utc::now();
+        let ids = vec!["a".to_string(), "b".to_string()];
+
+        assert_eq!(
+            choose_models_source(Some((ids.clone(), now - chrono::Duration::hours(1))), now),
+            ModelsSource::Stored(ids.clone())
+        );
+        assert_eq!(
+            choose_models_source(Some((ids.clone(), now - chrono::Duration::hours(30))), now),
+            ModelsSource::Live {
+                stale: Some(ids.clone())
+            }
+        );
+        // A fresh but empty list is not an answer.
+        assert_eq!(
+            choose_models_source(Some((Vec::new(), now)), now),
+            ModelsSource::Live {
+                stale: Some(Vec::new())
+            }
+        );
+        assert_eq!(
+            choose_models_source(None, now),
+            ModelsSource::Live { stale: None }
+        );
+    }
 
     #[test]
     fn model_route_roles_map_only_to_their_owned_pair() {

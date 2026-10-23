@@ -154,6 +154,11 @@ pub struct ResponseInputTokensDetails {
     // object being absent) should still read as "unknown", not "0".
     #[serde(default)]
     pub cached_tokens: Option<i32>,
+    // GPT-5.6 and later report cache writes as another subset of `input_tokens`.
+    // Keep this optional: an omitted field is unknown, while an explicit zero
+    // is a measured zero-write response.
+    #[serde(default)]
+    pub cache_write_tokens: Option<i32>,
 }
 
 /// The one place that turns a Responses-API `usage` block into our internal
@@ -167,18 +172,16 @@ fn usage_from_response_usage(usage: &ResponseUsage) -> Usage {
         .input_tokens_details
         .as_ref()
         .and_then(|details| details.cached_tokens);
-
-    // No `cache_write_input_tokens` here: the Responses API (like OpenAI's
-    // Chat Completions) has no write-premium field — prompt caching there is
-    // automatic and reads are the only billed-differently category. Leaving
-    // this `None` matches `formats/openai.rs::get_usage`, which does the same
-    // for the same reason.
+    let cache_write_input_tokens = usage
+        .input_tokens_details
+        .as_ref()
+        .and_then(|details| details.cache_write_tokens);
     Usage::new(
         Some(usage.input_tokens),
         Some(usage.output_tokens),
         Some(usage.total_tokens),
     )
-    .with_cache_tokens(cache_read_input_tokens, None)
+    .with_cache_tokens(cache_read_input_tokens, cache_write_input_tokens)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -635,6 +638,20 @@ pub fn create_responses_request_split(
     messages: &[Message],
     tools: &[Tool],
 ) -> anyhow::Result<Value, Error> {
+    create_responses_request_split_with_prompt_cache(model_config, system, messages, tools, false)
+}
+
+/// OpenAI GPT 5.6+ can place explicit prompt-cache breakpoints inside input
+/// text blocks, including text inside `function_call_output.output`. Keep this
+/// opt-in so OpenAI-compatible Responses endpoints and older models receive
+/// the same payload they received before.
+pub fn create_responses_request_split_with_prompt_cache(
+    model_config: &ModelConfig,
+    system: &crate::cost_router::cache::SystemPromptParts,
+    messages: &[Message],
+    tools: &[Tool],
+    use_explicit_prompt_cache: bool,
+) -> anyhow::Result<Value, Error> {
     let mut payload =
         create_responses_request(model_config, system.stable_prefix(), messages, tools)?;
     if !system.volatile_suffix().is_empty() {
@@ -648,7 +665,169 @@ pub fn create_responses_request_split(
             }));
         }
     }
+    if use_explicit_prompt_cache {
+        add_explicit_prompt_cache_breakpoints(&mut payload);
+    }
     Ok(payload)
+}
+
+const MAX_EXPLICIT_PROMPT_CACHE_BREAKPOINTS: usize = 4;
+const EXPLICIT_PROMPT_CACHE_BREAKPOINT: &str = "prompt_cache_breakpoint";
+
+#[derive(Clone, Copy)]
+enum CacheBreakpointLocation {
+    MessageContent { item: usize, block: usize },
+    ToolOutputContent { item: usize, block: usize },
+}
+
+/// Mark up to four recent stable message boundaries. The rolling lookback
+/// keeps the previous request's boundary in the next request while the
+/// conversation grows through tool calls. Volatile MOIM/turn-context blocks
+/// are excluded, including when they share a content array with ordinary text.
+fn add_explicit_prompt_cache_breakpoints(payload: &mut Value) {
+    if let Some(object) = payload.as_object_mut() {
+        object.insert("prompt_cache_options".to_string(), json!({"mode": "explicit"}));
+    }
+    let Some(input) = payload.get_mut("input").and_then(Value::as_array_mut) else {
+        return;
+    };
+
+    // Give every tool result the same wire representation on every request.
+    // Otherwise an output changes from a marked input_text array back to a
+    // plain string once it leaves the rolling four-marker window, breaking
+    // the otherwise identical prefix.
+    for item in input.iter_mut() {
+        if item.get("type").and_then(Value::as_str) == Some("function_call_output") {
+            if let Some(output) = item.get_mut("output") {
+                if let Some(text) = output.as_str().map(str::to_owned) {
+                    *output = json!([{ "type": "input_text", "text": text }]);
+                }
+            }
+        }
+    }
+
+    let mut candidates = Vec::new();
+    for (item_index, item) in input.iter().enumerate() {
+        match item.get("type").and_then(Value::as_str) {
+            Some("function_call_output") => {
+                if let Some(blocks) = item.get("output").and_then(Value::as_array) {
+                    if let Some(block_index) = last_cacheable_input_text_before_volatile(blocks) {
+                        candidates.push(CacheBreakpointLocation::ToolOutputContent {
+                            item: item_index,
+                            block: block_index,
+                        });
+                    }
+                }
+            }
+            _ => {
+                if item.get("role").and_then(Value::as_str) != Some("user") {
+                    continue;
+                }
+                let Some(blocks) = item.get("content").and_then(Value::as_array) else {
+                    continue;
+                };
+                if let Some(block_index) = last_cacheable_input_text_before_volatile(blocks) {
+                    candidates.push(CacheBreakpointLocation::MessageContent {
+                        item: item_index,
+                        block: block_index,
+                    });
+                }
+            }
+        }
+    }
+
+    let selected = candidates
+        .into_iter()
+        .rev()
+        .take(MAX_EXPLICIT_PROMPT_CACHE_BREAKPOINTS)
+        .collect::<Vec<_>>();
+    let selected = if selected.is_empty() {
+        input
+            .iter()
+            .enumerate()
+            .find_map(|(item_index, item)| {
+                let role = item.get("role").and_then(Value::as_str)?;
+                if role != "system" && role != "developer" {
+                    return None;
+                }
+                let blocks = item.get("content").and_then(Value::as_array)?;
+                let block_index = last_cacheable_input_text_before_volatile(blocks)?;
+                Some(vec![CacheBreakpointLocation::MessageContent {
+                    item: item_index,
+                    block: block_index,
+                }])
+            })
+            .unwrap_or_default()
+    } else {
+        selected
+    };
+    if selected.is_empty() {
+        return;
+    }
+
+    for location in selected {
+        let (item_index, block_index) = match location {
+            CacheBreakpointLocation::MessageContent { item, block } => {
+                if let Some(content) = input[item].get_mut("content").and_then(Value::as_array_mut) {
+                    mark_cache_breakpoint(&mut content[block]);
+                }
+                continue;
+            }
+            CacheBreakpointLocation::ToolOutputContent { item, block } => (item, Some(block)),
+        };
+
+        let Some(output) = input[item_index].get_mut("output") else {
+            continue;
+        };
+        if let Some(block_index) = block_index {
+            if let Some(blocks) = output.as_array_mut() {
+                mark_cache_breakpoint(&mut blocks[block_index]);
+            }
+        }
+    }
+
+}
+
+fn is_cacheable_input_text(block: &Value) -> bool {
+    block.get("type").and_then(Value::as_str) == Some("input_text")
+        && block
+            .get("text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !is_volatile_cache_text(text))
+}
+
+fn last_cacheable_input_text_before_volatile(blocks: &[Value]) -> Option<usize> {
+    let stable_prefix_end = blocks
+        .iter()
+        .position(|block| {
+            block
+                .get("text")
+                .and_then(Value::as_str)
+                .is_some_and(is_volatile_cache_text)
+        })
+        .unwrap_or(blocks.len());
+    blocks[..stable_prefix_end]
+        .iter()
+        .rposition(is_cacheable_input_text)
+}
+
+fn is_volatile_cache_text(text: &str) -> bool {
+    let text = text.trim_start();
+    text.starts_with(crate::cost_router::cache::MOIM_OPEN)
+        || text.starts_with(crate::cost_router::cache::TURN_CONTEXT_OPEN)
+        // A mixed block may contain user text followed by host context. Do not
+        // place a boundary after that block, because it would cache the tail.
+        || text.contains(crate::cost_router::cache::MOIM_OPEN)
+        || text.contains(crate::cost_router::cache::TURN_CONTEXT_OPEN)
+}
+
+fn mark_cache_breakpoint(block: &mut Value) {
+    if let Some(object) = block.as_object_mut() {
+        object.insert(
+            EXPLICIT_PROMPT_CACHE_BREAKPOINT.to_string(),
+            json!({"mode": "explicit"}),
+        );
+    }
 }
 
 pub fn responses_api_to_message(response: &ResponsesApiResponse) -> anyhow::Result<Message> {
@@ -786,6 +965,24 @@ fn process_streaming_output_items(
     content
 }
 
+fn observe_responses_served_model(
+    candidate: &str,
+    observed_model: &mut Option<String>,
+    conflicted: &mut bool,
+) {
+    if candidate.trim().is_empty() {
+        return;
+    }
+    match observed_model.as_deref() {
+        Some(previous) if previous != candidate => {
+            *conflicted = true;
+            *observed_model = None;
+        }
+        None if !*conflicted => *observed_model = Some(candidate.to_string()),
+        _ => {}
+    }
+}
+
 pub fn responses_api_to_streaming_message<S>(
     mut stream: S,
 ) -> impl Stream<Item = anyhow::Result<(Option<Message>, Option<ProviderUsage>)>> + 'static
@@ -798,6 +995,8 @@ where
         let mut accumulated_text = String::new();
         let mut response_id: Option<String> = None;
         let mut model_name: Option<String> = None;
+        let mut served_model_observed: Option<String> = None;
+        let mut served_model_conflicted = false;
         let mut final_usage: Option<ProviderUsage> = None;
         let mut output_items: Vec<ResponseOutputItemInfo> = Vec::new();
         let mut is_text_response = false;
@@ -840,6 +1039,11 @@ where
                 ResponsesStreamEvent::ResponseCreated { response, .. } |
                 ResponsesStreamEvent::ResponseInProgress { response, .. } => {
                     response_id = Some(response.id);
+                    observe_responses_served_model(
+                        &response.model,
+                        &mut served_model_observed,
+                        &mut served_model_conflicted,
+                    );
                     model_name = Some(response.model);
                 }
 
@@ -874,6 +1078,11 @@ where
 
                 ResponsesStreamEvent::ResponseCompleted { response, .. }
                 | ResponsesStreamEvent::ResponseIncomplete { response, .. } => {
+                    observe_responses_served_model(
+                        &response.model,
+                        &mut served_model_observed,
+                        &mut served_model_conflicted,
+                    );
                     let model = model_name.as_ref().unwrap_or(&response.model);
                     let usage = response
                         .usage
@@ -892,6 +1101,11 @@ where
                     final_usage = Some(ProviderUsage {
                         usage,
                         model: model.clone(),
+                        served_model_observed: if served_model_conflicted {
+                            None
+                        } else {
+                            served_model_observed.clone()
+                        },
                         invocation_id: None,
                         incomplete_reason: incomplete,
                     });
@@ -1000,10 +1214,53 @@ mod tests {
         assert_eq!(text_parts.concat(), "Hello world");
         let usage = usage.expect("usage should be present at completion");
         assert_eq!(usage.model, "gpt-5.2-pro");
+        assert_eq!(usage.served_model_observed.as_deref(), Some("gpt-5.2-pro"));
         assert_eq!(usage.usage.input_tokens, Some(10));
         assert_eq!(usage.usage.output_tokens, Some(4));
         assert_eq!(usage.usage.total_tokens, Some(14));
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn responses_stream_identity_requires_consistent_explicit_model() -> anyhow::Result<()> {
+        let changed_lines = vec![
+            r#"data: {"type":"response.created","sequence_number":1,"response":{"id":"resp_1","object":"response","created_at":1,"status":"in_progress","model":"model-a","output":[]}}"#.to_string(),
+            r#"data: {"type":"response.completed","sequence_number":2,"response":{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"model-b","output":[],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}"#.to_string(),
+            "data: [DONE]".to_string(),
+        ];
+        let stream = tokio_stream::iter(changed_lines.into_iter().map(Ok));
+        let mut messages = std::pin::pin!(responses_api_to_streaming_message(stream));
+        let mut usage = None;
+        while let Some(item) = messages.next().await {
+            let (_, maybe_usage) = item?;
+            if let Some(observed) = maybe_usage {
+                usage = Some(observed);
+            }
+        }
+        let usage = usage.expect("completed response includes usage");
+        assert_eq!(usage.usage.input_tokens, Some(10));
+        assert_eq!(usage.served_model_observed, None);
+
+        let completion_only = vec![
+            r#"data: {"type":"response.completed","sequence_number":1,"response":{"id":"resp_2","object":"response","created_at":1,"status":"completed","model":"served-model","output":[],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}"#.to_string(),
+            "data: [DONE]".to_string(),
+        ];
+        let stream = tokio_stream::iter(completion_only.into_iter().map(Ok));
+        let mut messages = std::pin::pin!(responses_api_to_streaming_message(stream));
+        let mut usage = None;
+        while let Some(item) = messages.next().await {
+            let (_, maybe_usage) = item?;
+            if let Some(observed) = maybe_usage {
+                usage = Some(observed);
+            }
+        }
+        assert_eq!(
+            usage.expect("completion-only response includes usage")
+                .served_model_observed
+                .as_deref(),
+            Some("served-model")
+        );
         Ok(())
     }
 
@@ -1239,16 +1496,13 @@ mod tests {
         assert_eq!(info.summary.as_deref(), Some("Thought deeply"));
     }
 
-    // Regression coverage for the 0%-cache-hit-rate bug: `ResponseUsage` used
-    // to keep only the three plain counts, so `input_tokens_details.cached_tokens`
-    // was parsed and then thrown away on both the non-streaming and streaming
-    // paths. These tests pin down that the cache split now survives parsing on
-    // both paths, that a genuinely absent `input_tokens_details` reads as
-    // "unknown" rather than "0", and that the cached portion is billed at the
-    // cache-read rate instead of the full input rate.
+    // Regression coverage for Responses API cache accounting: both cache-read
+    // and cache-write counts are subsets of input and must survive parsing on
+    // streaming and non-streaming paths. Missing details remain unknown rather
+    // than becoming zero, and pricing carves out each subset exactly once.
 
     #[test]
-    fn test_get_responses_usage_preserves_cache_read_tokens() {
+    fn test_get_responses_usage_preserves_cache_token_buckets() {
         let response: ResponsesApiResponse = serde_json::from_value(serde_json::json!({
             "id": "resp_1",
             "object": "response",
@@ -1260,7 +1514,7 @@ mod tests {
                 "input_tokens": 10000,
                 "output_tokens": 200,
                 "total_tokens": 10200,
-                "input_tokens_details": { "cached_tokens": 8000 }
+                "input_tokens_details": { "cached_tokens": 8000, "cache_write_tokens": 1500 }
             }
         }))
         .unwrap();
@@ -1270,13 +1524,14 @@ mod tests {
         assert_eq!(usage.output_tokens, Some(200));
         assert_eq!(usage.total_tokens, Some(10200));
         assert_eq!(usage.cache_read_input_tokens, Some(8000));
+        assert_eq!(usage.cache_write_input_tokens, Some(1500));
     }
 
     #[tokio::test]
-    async fn test_responses_stream_completed_preserves_cache_read_tokens() -> anyhow::Result<()> {
+    async fn test_responses_stream_completed_preserves_cache_token_buckets() -> anyhow::Result<()> {
         let lines = vec![
             r#"data: {"type":"response.created","sequence_number":1,"response":{"id":"resp_1","object":"response","created_at":0,"status":"in_progress","model":"gpt-5.4-mini","output":[]}}"#.to_string(),
-            r#"data: {"type":"response.completed","sequence_number":2,"response":{"id":"resp_1","object":"response","created_at":0,"status":"completed","model":"gpt-5.4-mini","output":[],"usage":{"input_tokens":10000,"output_tokens":200,"total_tokens":10200,"input_tokens_details":{"cached_tokens":8000}}}}"#.to_string(),
+            r#"data: {"type":"response.completed","sequence_number":2,"response":{"id":"resp_1","object":"response","created_at":0,"status":"completed","model":"gpt-5.6","output":[],"usage":{"input_tokens":10000,"output_tokens":200,"total_tokens":10200,"input_tokens_details":{"cached_tokens":8000,"cache_write_tokens":1500}}}}"#.to_string(),
             "data: [DONE]".to_string(),
         ];
 
@@ -1297,6 +1552,7 @@ mod tests {
         assert_eq!(usage.output_tokens, Some(200));
         assert_eq!(usage.total_tokens, Some(10200));
         assert_eq!(usage.cache_read_input_tokens, Some(8000));
+        assert_eq!(usage.cache_write_input_tokens, Some(1500));
 
         Ok(())
     }
@@ -1401,10 +1657,34 @@ mod tests {
         // count must come back `None`, not `Some(0)`. Coercing to zero here is
         // exactly how a real cache hit reads as "0% cached" on the ledger.
         assert_eq!(usage.cache_read_input_tokens, None);
+        assert_eq!(usage.cache_write_input_tokens, None);
     }
 
     #[test]
-    fn test_cached_portion_priced_at_cache_read_rate() {
+    fn test_explicit_zero_cache_counts_remain_distinct_from_unknown() {
+        let response: ResponsesApiResponse = serde_json::from_value(serde_json::json!({
+            "id": "resp_1",
+            "object": "response",
+            "created_at": 0,
+            "status": "completed",
+            "model": "gpt-5.6",
+            "output": [],
+            "usage": {
+                "input_tokens": 500,
+                "output_tokens": 50,
+                "total_tokens": 550,
+                "input_tokens_details": { "cached_tokens": 0, "cache_write_tokens": 0 }
+            }
+        }))
+        .unwrap();
+
+        let usage = get_responses_usage(&response);
+        assert_eq!(usage.cache_read_input_tokens, Some(0));
+        assert_eq!(usage.cache_write_input_tokens, Some(0));
+    }
+
+    #[test]
+    fn test_cache_read_and_write_subsets_are_priced_once() {
         use crate::providers::canonical::{cost_breakdown, Pricing};
 
         let response: ResponsesApiResponse = serde_json::from_value(serde_json::json!({
@@ -1418,30 +1698,38 @@ mod tests {
                 "input_tokens": 10000,
                 "output_tokens": 0,
                 "total_tokens": 10000,
-                "input_tokens_details": { "cached_tokens": 8000 }
+                "input_tokens_details": { "cached_tokens": 8000, "cache_write_tokens": 1500 }
             }
         }))
         .unwrap();
 
         let usage = get_responses_usage(&response);
 
-        // Real published rate for gpt-5.4-mini (USD per 1M tokens): input
-        // 0.75, cache read 0.075 — a 10x discount. If the cached count were
-        // dropped (or coerced to 0), all 10,000 tokens would bill at the
-        // fresh-input rate instead of 2,000 fresh + 8,000 at the cheap rate.
+        // Representative GPT-5.6 rates (USD per 1M tokens): input 0.75,
+        // cache read 0.075, and cache write 0.9375 (1.25x fresh input). The
+        // input bucket is 10,000 inclusive: 500 fresh + 8,000 read + 1,500
+        // written. Each token must be priced once.
         let pricing = Pricing {
             input: Some(0.75),
             output: Some(4.5),
             cache_read: Some(0.075),
-            cache_write: None,
+            cache_write: Some(0.9375),
         };
 
         let breakdown = cost_breakdown(&usage, &pricing).expect("pricing is fully specified");
 
-        let expected_fresh_input_cost = 2000.0 / 1_000_000.0 * 0.75;
+        let expected_fresh_input_cost = 500.0 / 1_000_000.0 * 0.75;
         let expected_cache_read_cost = 8000.0 / 1_000_000.0 * 0.075;
+        let expected_cache_write_cost = 1500.0 / 1_000_000.0 * 0.9375;
         assert!((breakdown.input_cost - expected_fresh_input_cost).abs() < 1e-12);
         assert!((breakdown.cache_read_cost - expected_cache_read_cost).abs() < 1e-12);
+        assert!((breakdown.cache_write_cost - expected_cache_write_cost).abs() < 1e-12);
+        assert!((breakdown.total_cost
+            - expected_fresh_input_cost
+            - expected_cache_read_cost
+            - expected_cache_write_cost)
+            .abs()
+            < 1e-12);
 
         // Sanity: pricing the whole 10,000 tokens at the plain input rate
         // would cost noticeably more than what we actually bill once the
@@ -1512,5 +1800,258 @@ mod tests {
         )
         .unwrap();
         assert_eq!(flat, split);
+    }
+
+    fn explicit_cache_payload(messages: &[Message], turn: &str) -> Value {
+        use crate::cost_router::cache::SystemPromptParts;
+        let model_config = ModelConfig {
+            model_name: "gpt-5.6-luna".to_string(),
+            context_limit: None,
+            temperature: None,
+            max_tokens: None,
+            toolshim: false,
+            toolshim_model: None,
+            fast_model_config: None,
+            request_params: None,
+            reasoning: None,
+        };
+        create_responses_request_split_with_prompt_cache(
+            &model_config,
+            &SystemPromptParts::new(
+                "Stable instructions".into(),
+                format!("\n# Live Status\n- {turn}\n"),
+            ),
+            messages,
+            &[],
+            true,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn explicit_cache_markers_preserve_roles_text_and_skip_volatile_moim() {
+        let messages = vec![
+            Message::user().with_text("Keep this user text byte-for-byte."),
+            Message::user().with_tool_response(
+                "call_1",
+                Ok(rmcp::model::CallToolResult::success(vec![
+                    rmcp::model::Content::text("stable tool result"),
+                ])),
+            ),
+            Message::user().with_text(
+                "<info-msg>volatile clock and status</info-msg>",
+            ),
+        ];
+
+        let payload = explicit_cache_payload(&messages, "worker running");
+        let input = payload["input"].as_array().unwrap();
+        assert_eq!(input[1]["role"], "user");
+        assert_eq!(input[1]["content"][0]["text"], "Keep this user text byte-for-byte.");
+        assert_eq!(input[2]["type"], "function_call_output");
+        assert_eq!(
+            input[2]["output"][0]["text"],
+            "stable tool result"
+        );
+        assert!(input[2]["output"][0][EXPLICIT_PROMPT_CACHE_BREAKPOINT].is_object());
+        assert_eq!(input[3]["content"][0]["text"], "<info-msg>volatile clock and status</info-msg>");
+        assert!(input[3]["content"][0][EXPLICIT_PROMPT_CACHE_BREAKPOINT].is_null());
+        assert!(input.last().unwrap()["content"][0][EXPLICIT_PROMPT_CACHE_BREAKPOINT].is_null());
+        assert_eq!(payload["prompt_cache_options"]["mode"], "explicit");
+    }
+
+    #[test]
+    fn explicit_cache_markers_handle_mixed_content_arrays_without_marking_the_tail() {
+        let mut payload = json!({
+            "input": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": "stable prefix block"},
+                        {"type": "input_text", "text": "user words <info-msg>minute 10</info-msg>"},
+                        {"type": "input_text", "text": "text after volatile tail"},
+                        {"type": "input_image", "image_url": "data:image/png;base64,AA=="}
+                    ]
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_1",
+                    "output": [
+                        {"type": "input_text", "text": "stable result"},
+                        {"type": "input_image", "image_url": "data:image/png;base64,BB=="}
+                    ]
+                }
+            ]
+        });
+
+        add_explicit_prompt_cache_breakpoints(&mut payload);
+        let input = payload["input"].as_array().unwrap();
+        assert!(input[0]["content"][0][EXPLICIT_PROMPT_CACHE_BREAKPOINT].is_object());
+        assert!(input[0]["content"][1][EXPLICIT_PROMPT_CACHE_BREAKPOINT].is_null());
+        assert!(input[0]["content"][2][EXPLICIT_PROMPT_CACHE_BREAKPOINT].is_null());
+        assert!(input[1]["output"][0][EXPLICIT_PROMPT_CACHE_BREAKPOINT].is_object());
+        assert!(input[0]["content"][2][EXPLICIT_PROMPT_CACHE_BREAKPOINT].is_null());
+        assert!(input[1]["output"][1][EXPLICIT_PROMPT_CACHE_BREAKPOINT].is_null());
+    }
+
+    #[test]
+    fn explicit_cache_mode_does_not_fall_back_to_a_volatile_implicit_boundary() {
+        let mut payload = json!({
+            "input": [
+                {
+                    "role": "system",
+                    "content": [{"type": "input_text", "text": "stable system instructions"}]
+                },
+                {
+                    "role": "user",
+                    "content": [{
+                        "type": "input_text",
+                        "text": "<info-msg>only volatile host context</info-msg>"
+                    }]
+                }
+            ]
+        });
+        add_explicit_prompt_cache_breakpoints(&mut payload);
+        assert_eq!(payload["prompt_cache_options"]["mode"], "explicit");
+        assert!(payload["input"][0]["content"][0][EXPLICIT_PROMPT_CACHE_BREAKPOINT].is_object());
+        assert!(payload["input"][1]["content"][0][EXPLICIT_PROMPT_CACHE_BREAKPOINT].is_null());
+    }
+
+    fn strip_cache_breakpoint_metadata(value: &mut Value) {
+        match value {
+            Value::Array(items) => {
+                for item in items {
+                    strip_cache_breakpoint_metadata(item);
+                }
+            }
+            Value::Object(object) => {
+                object.remove(EXPLICIT_PROMPT_CACHE_BREAKPOINT);
+                for item in object.values_mut() {
+                    strip_cache_breakpoint_metadata(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn explicit_cache_lookback_tracks_twenty_consecutive_tool_histories() {
+        let mut history = vec![Message::user().with_text("Start the bounded scan")];
+        let mut previous_latest_marker_text = None;
+        let mut previous_stable_prefix: Option<Vec<Value>> = None;
+
+        for turn in 0..20 {
+            let mut turn_messages = history.clone();
+            // MOIM is request-local volatile content. It must not get a marker
+            // or alter the stable prefix replayed by the next synthetic call.
+            turn_messages.push(
+                Message::user().with_text(format!(
+                    "<info-msg>minute {turn}</info-msg>"
+                )),
+            );
+            let payload = explicit_cache_payload(&turn_messages, &format!("status {turn}"));
+            let input = payload["input"].as_array().unwrap();
+            let volatile_tail_start = input
+                .iter()
+                .position(|item| {
+                    item.get("content")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .any(|block| {
+                            block
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .is_some_and(is_volatile_cache_text)
+                        })
+                })
+                .unwrap_or(input.len());
+            let mut stable_prefix = input[..volatile_tail_start].to_vec();
+            for item in &mut stable_prefix {
+                strip_cache_breakpoint_metadata(item);
+            }
+            if let Some(previous) = previous_stable_prefix.take() {
+                assert_eq!(
+                    &stable_prefix[..previous.len()],
+                    previous.as_slice(),
+                    "turn {turn} changed the prior stable prefix after removing cache markers"
+                );
+            }
+            previous_stable_prefix = Some(stable_prefix);
+
+            let marked_blocks = input
+                .iter()
+                .flat_map(|item| {
+                    item.get("content")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .chain(
+                            item.get("output")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten(),
+                        )
+                })
+                .filter(|block| block.get(EXPLICIT_PROMPT_CACHE_BREAKPOINT).is_some())
+                .collect::<Vec<_>>();
+            assert!(!marked_blocks.is_empty(), "turn {turn} has no stable breakpoint");
+            assert!(
+                marked_blocks.len() <= MAX_EXPLICIT_PROMPT_CACHE_BREAKPOINTS,
+                "turn {turn} exceeded the provider's four-breakpoint limit"
+            );
+            assert!(input.iter().all(|item| {
+                let content = item.get("content").and_then(Value::as_array);
+                content.into_iter().flatten().all(|block| {
+                    !block
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .is_some_and(is_volatile_cache_text)
+                        || block.get(EXPLICIT_PROMPT_CACHE_BREAKPOINT).is_none()
+                })
+            }));
+            if let Some(previous_text) = previous_latest_marker_text.take() {
+                assert!(
+                    marked_blocks.iter().any(|block| block["text"] == previous_text),
+                    "turn {turn} lost the previous request's latest stable breakpoint"
+                );
+            }
+            previous_latest_marker_text = marked_blocks
+                .last()
+                .and_then(|block| block.get("text"))
+                .cloned();
+
+            history.push(Message::assistant().with_tool_request(
+                format!("call_{turn}"),
+                Ok(CallToolRequestParams::new("scan").with_arguments(object(json!({"page": turn})))),
+            ));
+            history.push(Message::user().with_tool_response(
+                format!("call_{turn}"),
+                Ok(rmcp::model::CallToolResult::success(vec![
+                    rmcp::model::Content::text(format!("stable result {turn}")),
+                ])),
+            ));
+        }
+    }
+
+    #[test]
+    fn changed_stable_tool_content_changes_its_marked_request_item() {
+        let make_messages = |result: &str| {
+            vec![
+                Message::user().with_text("same request"),
+                Message::user().with_tool_response(
+                    "call_1",
+                    Ok(rmcp::model::CallToolResult::success(vec![
+                        rmcp::model::Content::text(result),
+                    ])),
+                ),
+            ]
+        };
+        let old = explicit_cache_payload(&make_messages("prior stable content"), "unchanged");
+        let changed = explicit_cache_payload(&make_messages("changed stable content"), "unchanged");
+        assert_ne!(old["input"][2], changed["input"][2]);
+        assert_eq!(
+            old["input"][2]["output"][0][EXPLICIT_PROMPT_CACHE_BREAKPOINT],
+            changed["input"][2]["output"][0][EXPLICIT_PROMPT_CACHE_BREAKPOINT]
+        );
     }
 }

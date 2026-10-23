@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use super::budget::BudgetVerdict;
 use super::recommend::WorkflowRole;
 use super::role_map::RoleModel;
-use super::tier::{next_after, Attempt, Next, Tier, VERIFY_ESCALATE_AT};
+use super::tier::{Attempt, Next, Tier, VERIFY_ESCALATE_AT, next_after};
 
 /// The metadata_json key under which a goal's live escalation state persists, so
 /// the climb survives the kill-and-re-dispatch that a model swap requires (a new
@@ -343,7 +343,7 @@ pub fn load_max_escalations() -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cost_router::budget::{budget_verdict, BudgetConfig};
+    use crate::cost_router::budget::{BudgetConfig, budget_verdict};
 
     fn rm(provider: &str, model: &str) -> RoleModel {
         RoleModel {

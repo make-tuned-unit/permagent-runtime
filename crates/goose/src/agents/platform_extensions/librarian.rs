@@ -3669,12 +3669,7 @@ CATEGORIES: team meeting, project planning, engineering"#;
             serde_json::from_str(r#"{"memory_id": "test-123", "force": false}"#).unwrap();
         let result = client
             .call_tool(
-                &ToolCallContext {
-                    session_id: "test".to_string(),
-                    working_dir: None,
-                    tool_call_request_id: None,
-                    model: None,
-                },
+                &ToolCallContext::new("test".to_string(), None, None),
                 "describe_memory",
                 Some(args),
                 CancellationToken::new(),
@@ -3689,12 +3684,7 @@ CATEGORIES: team meeting, project planning, engineering"#;
         let client = LibrarianClient::new(test_context()).unwrap();
         let result = client
             .call_tool(
-                &ToolCallContext {
-                    session_id: "test".to_string(),
-                    working_dir: None,
-                    tool_call_request_id: None,
-                    model: None,
-                },
+                &ToolCallContext::new("test".to_string(), None, None),
                 "list_undescribed",
                 None,
                 CancellationToken::new(),

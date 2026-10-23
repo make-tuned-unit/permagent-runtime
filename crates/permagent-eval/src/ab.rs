@@ -224,6 +224,15 @@ pub const KNOBS: &[Knob] = &[
         off: &[("PERMAGENT_ACR_MODE", "off")],
         on: &[("PERMAGENT_ACR_MODE", "precision")],
     },
+    Knob {
+        name: "acceptance-filters",
+        summary: "X3/X4: deterministic filters decide landing and the reviewer is a score \
+                  (PERMAGENT_ACCEPTANCE_MODE: filters | legacy, the reviewer-veto ladder)",
+        shipped_default:
+            "filters (crates/goose/src/agents/platform_extensions/acceptance_landing.rs)",
+        off: &[("PERMAGENT_ACCEPTANCE_MODE", "legacy")],
+        on: &[("PERMAGENT_ACCEPTANCE_MODE", "filters")],
+    },
 ];
 
 /// Look up a knob by its CLI name.
@@ -496,7 +505,7 @@ fn tally(results: &[TaskResult], task_id: &str) -> (usize, usize) {
     let mut solved = 0;
     for r in results
         .iter()
-        .filter(|r| r.task_id == task_id && r.oracle != OracleOutcome::NotRun)
+        .filter(|r| r.task_id == task_id && r.oracle.attempted())
     {
         runs += 1;
         if r.solved {

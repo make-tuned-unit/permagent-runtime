@@ -7,11 +7,12 @@ pub mod bench;
 mod http;
 mod journal;
 mod role;
+pub mod sites;
 mod types;
 
 pub use http::{endpoint_locality, HttpTimeouts, SystemOneHttpBackend};
 pub use journal::{
-    fallback_reason_code, DecisionJournal, DecisionJournalEntry, DecisionJournalRow,
+    apply_envelope_columns, fallback_reason_code, DecisionJournal, DecisionJournalEntry, DecisionJournalRow,
     InvalidStateId, StateRef,
 };
 pub use role::{

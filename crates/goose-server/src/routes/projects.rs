@@ -19,7 +19,7 @@
 //!   GET    /api/projects/:id/notes               — List a project's notes
 //!   POST   /api/projects/:id/notes               — Create a note ({title?, body}), indexed into the Brain
 //!   DELETE /api/projects/:id/notes/:note_id      — Delete a note
-//!   POST   /api/projects/:id/index-code          — Parse the project's codebase into a Brain code map
+//!   POST   /api/projects/:id/index-code          — Parse the project's codebase into a Brain code map (?scope=map: map only, knowledge ingest detached)
 //!   GET    /api/projects/:id/stack               — List the project's stack entries (#512)
 //!   POST   /api/projects/:id/stack               — Add a stack entry ({serviceName, category?, identity?, notes?, dashboardUrl?})
 //!   PATCH  /api/projects/:id/stack/:entry_id     — Edit a stack entry (double-Option clears for identity/dashboardUrl)
@@ -1749,16 +1749,104 @@ impl CodeIndexError {
     }
 }
 
+/// Which parts of a (re)index the caller waits for.
+///
+/// Run 2026-09-29: the harness's launch refresh gave up after 180s and the
+/// stored map stayed weeks old. The map itself builds in about a second; what
+/// took minutes was the project-knowledge ingest that ran BEFORE the map was
+/// written — every changed Markdown/text file gets a model summary
+/// (`reader::summarize`, one mesh/Ollama call of up to 60s each, one file at a
+/// time, up to 48 files) — and when the client gave up, the handler was
+/// dropped with the map still unwritten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexScope {
+    /// The code map, then the project's Markdown/text knowledge, both before
+    /// answering: the UI's "index code" button and the post-landing refresh.
+    Full,
+    /// The code map only, answered as soon as it is written; the knowledge
+    /// ingest runs on a detached task (`?scope=map`, the harness's launch
+    /// refresh).
+    MapOnly,
+}
+
+impl IndexScope {
+    /// `scope=map` asks for [`IndexScope::MapOnly`]; anything else, or no
+    /// `scope` at all, keeps the route's original [`IndexScope::Full`].
+    pub fn from_query(scope: Option<&str>) -> Self {
+        match scope.map(str::trim) {
+            Some(s) if s.eq_ignore_ascii_case("map") => Self::MapOnly,
+            _ => Self::Full,
+        }
+    }
+}
+
+/// One step of a (re)index pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexStep {
+    /// Write the code map to the Brain and associate it with the project.
+    WriteMap,
+    /// Ingest the project's Markdown/text knowledge before answering.
+    IngestKnowledgeInline,
+    /// Ingest it on a detached task; the answer does not wait for it.
+    IngestKnowledgeDetached,
+}
+
+/// Pure: the steps of a (re)index pass, in execution order. The map, when
+/// there is one, is always written first, so a slow knowledge ingest can
+/// never hold it back; a map-only pass never waits for the ingest at all.
+pub fn index_plan(scope: IndexScope, has_source_files: bool) -> Vec<IndexStep> {
+    let mut steps = Vec::with_capacity(2);
+    if has_source_files {
+        steps.push(IndexStep::WriteMap);
+    }
+    steps.push(match scope {
+        IndexScope::Full => IndexStep::IngestKnowledgeInline,
+        IndexScope::MapOnly => IndexStep::IngestKnowledgeDetached,
+    });
+    steps
+}
+
+/// Build the map the daemon stores with the SAME file rules as the harness's
+/// live map (`analyze::live_map`): in a git repo, tracked plus
+/// untracked-but-not-ignored files, never hidden paths, lockfiles, minified
+/// bundles, oversized files or binaries; outside git, the analyzer's own
+/// `.gitignore`-aware walker. It also shares the live map's process-wide
+/// parse cache. Falls back to [`analyze::build_code_map`] when the tree cannot
+/// be listed. Blocking and CPU-bound: call it off the async executor.
+fn build_project_code_map(root: &std::path::Path) -> analyze::CodeMap {
+    match analyze::live_map::live_map(root) {
+        Ok(live) => analyze::CodeMap {
+            text: live.tree_text().to_string(),
+            files: live.parsed_files,
+        },
+        Err(e) => {
+            tracing::warn!(root = %root.display(), error = %e, "live map listing failed; using the analyzer walker");
+            analyze::build_code_map(root, 0)
+        }
+    }
+}
+
 /// The indexing core shared by POST /api/projects/{id}/index-code and the
-/// post-landing refresh: validate `root_path`, run the tree-sitter pass
-/// off-thread (CPU-bound — never on the async executor), write the rendered
-/// map to the Brain under [`code_map_memory_key`], and best-effort associate
-/// the memory with the project (logged, not fatal — the map is already durable
-/// in the Brain once written).
+/// post-landing refresh, with the route's original behaviour
+/// ([`IndexScope::Full`]). See [`reindex_project_code_scoped`].
 pub async fn reindex_project_code(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     brain: &permagent::brain_handle::SafeBrain,
     project: &projects::Project,
+) -> Result<CodeIndexOutcome, CodeIndexError> {
+    reindex_project_code_scoped(pool, brain, project, IndexScope::Full).await
+}
+
+/// Validate `root_path`, build the code map off-thread (CPU-bound — never on
+/// the async executor), write it to the Brain under [`code_map_memory_key`]
+/// and best-effort associate it with the project (logged, not fatal — the map
+/// is already durable once written), then ingest the project's Markdown/text
+/// knowledge inline or detached per `scope` ([`index_plan`]).
+pub async fn reindex_project_code_scoped(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    brain: &permagent::brain_handle::SafeBrain,
+    project: &projects::Project,
+    scope: IndexScope,
 ) -> Result<CodeIndexOutcome, CodeIndexError> {
     let root_path = project
         .root_path
@@ -1772,33 +1860,137 @@ pub async fn reindex_project_code(
         )));
     }
 
-    // Tree-sitter parsing is CPU-bound (rayon) — never run it on the async
-    // executor. Build the map off-thread. `max_depth = 0` = the whole tree
-    // (WalkBuilder still skips .gitignore'd artifacts like node_modules/target).
-    let notes_root = root.clone();
-    let map = tokio::task::spawn_blocking(move || analyze::build_code_map(&root, 0))
+    let map_root = root.clone();
+    let map = tokio::task::spawn_blocking(move || build_project_code_map(&map_root))
         .await
         .map_err(|e| {
             tracing::error!(project = %project.id, error = %e, "code index parse task panicked");
             CodeIndexError::ParsePanic(e.to_string())
         })?;
 
-    // Markdown/text project knowledge is useful even when tree-sitter finds no
-    // source language. Run this before the NoSourceFiles decision so a notes-only
-    // project still gets durable, project-scoped Brain memories.
-    //
-    // Unlike a chat turn (where the UI's open project is only a hypothesis
-    // about what the conversation is about — see `permagent::session_wing`),
-    // this ingest IS a property of a known project: `project` is the row
-    // itself, so the slug needs no lookup. Skip the implicit "personal" project
-    // the same way
-    // `crate::wing_rules::project_wing_rules` and `project_notes::resolve_note_wing`
-    // do: its wing would swallow anything mentioning the word "personal", so an
-    // unscoped project should keep falling through to Spectral's classifier
-    // instead of a literal "personal" wing.
-    let wing =
-        (project.slug != permagent::session_wing::PERSONAL_SLUG).then_some(project.slug.as_str());
-    let text_digests = match reader::ingest_tree_for_project(&project.id, &notes_root, wing).await {
+    let memory_key = code_map_memory_key(&project.id);
+    let mut text_digests = Vec::new();
+    for step in index_plan(scope, map.files > 0) {
+        match step {
+            IndexStep::WriteMap => write_code_map(pool, brain, project, &memory_key, &map).await?,
+            IndexStep::IngestKnowledgeInline => {
+                text_digests = ingest_project_knowledge(pool, brain, project, &root).await;
+            }
+            IndexStep::IngestKnowledgeDetached => {
+                let (pool, brain, project, root) =
+                    (pool.clone(), brain.clone(), project.clone(), root.clone());
+                tokio::spawn(async move {
+                    let digests = ingest_project_knowledge(&pool, &brain, &project, &root).await;
+                    tracing::info!(project = %project.id, files = digests.len(), "project knowledge ingested after a map-only index");
+                });
+            }
+        }
+    }
+
+    if map.files == 0 {
+        // Markdown/text project knowledge is useful even when tree-sitter
+        // finds no source language: a notes-only project indexed in full
+        // still reports its durable, project-scoped Brain memories.
+        let Some(first) = text_digests.first() else {
+            return Err(CodeIndexError::NoSourceFiles);
+        };
+        tracing::info!(
+            project = %project.id,
+            files = text_digests.len(),
+            "project text indexed into brain (no parseable source files)"
+        );
+        return Ok(CodeIndexOutcome {
+            files: text_digests.len(),
+            memory_key: first.memory_key.clone(),
+        });
+    }
+
+    Ok(CodeIndexOutcome {
+        files: map.files,
+        memory_key,
+    })
+}
+
+/// Write the rendered map under `memory_key` and scope it to the project.
+async fn write_code_map(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    brain: &permagent::brain_handle::SafeBrain,
+    project: &projects::Project,
+    memory_key: &str,
+    map: &analyze::CodeMap,
+) -> Result<(), CodeIndexError> {
+    let opts = spectral::RememberOpts {
+        source: Some(CODE_MAP_SOURCE.to_string()),
+        visibility: spectral::Visibility::Private,
+        // A project's code map is its own episode (R45): the key is stable per
+        // project and every re-index upserts the same memory, so successive
+        // indexes of one project stay one episode instead of being filed apart
+        // by however long passed between them.
+        episode_id: Some(memory_key.to_string()),
+        wing: project_wing(project).map(str::to_string),
+        ..Default::default()
+    };
+    brain
+        .remember_with(memory_key, &map.text, opts)
+        .await
+        .map_err(|e| {
+            tracing::error!(project = %project.id, error = %e, "code map brain write failed");
+            CodeIndexError::BrainWrite(e.to_string())
+        })?;
+
+    // Resolve the just-written memory's id and scope it to the project.
+    // Best-effort (logged, not fatal): the map is already durable in the Brain.
+    match brain.get_memory_by_key(memory_key).await {
+        Ok(Some(mem)) => {
+            if let Err(e) = project_association::associate_memory(pool, &project.id, &mem.id).await
+            {
+                tracing::warn!(project = %project.id, error = %e, "code map project association failed");
+            } else {
+                tracing::info!(project = %project.id, memory = %mem.id, files = map.files, "project code indexed into brain");
+            }
+        }
+        Ok(None) => {
+            tracing::warn!(project = %project.id, key = %memory_key, "code map written but its memory was not found for association")
+        }
+        Err(e) => {
+            tracing::warn!(project = %project.id, error = %e, "code map memory lookup failed")
+        }
+    }
+    Ok(())
+}
+
+/// The project's Brain wing for its own memories.
+///
+/// Unlike a chat turn (where the UI's open project is only a hypothesis about
+/// what the conversation is about — see `permagent::session_wing`), an index
+/// IS a property of a known project: `project` is the row itself, so the slug
+/// needs no lookup. Skip the implicit "personal" project the same way
+/// `crate::wing_rules::project_wing_rules` and `project_notes::resolve_note_wing`
+/// do: its wing would swallow anything mentioning the word "personal", so an
+/// unscoped project should keep falling through to Spectral's classifier
+/// instead of a literal "personal" wing.
+fn project_wing(project: &projects::Project) -> Option<&str> {
+    (project.slug != permagent::session_wing::PERSONAL_SLUG).then_some(project.slug.as_str())
+}
+
+/// Ingest the project's Markdown/text knowledge into the Brain under
+/// path-stable `doc:` keys and associate each memory with the project.
+/// Best-effort: failures are logged, never returned. SLOW when documents
+/// changed — each changed file gets a model summary — so a caller that must
+/// answer promptly runs this detached ([`IndexScope::MapOnly`]).
+async fn ingest_project_knowledge(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    brain: &permagent::brain_handle::SafeBrain,
+    project: &projects::Project,
+    root: &std::path::Path,
+) -> Vec<reader::Digest> {
+    let text_digests = match reader::ingest_tree_for_project(
+        &project.id,
+        root,
+        project_wing(project),
+    )
+    .await
+    {
         Ok(digests) => digests,
         Err(e) => {
             tracing::warn!(project = %project.id, error = %e, "tree ingest of project notes failed");
@@ -1822,65 +2014,7 @@ pub async fn reindex_project_code(
             }
         }
     }
-
-    if map.files == 0 {
-        let Some(first) = text_digests.first() else {
-            return Err(CodeIndexError::NoSourceFiles);
-        };
-        tracing::info!(
-            project = %project.id,
-            files = text_digests.len(),
-            "project text indexed into brain (no parseable source files)"
-        );
-        return Ok(CodeIndexOutcome {
-            files: text_digests.len(),
-            memory_key: first.memory_key.clone(),
-        });
-    }
-
-    let memory_key = code_map_memory_key(&project.id);
-    let opts = spectral::RememberOpts {
-        source: Some(CODE_MAP_SOURCE.to_string()),
-        visibility: spectral::Visibility::Private,
-        // A project's code map is its own episode (R45): the key is stable per
-        // project and every re-index upserts the same memory, so successive
-        // indexes of one project stay one episode instead of being filed apart
-        // by however long passed between them.
-        episode_id: Some(memory_key.clone()),
-        wing: wing.map(str::to_string),
-        ..Default::default()
-    };
-    brain
-        .remember_with(&memory_key, &map.text, opts)
-        .await
-        .map_err(|e| {
-            tracing::error!(project = %project.id, error = %e, "code map brain write failed");
-            CodeIndexError::BrainWrite(e.to_string())
-        })?;
-
-    // Resolve the just-written memory's id and scope it to the project.
-    // Best-effort (logged, not fatal): the map is already durable in the Brain.
-    match brain.get_memory_by_key(&memory_key).await {
-        Ok(Some(mem)) => {
-            if let Err(e) = project_association::associate_memory(pool, &project.id, &mem.id).await
-            {
-                tracing::warn!(project = %project.id, error = %e, "code map project association failed");
-            } else {
-                tracing::info!(project = %project.id, memory = %mem.id, files = map.files, "project code indexed into brain");
-            }
-        }
-        Ok(None) => {
-            tracing::warn!(project = %project.id, key = %memory_key, "code map written but its memory was not found for association")
-        }
-        Err(e) => {
-            tracing::warn!(project = %project.id, error = %e, "code map memory lookup failed")
-        }
-    }
-
-    Ok(CodeIndexOutcome {
-        files: map.files,
-        memory_key,
-    })
+    text_digests
 }
 
 /// POST /api/projects/{id}/index-code — parse the project's codebase into a
@@ -1903,9 +2037,18 @@ pub async fn reindex_project_code(
 /// status. The project↔memory association is best-effort (logged, not fatal):
 /// the map is already durable in the Brain once written; association only scopes
 /// it to the project.
+/// Query for POST /api/projects/{id}/index-code: `?scope=map` answers once
+/// the code map is written and ingests project knowledge in the background
+/// ([`IndexScope::MapOnly`]); without it the route behaves as it always has.
+#[derive(Debug, Default, Deserialize)]
+pub struct IndexCodeQuery {
+    scope: Option<String>,
+}
+
 async fn index_project_code_handler(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    Query(query): Query<IndexCodeQuery>,
 ) -> Result<Json<IndexCodeResponse>, (StatusCode, String)> {
     let pool = state
         .session_manager()
@@ -1925,8 +2068,22 @@ async fn index_project_code_handler(
         "Brain is not available".to_string(),
     ))?;
 
-    let outcome = reindex_project_code(&pool, brain, &project)
+    let scope = IndexScope::from_query(query.scope.as_deref());
+    // On its own task: a client that gives up (the harness's bounded launch
+    // refresh) drops this handler's future, and must not take a half-done
+    // index down with it — the map still gets written.
+    let brain = brain.clone();
+    let outcome =
+        tokio::spawn(
+            async move { reindex_project_code_scoped(&pool, &brain, &project, scope).await },
+        )
         .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("code index task failed: {e}"),
+            )
+        })?
         .map_err(CodeIndexError::http)?;
 
     Ok(Json(IndexCodeResponse {
@@ -2486,6 +2643,90 @@ mod tests {
     use serial_test::serial;
     use std::path::Path as StdPath;
     use tower::ServiceExt;
+
+    // ── Index plan: the map never waits for the knowledge ingest ────────────
+    //
+    // Run 2026-09-29: the launch refresh timed out at 180s because the slow
+    // Markdown ingest (a model summary per changed file) ran BEFORE the map
+    // was written, and the dropped request never wrote it at all.
+
+    #[test]
+    fn index_plan_writes_the_map_before_any_knowledge_ingest() {
+        for scope in [IndexScope::Full, IndexScope::MapOnly] {
+            let plan = index_plan(scope, true);
+            assert_eq!(plan.first(), Some(&IndexStep::WriteMap), "{scope:?}");
+            assert_eq!(plan.len(), 2, "{scope:?}");
+        }
+    }
+
+    #[test]
+    fn index_plan_map_only_never_waits_for_the_ingest() {
+        assert_eq!(
+            index_plan(IndexScope::MapOnly, true),
+            vec![IndexStep::WriteMap, IndexStep::IngestKnowledgeDetached]
+        );
+        assert!(!index_plan(IndexScope::MapOnly, false).contains(&IndexStep::IngestKnowledgeInline));
+        // The UI's button keeps its original, inline behaviour.
+        assert_eq!(
+            index_plan(IndexScope::Full, true),
+            vec![IndexStep::WriteMap, IndexStep::IngestKnowledgeInline]
+        );
+        assert_eq!(
+            index_plan(IndexScope::Full, false),
+            vec![IndexStep::IngestKnowledgeInline]
+        );
+    }
+
+    #[test]
+    fn index_scope_query_selects_map_only_and_defaults_to_full() {
+        assert_eq!(IndexScope::from_query(Some("map")), IndexScope::MapOnly);
+        assert_eq!(IndexScope::from_query(Some(" MAP ")), IndexScope::MapOnly);
+        assert_eq!(IndexScope::from_query(None), IndexScope::Full);
+        assert_eq!(IndexScope::from_query(Some("full")), IndexScope::Full);
+        assert_eq!(IndexScope::from_query(Some("")), IndexScope::Full);
+    }
+
+    /// The stored map uses the live map's file rules: tracked plus
+    /// untracked-not-ignored files, never ignored or hidden ones.
+    #[test]
+    fn stored_code_map_follows_the_live_map_file_rules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("gen")).unwrap();
+        std::fs::create_dir_all(root.join(".hidden")).unwrap();
+        std::fs::write(root.join(".gitignore"), "gen/\n").unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn tracked_fn() {}\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "seed"]);
+        std::fs::write(root.join("src/fresh.rs"), "pub fn untracked_fn() {}\n").unwrap();
+        std::fs::write(root.join("gen/out.rs"), "pub fn ignored_fn() {}\n").unwrap();
+        std::fs::write(root.join(".hidden/concealed.rs"), "pub fn hidden_fn() {}\n").unwrap();
+
+        let map = build_project_code_map(root);
+        assert_eq!(map.files, 2, "{}", map.text);
+        assert!(map.text.contains("lib.rs"), "{}", map.text);
+        assert!(map.text.contains("fresh.rs"), "{}", map.text);
+        assert!(
+            !map.text.contains("out.rs") && !map.text.contains("gen/"),
+            "{}",
+            map.text
+        );
+        assert!(!map.text.contains("concealed"), "{}", map.text);
+    }
 
     // ── Post-landing reindex decision (pure) ────────────────────────────────
     //

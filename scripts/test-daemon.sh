@@ -53,6 +53,18 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# Pin the toolchain managers to their real homes. A test that points HOME at a
+# tempdir and then runs a hermit shim (cargo/rustc/rustfmt) otherwise installs a
+# whole 1.4 GB toolchain into that tempdir (eleven copies, 4 GiB free, 2026-10-20).
+# A variable already set, or a directory that does not exist, is left alone.
+for pair in "RUSTUP_HOME:.rustup" "CARGO_HOME:.cargo" \
+  "HERMIT_STATE_DIR:Library/Caches/hermit" "HERMIT_STATE_DIR:.cache/hermit"; do
+  var="${pair%%:*}"; rel="${pair#*:}"
+  if [ -z "${!var:-}" ] && [ -n "${HOME:-}" ] && [ -d "$HOME/$rel" ]; then
+    export "$var=$HOME/$rel"
+  fi
+done
+
 # Cargo's target dir can be redirected by CARGO_TARGET_DIR *or* by a
 # `[build] target-dir` in any .cargo/config.toml cargo merges from an ancestor
 # directory — which is how the git worktrees here share one warm target instead

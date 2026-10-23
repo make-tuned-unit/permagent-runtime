@@ -1,12 +1,20 @@
+pub mod acceptance_filter;
+pub mod acceptance_landing;
 pub mod analyze;
 pub mod app_conductor;
 pub mod app_perception;
 pub mod apps;
+pub mod baseline_tests;
+pub mod best_of_attempts;
 pub mod best_of_n_adapter;
 pub mod browser;
+pub mod change_consumers;
 pub mod chatrecall;
+pub mod checkpoint;
 #[cfg(feature = "code-mode")]
 pub mod code_execution;
+#[cfg(feature = "code-mode")]
+pub mod code_mode_worker;
 pub(crate) mod code_map;
 pub mod configure_app;
 pub mod council;
@@ -16,6 +24,7 @@ pub mod developer;
 pub mod dispatch_brief;
 pub mod dispatch_digest;
 pub mod dispatch_scope;
+pub mod ecosystem_pick;
 pub mod execution_receipt;
 pub mod ext_manager;
 pub mod fanout;
@@ -28,6 +37,7 @@ pub mod goal_context_mcp;
 pub mod goal_engine;
 pub mod harness_watch;
 pub mod inbox_tools;
+pub mod issue_critic;
 pub mod librarian;
 pub mod librarian_adjudicator;
 pub mod librarian_atoms;
@@ -35,6 +45,7 @@ pub mod librarian_context;
 pub mod librarian_entities;
 pub mod librarian_state;
 pub mod listen;
+pub(crate) mod local_routing_trial;
 pub mod model_manager;
 pub mod orchestrator;
 pub mod people;
@@ -44,11 +55,15 @@ pub mod pronunciation;
 pub mod public_apis;
 pub mod publish_sequence;
 pub mod recipe_author;
+pub mod reproduce_step;
 pub mod retrospect;
 pub mod review_fanout;
 pub mod reviewer_integrity;
+pub(crate) mod roadmap_plan;
 pub mod role_brief;
+pub mod routing_shadow;
 pub mod skills;
+pub mod step_journal;
 pub mod steward;
 pub mod storage_health;
 pub mod summarize;
@@ -57,6 +72,7 @@ pub mod supervised_cli;
 pub mod terminal_supervision;
 pub mod todo;
 pub mod tom;
+pub mod worktree_env;
 pub mod write_scope;
 
 use std::collections::HashMap;
@@ -145,7 +161,7 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
                 name: analyze::EXTENSION_NAME,
                 display_name: "Analyze",
                 description:
-                    "Analyze code structure with tree-sitter: directory overviews, file details, symbol call graphs (analyze); query a project's indexed code map for the paths matching a term, with their ancestor directories (map_query)",
+                    "Analyze code structure with tree-sitter: directory overviews, file details, symbol call graphs (analyze); look up where a symbol is defined and which files call it, or which paths match a term, in a code map of your working tree (map_query)",
                 default_enabled: true,
                 unprefixed_tools: true,
                 hidden: false,
@@ -256,17 +272,17 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
             PlatformExtensionDef {
                 name: dashboard::EXTENSION_NAME,
                 display_name: "Dashboard",
-                description: "Read the live cards on the user's Home dashboard (read_dashboard) — \
-                              local weather, system stats, today's calendar — the same numbers \
-                              they are looking at",
+                description: "Read the user's Home dashboard cards (read_dashboard): weather, \
+                              system stats, calendar. Layout: list_dashboard_templates, \
+                              preview_dashboard_layout, apply_dashboard_layout, \
+                              revert_dashboard_layout",
                 default_enabled: true,
                 unprefixed_tools: true,
                 hidden: false,
                 why_it_matters:
                     "The dashboard already holds answers, localized to this user. Asked for the \
                      weather, read the weather card instead of searching the web — the card knows \
-                     where they are, needs no API key, and matches what is on their screen. \
-                     Searching for something a card already shows is slower and often wrong.",
+                     where they are, needs no API key, and matches what is on their screen.",
                 required_secrets: &[],
                 teaching: &[crate::agents::self_knowledge::TeachingStep {
                     title: "Read the room",

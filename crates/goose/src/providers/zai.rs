@@ -46,15 +46,13 @@ pub const ZAI_KNOWN_MODELS: &[&str] = &[
     "glm-4.7-flash",
     "glm-4.6",
     "glm-4.5",
-    "glm-4.5-x",
+    // glm-4.5-x left Z.ai's price list (absent from models.dev since 2026-10-02);
+    // an offered model the registry cannot price would bill at the worst case.
     "glm-4.5-air",
-    "glm-4.5-airx",
     "glm-4.5-flash",
-    "glm-4-32b-0414-128k",
     // Vision / multimodal line
     "glm-5v-turbo",
     "glm-4.6v",
-    "glm-4.6v-flashx",
     "glm-4.6v-flash",
     "glm-4.5v",
 ];
@@ -227,7 +225,6 @@ mod tests {
             ("glm-4.7", 0.6, 2.2, 204_800),
             ("glm-4.7-flashx", 0.07, 0.4, 200_000),
             ("glm-4.5-air", 0.2, 1.1, 131_072),
-            ("glm-4.5-x", 2.2, 8.9, 131_072),
             ("glm-4.6v", 0.3, 0.9, 128_000),
         ];
         for (model, input, output, context) in cases {

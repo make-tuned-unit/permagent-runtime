@@ -500,11 +500,12 @@ fn resolve_provider_and_model(
     // and sits below the recipe's own `settings:` block and above
     // GOOSE_PROVIDER/GOOSE_MODEL, so a `--provider/--model` flag, a resumed
     // session and a recipe that pins its own model all still win.
-    let harness_route = session_config
+    let is_coding_harness = session_config
         .recipe
         .as_ref()
         .map(crate::recipes::builtin_recipes::is_coding_harness_recipe)
-        .unwrap_or(false)
+        .unwrap_or(false);
+    let harness_route = is_coding_harness
         .then(|| harness_role_route(config))
         .flatten();
 
@@ -543,7 +544,15 @@ fn resolve_provider_and_model(
         }
         config
     } else {
-        let temperature = recipe_settings.and_then(|s| s.temperature);
+        // The coordinator's own sampling: a recipe's setting, else the
+        // ORCHESTRATE role's `PERMAGENT_ROLE_ORCHESTRATE_TEMPERATURE` (coding
+        // harness only); neither set keeps the config exactly as before.
+        let temperature = recipe_settings.and_then(|s| s.temperature).or_else(|| {
+            use permagent::cost_router::{role_temperature, WorkflowRole};
+            is_coding_harness
+                .then(|| role_temperature(WorkflowRole::Orchestrate))
+                .flatten()
+        });
         permagent::model::ModelConfig::new(&model_name)
             .unwrap_or_else(|e| {
                 output::render_error(&format!("Failed to create model configuration: {}", e));
@@ -1242,11 +1251,28 @@ fn orientation_block(map: Option<String>) -> String {
              re-derive it by hand with ls/cat/grep."
         ),
         None => "No repo map is in context for this session (mapping was skipped, disabled, or \
-                  found nothing to map here). Orient with `tree`, `map_query` (the project's \
-                  stored code map, if one has been indexed), and `search` before reading whole \
-                  files."
+                  found nothing to map here). Orient with `tree`, `map_query` (a symbol's \
+                  definition and callers, or the paths matching a term, from a map of this tree), \
+                  and `search` before reading whole files."
             .to_string(),
     }
+}
+
+/// J3: the `repo_map` extra for a HEADLESS coding-harness coordinator. It gets
+/// no repo map and no code-reading tools (`agent::headless_coding_coordinator_
+/// allows_tool`): its job is to plan, dispatch, steer and report, and the
+/// recipe already forbids it to implement. Truthful by construction — it
+/// claims no map and names no tool it does not have. The worker a roadmap
+/// dispatches still gets a codebase map of its own worktree at dispatch.
+/// 2026-09-29 benchmark forensics: the coordinator carried ~20k tokens per
+/// call over 5-7 calls, including a 16.6k-character map it never used.
+fn coordinator_orientation_block() -> String {
+    "No repo map is in this coordinator's context, and it has no code-reading tools — by \
+     design: you plan, dispatch, steer and report. Do not orient in the code yourself. Put the \
+     request into `decompose_roadmap` as the operator wrote it — file paths, tracebacks and \
+     error text included — and the host resolves the files it names; each dispatched worker \
+     receives a codebase map of its own worktree at dispatch."
+        .to_string()
 }
 
 /// Token budget for the coding harness's ranked-tags repo map.
@@ -1294,12 +1320,23 @@ async fn configure_session_prompts(
     // for a coding-harness session — one of two mutually exclusive wordings
     // (`orientation_block` below) — so the prompt never claims a map that was
     // not actually injected.
-    if session_config
+    let coding_harness = session_config
         .recipe
         .as_ref()
         .map(crate::recipes::builtin_recipes::is_coding_harness_recipe)
-        .unwrap_or(false)
-    {
+        .unwrap_or(false);
+    // J3: the headless coordinator carries only what it uses — no map (see
+    // `coordinator_orientation_block`). Workers map their own worktrees.
+    if coding_harness && session.agent.config.headless_coding_coordinator {
+        tracing::info!(
+            "coding harness headless coordinator: no repo map in its context by design; \
+             dispatched workers get their own worktree map"
+        );
+        session
+            .agent
+            .extend_system_prompt("repo_map".to_string(), coordinator_orientation_block())
+            .await;
+    } else if coding_harness {
         let budget = config
             .get_param::<usize>("PERMAGENT_CODING_REPO_MAP_TOKENS")
             .unwrap_or(DEFAULT_CODING_REPO_MAP_TOKENS);
@@ -1350,9 +1387,16 @@ async fn configure_session_prompts(
         };
 
         let mut map_block: Option<String> = None;
+        // Refresh of the project's STORED map via the daemon (never what a
+        // goal worker's map is read from — see `code_map_launch`).
+        let mut stored_map_refresh: Option<super::code_map_launch::LaunchRefresh> = None;
         let mut skip_reason: &str = "PERMAGENT_CODING_REPO_MAP_TOKENS is 0 (mapping disabled)";
         if wants_map {
             if let Some(ref root) = root {
+                stored_map_refresh = Some(
+                    super::code_map_launch::start(&session.agent.config.session_manager, root)
+                        .await,
+                );
                 map_block =
                     permagent::agents::platform_extensions::analyze::repo_map::coding_context_block(
                         root, budget,
@@ -1392,7 +1436,7 @@ async fn configure_session_prompts(
                     let approx_tokens = block.len() / 4;
                     let _ = cliclack::log::success(format!(
                         "Codebase mapped: ~{approx_tokens} tokens of ranked symbol \
-                         signatures pinned into context (cached by file mtime; \
+                         signatures pinned into context (cached by file content; \
                          tune with PERMAGENT_CODING_REPO_MAP_TOKENS)."
                     ));
                 }
@@ -1402,6 +1446,9 @@ async fn configure_session_prompts(
                     );
                 }
                 None => {}
+            }
+            if let Some(refresh) = stored_map_refresh.take() {
+                let _ = cliclack::log::info(refresh.launch_line().await);
             }
         }
         if map_block.is_none() {
@@ -1573,6 +1620,12 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
     };
     let provider_for_debug = Arc::clone(&new_provider);
     tracing::info!("🤖 Using model: {}", resolved.model_name);
+    // The routing inventory records the route this session actually uses, so
+    // the roster can name it even when it came from a CLI flag.
+    permagent::cost_router::inventory::note_session_route(
+        &resolved.provider_name,
+        &resolved.model_name,
+    );
 
     agent
         .update_provider(new_provider, &session_id)
@@ -2560,6 +2613,43 @@ mod tests {
         assert!(!out.contains("starting point"));
         assert!(!out.contains("Codebase map (pre-indexed"));
         assert!(!out.contains("do not re-derive"));
+    }
+
+    /// J3: the headless coordinator's wording claims no map, names none of
+    /// the code-reading tools it no longer has, and points at the one tool it
+    /// plans with — and it shares no claim with the "map present" wording.
+    #[test]
+    fn coordinator_orientation_block_claims_no_map_and_no_reading_tools() {
+        let out = coordinator_orientation_block();
+        assert!(out.contains("No repo map is in this coordinator's context"));
+        assert!(out.contains("decompose_roadmap"));
+        for tool in [
+            "`map_query`",
+            "`tree`",
+            "`search`",
+            "`analyze`",
+            "`read`",
+            "`delegate`",
+        ] {
+            assert!(!out.contains(tool), "names {tool}: {out}");
+        }
+        assert!(!out.contains("starting point"));
+        assert!(!out.contains("Codebase map (pre-indexed"));
+    }
+
+    /// J3: the recipe's orientation guidance is conditional — it never tells
+    /// a coordinator without a map or reading tools to use them.
+    #[test]
+    fn the_recipe_orientation_wording_matches_the_headless_coordinator() {
+        let recipe = include_str!("../recipes/builtin/permagent-coding.yaml");
+        assert!(
+            recipe.contains("headless coordinator"),
+            "the recipe must say what a headless coordinator has"
+        );
+        assert!(
+            recipe.contains("If your context says no map is present and you have"),
+            "map_query/tree/search guidance must be conditional on having them"
+        );
     }
 
     /// The two branches must be mutually exclusive over a range of map

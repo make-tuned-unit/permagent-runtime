@@ -2181,6 +2181,18 @@ pub async fn set_goal_worker_plan(
     set_goal_metadata_key_atomic(pool, card_id, "worker_plan", plan).await
 }
 
+/// Writes ONLY the `anti_gaming_release` metadata key on a goal card: the note
+/// the anti-gaming guard leaves when it stood down after denying too many
+/// consecutive calls, so the review step can see it. Mirrors
+/// [`set_goal_worker_plan`].
+pub async fn set_goal_anti_gaming_release(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    note: serde_json::Value,
+) -> Result<(), String> {
+    set_goal_metadata_key_atomic(pool, card_id, "anti_gaming_release", note).await
+}
+
 /// Atomically patch one narrow, non-lifecycle metadata key while preserving
 /// all other goal metadata. This is shared by completion evidence and receipt
 /// writers because those writes frequently race with verifier/program writes.

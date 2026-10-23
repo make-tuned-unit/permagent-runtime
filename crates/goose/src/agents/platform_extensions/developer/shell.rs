@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 #[cfg(all(not(windows), not(test)))]
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rmcp::model::{CallToolResult, Content};
 use schemars::JsonSchema;
@@ -17,7 +17,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::OnceCell;
 use tokio_stream::{wrappers::SplitStream, StreamExt};
 
+use super::shell_call_log::{self, ShellCallRecord};
 use crate::agents::platform_extensions::goal_engine::{self, worker_git_env};
+use crate::agents::platform_extensions::worktree_env;
 use crate::subprocess::SubprocessExt;
 
 /// Check if the current process is running inside a Flatpak sandbox.
@@ -352,17 +354,44 @@ impl ShellTool {
         #[cfg(windows)]
         let login_path_ref: Option<&str> = None;
 
+        // A command the caller gave no timeout falls back to the operator's
+        // default cap, if one is set (b31 sphinx-9320: a worker's repro looped
+        // ~16 min on an unfixed re-prompt and ate the attempt).
+        let caller_timeout_secs = params.timeout_secs.filter(|value| *value > 0);
+        let effective_timeout_secs = caller_timeout_secs.or_else(default_shell_timeout_secs);
+        let (timeout_source, timeout_secs) =
+            shell_call_log::timeout_source(caller_timeout_secs, effective_timeout_secs);
+        let call_id = shell_call_log::begin(&params.command, timeout_source, timeout_secs);
+        let started = Instant::now();
         let execution = match run_command(
             &params.command,
-            params.timeout_secs,
+            effective_timeout_secs,
             working_dir,
             login_path_ref,
         )
         .await
         {
             Ok(execution) => execution,
-            Err(error) => return Self::error_result(&error, None),
+            Err(error) => {
+                shell_call_log::end(call_id, ShellCallRecord {
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    timed_out: false,
+                    timeout_source,
+                    timeout_secs,
+                    exit_code: None,
+                    command_prefix: shell_call_log::command_prefix(&params.command),
+                });
+                return Self::error_result(&error, None);
+            }
         };
+        shell_call_log::end(call_id, ShellCallRecord {
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            timed_out: execution.timed_out,
+            timeout_source,
+            timeout_secs,
+            exit_code: execution.exit_code,
+            command_prefix: shell_call_log::command_prefix(&params.command),
+        });
 
         // Derive stdout, stderr, and interleaved display from the single tagged-line buffer
         let (raw_stdout, raw_stderr, interleaved) = split_lines(&execution.lines);
@@ -421,9 +450,16 @@ impl ShellTool {
         .collect();
 
         let is_error = if execution.timed_out {
-            if let Some(timeout_secs) = params.timeout_secs {
+            if let Some(timeout_secs) = params.timeout_secs.filter(|value| *value > 0) {
                 rendered.push_str(&format!(
                     "\n\nCommand timed out after {} seconds",
+                    timeout_secs
+                ));
+            } else if let Some(timeout_secs) = effective_timeout_secs {
+                rendered.push_str(&format!(
+                    "\n\nCommand timed out after the default cap of {} seconds. If it is \
+                     stuck (waiting on input, looping), fix the command; if it genuinely needs \
+                     longer, narrow it or rerun with an explicit timeout_secs.",
                     timeout_secs
                 ));
             } else {
@@ -512,6 +548,27 @@ struct ExecutionOutput {
     output_collection_error: Option<String>,
 }
 
+/// Kills the process group led by the pid inside when dropped, unless disarmed
+/// by setting it to `None`. See `run_command`.
+struct GroupKillOnDrop(Option<u32>);
+
+impl Drop for GroupKillOnDrop {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.take() {
+            super::super::goal_engine::kill_process_group(pid);
+        }
+    }
+}
+
+/// Cap for shell commands that carry no `timeout_secs`, from
+/// `PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS`. Unset (the default) means no cap.
+fn default_shell_timeout_secs() -> Option<u64> {
+    std::env::var("PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| *value > 0)
+}
+
 async fn run_command(
     command_line: &str,
     timeout_secs: Option<u64>,
@@ -523,6 +580,13 @@ async fn run_command(
     command.stdout(Stdio::piped());
     command.stderr(Stdio::piped());
     command.stdin(Stdio::null());
+    // b19 (sphinx-9320): the worker's own `bash -c "... python -m pytest"` is
+    // the same shape that orphaned a 15.7 GB pytest. Lead a process group so a
+    // timeout or a cancelled tool call kills the tree, not just `bash`. A
+    // command that exits normally is NOT group-killed: backgrounding a server
+    // is allowed (`shell_does_not_hang_on_backgrounded_process`).
+    super::verify::lead_own_process_group(&mut command);
+    command.kill_on_drop(true);
 
     let mut child = command
         // permagent-dispatch: seam=shell_tool_process_v1 class=excluded reason=local_tool_command authority=shell_timeout_supervision
@@ -538,6 +602,10 @@ async fn run_command(
         .take()
         .ok_or_else(|| "Failed to capture stderr".to_string())?;
 
+    // Armed until the child exits: if this future is dropped mid-wait (the tool
+    // call was cancelled) the group dies with it instead of being orphaned.
+    let mut group_guard = GroupKillOnDrop(child.id());
+
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let output_task = tokio::spawn(collect_tagged_lines(child_stdout, child_stderr, tx));
     let abort_handle = output_task.abort_handle();
@@ -550,6 +618,9 @@ async fn run_command(
                 .code(),
             Err(_) => {
                 timed_out = true;
+                if let Some(pid) = group_guard.0.take() {
+                    super::super::goal_engine::kill_process_group(pid);
+                }
                 let _ = child.start_kill();
                 let _ = child.wait().await;
                 None
@@ -562,6 +633,9 @@ async fn run_command(
             .map_err(|error| format!("Failed waiting on shell command: {}", error))?
             .code()
     };
+
+    // The child exited on its own: whatever it backgrounded is deliberately left.
+    group_guard.0 = None;
 
     const OUTPUT_DRAIN_TIMEOUT_MILLIS: u64 = 500;
     let mut output_collection_error = None;
@@ -637,13 +711,29 @@ fn goal_worktree_git_env(working_dir: Option<&std::path::Path>) -> Vec<(String, 
 /// `python3` the worker's shell found (A61 bug B: verify inherited the process
 /// PATH and hit homebrew python 3.14 without pytest, while the shell used
 /// `/usr/bin/python3` with pytest).
+///
+/// K2: inside a goal worktree the worktree's prepared environment is
+/// activated on top ([`worktree_env::shell_activation`]): its virtualenv's
+/// `bin` and `node_modules/.bin` go first on PATH, `VIRTUAL_ENV` is set, and
+/// the hardening variables (`PIP_REQUIRE_VIRTUALENV`, `PIP_USER=0`,
+/// `PYTHONNOUSERSITE`, an npm prefix/cache inside the harness state root)
+/// keep a stray install from writing to the user's machine. Every other
+/// directory gets exactly what it got before.
 pub(crate) fn child_process_env(
     working_dir: Option<&std::path::Path>,
     login_path: Option<&str>,
 ) -> Vec<(String, String)> {
     let mut env = Vec::new();
-    if let Some(path) = login_path {
-        env.push(("PATH".to_string(), path.to_string()));
+    match working_dir.and_then(worktree_env::shell_activation) {
+        Some(activation) => {
+            let inherited = std::env::var("PATH").ok();
+            env.extend(activation.child_env(login_path.or(inherited.as_deref())));
+        }
+        None => {
+            if let Some(path) = login_path {
+                env.push(("PATH".to_string(), path.to_string()));
+            }
+        }
     }
     env.extend(goal_worktree_git_env(working_dir));
     env
@@ -874,6 +964,113 @@ mod tests {
             ]
         );
         assert!(goal_worktree_git_env(Some(std::path::Path::new("/ordinary/project"))).is_empty());
+    }
+
+    /// K2: a goal worktree's prepared environment comes first on PATH and the
+    /// hardening variables are set; an ordinary directory is unchanged.
+    #[cfg(not(windows))]
+    #[test]
+    fn child_process_env_activates_the_worktree_environment_only_in_goal_worktrees() {
+        let layout = worktree_env::EnvLayout::from_state_root();
+        let run_id = format!("k2-env-{}", std::process::id());
+        let venv_bin = layout.venv_dir(&run_id).join("bin");
+        let activation = worktree_env::Activation {
+            path_prepend: vec![venv_bin.display().to_string()],
+            env: vec![
+                (
+                    "VIRTUAL_ENV".into(),
+                    layout.venv_dir(&run_id).display().to_string(),
+                ),
+                ("PIP_REQUIRE_VIRTUALENV".into(), "1".into()),
+                ("PYTHONNOUSERSITE".into(), "1".into()),
+                ("npm_config_prefix".into(), "/state/npm-prefix".into()),
+            ],
+        };
+        std::fs::create_dir_all(layout.run_dir(&run_id)).unwrap();
+        std::fs::write(
+            layout.activation_path(&run_id),
+            serde_json::to_string(&activation).unwrap(),
+        )
+        .unwrap();
+
+        let worktree = std::path::Path::new("/repos")
+            .join(goal_engine::GOAL_WORKTREES_DIR)
+            .join(&run_id);
+        let env = child_process_env(Some(&worktree), Some("/usr/bin:/bin"));
+        let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+        assert_eq!(
+            get("PATH"),
+            Some(format!("{}:/usr/bin:/bin", venv_bin.display()))
+        );
+        assert_eq!(get("PIP_REQUIRE_VIRTUALENV").as_deref(), Some("1"));
+        assert_eq!(get("PYTHONNOUSERSITE").as_deref(), Some("1"));
+        assert_eq!(
+            get("npm_config_prefix").as_deref(),
+            Some("/state/npm-prefix")
+        );
+        assert!(get("GIT_CONFIG_COUNT").is_some(), "the push block is kept");
+
+        // A goal worktree with no activation file still gets the hardening.
+        let bare = std::path::Path::new("/repos")
+            .join(goal_engine::GOAL_WORKTREES_DIR)
+            .join("k2-never-bootstrapped");
+        let env = child_process_env(Some(&bare), Some("/usr/bin"));
+        assert!(env.contains(&("PIP_USER".to_string(), "0".to_string())));
+        assert!(env.contains(&("PATH".to_string(), "/usr/bin".to_string())));
+
+        // Ordinary directories: exactly the login PATH, nothing else.
+        assert_eq!(
+            child_process_env(
+                Some(std::path::Path::new("/ordinary/project")),
+                Some("/usr/bin")
+            ),
+            vec![("PATH".to_string(), "/usr/bin".to_string())]
+        );
+        let _ = std::fs::remove_dir_all(layout.run_dir(&run_id));
+    }
+
+    /// K2 end to end through the real shell tool: a command in a goal
+    /// worktree sees the activated environment.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn shell_in_a_goal_worktree_runs_with_the_activated_environment() {
+        let parent = tempfile::tempdir().unwrap();
+        let run_id = format!("k2-shell-{}", std::process::id());
+        let worktree = parent
+            .path()
+            .join(goal_engine::GOAL_WORKTREES_DIR)
+            .join(&run_id);
+        std::fs::create_dir_all(&worktree).unwrap();
+        let layout = worktree_env::EnvLayout::from_state_root();
+        let venv = layout.venv_dir(&run_id);
+        let activation = worktree_env::Activation {
+            path_prepend: vec![venv.join("bin").display().to_string()],
+            env: vec![
+                ("VIRTUAL_ENV".into(), venv.display().to_string()),
+                ("PIP_REQUIRE_VIRTUALENV".into(), "1".into()),
+            ],
+        };
+        std::fs::create_dir_all(layout.run_dir(&run_id)).unwrap();
+        std::fs::write(
+            layout.activation_path(&run_id),
+            serde_json::to_string(&activation).unwrap(),
+        )
+        .unwrap();
+
+        let tool = ShellTool::new_for_test().unwrap();
+        let result = tool
+            .shell_with_cwd(
+                ShellParams {
+                    command: "printenv VIRTUAL_ENV; printenv PIP_REQUIRE_VIRTUALENV".to_string(),
+                    timeout_secs: None,
+                },
+                Some(&worktree),
+            )
+            .await;
+        let text = extract_text(&result);
+        assert!(text.contains(&venv.display().to_string()), "{text}");
+        assert!(text.lines().any(|l| l.trim() == "1"), "{text}");
+        let _ = std::fs::remove_dir_all(layout.run_dir(&run_id));
     }
 
     fn extract_text(result: &CallToolResult) -> &str {

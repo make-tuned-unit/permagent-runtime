@@ -22,8 +22,9 @@
 //! So `cost_of` carves a cache category out of the input bucket ONLY when that
 //! category has its own rate; tokens whose category rate is absent stay in the
 //! input bucket and are billed at the plain input rate. A missing `cache_write`
-//! rate (OpenAI / Google fold writes into input) means "no write premium" — it
-//! must NEVER be read as "these tokens are free". This keeps the *total* correct
+//! rate means "no write premium" — it must NEVER be read as "these tokens are
+//! free". OpenAI GPT-5.6+ has a separate write premium that its exact
+//! first-party model pricing supplies. This keeps the *total* correct
 //! for every provider while still yielding a faithful per-component breakdown.
 
 use super::model::Pricing;
@@ -39,6 +40,20 @@ pub struct CostBreakdown {
     pub cache_read_cost: f64,
     pub cache_write_cost: f64,
     pub total_cost: f64,
+}
+
+impl CostBreakdown {
+    /// Every component multiplied by `factor` (a time-of-day discount, see
+    /// `published_prices::PeakSchedule`). `1.0` returns the breakdown unchanged.
+    pub fn scaled(self, factor: f64) -> Self {
+        Self {
+            input_cost: self.input_cost * factor,
+            output_cost: self.output_cost * factor,
+            cache_read_cost: self.cache_read_cost * factor,
+            cache_write_cost: self.cache_write_cost * factor,
+            total_cost: self.total_cost * factor,
+        }
+    }
 }
 
 /// `(tokens / 1e6) * rate` — the per-category formula, applied uniformly.
@@ -164,8 +179,8 @@ mod tests {
     }
 
     fn openai_pricing() -> Pricing {
-        // GPT-class: input 2.50, output 10, cache read 1.25 (0.5x), and NO
-        // separate cache-write rate (writes fold into input).
+        // Pre-GPT-5.6 OpenAI shape: input 2.50, output 10, cache read 1.25
+        // (0.5x), and no separate cache-write rate.
         Pricing {
             input: Some(2.50),
             output: Some(10.0),
@@ -181,6 +196,20 @@ mod tests {
 
     fn approx(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-12, "expected {b}, got {a}");
+    }
+
+    #[test]
+    fn scaled_breakdown_applies_the_offpeak_factor_to_every_component() {
+        let u = usage(1000, 500, 200, 300);
+        let peak = cost_breakdown(&u, &anthropic_pricing()).unwrap();
+        assert_eq!(peak.scaled(1.0), peak);
+        let half = peak.scaled(0.5);
+        approx(half.total_cost, peak.total_cost * 0.5);
+        approx(half.cache_read_cost, peak.cache_read_cost * 0.5);
+        approx(
+            half.total_cost,
+            half.input_cost + half.output_cost + half.cache_read_cost + half.cache_write_cost,
+        );
     }
 
     #[test]

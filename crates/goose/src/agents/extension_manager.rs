@@ -2290,12 +2290,17 @@ impl ExtensionManager {
         let client = resolved.client.clone();
         let notifications_receiver = client.subscribe().await;
         let actual_tool_name = resolved.actual_tool_name;
-        let owned_ctx = ToolCallContext::new(
+        let mut owned_ctx = ToolCallContext::new(
             ctx.session_id.clone(),
             ctx.working_dir.clone(),
             ctx.tool_call_request_id.clone(),
         )
         .with_model(ctx.model.clone());
+        if let Some((goose_mode, headless, executor)) = ctx.nested_execution_policy() {
+            owned_ctx = owned_ctx
+                .with_nested_execution(goose_mode, headless, executor)
+                .with_headless_coding_coordinator(ctx.is_headless_coding_coordinator());
+        }
 
         let session_manager = self.context.session_manager.clone();
         let fut = async move {

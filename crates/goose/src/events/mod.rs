@@ -611,9 +611,10 @@ pub fn goal_state_changed(
     to: &str,
     actor: &str,
 ) -> PermagentEvent {
-    if to == "review" {
-        crate::receipts::record_once("verification_integrity", "review_reached", goal_id);
-    }
+    // Lane V1: `verification_integrity.review_reached` is no longer counted
+    // here. Entering the Review column is not a review (sympy-14711 reported
+    // `review_reached=1` with no reviewer); it is counted where a reviewer
+    // actually answers (`orchestrator::review_goal_diff_with_cross_family_reviewer`).
     PermagentEvent::new(
         PermagentEventType::GoalStateChanged,
         serde_json::json!({

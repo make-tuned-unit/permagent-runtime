@@ -1,6 +1,7 @@
 pub mod format;
 pub mod graph;
 pub mod languages;
+pub mod live_map;
 pub mod parser;
 pub mod repo_map;
 
@@ -52,9 +53,11 @@ fn default_follow_depth() -> u32 {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct MapQueryParams {
-    /// Term to find in the project's stored code map: a file/dir/symbol name
-    /// or a phrase; matching is case-insensitive and trailing-plural tolerant,
-    /// and snake/kebab identifiers match via their parts.
+    /// What to find: a symbol name (returns where it is defined, with its
+    /// signature, and which files call it) or a file/dir name or phrase
+    /// (returns the matching map paths with their ancestor directories;
+    /// case-insensitive, trailing-plural tolerant, snake/kebab identifiers
+    /// match via their parts).
     pub term: String,
     /// Project ID (UUID) or slug. If omitted, the project whose root_path
     /// contains the session's working directory is used.
@@ -79,9 +82,10 @@ impl AnalyzeClient {
 
             For large codebases, delegate analysis to a subagent and retain only the summary.
 
-            map_query answers \"where does X live?\" from the project's STORED code map (indexed
-            via POST /api/projects/{id}/index-code) without touching the filesystem — prefer it
-            over ls/grep exploration when a code map exists.
+            map_query answers \"where does X live?\" in one call from a code map of your working
+            tree (built in-process and kept current as files change): for a symbol, where it is
+            defined and which files call it; for a path or phrase, the matching map paths.
+            Prefer it over ls/grep exploration.
         "});
 
         Ok(Self { info, context })
@@ -222,14 +226,15 @@ impl AnalyzeClient {
         }
     }
 
-    /// The `map_query` tool: slice the project's STORED code map
-    /// (`code:{project_id}:map`, written by `POST /api/projects/{id}/index-code`)
-    /// around a term. Added after the goals A/B measurement (2026-08-10) showed
-    /// that INJECTING a map into worker prompts does not change navigation
-    /// behaviour — workers grep anyway. A tool the worker calls at the moment
-    /// it wonders "where does X live?" puts the map on the path it actually
-    /// takes. The matching + ancestry + budget logic is shared with the
-    /// orchestrator's dispatch-time injection ([`super::code_map`]).
+    /// The `map_query` tool: answer "where does X live?" from a code map of the
+    /// caller's tree. Added after the goals A/B measurement (2026-08-10)
+    /// showed that INJECTING a map into worker prompts does not change
+    /// navigation behaviour — workers grep anyway. A tool the worker calls at
+    /// the moment it wonders "where does X live?" puts the map on the path it
+    /// actually takes, and it has to beat a grep to be used: a symbol term
+    /// returns its definition and its callers in one answer
+    /// ([`live_map::symbol_answer`]). The path-slice logic is shared with the
+    /// dispatch-time injection ([`super::code_map`]).
     async fn map_query(
         &self,
         params: MapQueryParams,
@@ -243,47 +248,139 @@ impl AnalyzeClient {
         }
     }
 
+    /// Which map answers: a live map of the tree (the call's working
+    /// directory, or an explicitly named project's root) — rebuilt whenever a
+    /// file or HEAD changes, so a worker sees its own new files — unless the
+    /// project's stored Brain map is at least as new as the tree
+    /// ([`live_map::prefer_stored`]). Symbol answers always come from the
+    /// live map (the stored map carries no def/ref tags). No Brain, no
+    /// project row, no daemon: the live map still answers.
     async fn map_query_inner(
         &self,
         params: MapQueryParams,
         working_dir: Option<&Path>,
     ) -> std::result::Result<String, String> {
-        let pool = self
-            .context
-            .session_manager
-            .pool_clone()
-            .await
-            .map_err(|e| e.to_string())?;
-        let project = match params
+        let explicit = params
             .project_id_or_slug
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(id_or_slug) => crate::projects::get_project_by_id_or_slug(&pool, id_or_slug)
-                .await?
-                .ok_or_else(|| format!("Project '{id_or_slug}' not found"))?,
-            None => {
-                Self::project_for_working_dir(&pool, working_dir, self.context.session.as_deref())
+            .filter(|s| !s.is_empty());
+        let pool = self.context.session_manager.pool_clone().await;
+        let project = match (explicit, pool.as_ref()) {
+            (Some(id_or_slug), Ok(pool)) => Some(
+                crate::projects::get_project_by_id_or_slug(pool, id_or_slug)
                     .await?
+                    .ok_or_else(|| format!("Project '{id_or_slug}' not found"))?,
+            ),
+            (Some(_), Err(e)) => return Err(e.to_string()),
+            // No project for this directory is fine: the live map needs none.
+            (None, Ok(pool)) => {
+                Self::project_for_working_dir(pool, working_dir, self.context.session.as_deref())
+                    .await
+                    .ok()
             }
+            (None, Err(_)) => None,
         };
-        let map = match super::get_global_brain() {
-            Some(brain) => brain
-                .get_memory_by_key(&format!("code:{}:map", project.id))
+        let tree_root: Option<PathBuf> = match explicit {
+            Some(_) => project
+                .as_ref()
+                .and_then(|p| p.root_path.as_deref())
+                .filter(|r| !r.trim().is_empty())
+                .map(PathBuf::from),
+            None => working_dir
+                .map(Path::to_path_buf)
+                .or_else(|| self.context.session.as_ref().map(|s| s.working_dir.clone())),
+        };
+        let label = match (&project, &tree_root) {
+            (Some(p), _) => format!("project \"{}\" (slug: {})", p.name, p.slug),
+            (None, Some(root)) => format!("the working tree {}", root.display()),
+            (None, None) => "this session".to_string(),
+        };
+
+        let live = match tree_root {
+            Some(root) => live_map::build_live_map(root, live_map::MAP_QUERY_BUILD_TIMEOUT).await,
+            None => Err(
+                "no working directory is known for this session and no project \
+                         with a root_path was named"
+                    .to_string(),
+            ),
+        };
+        let stored = match (&project, super::get_global_brain()) {
+            (Some(p), Some(brain)) => brain
+                .get_memory_by_key(&format!("code:{}:map", p.id))
                 .await
                 .ok()
                 .flatten()
-                .map(|m| m.content),
-            None => None,
+                .map(|m| (p.id.clone(), m.content, m.created_at)),
+            _ => None,
         };
-        let label = format!("\"{}\" (slug: {})", project.name, project.slug);
-        Ok(super::code_map::render_map_query(
-            map.as_deref(),
-            &params.term,
-            &label,
-            &project.id,
-        ))
+        if let Err(reason) = &live {
+            tracing::warn!(
+                target: "permagent::code_map",
+                project = project.as_ref().map(|p| p.id.as_str()).unwrap_or(""),
+                reason = %reason,
+                "map_query: no live map",
+            );
+        }
+
+        let budget = super::code_map::MAP_QUERY_MAX_CHARS;
+        let mut answer = String::new();
+        if let Ok(live) = &live {
+            if let Some(symbol) = live_map::symbol_answer(live, &params.term, budget) {
+                answer.push_str(&format!(
+                    "{symbol}(from the live map of {} at {}, built {})\n",
+                    live.root.display(),
+                    live.provenance(),
+                    live.built_at.format("%Y-%m-%dT%H:%M:%SZ"),
+                ));
+            }
+        }
+        let use_stored = match (&live, &stored) {
+            (Ok(live), Some((_, _, created_at))) => {
+                live_map::prefer_stored(created_at.as_deref(), live.tree_newest)
+            }
+            (Err(_), Some(_)) => true,
+            _ => false,
+        };
+        let (map_text, source): (Option<&str>, String) = match (&live, &stored, use_stored) {
+            (_, Some((id, content, created_at)), true) => (
+                Some(content.as_str()),
+                format!(
+                    "the stored map, Brain memory 'code:{id}:map' indexed {}{}",
+                    created_at.as_deref().unwrap_or("at an unknown time"),
+                    match &live {
+                        Ok(_) => ", which is not older than this tree".to_string(),
+                        Err(reason) => format!(", because no live map could be built: {reason}"),
+                    }
+                ),
+            ),
+            (Ok(live), _, _) => (
+                Some(live.tree_text()),
+                format!(
+                    "the live map of {} at {}, built {}",
+                    live.root.display(),
+                    live.provenance(),
+                    live.built_at.format("%Y-%m-%dT%H:%M:%SZ"),
+                ),
+            ),
+            (Err(reason), _, _) => (None, reason.clone()),
+        };
+        let remaining = budget.saturating_sub(answer.len());
+        if answer.is_empty() || remaining >= 300 {
+            let slice = super::code_map::render_map_query(
+                map_text,
+                &params.term,
+                &label,
+                &source,
+                remaining.max(300),
+            );
+            // A symbol answer already said where the term lives; a path
+            // slice that found nothing adds only noise after it.
+            if answer.is_empty() || !slice.starts_with("No lines") {
+                answer.push_str(&slice);
+            }
+        }
+        Ok(answer)
     }
 
     /// Resolve the session's project by containment, mirroring how sibling
@@ -291,7 +388,7 @@ impl AnalyzeClient {
     /// whose `root_path` contains the call's working directory (falling back to
     /// the session's). Deepest root wins when project roots nest. Explicit,
     /// never silent — no match is an error naming the directory, not a guess.
-    async fn project_for_working_dir(
+    pub async fn project_for_working_dir(
         pool: &sqlx::Pool<sqlx::Sqlite>,
         working_dir: Option<&Path>,
         session: Option<&crate::session::Session>,
@@ -466,7 +563,7 @@ impl AnalyzeClient {
             )),
             Tool::new(
                 "map_query".to_string(),
-                "Find where something lives using the project's stored code map (indexed by POST /api/projects/{id}/index-code) — no filesystem access. Returns only the map lines matching the term (case-insensitive, tolerates a trailing plural) together with their ancestor directories, so every hit is a navigable path. Prefer this over ls/grep exploration when the project is indexed; if the project argument is omitted, the session's working directory selects it.".to_string(),
+                "Find where something lives in one call, from a code map of your working tree (built in-process and rebuilt when files or HEAD change; a project's stored map answers instead only when it is at least as new as the tree). For a symbol name: where it is defined (file:line and signature) and which files call it. For a file/dir name or phrase: the matching map paths with their ancestor directories (case-insensitive, tolerates a trailing plural). The answer names the map it came from. Prefer this over ls/grep exploration; if the project argument is omitted, the session's working directory selects it.".to_string(),
                 Self::schema::<MapQueryParams>(),
             )
             .annotate(ToolAnnotations::from_raw(
@@ -748,6 +845,63 @@ fn helper() { validate(0); }
             .expect("map_query schema has properties");
         assert!(props.contains_key("term"));
         assert!(props.contains_key("project_id_or_slug"));
+    }
+
+    /// With no Brain and no project row (the coding-harness case), `map_query`
+    /// answers from a live map of the working tree, names that source, gives
+    /// a symbol's definition and callers in one answer, and sees a file the
+    /// worker created after its first query.
+    #[tokio::test]
+    async fn map_query_answers_from_the_live_map_without_a_brain() {
+        let tmp = tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("src/billing")).unwrap();
+        fs::write(
+            tmp.path().join("src/billing/ledger_mq.rs"),
+            "pub fn post_entry_mq(x: i32) -> i32 { x }\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.path().join("src/app_mq.rs"),
+            "fn run_mq() { post_entry_mq(1); }\n",
+        )
+        .unwrap();
+        let client = AnalyzeClient::new(ctx()).unwrap();
+        let ask = |term: &str| MapQueryParams {
+            term: term.to_string(),
+            project_id_or_slug: None,
+        };
+
+        let symbol = client
+            .map_query_inner(ask("post_entry_mq"), Some(tmp.path()))
+            .await
+            .unwrap();
+        assert!(symbol.contains("Symbol `post_entry_mq`"), "{symbol}");
+        assert!(
+            symbol.contains("src/billing/ledger_mq.rs: post_entry_mq"),
+            "{symbol}"
+        );
+        assert!(symbol.contains("src/app_mq.rs (1 call)"), "{symbol}");
+        assert!(symbol.contains("live map of"), "names its source: {symbol}");
+
+        let path = client
+            .map_query_inner(ask("ledger"), Some(tmp.path()))
+            .await
+            .unwrap();
+        assert!(path.contains("ledger_mq.rs"), "{path}");
+        assert!(path.contains("map: the live map of"), "{path}");
+        assert!(!path.contains("/api/"), "no HTTP route: {path}");
+
+        // Mid-attempt: a file written after the first query is in the next.
+        fs::write(
+            tmp.path().join("src/billing/refund_mq.rs"),
+            "pub fn issue_refund_mq() {}\n",
+        )
+        .unwrap();
+        let fresh = client
+            .map_query_inner(ask("refund"), Some(tmp.path()))
+            .await
+            .unwrap();
+        assert!(fresh.contains("refund_mq.rs"), "{fresh}");
     }
 
     /// `project_id_or_slug` is optional on the wire: a bare `{term}` call is

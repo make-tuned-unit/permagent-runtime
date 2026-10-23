@@ -1,5 +1,5 @@
 use super::base::{ConfigKey, ModelInfo};
-use super::canonical::{map_provider_name, map_to_canonical_model, CanonicalModelRegistry};
+use super::canonical::{current_registry, map_provider_name, map_to_canonical_model};
 use crate::config::declarative_providers::{DeclarativeProviderConfig, ProviderEngine};
 use crate::config::Config;
 use crate::session::session_manager::SessionStorage;
@@ -12,7 +12,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-const STALE_AFTER_HOURS: i64 = 24;
+/// How old a stored model list may get before it is worth listing again. Also
+/// the daemon's `model_discovery` loop cadence.
+pub const STALE_AFTER_HOURS: i64 = 24;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -584,6 +586,40 @@ pub fn default_inventory_configured(config_keys: &[ConfigKey], config: &Config) 
     })
 }
 
+/// Routing-only: whether `config_keys` read as configured purely through
+/// compiled defaults. False when a required key has no default (its presence is
+/// what [`default_inventory_configured`] checks) or when any evidence key (the
+/// primary keys, or every key when none is primary) is explicitly set in the
+/// environment, the config file or the secret store. Settings never reads this;
+/// it only stops the routing inventory from treating a default as evidence.
+pub fn default_configured_only_by_defaults(config_keys: &[ConfigKey], config: &Config) -> bool {
+    if config_keys
+        .iter()
+        .any(|key| key.required && key.default.is_none())
+    {
+        return false;
+    }
+    let primary: Vec<&ConfigKey> = config_keys.iter().filter(|key| key.primary).collect();
+    let evidence = if primary.is_empty() {
+        config_keys.iter().collect()
+    } else {
+        primary
+    };
+    !evidence
+        .iter()
+        .any(|key| config_key_is_explicitly_set(key, config))
+}
+
+/// Whether `key` has a value of its own in the environment, the config file or
+/// the secret store. A compiled default is not one.
+pub fn config_key_is_explicitly_set(key: &ConfigKey, config: &Config) -> bool {
+    if key.secret {
+        config.get_secret::<serde_json::Value>(&key.name).is_ok()
+    } else {
+        config.get_param::<serde_json::Value>(&key.name).is_ok()
+    }
+}
+
 pub fn declarative_inventory_identity(
     config: &DeclarativeProviderConfig,
 ) -> Result<InventoryIdentityInput> {
@@ -793,7 +829,9 @@ fn enriched_model(
     model_id: &str,
     fallback_context_limit: Option<usize>,
 ) -> InventoryModel {
-    let registry = CanonicalModelRegistry::bundled().ok();
+    // `current()`, not `bundled()`: a model only the refreshed price table knows
+    // still gets its canonical name, family and limits.
+    let registry = current_registry().ok();
     let canonical = registry.as_ref().and_then(|registry| {
         let canonical_id = map_to_canonical_model(provider_family, model_id, registry)?;
         let (provider, model) = canonical_id.split_once('/')?;
@@ -858,6 +896,7 @@ pub async fn create_tables(pool: &Pool<Sqlite>) -> Result<()> {
     .execute(pool)
     .await?;
 
+    crate::session::spectral_schema::apply_provider_inventory_model_columns(pool).await?;
     Ok(())
 }
 
@@ -904,6 +943,175 @@ pub async fn create_tables_in_tx(tx: &mut Transaction<'_, Sqlite>) -> Result<()>
     .await?;
 
     Ok(())
+}
+
+// ── Read-only discovered-model API ───────────────────────────────────────────
+//
+// The routes, the cost router and the eval all want "what models did the
+// provider's API say it serves", WITHOUT constructing a provider or knowing the
+// secret-derived `inventory_key`. These functions read the stored rows by
+// `provider_id` and take the most recently refreshed entry per provider. They
+// never write and never fail: a missing/empty table (or an unreadable pool)
+// reads as "nothing discovered".
+
+/// One model the provider's own API reported, as stored by a successful refresh.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiscoveredModel {
+    pub id: String,
+    pub context_limit: Option<usize>,
+    pub recommended: bool,
+    /// True when `providers::canonical` can price this model (the same lookup
+    /// the cost ledger and the cheap ladder bill against).
+    pub priced: bool,
+    /// When this provider's inventory entry was first stored. Per-entry, not
+    /// per-model: the store replaces the whole model list on each refresh.
+    pub first_seen: Option<DateTime<Utc>>,
+    /// When the entry was last refreshed successfully.
+    pub last_seen: Option<DateTime<Utc>>,
+}
+
+/// A provider's stored discovery result plus when it was last refreshed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiscoveredSnapshot {
+    pub models: Vec<DiscoveredModel>,
+    pub last_updated_at: DateTime<Utc>,
+}
+
+/// Whether a stored refresh at `updated_at` is still fresh at `now`
+/// (inside the same window `is_stale` uses).
+pub fn discovered_is_fresh(updated_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    now - updated_at <= Duration::hours(STALE_AFTER_HOURS)
+}
+
+fn parse_created_at(value: Option<String>) -> Option<DateTime<Utc>> {
+    let value = value?;
+    if let Ok(parsed) = DateTime::parse_from_rfc3339(&value) {
+        return Some(parsed.with_timezone(&Utc));
+    }
+    chrono::NaiveDateTime::parse_from_str(&value, "%Y-%m-%d %H:%M:%S")
+        .ok()
+        .map(|naive| naive.and_utc())
+}
+
+/// Read every provider's latest successful discovery from `pool`.
+pub async fn all_discovered_snapshots_in(
+    pool: &Pool<Sqlite>,
+) -> BTreeMap<String, DiscoveredSnapshot> {
+    read_discovered_snapshots(pool).await.unwrap_or_default()
+}
+
+async fn read_discovered_snapshots(
+    pool: &Pool<Sqlite>,
+) -> Result<BTreeMap<String, DiscoveredSnapshot>> {
+    let entries = sqlx::query(
+        r#"
+        SELECT inventory_key, provider_id, last_updated_at,
+               CAST(created_at AS TEXT) AS created_at
+        FROM provider_inventory_entries
+        WHERE last_updated_at IS NOT NULL
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    // (updated_at, first_seen, inventory_key) of the newest entry per provider.
+    let mut latest: BTreeMap<String, (DateTime<Utc>, Option<DateTime<Utc>>, String)> =
+        BTreeMap::new();
+    for row in entries {
+        let provider_id: String = row.try_get("provider_id")?;
+        let key: String = row.try_get("inventory_key")?;
+        let Some(updated) = parse_optional_datetime(row.try_get("last_updated_at")?)? else {
+            continue;
+        };
+        let created = parse_created_at(row.try_get("created_at")?);
+        let newer = latest
+            .get(&provider_id)
+            .map(|(existing, _, _)| updated > *existing)
+            .unwrap_or(true);
+        if newer {
+            latest.insert(provider_id, (updated, created, key));
+        }
+    }
+
+    let mut out = BTreeMap::new();
+    for (provider_id, (updated, created, key)) in latest {
+        let rows = sqlx::query(
+            r#"
+            SELECT model_id, context_limit, recommended
+            FROM provider_inventory_models
+            WHERE inventory_key = ?
+            ORDER BY ordinal
+            "#,
+        )
+        .bind(&key)
+        .fetch_all(pool)
+        .await?;
+        let mut models = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.try_get("model_id")?;
+            let priced = super::canonical::maybe_get_pricing(&provider_id, &id).is_some();
+            models.push(DiscoveredModel {
+                priced,
+                context_limit: row
+                    .try_get::<Option<i64>, _>("context_limit")?
+                    .and_then(|v| usize::try_from(v).ok()),
+                recommended: row
+                    .try_get::<Option<bool>, _>("recommended")?
+                    .unwrap_or(false),
+                id,
+                first_seen: created,
+                last_seen: Some(updated),
+            });
+        }
+        out.insert(
+            provider_id,
+            DiscoveredSnapshot {
+                models,
+                last_updated_at: updated,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// The latest stored discovery for one provider (with its refresh time), or
+/// `None` when nothing was ever stored or the store is unreadable.
+pub async fn discovered_snapshot_in(
+    pool: &Pool<Sqlite>,
+    provider: &str,
+) -> Option<DiscoveredSnapshot> {
+    all_discovered_snapshots_in(pool).await.remove(provider)
+}
+
+/// `discovered_models` over the process's session database.
+pub async fn discovered_models(provider: &str) -> Vec<DiscoveredModel> {
+    discovered_snapshot(provider)
+        .await
+        .map(|s| s.models)
+        .unwrap_or_default()
+}
+
+/// Every provider's discovered models, keyed by provider id.
+pub async fn all_discovered() -> BTreeMap<String, Vec<DiscoveredModel>> {
+    all_discovered_snapshots()
+        .await
+        .into_iter()
+        .map(|(provider, snapshot)| (provider, snapshot.models))
+        .collect()
+}
+
+/// The latest stored discovery for one provider, from the session database.
+pub async fn discovered_snapshot(provider: &str) -> Option<DiscoveredSnapshot> {
+    all_discovered_snapshots().await.remove(provider)
+}
+
+/// Every provider's latest stored discovery, from the session database.
+pub async fn all_discovered_snapshots() -> BTreeMap<String, DiscoveredSnapshot> {
+    let manager = crate::session::session_manager::SessionManager::instance();
+    match manager.storage().pool_clone().await {
+        Ok(pool) => all_discovered_snapshots_in(&pool).await,
+        Err(_) => BTreeMap::new(),
+    }
 }
 
 #[cfg(test)]
@@ -966,5 +1174,142 @@ mod tests {
             inventory_models_from_snapshot(Some(&snapshot), "anthropic", &configured_models);
 
         assert!(models.is_empty());
+    }
+
+    async fn temp_pool() -> Pool<Sqlite> {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        create_tables(&pool).await.unwrap();
+        pool
+    }
+
+    async fn insert_entry(pool: &Pool<Sqlite>, key: &str, provider: &str, updated: &str) {
+        sqlx::query(
+            "INSERT INTO provider_inventory_entries (inventory_key, provider_id, provider_family, last_updated_at) VALUES (?, ?, ?, ?)",
+        )
+        .bind(key)
+        .bind(provider)
+        .bind(provider)
+        .bind(updated)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn insert_model(pool: &Pool<Sqlite>, key: &str, ordinal: i64, id: &str) {
+        sqlx::query(
+            "INSERT INTO provider_inventory_models (inventory_key, ordinal, model_id, name, recommended) VALUES (?, ?, ?, ?, 0)",
+        )
+        .bind(key)
+        .bind(ordinal)
+        .bind(id)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn discovered_read_tolerates_empty_store() {
+        let pool = temp_pool().await;
+        assert!(all_discovered_snapshots_in(&pool).await.is_empty());
+        assert!(discovered_snapshot_in(&pool, "nobody").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn discovered_read_tolerates_missing_tables() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        assert!(all_discovered_snapshots_in(&pool).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn discovered_read_takes_newest_entry_per_provider() {
+        let pool = temp_pool().await;
+        insert_entry(&pool, "old", "alpha", "2026-01-01T00:00:00+00:00").await;
+        insert_model(&pool, "old", 0, "stale-model").await;
+        insert_entry(&pool, "new", "alpha", "2026-02-01T00:00:00+00:00").await;
+        insert_model(&pool, "new", 0, "fresh-a").await;
+        insert_model(&pool, "new", 1, "fresh-b").await;
+        insert_entry(&pool, "beta-key", "beta", "2026-01-15T00:00:00+00:00").await;
+        insert_model(&pool, "beta-key", 0, "beta-one").await;
+
+        let all = all_discovered_snapshots_in(&pool).await;
+        assert_eq!(all.len(), 2);
+        let alpha = &all["alpha"];
+        let ids: Vec<&str> = alpha.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["fresh-a", "fresh-b"]);
+        assert_eq!(
+            alpha.last_updated_at,
+            DateTime::parse_from_rfc3339("2026-02-01T00:00:00+00:00")
+                .unwrap()
+                .with_timezone(&Utc)
+        );
+        assert!(alpha.models.iter().all(|m| m.first_seen.is_some()));
+        // An invented id has no price.
+        assert!(alpha.models.iter().all(|m| !m.priced));
+    }
+
+    /// A temporary config of its own: nothing global is read or written.
+    fn q4_config() -> (tempfile::TempDir, Config) {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::new_with_file_secrets(
+            dir.path().join("config.yaml"),
+            dir.path().join("secrets.yaml"),
+        )
+        .unwrap();
+        (dir, config)
+    }
+
+    #[test]
+    fn a_defaulted_required_key_alone_is_configuration_only_by_default() {
+        let (_dir, config) = q4_config();
+        let keys = [ConfigKey::new(
+            "PERMAGENT_Q4_TEST_HOST",
+            true,
+            false,
+            Some("http://127.0.0.1:1"),
+            true,
+        )];
+        assert!(
+            default_inventory_configured(&keys, &config),
+            "Settings keeps offering it: the default satisfies the required key"
+        );
+        assert!(default_configured_only_by_defaults(&keys, &config));
+
+        config
+            .set_param("PERMAGENT_Q4_TEST_HOST", "http://127.0.0.1:2")
+            .unwrap();
+        assert!(
+            !default_configured_only_by_defaults(&keys, &config),
+            "an explicitly set endpoint is configuration evidence"
+        );
+    }
+
+    #[test]
+    fn a_required_key_without_a_default_is_never_configuration_only_by_default() {
+        let (_dir, config) = q4_config();
+        let keys = [ConfigKey::new(
+            "PERMAGENT_Q4_TEST_KEY",
+            true,
+            true,
+            None,
+            true,
+        )];
+        assert!(!default_inventory_configured(&keys, &config));
+        assert!(!default_configured_only_by_defaults(&keys, &config));
+    }
+
+    #[test]
+    fn discovered_freshness_window() {
+        let now = Utc::now();
+        assert!(discovered_is_fresh(now - Duration::hours(23), now));
+        assert!(!discovered_is_fresh(now - Duration::hours(25), now));
     }
 }

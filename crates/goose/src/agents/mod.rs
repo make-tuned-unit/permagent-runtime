@@ -1,4 +1,7 @@
 mod agent;
+// The loop guard (`crate::tool_monitor`) shares the coordinator-suspension
+// code's inspection-only classification rather than keeping its own list.
+pub(crate) use agent::is_inspection_only_tool;
 pub(crate) mod builtin_skills;
 pub mod container;
 pub mod execute_commands;
@@ -7,6 +10,7 @@ pub mod extension_malware_check;
 pub mod extension_manager;
 pub mod final_output_tool;
 mod large_response_handler;
+pub(crate) mod nested_tool_evidence;
 pub mod mcp_client;
 pub mod moim;
 pub mod observation_mask;

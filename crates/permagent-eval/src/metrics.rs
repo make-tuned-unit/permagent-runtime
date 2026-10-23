@@ -127,6 +127,50 @@ pub struct TaskResult {
     /// ordinary run, including an unrelated hard error or a genuine
     /// oracle failure.
     pub provider_error: Option<String>,
+    /// L2: the distinct `provider/model`s this run's cost ledger recorded;
+    /// `None` when unknown. Cross-checked against
+    /// `signals.role_models` ([`crate::harness_log::unattributed_models`]).
+    pub ledger_models: Option<Vec<String>>,
+    /// Provider wire provenance, captured before the scratch directory is removed.
+    pub provenance: Option<crate::provenance::RunModelProvenance>,
+    /// L1 (SWE-bench): whether the harness's best UNLANDED goal-branch
+    /// candidate resolved the task when the landed diff did not. `None` when
+    /// no candidate existed, was judged, or could be graded. `solved` keeps
+    /// meaning "landed and resolved".
+    pub candidate_resolved: Option<bool>,
+    /// L1: which candidate was judged, `<branch>@<short sha>` (for a goal
+    /// retried several times, the attempt's own `goal/<session>` branch).
+    pub candidate_source: Option<String>,
+    /// L1: the candidate's diff against the seed commit, in bytes.
+    pub candidate_patch_bytes: Option<usize>,
+    /// L1: why no candidate was judged, or why its judge gave no grade.
+    pub candidate_note: Option<String>,
+    /// b19 (sphinx-9320): how many stray processes the runner's post-task sweep
+    /// killed — anything still running with this task's run directory in its
+    /// command line or cwd after the harness and oracle had finished (a
+    /// check's `pytest` outliving its `bash`, a daemon outliving `permagent
+    /// run`). Nonzero means a process escaped the group kill and would have run
+    /// on, unattended, against the disk.
+    pub orphans_killed: u32,
+    /// Lane N: worker attempts the run dispatched (every spawn, a best-of
+    /// partner included), from the `acceptance` receipt's `attempts=` field.
+    /// `None` for a build that does not print it; never fabricated as 1.
+    pub attempts_dispatched: Option<u32>,
+    /// Lane N: the selector rule(s) that broke a tie between candidates
+    /// (`+`-joined), or `none`; `None` for a build that does not print it.
+    pub selector: Option<String>,
+    /// Lane N: the `PERMAGENT_BEST_OF` the run was given, from the receipt.
+    /// `swe-summary` labels a run with `best_of >= 2` as pass@N.
+    pub best_of: Option<u32>,
+    /// Lane D (benchmark runs b28 2026-10-04 and b33 2026-10-06): why this
+    /// task was recorded as an infrastructure error rather than graded — the
+    /// local disk floor was not met within the wait budget, the disk filled
+    /// under the run, or the harness child died within seconds with no model
+    /// call (a `Failed to persist provider config` start-up failure). Such a
+    /// task is recorded [`OracleOutcome::NotRun`], so it stays out of the
+    /// pass-rate denominator and does not count against the model. `None`
+    /// for every task the harness really attempted.
+    pub infra_reason: Option<String>,
 }
 
 impl TaskResult {
@@ -165,7 +209,68 @@ impl TaskResult {
             receipt_source: None,
             harness_timeout_secs: None,
             provider_error: None,
+            ledger_models: None,
+            provenance: None,
+            candidate_resolved: None,
+            candidate_source: None,
+            candidate_patch_bytes: None,
+            candidate_note: None,
+            orphans_killed: 0,
+            attempts_dispatched: None,
+            selector: None,
+            best_of: None,
+            infra_reason: None,
         }
+    }
+
+    /// Lane N: take the best-of fields from the `acceptance` receipt's suffix
+    /// (`best_of=<N> attempts=<K> selector=<rule|none>`); all three stay `None`
+    /// for a build that does not print it.
+    pub fn record_best_of(&mut self, signals: &LogSignals) {
+        self.attempts_dispatched = signals.best_of.as_ref().map(|b| b.attempts);
+        self.selector = signals.best_of.as_ref().map(|b| b.selector.clone());
+        self.best_of = signals.best_of.as_ref().map(|b| b.best_of);
+    }
+
+    /// L1: solved when landed, or else when an unlanded candidate resolved.
+    pub fn resolved_including_candidate(&self) -> bool {
+        self.solved || self.candidate_resolved == Some(true)
+    }
+
+    /// AR4: whether a goal's final attempt was dispatched to the escalation
+    /// worker: the `role_models` receipt names one, or the end-of-run summary
+    /// names an escalated attempt.
+    pub fn worker_escalated(&self) -> bool {
+        !self.signals.escalated_attempts.is_empty()
+            || self
+                .signals
+                .role_models
+                .as_ref()
+                .is_some_and(|rm| !rm.worker_escalation.is_empty())
+    }
+
+    /// AR4: `None` when no attempt was escalated; else whether an escalated
+    /// attempt produced the change the run reports: the summary says its tip
+    /// is the goal's reported change, or the judged candidate's branch
+    /// (`goal/<session>@<sha>`) is an escalated attempt's own.
+    pub fn escalated_attempt_produced_change(&self) -> Option<bool> {
+        if !self.worker_escalated() {
+            return None;
+        }
+        let candidate = self.candidate_source.as_deref().unwrap_or("");
+        Some(self.signals.escalated_attempts.iter().any(|a| {
+            a.produced_reported_change
+                || (!a.session_id.is_empty()
+                    && candidate.starts_with(&format!("goal/{}@", a.session_id)))
+        }))
+    }
+
+    /// L2: ledger models the `role_models` receipt does not attribute.
+    pub fn unattributed_models(&self) -> Vec<String> {
+        crate::harness_log::unattributed_models(
+            self.signals.role_models.as_ref(),
+            self.ledger_models.as_deref(),
+        )
     }
 }
 
@@ -174,8 +279,13 @@ impl TaskResult {
 pub struct Aggregate {
     /// Every task in the set, including any [`OracleOutcome::NotRun`] ones.
     pub total: usize,
-    /// Tasks actually launched: `total - not_run`.
+    /// Tasks the harness really attempted: `total - not_run -
+    /// provider_refused`.
     pub attempted: usize,
+    /// Tasks whose provider refused every call for billing or authentication
+    /// ([`OracleOutcome::ProviderRefused`]); excluded from the pass-rate
+    /// denominator and reported in their own column.
+    pub provider_refused: usize,
     /// Tasks skipped because a `--budget-usd` cap was exceeded before they
     /// could launch (see [`OracleOutcome::NotRun`]).
     pub not_run: usize,
@@ -230,13 +340,11 @@ pub struct Aggregate {
     pub worker_offset_usd: Option<f64>,
 }
 
-/// Tasks NOT skipped by a budget stop — i.e. everything except
-/// [`OracleOutcome::NotRun`]. The denominator for [`pass_rate`].
+/// Tasks the harness really attempted — everything except
+/// [`OracleOutcome::NotRun`] and [`OracleOutcome::ProviderRefused`]. The
+/// denominator for [`pass_rate`].
 pub fn attempted_count(results: &[TaskResult]) -> usize {
-    results
-        .iter()
-        .filter(|r| r.oracle != OracleOutcome::NotRun)
-        .count()
+    results.iter().filter(|r| r.oracle.attempted()).count()
 }
 
 /// Fraction of ATTEMPTED tasks solved, in `[0, 1]` (0.0 if none were
@@ -258,7 +366,7 @@ pub fn pass_rate(results: &[TaskResult]) -> f64 {
 pub fn median_duration_secs(results: &[TaskResult]) -> Option<f64> {
     let mut ds: Vec<f64> = results
         .iter()
-        .filter(|r| r.oracle != OracleOutcome::NotRun)
+        .filter(|r| r.oracle.attempted())
         .map(|r| r.duration_secs)
         .collect();
     if ds.is_empty() {
@@ -423,9 +531,14 @@ pub fn aggregate(results: &[TaskResult]) -> Aggregate {
         .iter()
         .filter(|r| r.oracle == OracleOutcome::NotRun)
         .count();
+    let provider_refused = results
+        .iter()
+        .filter(|r| r.oracle == OracleOutcome::ProviderRefused)
+        .count();
     Aggregate {
         total: results.len(),
-        attempted: results.len() - not_run,
+        attempted: results.len() - not_run - provider_refused,
+        provider_refused,
         not_run,
         solved: results.iter().filter(|r| r.solved).count(),
         pass_rate: pass_rate(results),
@@ -448,6 +561,32 @@ pub fn aggregate(results: &[TaskResult]) -> Aggregate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lane N: a result carries the best-of fields the `acceptance` receipt's
+    /// suffix printed, and stays unlabelled (all `None`) for a build that does
+    /// not print it.
+    #[test]
+    fn n3_a_result_carries_attempts_dispatched_and_the_selector() {
+        let mut result = TaskResult::new(
+            "t",
+            "swe-bench",
+            OracleOutcome::Pass,
+            CostReading::known(0.1, false, 1),
+        );
+        result.record_best_of(&crate::harness_log::scan(
+            "receipt acceptance mode=filters pass=0 unverified=2 fail=0 best_of=2 attempts=2 \
+             selector=agreement",
+        ));
+        assert_eq!(result.attempts_dispatched, Some(2));
+        assert_eq!(result.selector.as_deref(), Some("agreement"));
+        assert_eq!(result.best_of, Some(2));
+        result.record_best_of(&crate::harness_log::scan(
+            "receipt acceptance mode=filters pass=0 unverified=2 fail=0",
+        ));
+        assert_eq!(result.attempts_dispatched, None);
+        assert_eq!(result.selector, None);
+        assert_eq!(result.best_of, None);
+    }
 
     fn res(id: &str, solved: bool, cost: Option<f64>) -> TaskResult {
         let oracle = if solved {
@@ -588,6 +727,33 @@ mod tests {
 
     fn not_run(id: &str) -> TaskResult {
         TaskResult::new(id, "classic", OracleOutcome::NotRun, CostReading::unknown())
+    }
+
+    /// W4: a provider-refused task is outside the pass-rate denominator and is
+    /// counted in its own field; it is not a fail and not a not-run.
+    #[test]
+    fn w4_provider_refused_is_excluded_from_the_denominator_and_counted_apart() {
+        let refused = TaskResult::new(
+            "r",
+            "classic",
+            OracleOutcome::ProviderRefused,
+            CostReading::unknown(),
+        );
+        let r = vec![
+            res("a", true, Some(1.0)),
+            res("b", false, Some(1.0)),
+            refused.clone(),
+            refused,
+            not_run("n"),
+        ];
+        let agg = aggregate(&r);
+        assert_eq!(agg.total, 5);
+        assert_eq!(agg.attempted, 2);
+        assert_eq!(agg.provider_refused, 2);
+        assert_eq!(agg.not_run, 1);
+        assert!((agg.pass_rate - 0.5).abs() < 1e-12);
+        assert!(!OracleOutcome::ProviderRefused.solved());
+        assert_eq!(OracleOutcome::ProviderRefused.label(), "provider_refused");
     }
 
     #[test]

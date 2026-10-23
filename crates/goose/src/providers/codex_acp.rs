@@ -114,6 +114,11 @@ impl ProviderDef for CodexAcpProvider {
         acp_inventory_identity(CODEX_ACP_PROVIDER_NAME, CODEX_ACP_PROVIDER_NAME)
     }
 
+    /// Presence here is this adapter's own evidence check, never a default.
+    fn configured_only_by_defaults() -> bool {
+        false
+    }
+
     fn inventory_configured() -> bool {
         acp_adapter_installed(CODEX_ACP_PROVIDER_NAME)
     }

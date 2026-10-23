@@ -576,6 +576,9 @@ impl ConfigKey {
 pub struct ProviderUsage {
     pub model: String,
     pub usage: Usage,
+    /// Provider-returned model ID, distinct from the requested/pricing identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served_model_observed: Option<String>,
     /// Stable identity for the logical provider invocation that produced this
     /// usage. Provider adapters do not have to know about accounting; the
     /// Agent assigns this once per stream and carries it through retries.
@@ -594,9 +597,15 @@ impl ProviderUsage {
         Self {
             model,
             usage,
+            served_model_observed: None,
             invocation_id: None,
             incomplete_reason: None,
         }
+    }
+
+    pub fn with_served_model_observed(mut self, model: Option<String>) -> Self {
+        self.served_model_observed = model.filter(|model| !model.trim().is_empty());
+        self
     }
 
     pub fn with_incomplete_reason(mut self, reason: Option<String>) -> Self {
@@ -634,6 +643,15 @@ impl ProviderUsage {
         ProviderUsage {
             model: self.model.clone(),
             usage: self.usage + other.usage,
+            served_model_observed: match (
+                self.served_model_observed.as_deref(),
+                other.served_model_observed.as_deref(),
+            ) {
+                (Some(left), Some(right)) if left == right => Some(left.to_string()),
+                // Combining usage with a missing or conflicting response identity
+                // makes aggregate attribution ambiguous; keep it absent.
+                _ => None,
+            },
             invocation_id: self
                 .invocation_id
                 .clone()
@@ -729,6 +747,123 @@ impl Usage {
     }
 }
 
+/// How calls through an adapter are billed, declared by the adapter itself and
+/// never guessed from a provider or model NAME (Astra ruling 2026-10-12, Q5).
+/// Independent of [`AdapterLocality`]: a loopback proxy is not proof of free
+/// usage, and a subscription service is not local.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BillingClass {
+    /// Runs on hardware the operator owns; marginal API cost is zero (wall time
+    /// and resource cost are still real).
+    SelfHosted,
+    /// Pay-per-token API. The fail-closed default for an adapter that says
+    /// nothing, matching [`Provider::cost_tier`]'s `PaidApi` default.
+    #[default]
+    MeteredApi,
+    /// Flat subscription / quota: no per-call charge.
+    Subscription,
+    /// The adapter cannot say (for example an Ollama host that is not
+    /// loopback and has no declared billing). Never treated as free.
+    Unknown,
+}
+
+impl BillingClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BillingClass::SelfHosted => "self_hosted",
+            BillingClass::MeteredApi => "metered_api",
+            BillingClass::Subscription => "subscription",
+            BillingClass::Unknown => "unknown",
+        }
+    }
+}
+
+/// Where an adapter's inference physically runs, as the adapter declares it.
+/// Three-valued so "cannot tell" is representable; the sovereignty guard's
+/// two-valued [`crate::sovereignty::DataLocality`] stays fail-closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AdapterLocality {
+    Local,
+    /// Fail-closed default: anything not proven local ships the prompt off box.
+    #[default]
+    Remote,
+    Unknown,
+}
+
+impl AdapterLocality {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AdapterLocality::Local => "local",
+            AdapterLocality::Remote => "remote",
+            AdapterLocality::Unknown => "unknown",
+        }
+    }
+}
+
+/// How an adapter authenticates. Different mechanisms, not different rights to
+/// be considered: a missing API-key variable must never exclude an adapter whose
+/// auth is a session, OAuth grant or nothing at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AdapterAuth {
+    /// A configured API key (config/keyring/env), checked via the adapter's
+    /// own `inventory_configured`.
+    ApiKey,
+    /// OAuth grant, keychain or CLI-held session: not detectable from a key.
+    Session,
+    /// Keyless server (local runtime).
+    Keyless,
+    #[default]
+    Unknown,
+}
+
+/// The adapter-declared, non-secret facts the model inventory needs. The
+/// defaults are fail-closed: metered, remote, unknown auth, no endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AdapterContract {
+    pub billing: BillingClass,
+    pub locality: AdapterLocality,
+    pub auth: AdapterAuth,
+    /// True for adapters that drive a vendor CLI rather than call an API.
+    pub is_cli: bool,
+    /// Normalized, non-secret `scheme://host:port` of the deployment this
+    /// adapter talks to, when the adapter can name one. `None` for a vendor's
+    /// default hosted API.
+    pub endpoint: Option<String>,
+}
+
+/// Reduce a URL or bare `host[:port]` to a normalized, non-secret
+/// `scheme://host:port` (no userinfo, path or query; lowercase host; the
+/// scheme's default port made explicit). `None` when it does not parse or holds
+/// an unexpanded `${...}` placeholder. Pure.
+pub fn normalize_endpoint(raw: &str, default_port: Option<u16>) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.contains("${") {
+        return None;
+    }
+    let with_scheme = if raw.starts_with("http://") || raw.starts_with("https://") {
+        raw.to_string()
+    } else {
+        format!("http://{raw}")
+    };
+    let url = url::Url::parse(&with_scheme).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    let port = url.port().or(default_port).or_else(|| url.port_or_known_default())?;
+    Some(format!("{}://{}:{}", url.scheme(), host, port))
+}
+
+/// Whether a normalized endpoint is loopback (this machine). Fail-closed:
+/// anything not clearly loopback is not local.
+pub fn endpoint_locality(endpoint: Option<&str>) -> AdapterLocality {
+    match endpoint {
+        None => AdapterLocality::Unknown,
+        Some(e) if crate::mesh::endpoint_is_loopback(e) => AdapterLocality::Local,
+        Some(_) => AdapterLocality::Remote,
+    }
+}
+
 pub trait ProviderDef: Send + Sync {
     type Provider: Provider + 'static;
 
@@ -769,6 +904,49 @@ pub trait ProviderDef: Send + Sync {
     {
         let metadata = Self::metadata();
         super::inventory::default_inventory_configured(&metadata.config_keys, Config::global())
+    }
+
+    /// Whether this adapter's static catalogue (its `known_models` and the
+    /// shipped knowledge-base rows for its id) describes the endpoint it will
+    /// call. An adapter pointed at a custom host answers false: the catalogue says
+    /// nothing about what that server serves, so the model inventory keeps only
+    /// models the endpoint advertised, pinned models and the active session route.
+    fn catalogue_describes_endpoint() -> bool
+    where
+        Self: Sized,
+    {
+        true
+    }
+
+    /// Routing-only fact, separate from `inventory_configured` (which Settings
+    /// and the model picker read and which this does not change): true when this
+    /// adapter reads as configured only because its required keys have compiled
+    /// defaults and none of its evidence keys is explicitly set. The routing
+    /// inventory then routes to its models only where an observation (an
+    /// installed listing, a fresh advertisement) or a pin names them. An adapter
+    /// whose `inventory_configured` checks its own evidence (a credential, a
+    /// custom host, an installed executable) overrides this to `false`.
+    fn configured_only_by_defaults() -> bool
+    where
+        Self: Sized,
+    {
+        let metadata = Self::metadata();
+        super::inventory::default_configured_only_by_defaults(
+            &metadata.config_keys,
+            Config::global(),
+        )
+    }
+
+    /// The adapter-declared billing, locality, auth and endpoint facts the
+    /// model inventory (`cost_router::inventory`) classifies candidates by.
+    /// Override per adapter in its own file; never infer these from a name.
+    ///
+    /// Fail-closed default: metered API, remote, unknown auth, no endpoint.
+    fn adapter_contract() -> AdapterContract
+    where
+        Self: Sized,
+    {
+        AdapterContract::default()
     }
 }
 
@@ -971,51 +1149,17 @@ pub trait Provider: Send + Sync {
             return Ok(all_models);
         }
 
-        let registry = CanonicalModelRegistry::bundled().map_err(|e| {
+        // `current()` (refreshed copy when usable, else bundled) so a model only the
+        // refreshed price table knows is not filtered out of the picker.
+        let registry = crate::providers::canonical::current_registry().map_err(|e| {
             ProviderError::ExecutionError(format!("Failed to load canonical registry: {}", e))
         })?;
-
-        let provider_name = self.get_name();
-
-        // Get all text-capable models with their release dates
-        let mut models_with_dates: Vec<(String, Option<String>)> = all_models
-            .iter()
-            .filter_map(|model| {
-                let canonical_id = map_to_canonical_model(provider_name, model, registry)?;
-
-                let (provider, model_name) = canonical_id.split_once('/')?;
-                let canonical_model = registry.get(provider, model_name)?;
-
-                if !canonical_model
-                    .modalities
-                    .input
-                    .contains(&crate::providers::canonical::Modality::Text)
-                {
-                    return None;
-                }
-
-                if !canonical_model.tool_call && !self.get_model_config().toolshim {
-                    return None;
-                }
-
-                let release_date = canonical_model.release_date.clone();
-
-                Some((model.clone(), release_date))
-            })
-            .collect();
-
-        // Sort by release date (most recent first), then alphabetically for models without dates
-        models_with_dates.sort_by(|a, b| match (&a.1, &b.1) {
-            (Some(date_a), Some(date_b)) => date_b.cmp(date_a),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => a.0.cmp(&b.0),
-        });
-
-        let inventory_models: Vec<String> = models_with_dates
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
+        let inventory_models = recommended_from_registry(
+            self.get_name(),
+            &all_models,
+            self.get_model_config().toolshim,
+            registry.as_ref(),
+        );
 
         if inventory_models.is_empty() {
             Ok(all_models)
@@ -1028,14 +1172,14 @@ pub trait Provider: Send + Sync {
         &self,
         provider_model: &str,
     ) -> Result<Option<String>, ProviderError> {
-        let registry = CanonicalModelRegistry::bundled().map_err(|e| {
+        let registry = crate::providers::canonical::current_registry().map_err(|e| {
             ProviderError::ExecutionError(format!("Failed to load canonical registry: {}", e))
         })?;
 
         Ok(map_to_canonical_model(
             self.get_name(),
             provider_model,
-            registry,
+            registry.as_ref(),
         ))
     }
 
@@ -1225,6 +1369,58 @@ pub async fn collect_stream(
     }
 }
 
+/// The canonical-registry filter behind `fetch_recommended_models`: keep the
+/// text-capable, tool-calling (or toolshimmed) models the registry knows, newest
+/// release first. Takes the registry so a test can supply one that knows a model
+/// the bundled table does not. An empty result means "nothing survived" and the
+/// caller falls back to the unfiltered list.
+fn recommended_from_registry(
+    provider_name: &str,
+    all_models: &[String],
+    toolshim: bool,
+    registry: &CanonicalModelRegistry,
+) -> Vec<String> {
+    // Get all text-capable models with their release dates
+    let mut models_with_dates: Vec<(String, Option<String>)> = all_models
+        .iter()
+        .filter_map(|model| {
+            let canonical_id = map_to_canonical_model(provider_name, model, registry)?;
+
+            let (provider, model_name) = canonical_id.split_once('/')?;
+            let canonical_model = registry.get(provider, model_name)?;
+
+            if !canonical_model
+                .modalities
+                .input
+                .contains(&crate::providers::canonical::Modality::Text)
+            {
+                return None;
+            }
+
+            if !canonical_model.tool_call && !toolshim {
+                return None;
+            }
+
+            let release_date = canonical_model.release_date.clone();
+
+            Some((model.clone(), release_date))
+        })
+        .collect();
+
+    // Sort by release date (most recent first), then alphabetically for models without dates
+    models_with_dates.sort_by(|a, b| match (&a.1, &b.1) {
+        (Some(date_a), Some(date_b)) => date_b.cmp(date_a),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.0.cmp(&b.0),
+    });
+
+    models_with_dates
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1232,6 +1428,43 @@ mod tests {
     use test_case::test_case;
 
     use serde_json::json;
+
+    #[test]
+    fn provider_usage_deserializes_legacy_records_without_served_model() {
+        let usage: ProviderUsage = serde_json::from_value(json!({
+            "model": "requested-model",
+            "usage": {}
+        }))
+        .expect("legacy ProviderUsage JSON remains readable");
+        assert_eq!(usage.served_model_observed, None);
+    }
+
+    /// A model only the refreshed registry knows must survive the picker filter
+    /// (the point of reading `current()` instead of `bundled()`).
+    #[test]
+    fn recommended_keeps_a_model_only_the_supplied_registry_knows() {
+        let mut registry = CanonicalModelRegistry::new();
+        let model: crate::providers::canonical::CanonicalModel = serde_json::from_value(json!({
+            "id": "openai/zz-only-in-refreshed-snapshot",
+            "name": "Only in refreshed",
+            "tool_call": true,
+            "modalities": {"input": ["text"], "output": ["text"]},
+            "release_date": "2099-01-01"
+        }))
+        .unwrap();
+        registry.register("openai", "zz-only-in-refreshed-snapshot", model);
+
+        let all = vec![
+            "zz-only-in-refreshed-snapshot".to_string(),
+            "zz-unknown-anywhere".to_string(),
+        ];
+        let kept = recommended_from_registry("openai", &all, false, &registry);
+        assert_eq!(kept, vec!["zz-only-in-refreshed-snapshot".to_string()]);
+
+        // Nothing known -> empty (the caller then returns the unfiltered list).
+        let empty = recommended_from_registry("openai", &all, false, &CanonicalModelRegistry::new());
+        assert!(empty.is_empty());
+    }
 
     #[test]
     fn test_strip_xml_tags() {
@@ -1598,7 +1831,7 @@ pairing.\n\
     #[test]
     fn test_provider_metadata_context_limits() {
         // Test that ProviderMetadata::new correctly sets context limits
-        let test_models = vec!["gpt-4o", "claude-sonnet-4-20250514", "unknown-model"];
+        let test_models = vec!["gpt-4o", "claude-haiku-4-5-20251001", "unknown-model"];
         let metadata = ProviderMetadata::new(
             "test",
             "Test Provider",
@@ -1618,9 +1851,10 @@ pairing.\n\
         // gpt-4o should have 128k limit
         assert_eq!(*model_info.get("gpt-4o").unwrap(), 128_000);
 
-        // claude-sonnet-4-20250514 should have 200k limit
+        // claude-haiku-4-5-20251001 should have 200k limit (the claude-sonnet-4
+        // row this used to pin left the registry on 2026-10-02)
         assert_eq!(
-            *model_info.get("claude-sonnet-4-20250514").unwrap(),
+            *model_info.get("claude-haiku-4-5-20251001").unwrap(),
             200_000
         );
 

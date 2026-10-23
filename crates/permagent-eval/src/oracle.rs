@@ -18,12 +18,35 @@ pub enum OracleOutcome {
     /// not count against pass-rate (whose denominator is attempted tasks
     /// only) and must not be conflated with a real, graded failure.
     NotRun,
+    /// The task was launched, but the model provider refused every call for
+    /// billing or authentication (no credit, a bad key) with no fallback, so
+    /// the harness never had a real chance at it. Not a fail: like
+    /// [`Self::NotRun`] it stays out of the pass-rate denominator, and it is
+    /// counted in its own column. Benchmark run `runs-b4` (2026-09-29): 22
+    /// tasks ran into an account with no credit and read as "0/24 resolved".
+    ProviderRefused,
+    /// The host or judge failed before a trustworthy task verdict — disk,
+    /// spawn, or quick harness death (Astra review 2026-10-07 lever 1).
+    /// Distinct from [`Self::NotRun`] (budget/provider refusal) and from
+    /// [`Self::Errored`] (the task ran but grading failed). Old reports used
+    /// `not_run` plus `infra_reason`; readers upgrade that pair to this.
+    InfraError,
 }
 
 impl OracleOutcome {
     /// Whether this outcome counts the task as solved (only [`Pass`] does).
     pub fn solved(self) -> bool {
         matches!(self, OracleOutcome::Pass)
+    }
+
+    /// Whether the harness really attempted the task: everything except
+    /// [`Self::NotRun`] and [`Self::ProviderRefused`]. The pass-rate
+    /// denominator counts exactly these.
+    pub fn attempted(self) -> bool {
+        !matches!(
+            self,
+            OracleOutcome::NotRun | OracleOutcome::ProviderRefused | OracleOutcome::InfraError
+        )
     }
 
     /// A short stable label for reports.
@@ -33,6 +56,8 @@ impl OracleOutcome {
             OracleOutcome::Fail => "fail",
             OracleOutcome::Errored => "errored",
             OracleOutcome::NotRun => "not_run",
+            OracleOutcome::ProviderRefused => "provider_refused",
+            OracleOutcome::InfraError => "infra_error",
         }
     }
 }
@@ -103,6 +128,14 @@ mod tests {
         assert!(!o.solved());
         assert_eq!(o.label(), "not_run");
         assert_ne!(OracleOutcome::NotRun, OracleOutcome::Fail);
+    }
+
+    #[test]
+    fn m1_infra_error_is_not_attempted_and_has_its_own_label() {
+        let o = OracleOutcome::InfraError;
+        assert!(!o.solved());
+        assert!(!o.attempted());
+        assert_eq!(o.label(), "infra_error");
     }
 
     #[test]

@@ -265,7 +265,7 @@ pub struct TokenTotals {
 fn sum_tokens(results: &[TaskResult], field: impl Fn(&CostReading) -> Option<i64>) -> Option<i64> {
     let mut sum = 0_i64;
     let mut known = false;
-    for result in results.iter().filter(|r| r.oracle != OracleOutcome::NotRun) {
+    for result in results.iter().filter(|r| r.oracle.attempted()) {
         if let Some(value) = field(&result.cost) {
             sum = sum.saturating_add(value);
             known = true;
@@ -298,7 +298,7 @@ pub struct DagSummary {
 fn dag_summary(observations: &[Observation]) -> DagSummary {
     let attempted: Vec<&Observation> = observations
         .iter()
-        .filter(|o| o.result.oracle != OracleOutcome::NotRun)
+        .filter(|o| o.result.oracle.attempted())
         .collect();
     let compliant = attempted.iter().filter(|o| o.dag.compliant()).count();
     DagSummary {
@@ -580,13 +580,13 @@ fn snapshot(
         .iter()
         .filter(|o| o.arm == Arm::Control)
         .map(|o| o.result.clone())
-        .filter(|r| r.oracle != OracleOutcome::NotRun)
+        .filter(|r| r.oracle.attempted())
         .collect();
     let treatment_results: Vec<TaskResult> = observations
         .iter()
         .filter(|o| o.arm == Arm::Treatment)
         .map(|o| o.result.clone())
-        .filter(|r| r.oracle != OracleOutcome::NotRun)
+        .filter(|r| r.oracle.attempted())
         .collect();
     let paired = compare(&control_results, &treatment_results);
     let decision = decision(&control, &treatment, &paired, gates);

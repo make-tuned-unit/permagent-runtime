@@ -33,6 +33,8 @@ serde_yaml = { workspace = true }
 # Same declaration as `permagent` and `permagent-daemon` so the already-locked,
 # already-compiled crate is reused (no new packages, guaranteed to link).
 rusqlite = { version = "0.37", features = ["bundled"] }
+sha2 = { workspace = true }
+hex = "0.4.3"
 # NOTE (D1, Lane Z4): `crates/goose` (package `permagent`) already depends on
 # THIS crate (`permagent-eval = { path = "../permagent-eval" }`,
 # `crates/goose/Cargo.toml:76`, used by `program_bridge.rs`/

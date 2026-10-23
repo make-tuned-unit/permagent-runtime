@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::fmt::Display;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -193,12 +193,29 @@ pub async fn handle_response_google_compat(response: Response) -> Result<Value, 
     }
 }
 
+/// `gpt-<major>[.<minor>]...` → (major, minor). Lets OpenAI-family rules follow version
+/// order instead of a hardcoded prefix list, so a new generation (gpt-6, gpt-6.1-sol …)
+/// inherits the newest known request shape instead of the oldest (gate 6, 2026-10-14:
+/// `gpt-6-luna` was sent `max_tokens` and every call 400'd).
+pub fn gpt_generation(model_name: &str) -> Option<(u32, u32)> {
+    let rest = model_name.to_ascii_lowercase();
+    let rest = rest.strip_prefix("gpt-")?;
+    let ver: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let mut parts = ver.split('.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: u32 = parts.next().and_then(|m| m.parse().ok()).unwrap_or(0);
+    Some((major, minor))
+}
+
 pub fn extract_reasoning_effort(model_name: &str) -> (String, Option<String>) {
     let is_reasoning_model = model_name.starts_with("o1")
         || model_name.starts_with("o2")
         || model_name.starts_with("o3")
         || model_name.starts_with("o4")
-        || model_name.starts_with("gpt-5");
+        || gpt_generation(model_name).is_some_and(|(major, _)| major >= 5);
 
     if !is_reasoning_model {
         return (model_name.to_string(), None);
@@ -383,6 +400,7 @@ fn unescape_json_values_in_place(value: &mut Value) {
 pub struct RequestLog {
     writer: Option<BufWriter<File>>,
     temp_path: PathBuf,
+    provenance: Option<Arc<Mutex<Value>>>,
 }
 
 pub const LOGS_TO_KEEP: usize = 10;
@@ -416,6 +434,7 @@ impl RequestLog {
         Ok(Self {
             writer: Some(writer),
             temp_path,
+            provenance: None,
         })
     }
 
@@ -441,13 +460,140 @@ impl RequestLog {
     where
         Payload: Serialize,
     {
+        // Persist an observed ID promptly, including while a long response is
+        // still streaming. Model-less responses get their one line at finish.
+        let model_observed = self.provenance.as_ref().is_some_and(|p| {
+            !p.lock().unwrap_or_else(|e| e.into_inner())["returned_model"].is_null()
+        });
+        if model_observed {
+            self.write_provenance()?;
+        }
         self.write_json(&serde_json::json!({
             "data": data,
             "usage": usage,
         }))
     }
 
+    /// Capture the final wire body, after provider-specific sanitization. Never
+    /// infer server defaults from ModelConfig or a model name.
+    pub fn start_with_provenance(
+        model_config: &ModelConfig,
+        payload: &Value,
+        endpoint_host: Option<String>,
+    ) -> Result<Self> {
+        let mut log = Self::start(model_config, payload)?;
+        log.set_provenance(model_config, payload, endpoint_host);
+        Ok(log)
+    }
+
+    pub fn set_provenance(
+        &mut self,
+        model_config: &ModelConfig,
+        payload: &Value,
+        endpoint_host: Option<String>,
+    ) {
+        if self.provenance.is_some() {
+            return;
+        }
+        // Ollama's native /api/chat sampling settings live in options.
+        let sampling = |key: &str| {
+            payload
+                .get(key)
+                .or_else(|| payload.get("options").and_then(|options| options.get(key)))
+        };
+        let mut provenance = json!({
+            "requested_model": payload.get("model").and_then(Value::as_str)
+                .unwrap_or(&model_config.model_name),
+            "returned_model": null,
+            "response_observed": false,
+            "endpoint_host": endpoint_host,
+            "temperature": sampling("temperature"),
+            "temperature_sent": sampling("temperature").is_some(),
+            "top_p": sampling("top_p"),
+            "top_p_sent": sampling("top_p").is_some(),
+        });
+        for key in [
+            "reasoning",
+            "reasoning_effort",
+            "thinking",
+            "think",
+            "enable_thinking",
+        ] {
+            provenance[key] = payload.get(key).cloned().unwrap_or(Value::Null);
+        }
+        provenance["chat_template_enable_thinking"] = payload
+            .pointer("/chat_template_kwargs/enable_thinking")
+            .cloned()
+            .unwrap_or(Value::Null);
+        provenance["output_effort"] = payload
+            .pointer("/output_config/effort")
+            .cloned()
+            .unwrap_or(Value::Null);
+        self.provenance = Some(Arc::new(Mutex::new(provenance)));
+    }
+
+    fn observe_model(provenance: &Mutex<Value>, response: &Value) -> bool {
+        let mut provenance = provenance.lock().unwrap_or_else(|e| e.into_inner());
+        provenance["response_observed"] = json!(true);
+        if provenance["returned_model"].is_null() {
+            // Chat Completions / Ollama, Anthropic message_start, Responses API.
+            if let Some(model) = response
+                .get("model")
+                .and_then(Value::as_str)
+                .or_else(|| response.pointer("/message/model").and_then(Value::as_str))
+                .or_else(|| response.pointer("/response/model").and_then(Value::as_str))
+            {
+                provenance["returned_model"] = json!(model);
+            }
+        }
+        !provenance["returned_model"].is_null()
+    }
+
+    pub fn observe_response(&self, response: &Value) {
+        if let Some(provenance) = &self.provenance {
+            Self::observe_model(provenance, response);
+        }
+    }
+
+    /// Observe wire JSON before parsers discard model fields or synthesize usage.
+    /// Keep looking past model-less chunks; usage frames often omit the model.
+    pub fn observe_stream<S>(
+        &self,
+        stream: S,
+    ) -> impl futures::Stream<Item = Result<String>> + Send + Unpin
+    where
+        S: futures::Stream<Item = Result<String>> + Send + Unpin,
+    {
+        let provenance = self.provenance.clone();
+        let mut model_observed = false;
+        futures::StreamExt::map(stream, move |line| {
+            if !model_observed {
+                if let (Some(provenance), Ok(line)) = (&provenance, &line) {
+                    let data = line.strip_prefix("data:").unwrap_or(line).trim();
+                    if let Ok(response) = serde_json::from_str::<Value>(data) {
+                        model_observed = Self::observe_model(provenance, &response);
+                    }
+                }
+            }
+            line
+        })
+    }
+
+    /// Write once when the ID is known, or on completion/cancellation otherwise.
+    /// response_observed=false distinguishes no decoded response from an omitted ID.
+    fn write_provenance(&mut self) -> Result<()> {
+        if let Some(provenance) = self.provenance.take() {
+            let provenance = provenance.lock().unwrap_or_else(|e| e.into_inner());
+            self.write_json(&json!({"provenance": &*provenance}))?;
+            if let Some(writer) = self.writer.as_mut() {
+                writer.flush()?;
+            }
+        }
+        Ok(())
+    }
+
     fn finish(&mut self) -> Result<()> {
+        self.write_provenance()?;
         if let Some(mut writer) = self.writer.take() {
             writer.flush()?;
             let logs_dir = Paths::in_state_dir("logs");
@@ -907,5 +1053,23 @@ mod tests {
             parse_google_retry_delay(&payload),
             Some(Duration::from_secs(42))
         );
+    }
+}
+
+#[cfg(test)]
+mod gpt_generation_tests {
+    use super::*;
+
+    #[test]
+    fn newer_gpt_generations_are_reasoning_models() {
+        assert_eq!(gpt_generation("gpt-6-luna"), Some((6, 0)));
+        assert_eq!(gpt_generation("gpt-6.1-sol"), Some((6, 1)));
+        assert_eq!(gpt_generation("gpt-5.6-luna"), Some((5, 6)));
+        assert_eq!(gpt_generation("gpt-4o"), Some((4, 0)));
+        assert_eq!(gpt_generation("o3-mini"), None);
+        assert!(extract_reasoning_effort("gpt-6-luna").1.is_some());
+        assert!(extract_reasoning_effort("gpt-6.1-sol").1.is_some());
+        assert!(extract_reasoning_effort("gpt-5.4-mini").1.is_some());
+        assert!(extract_reasoning_effort("gpt-4o").1.is_none());
     }
 }

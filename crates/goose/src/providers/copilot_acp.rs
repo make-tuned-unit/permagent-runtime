@@ -99,6 +99,11 @@ impl ProviderDef for CopilotAcpProvider {
         acp_inventory_identity(COPILOT_ACP_PROVIDER_NAME, COPILOT_ACP_BINARY)
     }
 
+    /// Presence here is this adapter's own evidence check, never a default.
+    fn configured_only_by_defaults() -> bool {
+        false
+    }
+
     fn inventory_configured() -> bool {
         acp_adapter_installed(COPILOT_ACP_BINARY)
     }

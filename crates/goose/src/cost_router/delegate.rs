@@ -60,7 +60,7 @@ use serde::Serialize;
 
 use super::budget::BudgetBand;
 use super::derived::{DerivedRoleMap, Provenance};
-use super::packs::{pack_role_for_workflow_role, ModelPack};
+use super::packs::{ModelPack, pack_role_for_workflow_role};
 use super::recommend::WorkflowRole;
 use super::role_map::RoleModel;
 

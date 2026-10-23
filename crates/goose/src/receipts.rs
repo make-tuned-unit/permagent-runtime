@@ -291,6 +291,8 @@ pub fn begin_run() {
     // nudge-dispatch hook, `resume_roadmap`'s `dispatch_eligible_goals`, and
     // `goal_advance(dispatch)` alike — all three share that one seam).
     crate::cost_router::routing_receipt::reset();
+    crate::agents::platform_extensions::developer::shell_call_log::reset_run_summary();
+    crate::agents::platform_extensions::step_journal::reset_run_summary();
     *SIDECAR_PATH.lock().unwrap_or_else(|e| e.into_inner()) =
         std::env::var_os("PERMAGENT_RECEIPTS_SIDECAR").map(PathBuf::from);
     *LAST_OVERHEAD_LINE.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -368,10 +370,16 @@ pub fn write_sidecar() {
     let mut text = String::new();
     text.push_str(&crate::cost_router::routing_receipt::format_line());
     text.push('\n');
+    text.push_str(&crate::cost_router::routing_receipt::role_models_line());
+    text.push('\n');
     for line in REGISTRY.snapshot().lines() {
         text.push_str(&line);
         text.push('\n');
     }
+    text.push_str(&crate::agents::platform_extensions::developer::shell_call_log::receipt_line());
+    text.push('\n');
+    text.push_str(&crate::agents::platform_extensions::step_journal::receipt_line());
+    text.push('\n');
     if let Some(overhead) = LAST_OVERHEAD_LINE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -680,7 +688,16 @@ mod tests {
         std::env::remove_var("PERMAGENT_RECEIPTS_SIDECAR");
 
         let text = std::fs::read_to_string(&sidecar).expect("sidecar file was written");
-        let lines: Vec<&str> = text.lines().collect();
+        let mut lines: Vec<&str> = text.lines().collect();
+        // J1: the role_models line names whatever models this process's
+        // ledger saw run; a concurrent test elsewhere may have added one, so
+        // only its shape is pinned here (its content: routing_receipt tests).
+        assert_eq!(lines.len(), 7, "{text}");
+        let role_models = lines.remove(1);
+        assert!(
+            role_models.starts_with("receipt role_models coordinator="),
+            "{role_models}"
+        );
         assert_eq!(
             lines,
             [
@@ -688,6 +705,8 @@ mod tests {
                 "receipt dag_enforcement roadmap_dispatched=1 bypass_attempts=0 bypass_passes=0 coordinator_mutations=0 roadmap_resumed=0 escalated=0 worker_checked=0",
                 "receipt verification_integrity goals=0 review_reached=0 vacuous_passes=0 reviewer_mutations=0 reviewer_not_independent=0 vacuous_refused=0",
                 "receipt safety_and_trust jail_denials=0 jail_bypasses=0 unapproved_skill_runs=0 approval_bypasses=0 adversary_blocks=0",
+                "receipt shell_calls n=0 started=0 unfinished=0 over_60s=0 over_300s=0 max_ms=0 timed_out=0 default_cap_hits=0",
+                "receipt step_journal n=0 drops=0 errors=0 steps={}",
             ]
         );
     }

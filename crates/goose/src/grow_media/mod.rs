@@ -385,7 +385,7 @@ pub async fn retry_publish(
         .unwrap_or("draft");
     if status != "publish_failed" {
         return Err(format!(
-            "only a post whose publish failed can be retried (status is '{status}')"
+            "only a post whose publish failed (status 'publish_failed') can be retried (status is '{status}')"
         ));
     }
     let project = projects::get_project(pool, project_id)

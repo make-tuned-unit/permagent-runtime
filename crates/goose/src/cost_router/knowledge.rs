@@ -46,7 +46,9 @@
 //! - pricing ← each vendor's published price list. Anthropic rows follow the
 //!   Claude platform price table; MiniMax/Kimi rows agree with the canonical
 //!   pricing table `super::cheap` ranks against (MiniMax-M2.5 0.30+1.20,
-//!   kimi-k2.5 0.60+3.00) so this KB and the live ledger never disagree.
+//!   kimi-k2.5 0.60+3.00) so this KB and the live ledger never disagree. That promise is enforced by
+//!   `tests/pricing_coverage.rs`, which compares every priced row here with
+//!   what the pricing pipeline bills.
 //!
 //! NO family preference is baked into the numbers or the logic: locals are
 //! cheaper but weaker, frontier models are stronger but dearer, and the strong
@@ -132,8 +134,8 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         // launch) to 0.821 (scaffolded), placed just below Opus 4.8.
         edit_format_reliability: 0.980,
         orchestration_strength: 0.80,
-        input_usd_per_mtok: 3.00,
-        output_usd_per_mtok: 15.00,
+        input_usd_per_mtok: 2.00,
+        output_usd_per_mtok: 10.00,
         cache_support: true,
         context_window: 1_000_000,
         is_local: false,
@@ -176,8 +178,8 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         family: "openai",
         edit_format_reliability: 0.950,
         orchestration_strength: 0.83,
-        input_usd_per_mtok: 5.00,
-        output_usd_per_mtok: 30.00,
+        input_usd_per_mtok: 4.00,
+        output_usd_per_mtok: 20.00,
         cache_support: true,
         context_window: 1_000_000,
         is_local: false,
@@ -189,8 +191,8 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         family: "openai",
         edit_format_reliability: 0.940,
         orchestration_strength: 0.80,
-        input_usd_per_mtok: 2.50,
-        output_usd_per_mtok: 15.00,
+        input_usd_per_mtok: 2.00,
+        output_usd_per_mtok: 12.00,
         cache_support: true,
         context_window: 1_000_000,
         is_local: false,
@@ -202,8 +204,8 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         family: "openai",
         edit_format_reliability: 0.885,
         orchestration_strength: 0.60,
-        input_usd_per_mtok: 1.00,
-        output_usd_per_mtok: 6.00,
+        input_usd_per_mtok: 0.20,
+        output_usd_per_mtok: 1.20,
         cache_support: true,
         context_window: 1_000_000,
         is_local: false,
@@ -216,8 +218,8 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         // Alias / flagship row — Sol pricing when the bare id is used.
         edit_format_reliability: 0.950,
         orchestration_strength: 0.83,
-        input_usd_per_mtok: 5.00,
-        output_usd_per_mtok: 30.00,
+        input_usd_per_mtok: 4.00,
+        output_usd_per_mtok: 20.00,
         cache_support: true,
         context_window: 1_000_000,
         is_local: false,
@@ -251,9 +253,10 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         context_window: 400_000,
         is_local: false,
     },
-    // ── DeepSeek — peak list price (api-docs.deepseek.com, 2026-08-24) ───────
+    // ── DeepSeek — peak list price (api-docs.deepseek.com, 2026-10-02) ───────
     // Provider id is the configured declarative name (`custom_deepseek`).
-    // `deepseek-chat` aliases to `deepseek-v4-flash` on the live API.
+    // `deepseek-chat` aliased to `deepseek-v4-flash` on the live API; DeepSeek's
+    // page now lists only `deepseek-flash` / `deepseek-v4-pro` (2026-10-02).
     ModelKnowledge {
         provider: "custom_deepseek",
         model: "deepseek-chat",
@@ -263,8 +266,8 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         // estimate — clears the small-review floor. Peak rate; off-peak is half.
         edit_format_reliability: 0.905,
         orchestration_strength: 0.62,
-        input_usd_per_mtok: 0.44,
-        output_usd_per_mtok: 1.32,
+        input_usd_per_mtok: 0.30,
+        output_usd_per_mtok: 1.20,
         cache_support: true,
         context_window: 128_000,
         is_local: false,
@@ -274,12 +277,12 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         model: "deepseek-v4-flash",
         display_name: "DeepSeek V4 Flash",
         family: "deepseek",
-        // Same billed model as `deepseek-chat` on 2026-08-25. Peak $0.44/$1.32
+        // Same billed model as `deepseek-chat` on 2026-08-25. Peak $0.30/$1.20
         // from published_prices.rs (the 2026-08-24 $0.00-ledger hole).
         edit_format_reliability: 0.905,
         orchestration_strength: 0.62,
-        input_usd_per_mtok: 0.44,
-        output_usd_per_mtok: 1.32,
+        input_usd_per_mtok: 0.30,
+        output_usd_per_mtok: 1.20,
         cache_support: true,
         context_window: 128_000,
         is_local: false,
@@ -302,8 +305,8 @@ pub static KNOWN_MODELS: &[ModelKnowledge] = &[
         // `deepseek-v4-flash` differ by a version segment, not a date.
         edit_format_reliability: 0.905,
         orchestration_strength: 0.62,
-        input_usd_per_mtok: 0.44,
-        output_usd_per_mtok: 1.32,
+        input_usd_per_mtok: 0.30,
+        output_usd_per_mtok: 1.20,
         cache_support: true,
         context_window: 128_000,
         is_local: false,
@@ -844,8 +847,8 @@ mod tests {
         for spelling in ["deepseek-chat", "deepseek-v4-flash", "deepseek-flash"] {
             let row = lookup("custom_deepseek", spelling)
                 .unwrap_or_else(|| panic!("{spelling} must resolve or it is costed at worst case"));
-            assert_eq!(row.input_usd_per_mtok, 0.44, "{spelling} input rate");
-            assert_eq!(row.output_usd_per_mtok, 1.32, "{spelling} output rate");
+            assert_eq!(row.input_usd_per_mtok, 0.30, "{spelling} input rate");
+            assert_eq!(row.output_usd_per_mtok, 1.20, "{spelling} output rate");
             assert!(!row.is_local, "{spelling} is a hosted API, not local");
         }
     }
@@ -857,7 +860,7 @@ mod tests {
             lookup("custom_deepseek", "deepseek-v4-flash").expect("deepseek-v4-flash must resolve");
         assert_eq!(chat.family, "deepseek");
         assert_eq!(flash.family, "deepseek");
-        assert!((chat.input_usd_per_mtok - 0.44).abs() < 1e-9);
+        assert!((chat.input_usd_per_mtok - 0.30).abs() < 1e-9);
         let mini = lookup("openai", "gpt-5.4-mini").expect("gpt-5.4-mini must resolve");
         assert_eq!(mini.family, "openai");
         assert!(mini.orchestration_strength >= 0.60);

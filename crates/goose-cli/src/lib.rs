@@ -1,3 +1,5 @@
+// Deep async state machines (headless run + checkpoint resume) exceed the default query depth.
+#![recursion_limit = "512"]
 #[cfg(not(any(feature = "rustls-tls", feature = "native-tls")))]
 compile_error!("At least one of `rustls-tls` or `native-tls` features must be enabled");
 

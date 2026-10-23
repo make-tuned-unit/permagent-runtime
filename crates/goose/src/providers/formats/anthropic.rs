@@ -44,7 +44,21 @@ string_enum!(ThinkingEffort { Low => "low", Medium => "medium", High => "high", 
 
 pub fn supports_adaptive_thinking(model_name: &str) -> bool {
     let lower = model_name.to_lowercase();
-    lower.contains("claude-opus-4-6") || lower.contains("claude-sonnet-4-6")
+    lower.contains("claude-opus-4-6")
+        || lower.contains("claude-sonnet-4-6")
+        || is_haiku_5_5(model_name)
+}
+
+/// `claude-haiku-5-5` (also spelled `claude-haiku-5.5`, with or without a
+/// provider prefix or dated suffix).
+///
+/// Per Anthropic's API this model takes `thinking: {type: "adaptive"}` or no
+/// `thinking` at all. It REJECTS (HTTP 400) `{type: "enabled", budget_tokens}`,
+/// any non-default `temperature` / `top_p` / `top_k`, and a request ending on an
+/// assistant message (prefill). Its default effort is `medium`.
+pub fn is_haiku_5_5(model_name: &str) -> bool {
+    let lower = model_name.to_lowercase();
+    lower.contains("claude-haiku-5-5") || lower.contains("claude-haiku-5.5")
 }
 
 pub fn thinking_type(model_config: &ModelConfig) -> ThinkingType {
@@ -62,6 +76,15 @@ pub fn thinking_type(model_config: &ModelConfig) -> ThinkingType {
             tracing::warn!("{e}");
             ThinkingType::Disabled
         });
+        if tt == ThinkingType::Enabled && is_haiku_5_5(&model_config.model_name) {
+            // `budget_tokens` is a 400 on this model; adaptive is the only
+            // thinking it accepts.
+            tracing::warn!(
+                "Extended thinking (budget_tokens) is rejected by {}, using adaptive thinking",
+                model_config.model_name
+            );
+            return ThinkingType::Adaptive;
+        }
         if tt == ThinkingType::Adaptive && !is_adaptive_model {
             tracing::warn!(
                 "Adaptive thinking not supported for {}, disabling thinking",
@@ -72,7 +95,10 @@ pub fn thinking_type(model_config: &ModelConfig) -> ThinkingType {
         return tt;
     }
 
-    if is_adaptive_model {
+    if is_haiku_5_5(&model_config.model_name) {
+        // Omitting `thinking` is valid and cheapest; thinking is opt-in here.
+        ThinkingType::Disabled
+    } else if is_adaptive_model {
         ThinkingType::Adaptive
     } else if std::env::var("CLAUDE_THINKING_ENABLED").is_ok() {
         tracing::warn!(
@@ -720,12 +746,18 @@ pub fn get_usage(data: &Value) -> Result<Usage> {
 }
 
 pub fn thinking_effort(model_config: &ModelConfig) -> ThinkingEffort {
+    // Haiku 5.5's documented default effort is `medium`; the others default high.
+    let default = if is_haiku_5_5(&model_config.model_name) {
+        ThinkingEffort::Medium
+    } else {
+        ThinkingEffort::High
+    };
     match model_config.get_config_param::<String>("effort", "CLAUDE_THINKING_EFFORT") {
         Some(s) => s.parse().unwrap_or_else(|e| {
-            tracing::warn!("{e}, defaulting to 'high'");
-            ThinkingEffort::High
+            tracing::warn!("{e}, defaulting to '{default}'");
+            default
         }),
-        None => ThinkingEffort::High,
+        None => default,
     }
 }
 
@@ -897,6 +929,22 @@ pub fn create_request_split(
         return Err(anyhow!("No valid messages to send to Anthropic API"));
     }
 
+    // Haiku 5.5 rejects assistant prefill (a request ending on an assistant
+    // message). Close the turn with a user message instead of getting a 400.
+    if is_haiku_5_5(&model_config.model_name)
+        && anthropic_messages
+            .last()
+            .and_then(|m| m.get(ROLE_FIELD))
+            .and_then(Value::as_str)
+            == Some(ASSISTANT_ROLE)
+    {
+        tracing::warn!("claude-haiku-5-5 rejects assistant prefill; appending a user turn");
+        anthropic_messages.push(json!({
+            ROLE_FIELD: USER_ROLE,
+            CONTENT_FIELD: [{ TYPE_FIELD: TEXT_TYPE, TEXT_TYPE: "Continue." }],
+        }));
+    }
+
     // The volatile suffix rides at the END of the request whenever the request
     // ends on a user message (every agent-loop turn does); only a request that
     // ends on something else keeps it as the unmarked second system block.
@@ -937,10 +985,18 @@ pub fn create_request_split(
     }
 
     if let Some(temp) = model_config.temperature {
-        payload
-            .as_object_mut()
-            .unwrap()
-            .insert("temperature".to_string(), json!(temp));
+        if is_haiku_5_5(&model_config.model_name) {
+            // Haiku 5.5 400s on any non-default sampling parameter; omit it.
+            tracing::debug!(
+                temperature = temp,
+                "temperature omitted: rejected by claude-haiku-5-5"
+            );
+        } else {
+            payload
+                .as_object_mut()
+                .unwrap()
+                .insert("temperature".to_string(), json!(temp));
+        }
     }
 
     apply_thinking_config(&mut payload, model_config, max_tokens);
@@ -950,6 +1006,24 @@ pub fn create_request_split(
     apply_cache_ttl(&mut payload, ttl);
 
     Ok(payload)
+}
+
+fn observe_anthropic_served_model(
+    candidate: Option<&str>,
+    observed_model: &mut Option<String>,
+    conflicted: &mut bool,
+) {
+    let Some(candidate) = candidate.filter(|model| !model.trim().is_empty()) else {
+        return;
+    };
+    match observed_model.as_deref() {
+        Some(previous) if previous != candidate => {
+            *conflicted = true;
+            *observed_model = None;
+        }
+        None if !*conflicted => *observed_model = Some(candidate.to_string()),
+        _ => {}
+    }
 }
 
 /// Process streaming response from Anthropic's API
@@ -995,6 +1069,8 @@ where
         let mut accumulated_tool_calls: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
         let mut current_tool_id: Option<String> = None;
         let mut final_usage: Option<crate::providers::base::ProviderUsage> = None;
+        let mut observed_served_model: Option<String> = None;
+        let mut served_model_conflicted = false;
         let mut message_id: Option<String> = None;
         let mut thinking: Option<ThinkingState> = None;
 
@@ -1030,13 +1106,24 @@ where
                             message_id = Some(id.to_string());
                         }
 
+                        let served_model = message_data.get("model").and_then(|v| v.as_str());
+                        observe_anthropic_served_model(
+                            served_model,
+                            &mut observed_served_model,
+                            &mut served_model_conflicted,
+                        );
                         if let Some(usage_data) = message_data.get("usage") {
                             let usage = get_usage(usage_data).unwrap_or_default();
-                            let model = message_data.get("model")
-                                .and_then(|v| v.as_str())
+                            let model = served_model
+                                .filter(|model| !model.trim().is_empty())
                                 .unwrap_or("unknown")
                                 .to_string();
-                            final_usage = Some(crate::providers::base::ProviderUsage::new(model, usage));
+                            final_usage = Some(crate::providers::base::ProviderUsage::new(model, usage)
+                                .with_served_model_observed(if served_model_conflicted {
+                                    None
+                                } else {
+                                    observed_served_model.clone()
+                                }));
                         }
                     }
                     continue;
@@ -1155,6 +1242,12 @@ where
                     continue;
                 }
                 EVENT_MESSAGE_DELTA => {
+                    let event_model = event.data.get("model").and_then(|v| v.as_str());
+                    observe_anthropic_served_model(
+                        event_model,
+                        &mut observed_served_model,
+                        &mut served_model_conflicted,
+                    );
                     if let Some(usage_data) = event.data.get("usage") {
                         let delta_usage = get_usage(usage_data).unwrap_or_default();
 
@@ -1187,22 +1280,38 @@ where
                                 merged_total,
                             )
                             .with_cache_tokens(merged_cache_read, merged_cache_write);
-                            final_usage = Some(crate::providers::base::ProviderUsage::new(existing_usage.model.clone(), merged_usage));
+                            final_usage = Some(crate::providers::base::ProviderUsage::new(existing_usage.model.clone(), merged_usage)
+                                .with_served_model_observed(if served_model_conflicted {
+                                    None
+                                } else {
+                                    observed_served_model.clone()
+                                }));
                         } else {
-                            let model = event.data.get("model")
-                                .and_then(|v| v.as_str())
+                            let model = event_model
+                                .filter(|model| !model.trim().is_empty())
                                 .unwrap_or("unknown")
                                 .to_string();
-                            final_usage = Some(crate::providers::base::ProviderUsage::new(model, delta_usage));
+                            final_usage = Some(crate::providers::base::ProviderUsage::new(model, delta_usage)
+                                .with_served_model_observed(if served_model_conflicted {
+                                    None
+                                } else {
+                                    observed_served_model.clone()
+                                }));
                         }
                     }
                     continue;
                 }
                 EVENT_MESSAGE_STOP => {
+                    let event_model = event.data.get("model").and_then(|v| v.as_str());
+                    observe_anthropic_served_model(
+                        event_model,
+                        &mut observed_served_model,
+                        &mut served_model_conflicted,
+                    );
                     if let Some(usage_data) = event.data.get("usage") {
                         let usage = get_usage(usage_data).unwrap_or_default();
-                        let model = event.data.get("model")
-                            .and_then(|v| v.as_str())
+                        let model = event_model
+                            .filter(|model| !model.trim().is_empty())
                             .unwrap_or("unknown")
                             .to_string();
                         // `message_stop` is sparse on Anthropic: it commonly
@@ -1230,14 +1339,21 @@ where
                                     existing.usage.cache_write_input_tokens
                                         .or(usage.cache_write_input_tokens),
                                 );
-                                let model = if model == "unknown" {
-                                    existing.model
+                                let model = if model == "unknown" { existing.model } else { model };
+                                let served = if served_model_conflicted {
+                                    None
                                 } else {
-                                    model
+                                    observed_served_model.clone()
                                 };
                                 crate::providers::base::ProviderUsage::new(model, merged)
+                                    .with_served_model_observed(served)
                             }
-                            None => crate::providers::base::ProviderUsage::new(model, usage),
+                            None => crate::providers::base::ProviderUsage::new(model, usage)
+                                .with_served_model_observed(if served_model_conflicted {
+                                    None
+                                } else {
+                                    observed_served_model.clone()
+                                }),
                         });
                     }
                     break;
@@ -1250,7 +1366,12 @@ where
             }
         }
 
-        if let Some(usage) = final_usage {
+        if let Some(mut usage) = final_usage {
+            usage.served_model_observed = if served_model_conflicted {
+                None
+            } else {
+                observed_served_model
+            };
             yield (None, Some(usage));
         }
     }
@@ -1579,6 +1700,58 @@ mod tests {
         Ok(())
     }
 
+    /// claude-haiku-5-5 400s on `budget_tokens`, non-default sampling and
+    /// prefill. Even when every one of them is configured, none may be sent.
+    #[test]
+    fn haiku_5_5_request_has_no_budget_tokens_temperature_or_prefill() -> Result<()> {
+        let _guard = env_lock::lock_env([
+            ("CLAUDE_THINKING_TYPE", Some("enabled")),
+            ("CLAUDE_THINKING_BUDGET", Some("10000")),
+            ("CLAUDE_THINKING_EFFORT", None::<&str>),
+            ("CLAUDE_THINKING_ENABLED", None::<&str>),
+        ]);
+
+        let mut config = cfg("claude-haiku-5-5");
+        config.max_tokens = Some(8192);
+        config.temperature = Some(0.7);
+        let messages = vec![
+            Message::user().with_text("Hello"),
+            Message::assistant().with_text("prefill"),
+        ];
+        let payload = create_request(&config, "system", &messages, &[])?;
+
+        assert!(payload.get("temperature").is_none());
+        assert!(payload.get("top_p").is_none() && payload.get("top_k").is_none());
+        assert!(!payload.to_string().contains("budget_tokens"));
+        // Enabled is coerced to adaptive, at the model's default effort.
+        assert_eq!(payload["thinking"]["type"], "adaptive");
+        assert_eq!(payload["output_config"]["effort"], "medium");
+        // The request no longer ends on an assistant message.
+        let last = payload["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["role"], "user");
+        Ok(())
+    }
+
+    /// With nothing configured, Haiku 5.5 sends no `thinking` block at all.
+    #[test]
+    fn haiku_5_5_omits_thinking_by_default() -> Result<()> {
+        let _guard = env_lock::lock_env([
+            ("CLAUDE_THINKING_TYPE", None::<&str>),
+            ("CLAUDE_THINKING_ENABLED", None::<&str>),
+        ]);
+        let payload = create_request(
+            &cfg("claude-haiku-5-5"),
+            "system",
+            &[Message::user().with_text("Hello")],
+            &[],
+        )?;
+        assert!(payload.get("thinking").is_none());
+        assert!(payload.get("output_config").is_none());
+        assert!(is_haiku_5_5("claude-haiku-5.5"));
+        assert!(!is_haiku_5_5("claude-haiku-4-5"));
+        Ok(())
+    }
+
     #[test]
     fn test_create_request_disabled_thinking_no_thinking_field() -> Result<()> {
         let _guard = env_lock::lock_env([
@@ -1869,6 +2042,39 @@ mod tests {
         assert_eq!(parts.thinking[0].0, "Let me analyze this problem.");
         assert_eq!(parts.thinking[0].1, "sig_abc123");
         assert_eq!(parts.text, vec!["Here is the answer."]);
+    }
+
+    #[tokio::test]
+    async fn conflicting_anthropic_stream_model_observation_is_sticky() {
+        let events = concat!(
+            r#"data: {"type":"message_start","message":{"id":"msg_conflict","role":"assistant","content":[],"model":"model-a","usage":{"input_tokens":10,"output_tokens":0}}}"#,
+            "\n",
+            r#"data: {"type":"message_delta","model":"model-b","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}"#,
+            "\n",
+            r#"data: {"type":"message_delta","model":"model-b","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}"#,
+            "\n",
+            r#"data: {"type":"message_stop","model":"model-b","usage":{"output_tokens":2}}"#,
+        );
+        let parts = collect_stream(events).await;
+        let usage = parts.usage.expect("stream should yield usage");
+        assert_eq!(usage.usage.input_tokens, Some(10));
+        assert_eq!(usage.usage.output_tokens, Some(2));
+        assert_eq!(usage.served_model_observed, None);
+    }
+
+    #[tokio::test]
+    async fn later_anthropic_model_conflict_without_usage_clears_prior_observation() {
+        let events = concat!(
+            r#"data: {"type":"message_start","message":{"id":"msg_late_conflict","role":"assistant","content":[],"model":"model-a","usage":{"input_tokens":10,"output_tokens":0}}}"#,
+            "\n",
+            r#"data: {"type":"message_delta","model":"model-b","delta":{"stop_reason":"end_turn"}}"#,
+            "\n",
+            r#"data: {"type":"message_stop","model":"model-b"}"#,
+        );
+        let parts = collect_stream(events).await;
+        let usage = parts.usage.expect("message_start supplied usage");
+        assert_eq!(usage.usage.input_tokens, Some(10));
+        assert_eq!(usage.served_model_observed, None);
     }
 
     #[tokio::test]

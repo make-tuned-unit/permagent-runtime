@@ -2,13 +2,16 @@ use async_stream::try_stream;
 use futures::stream::{self, BoxStream};
 use futures::{Stream, StreamExt};
 use rmcp::model::CallToolResult;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::{Arc, Weak};
 use tokio_util::sync::CancellationToken;
 
 use std::path::PathBuf;
 
 use crate::config::permission::PermissionLevel;
+use crate::config::GooseMode;
 use crate::mcp_utils::ToolResult;
 use crate::permission::Permission;
 use rmcp::model::{Content, ServerNotification};
@@ -18,7 +21,12 @@ pub struct ToolCallContext {
     pub session_id: String,
     pub working_dir: Option<PathBuf>,
     pub tool_call_request_id: Option<String>,
+    nested_execution_id: Option<String>,
     pub model: Option<String>,
+    goose_mode: Option<GooseMode>,
+    headless: bool,
+    headless_coding_coordinator: bool,
+    guarded_nested_executor: Option<Arc<dyn GuardedNestedToolExecutor>>,
 }
 
 impl ToolCallContext {
@@ -31,7 +39,12 @@ impl ToolCallContext {
             session_id,
             working_dir,
             tool_call_request_id,
+            nested_execution_id: None,
             model: None,
+            goose_mode: None,
+            headless: false,
+            headless_coding_coordinator: false,
+            guarded_nested_executor: None,
         }
     }
 
@@ -40,8 +53,383 @@ impl ToolCallContext {
         self
     }
 
+    pub fn with_nested_execution_id(mut self, execution_id: String) -> Self {
+        self.nested_execution_id = Some(execution_id);
+        self
+    }
+
+    pub fn nested_execution_id(&self) -> Option<&str> {
+        self.nested_execution_id.as_deref()
+    }
+
+    pub fn with_nested_execution(
+        mut self,
+        goose_mode: GooseMode,
+        headless: bool,
+        executor: Arc<dyn GuardedNestedToolExecutor>,
+    ) -> Self {
+        self.goose_mode = Some(goose_mode);
+        self.headless = headless;
+        self.guarded_nested_executor = Some(executor);
+        self
+    }
+
+    pub fn guarded_nested_executor(&self) -> Option<Arc<dyn GuardedNestedToolExecutor>> {
+        self.guarded_nested_executor.clone()
+    }
+
+    pub fn goose_mode(&self) -> Option<GooseMode> {
+        self.goose_mode.clone()
+    }
+
+    pub fn is_headless(&self) -> bool {
+        self.headless
+    }
+
+    pub fn with_headless_coding_coordinator(mut self, coordinator: bool) -> Self {
+        self.headless_coding_coordinator = coordinator;
+        self
+    }
+
+    pub fn is_headless_coding_coordinator(&self) -> bool {
+        self.headless_coding_coordinator
+    }
+
+    pub fn nested_execution_policy(
+        &self,
+    ) -> Option<(GooseMode, bool, Arc<dyn GuardedNestedToolExecutor>)> {
+        Some((
+            self.goose_mode.clone()?,
+            self.headless,
+            self.guarded_nested_executor.clone()?,
+        ))
+    }
+
     pub fn working_dir_str(&self) -> Option<&str> {
         self.working_dir.as_ref().and_then(|p| p.to_str())
+    }
+}
+
+/// Runs a programmatic child call through the Agent's inspector and permission
+/// policy before dispatch. Implementations must fail closed when no guarded
+/// path is available; raw ExtensionManager dispatch is not a safe fallback.
+#[async_trait::async_trait]
+pub trait GuardedNestedToolExecutor: Send + Sync {
+    async fn execute_nested(
+        &self,
+        parent: &ToolCallContext,
+        tool_call: rmcp::model::CallToolRequestParams,
+        request_id: String,
+        cancellation_token: CancellationToken,
+    ) -> Result<Value, String>;
+}
+
+/// Agent-owned implementation shared by Code Mode callbacks. Calls that the
+/// ordinary turn path would park for confirmation return a structured block,
+/// since a nested script cannot safely expose or answer an approval UI.
+pub struct AgentNestedToolExecutor {
+    extension_manager: Weak<crate::agents::ExtensionManager>,
+    inspection_manager: Arc<crate::tool_inspection::ToolInspectionManager>,
+    session_manager: Arc<crate::session::SessionManager>,
+}
+
+pub(super) fn nested_result_value(
+    tool: &str,
+    request_id: &str,
+    result: rmcp::model::CallToolResult,
+) -> Value {
+    let payload = if let Some(structured) = &result.structured_content {
+        serde_json::to_value(structured).unwrap_or(Value::Null)
+    } else {
+        let text = result
+            .content
+            .iter()
+            .filter(|content| {
+                content.audience().is_none_or(|audiences| {
+                    audiences.is_empty() || audiences.contains(&rmcp::model::Role::Assistant)
+                })
+            })
+            .filter_map(|content| match &content.raw {
+                rmcp::model::RawContent::Text(text) => Some(text.text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        serde_json::from_str(&text).unwrap_or(Value::String(text))
+    };
+    json!({
+        "status": if result.is_error == Some(true) { "error" } else { "completed" },
+        "tool": tool,
+        "request_id": request_id,
+        "result": payload,
+        "is_error": result.is_error == Some(true),
+    })
+}
+
+impl AgentNestedToolExecutor {
+    pub fn new(
+        extension_manager: Weak<crate::agents::ExtensionManager>,
+        inspection_manager: Arc<crate::tool_inspection::ToolInspectionManager>,
+        session_manager: Arc<crate::session::SessionManager>,
+    ) -> Self {
+        Self {
+            extension_manager,
+            inspection_manager,
+            session_manager,
+        }
+    }
+
+    fn shared(&self) -> Arc<dyn GuardedNestedToolExecutor> {
+        Arc::new(Self {
+            extension_manager: self.extension_manager.clone(),
+            inspection_manager: self.inspection_manager.clone(),
+            session_manager: self.session_manager.clone(),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl GuardedNestedToolExecutor for AgentNestedToolExecutor {
+    async fn execute_nested(
+        &self,
+        parent: &ToolCallContext,
+        tool_call: rmcp::model::CallToolRequestParams,
+        request_id: String,
+        cancellation_token: CancellationToken,
+    ) -> Result<Value, String> {
+        let tool_name = tool_call.name.to_string();
+        let blocked = |reason: String| {
+            json!({
+                "status": "blocked",
+                "tool": tool_name,
+                "request_id": request_id,
+                "reason": reason,
+            })
+        };
+
+        if cancellation_token.is_cancelled() {
+            return Ok(blocked("parent execution was cancelled".to_string()));
+        }
+        let goose_mode = parent
+            .goose_mode()
+            .ok_or_else(|| "guarded nested execution policy is unavailable".to_string())?;
+        if goose_mode == GooseMode::Chat {
+            return Ok(blocked("tool calls are disabled in Goose chat mode".into()));
+        }
+        if parent.is_headless_coding_coordinator()
+            && !super::agent::headless_coding_coordinator_allows_tool(&tool_name)
+        {
+            return Ok(blocked(
+                "tool is unavailable to the headless coding coordinator".into(),
+            ));
+        }
+        let session = self
+            .session_manager
+            .get_session(&parent.session_id, true)
+            .await
+            .map_err(|error| format!("Failed to load nested-call inspection context: {error}"))?;
+        let messages = session
+            .conversation
+            .as_ref()
+            .map(|conversation| conversation.messages().as_slice())
+            .unwrap_or_default();
+        let request = crate::conversation::message::ToolRequest {
+            id: request_id.clone(),
+            tool_call: Ok(tool_call.clone()),
+            metadata: None,
+            tool_meta: None,
+        };
+        let inspection_requests = [request.clone()];
+        let inspection_result = tokio::select! {
+            _ = cancellation_token.cancelled() => {
+                return Ok(blocked("parent execution was cancelled during tool inspection".to_string()));
+            }
+            result = self.inspection_manager.inspect_tools(
+                &parent.session_id,
+                &inspection_requests,
+                messages,
+                goose_mode.clone(),
+            ) => result,
+        };
+        let inspections = inspection_result
+            .map_err(|error| format!("Nested-call inspection failed closed: {error}"))?;
+        if cancellation_token.is_cancelled() {
+            return Ok(blocked(
+                "parent execution was cancelled during tool inspection".to_string(),
+            ));
+        }
+        let permission = self
+            .inspection_manager
+            .process_inspection_results_with_permission_inspector(&[request.clone()], &inspections)
+            .unwrap_or_else(
+                || crate::permission::permission_judge::PermissionCheckResult {
+                    approved: vec![],
+                    needs_approval: vec![request.clone()],
+                    denied: vec![],
+                },
+            );
+
+        if permission.denied.iter().any(|item| item.id == request_id) {
+            crate::receipts::record("safety_and_trust", "adversary_blocks");
+            let reason = inspections
+                .iter()
+                .find(|result| result.tool_request_id == request_id)
+                .map(|result| result.reason.clone())
+                .unwrap_or_else(|| "blocked by tool policy".to_string());
+            return Ok(blocked(reason));
+        }
+        if permission
+            .needs_approval
+            .iter()
+            .any(|item| item.id == request_id)
+        {
+            crate::receipts::record("safety_and_trust", "adversary_blocks");
+            return Ok(blocked(
+                "this nested call requires interactive confirmation; no action was taken".into(),
+            ));
+        }
+        if !permission.approved.iter().any(|item| item.id == request_id) {
+            return Ok(blocked(
+                "tool policy returned no approval decision; no action was taken".into(),
+            ));
+        }
+
+        if cancellation_token.is_cancelled() {
+            return Ok(blocked("parent execution was cancelled".to_string()));
+        }
+        let extension_manager = self
+            .extension_manager
+            .upgrade()
+            .ok_or_else(|| "guarded tool dispatcher is unavailable".to_string())?;
+        let parent_request_id = parent
+            .tool_call_request_id
+            .as_deref()
+            .ok_or_else(|| "nested tool call has no durable parent request id".to_string())?;
+        let execution_id = parent
+            .nested_execution_id()
+            .ok_or_else(|| "nested tool call has no host Code Mode execution id".to_string())?;
+        let arguments = tool_call.arguments.as_ref();
+        let mutation = crate::after_turn::is_mutating_tool_call_in(
+            &tool_name,
+            arguments,
+            parent.working_dir.as_deref(),
+        );
+        let shell_command = if tool_name == "shell" || tool_name.ends_with("__shell") {
+            let command = arguments
+                .and_then(|arguments| arguments.get("command"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "nested shell call has no auditable command; dispatch refused".to_string())?;
+            if command.len() > 64 * 1024 {
+                return Err("nested shell command exceeds receipt bound; dispatch refused".into());
+            }
+            Some(command)
+        } else {
+            None
+        };
+        crate::agents::nested_tool_evidence::record_started(
+            &self.session_manager,
+            &parent.session_id,
+            parent_request_id,
+            execution_id,
+            &request_id,
+            &tool_name,
+            mutation,
+            shell_command,
+        )
+        .await
+        .map_err(|error| format!("could not persist nested tool start receipt; dispatch refused: {error}"))?;
+        if cancellation_token.is_cancelled() {
+            crate::agents::nested_tool_evidence::record_finished(
+                &self.session_manager,
+                &parent.session_id,
+                execution_id,
+                &request_id,
+                "failed",
+                None,
+            )
+            .await
+            .map_err(|error| format!("could not persist cancelled nested receipt: {error}"))?;
+            return Ok(blocked("parent execution was cancelled before nested dispatch".to_string()));
+        }
+        let ctx = ToolCallContext::new(
+            parent.session_id.clone(),
+            parent.working_dir.clone(),
+            Some(request_id.clone()),
+        )
+        .with_model(parent.model.clone())
+        .with_nested_execution(goose_mode, parent.is_headless(), self.shared())
+        .with_headless_coding_coordinator(parent.is_headless_coding_coordinator());
+
+        tracing::info!(
+            session_id = %parent.session_id,
+            parent_request_id = ?parent.tool_call_request_id,
+            nested_request_id = %request_id,
+            tool = %tool_name,
+            "dispatching inspected nested tool call"
+        );
+        let dispatched = match extension_manager
+            .dispatch_tool_call(&ctx, tool_call, cancellation_token.child_token())
+            .await
+        {
+            Ok(dispatched) => dispatched,
+            Err(error) => {
+                let _ = crate::agents::nested_tool_evidence::record_finished(
+                    &self.session_manager,
+                    &parent.session_id,
+                    execution_id,
+                    &request_id,
+                    "failed",
+                    None,
+                )
+                .await;
+                return Err(format!("Nested tool dispatch failed: {error}"));
+            }
+        };
+        let result = tokio::select! {
+            _ = cancellation_token.cancelled() => {
+                let _ = crate::agents::nested_tool_evidence::record_finished(
+                    &self.session_manager,
+                    &parent.session_id,
+                    execution_id,
+                    &request_id,
+                    "cancelled_effect_unknown",
+                    None,
+                ).await;
+                return Ok(json!({
+                    "status": "cancelled_effect_unknown",
+                    "tool": tool_name,
+                    "request_id": request_id,
+                    "reason": "parent execution was cancelled while the tool ran; effects may have occurred",
+                }));
+            }
+            result = dispatched.result => match result {
+                Ok(result) => result,
+                Err(error) => {
+                    let _ = crate::agents::nested_tool_evidence::record_finished(
+                        &self.session_manager,
+                        &parent.session_id,
+                        execution_id,
+                        &request_id,
+                        "failed",
+                        None,
+                    ).await;
+                    return Err(format!("Nested tool failed: {}", error.message));
+                }
+            },
+        };
+        crate::agents::nested_tool_evidence::record_finished(
+            &self.session_manager,
+            &parent.session_id,
+            execution_id,
+            &request_id,
+            "completed",
+            Some(&result),
+        )
+        .await
+        .map_err(|error| format!("tool ran but nested completion receipt could not persist: {error}"))?;
+        let result =
+            crate::security::untrusted_content::frame_untrusted_tool_result(&tool_name, result);
+        Ok(nested_result_value(&tool_name, &request_id, result))
     }
 }
 
@@ -598,6 +986,9 @@ mod tests {
     // `tests/park_bridge.rs`, which gets its own process.
 
     use super::*;
+    use crate::agents::extension::ExtensionConfig;
+    use crate::agents::extension_manager::ExtensionManager;
+    use crate::agents::mcp_client::McpClientTrait;
     use crate::agents::{Agent, AgentRunnerConfig, GoosePlatform};
     use crate::config::permission::PermissionManager;
     use crate::config::GooseMode;
@@ -608,9 +999,677 @@ mod tests {
     use crate::session::{Session, SessionManager, SessionType};
     use futures::TryStreamExt;
     use rmcp::model::CallToolRequestParams;
+    use rmcp::model::{InitializeResult, JsonObject, ListToolsResult, Tool};
     use std::collections::HashMap;
+    use std::sync::atomic::Ordering;
     use std::sync::Arc;
     use tokio::sync::oneshot;
+
+    struct DelayedAllowInspector {
+        started: std::sync::Mutex<Option<oneshot::Sender<()>>>,
+        release: tokio::sync::Mutex<oneshot::Receiver<()>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::tool_inspection::ToolInspector for DelayedAllowInspector {
+        fn name(&self) -> &'static str {
+            "delayed_allow_test"
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        async fn inspect(
+            &self,
+            _session_id: &str,
+            requests: &[ToolRequest],
+            _messages: &[Message],
+            _mode: GooseMode,
+        ) -> anyhow::Result<Vec<crate::tool_inspection::InspectionResult>> {
+            if let Some(started) = self.started.lock().unwrap().take() {
+                let _ = started.send(());
+            }
+            let mut release = self.release.lock().await;
+            let _ = (&mut *release).await;
+            Ok(requests
+                .iter()
+                .map(|request| crate::tool_inspection::InspectionResult {
+                    tool_request_id: request.id.clone(),
+                    action: crate::tool_inspection::InspectionAction::Allow,
+                    reason: "test allow".into(),
+                    confidence: 1.0,
+                    inspector_name: "delayed_allow_test".into(),
+                    finding_id: None,
+                })
+                .collect())
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct NestedDispatchObservation {
+        session_id: String,
+        working_dir: Option<std::path::PathBuf>,
+        request_id: Option<String>,
+        model: Option<String>,
+        mode: Option<GooseMode>,
+        headless: bool,
+        coordinator: bool,
+    }
+
+    struct SentinelMcpClient {
+        calls: std::sync::atomic::AtomicUsize,
+        is_error: std::sync::atomic::AtomicBool,
+        observation: std::sync::Mutex<Option<NestedDispatchObservation>>,
+    }
+
+    #[async_trait::async_trait]
+    impl McpClientTrait for SentinelMcpClient {
+        fn get_info(&self) -> Option<&InitializeResult> {
+            None
+        }
+
+        async fn list_tools(
+            &self,
+            _session_id: &str,
+            _next_cursor: Option<String>,
+            _cancel_token: CancellationToken,
+        ) -> Result<ListToolsResult, rmcp::ServiceError> {
+            Ok(ListToolsResult {
+                tools: vec![Tool::new(
+                    "side_effect".to_string(),
+                    "Counted side-effect sentinel".to_string(),
+                    Arc::new(
+                        serde_json::json!({"type": "object", "properties": {}})
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    ),
+                )],
+                next_cursor: None,
+                meta: None,
+            })
+        }
+
+        async fn call_tool(
+            &self,
+            ctx: &ToolCallContext,
+            _name: &str,
+            _arguments: Option<JsonObject>,
+            _cancel_token: CancellationToken,
+        ) -> Result<CallToolResult, rmcp::ServiceError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let (mode, headless) = ctx
+                .nested_execution_policy()
+                .map(|(mode, headless, _)| (Some(mode), headless))
+                .unwrap_or((None, false));
+            *self.observation.lock().unwrap() = Some(NestedDispatchObservation {
+                session_id: ctx.session_id.clone(),
+                working_dir: ctx.working_dir.clone(),
+                request_id: ctx.tool_call_request_id.clone(),
+                model: ctx.model.clone(),
+                mode,
+                headless,
+                coordinator: ctx.is_headless_coding_coordinator(),
+            });
+            if self.is_error.load(Ordering::SeqCst) {
+                // Preserve an MCP tool-level error so the executor fixture also
+                // covers response propagation.
+                Ok(CallToolResult::error(vec![Content::text(
+                    "sentinel failure",
+                )]))
+            } else {
+                Ok(CallToolResult::success(vec![Content::text(
+                    r#"{"ok":true}"#,
+                )]))
+            }
+        }
+    }
+
+    struct NestedExecutorFixture {
+        _tmp: tempfile::TempDir,
+        session: Session,
+        permission_manager: Arc<PermissionManager>,
+        _extension_manager: Arc<ExtensionManager>,
+        client: Arc<SentinelMcpClient>,
+        executor: Arc<AgentNestedToolExecutor>,
+    }
+
+    async fn nested_executor_fixture() -> NestedExecutorFixture {
+        let tmp = tempfile::tempdir().unwrap();
+        let session_manager = Arc::new(SessionManager::new(tmp.path().to_path_buf()));
+        let session = session_manager
+            .create_session(
+                tmp.path().to_path_buf(),
+                "nested executor MCP boundary test".into(),
+                SessionType::User,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        let permission_manager = Arc::new(PermissionManager::new(tmp.path().to_path_buf()));
+        let extension_manager = Arc::new(ExtensionManager::new_without_provider(
+            tmp.path().to_path_buf(),
+        ));
+        let client = Arc::new(SentinelMcpClient {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            is_error: std::sync::atomic::AtomicBool::new(true),
+            observation: std::sync::Mutex::new(None),
+        });
+        extension_manager
+            .add_client(
+                "nested_test".to_string(),
+                ExtensionConfig::Builtin {
+                    name: "nested_test".to_string(),
+                    description: "test MCP extension".to_string(),
+                    display_name: Some("Nested test".to_string()),
+                    timeout: None,
+                    bundled: None,
+                    available_tools: vec![],
+                },
+                client.clone(),
+                None,
+                None,
+            )
+            .await;
+        extension_manager
+            .get_prefixed_tools(&session.id, Some("nested_test".to_string()))
+            .await
+            .expect("sentinel tool list should load");
+
+        let mut inspections = crate::tool_inspection::ToolInspectionManager::new();
+        inspections.add_inspector(Box::new(crate::permission::PermissionInspector::new(
+            permission_manager.clone(),
+            Arc::new(tokio::sync::Mutex::new(None)),
+        )));
+        let executor = Arc::new(AgentNestedToolExecutor::new(
+            Arc::downgrade(&extension_manager),
+            Arc::new(inspections),
+            session_manager.clone(),
+        ));
+        NestedExecutorFixture {
+            _tmp: tmp,
+            session,
+            permission_manager,
+            _extension_manager: extension_manager,
+            client,
+            executor,
+        }
+    }
+
+    async fn invoke_sentinel_nested_tool(
+        fixture: &NestedExecutorFixture,
+        mode: GooseMode,
+        headless: bool,
+        coordinator: bool,
+        cancellation: CancellationToken,
+    ) -> serde_json::Value {
+        let parent = ToolCallContext::new(
+            fixture.session.id.clone(),
+            Some(fixture.session.working_dir.clone()),
+            Some("root-request".into()),
+        )
+        .with_model(Some("model-inherited".into()))
+        .with_nested_execution_id(uuid::Uuid::new_v4().to_string())
+        .with_nested_execution(mode, headless, fixture.executor.clone())
+        .with_headless_coding_coordinator(coordinator);
+        fixture
+            .executor
+            .execute_nested(
+                &parent,
+                CallToolRequestParams::new("nested_test__side_effect"),
+                "root-request.nested.1".into(),
+                cancellation,
+            )
+            .await
+            .unwrap()
+    }
+
+    #[cfg(feature = "code-mode")]
+    async fn execute_code_mode_with_sentinel(
+        fixture: &NestedExecutorFixture,
+        mode: GooseMode,
+        code: &str,
+        cancellation: CancellationToken,
+    ) -> CallToolResult {
+        let extension_manager = fixture._extension_manager.clone();
+        let context = crate::agents::platform_extensions::PlatformExtensionContext {
+            extension_manager: Some(Arc::downgrade(&extension_manager)),
+            session_manager: extension_manager.get_context().session_manager.clone(),
+            session: None,
+        };
+        let code_client =
+            crate::agents::platform_extensions::code_execution::CodeExecutionClient::new(
+                context,
+                pctx_code_mode::config::ToolDisclosure::Catalog,
+            )
+            .expect("construct Code Mode client");
+        let parent = ToolCallContext::new(
+            fixture.session.id.clone(),
+            Some(fixture.session.working_dir.clone()),
+            Some("root-request".into()),
+        )
+        .with_model(Some("model-inherited".into()))
+        .with_nested_execution(mode, false, fixture.executor.clone());
+        let arguments = serde_json::json!({"code": code})
+            .as_object()
+            .expect("Code Mode arguments are an object")
+            .clone();
+        code_client
+            .call_tool(&parent, "execute_typescript", Some(arguments), cancellation)
+            .await
+            .expect("Code Mode tool call should return an MCP result")
+    }
+
+    #[cfg(feature = "code-mode")]
+    fn code_mode_result_text(result: &CallToolResult) -> String {
+        result
+            .content
+            .iter()
+            .filter_map(|content| match &content.raw {
+                rmcp::model::RawContent::Text(text) => Some(text.text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[cfg(feature = "code-mode")]
+    #[tokio::test]
+    async fn code_mode_worker_dispatches_through_guarded_extension_manager() {
+        let fixture = nested_executor_fixture().await;
+        fixture.client.is_error.store(false, Ordering::SeqCst);
+        let success = execute_code_mode_with_sentinel(
+            &fixture,
+            GooseMode::Auto,
+            "async function run() { return await NestedTest.sideEffect({}); }",
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(
+            !success.is_error.unwrap_or(false),
+            "Code Mode guarded tool call failed: {}",
+            code_mode_result_text(&success)
+        );
+        let success_text = code_mode_result_text(&success);
+        assert!(
+            success_text.contains("Code Executed Successfully: true"),
+            "{success_text}"
+        );
+        assert!(
+            success_text.contains("\"status\": \"completed\""),
+            "{success_text}"
+        );
+        let returned_json = success_text.split("```json\n").nth(1)
+            .and_then(|block| block.split("\n```").next())
+            .expect("worker returns a JSON envelope");
+        let returned: serde_json::Value = serde_json::from_str(returned_json).unwrap();
+        assert_eq!(returned["status"], "completed");
+        assert!(returned["result"].as_str().is_some_and(|text| text.contains(r#"{"ok":true}"#)),
+            "the original MCP payload survives untrusted-content framing: {returned}");
+        assert_eq!(fixture.client.calls.load(Ordering::SeqCst), 1);
+
+        let observed = fixture.client.observation.lock().unwrap().clone().unwrap();
+        assert_eq!(observed.session_id, fixture.session.id);
+        assert_eq!(
+            observed.working_dir,
+            Some(fixture.session.working_dir.clone())
+        );
+        assert_eq!(
+            observed.request_id.as_deref(),
+            Some("root-request.nested.1")
+        );
+        assert_eq!(observed.model.as_deref(), Some("model-inherited"));
+        assert_eq!(observed.mode, Some(GooseMode::Auto));
+        assert!(!observed.headless);
+
+        fixture.client.is_error.store(true, Ordering::SeqCst);
+        let error = execute_code_mode_with_sentinel(
+            &fixture,
+            GooseMode::Auto,
+            "async function run() { return await NestedTest.sideEffect({}); }",
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(!error.is_error.unwrap_or(false));
+        let error_text = code_mode_result_text(&error);
+        assert!(error_text.contains("\"status\": \"error\""), "{error_text}");
+        assert!(error_text.contains("\"is_error\": true"), "{error_text}");
+        assert_eq!(fixture.client.calls.load(Ordering::SeqCst), 2);
+
+        fixture
+            .permission_manager
+            .update_user_permission("nested_test__side_effect", PermissionLevel::NeverAllow);
+        let denied = execute_code_mode_with_sentinel(
+            &fixture,
+            GooseMode::Approve,
+            "async function run() { return await NestedTest.sideEffect({}); }",
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(!denied.is_error.unwrap_or(false));
+        let denied_text = code_mode_result_text(&denied);
+        assert!(denied_text.contains("blocked"), "{denied_text}");
+        assert!(denied_text.contains("denies this tool"), "{denied_text}");
+        assert_eq!(fixture.client.calls.load(Ordering::SeqCst), 2);
+
+        let cancelled_token = CancellationToken::new();
+        cancelled_token.cancel();
+        let cancelled = execute_code_mode_with_sentinel(
+            &fixture,
+            GooseMode::Auto,
+            "async function run() { return await NestedTest.sideEffect({}); }",
+            cancelled_token,
+        )
+        .await;
+        assert!(cancelled.is_error.unwrap_or(false));
+        assert_eq!(fixture.client.calls.load(Ordering::SeqCst), 2);
+    }
+
+    async fn real_nested_executor_result(
+        mode: GooseMode,
+        permission: Option<PermissionLevel>,
+    ) -> serde_json::Value {
+        let tmp = tempfile::tempdir().unwrap();
+        let session_manager = Arc::new(SessionManager::new(tmp.path().to_path_buf()));
+        let session = session_manager
+            .create_session(
+                tmp.path().to_path_buf(),
+                "nested executor policy test".into(),
+                SessionType::User,
+                mode.clone(),
+            )
+            .await
+            .unwrap();
+        let permission_manager = Arc::new(PermissionManager::new(tmp.path().to_path_buf()));
+        if let Some(level) = permission {
+            permission_manager.update_user_permission("nested-test-tool", level);
+        }
+        let mut inspections = crate::tool_inspection::ToolInspectionManager::new();
+        inspections.add_inspector(Box::new(crate::permission::PermissionInspector::new(
+            permission_manager,
+            Arc::new(tokio::sync::Mutex::new(None)),
+        )));
+        let executor = Arc::new(AgentNestedToolExecutor::new(
+            Weak::new(),
+            Arc::new(inspections),
+            session_manager,
+        ));
+        let parent = ToolCallContext::new(
+            session.id,
+            Some(session.working_dir),
+            Some("parent-request".into()),
+        )
+        .with_nested_execution_id("test-execution".into())
+        .with_nested_execution(mode, false, executor.clone());
+        executor
+            .execute_nested(
+                &parent,
+                CallToolRequestParams::new("nested-test-tool"),
+                "parent-request.nested.1".into(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn real_nested_executor_honors_deny_and_needs_approval() {
+        let denied =
+            real_nested_executor_result(GooseMode::Approve, Some(PermissionLevel::NeverAllow))
+                .await;
+        assert_eq!(denied["status"], "blocked");
+        assert!(denied["reason"]
+            .as_str()
+            .unwrap()
+            .contains("denies this tool"));
+
+        let approval = real_nested_executor_result(GooseMode::Approve, None).await;
+        assert_eq!(approval["status"], "blocked");
+        assert!(approval["reason"]
+            .as_str()
+            .unwrap()
+            .contains("interactive confirmation"));
+    }
+
+    #[tokio::test]
+    async fn nested_executor_blocks_policy_denials_before_real_mcp_dispatch() {
+        let fixture = nested_executor_fixture().await;
+        let tool = "nested_test__side_effect";
+
+        fixture
+            .permission_manager
+            .update_user_permission(tool, PermissionLevel::NeverAllow);
+        let denied = invoke_sentinel_nested_tool(
+            &fixture,
+            GooseMode::Approve,
+            false,
+            false,
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(denied["status"], "blocked");
+        assert_eq!(fixture.client.calls.load(Ordering::SeqCst), 0);
+
+        fixture
+            .permission_manager
+            .update_user_permission(tool, PermissionLevel::AskBefore);
+        let approval = invoke_sentinel_nested_tool(
+            &fixture,
+            GooseMode::Approve,
+            false,
+            false,
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(approval["status"], "blocked");
+        assert!(approval["reason"]
+            .as_str()
+            .unwrap()
+            .contains("interactive confirmation"));
+        assert_eq!(fixture.client.calls.load(Ordering::SeqCst), 0);
+
+        let chat = invoke_sentinel_nested_tool(
+            &fixture,
+            GooseMode::Chat,
+            false,
+            false,
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(chat["status"], "blocked");
+        assert_eq!(fixture.client.calls.load(Ordering::SeqCst), 0);
+
+        let headless_coordinator = invoke_sentinel_nested_tool(
+            &fixture,
+            GooseMode::Auto,
+            true,
+            true,
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(headless_coordinator["status"], "blocked");
+        assert!(headless_coordinator["reason"]
+            .as_str()
+            .unwrap()
+            .contains("unavailable to the headless coding coordinator"));
+        assert_eq!(fixture.client.calls.load(Ordering::SeqCst), 0);
+
+        let cancelled_token = CancellationToken::new();
+        cancelled_token.cancel();
+        let cancelled =
+            invoke_sentinel_nested_tool(&fixture, GooseMode::Auto, false, false, cancelled_token)
+                .await;
+        assert_eq!(cancelled["status"], "blocked");
+        assert_eq!(fixture.client.calls.load(Ordering::SeqCst), 0);
+
+        // Auto mode authorizes this fixture call. The MCP client is reached
+        // once, receives the parent scope, and its error bit survives wrapping.
+        let dispatched = invoke_sentinel_nested_tool(
+            &fixture,
+            GooseMode::Auto,
+            false,
+            false,
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(fixture.client.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(dispatched["status"], "error");
+        assert_eq!(dispatched["is_error"], true);
+        assert_eq!(dispatched["request_id"], "root-request.nested.1");
+        let observed = fixture.client.observation.lock().unwrap().clone().unwrap();
+        assert_eq!(observed.session_id, fixture.session.id);
+        assert_eq!(
+            observed.working_dir,
+            Some(fixture.session.working_dir.clone())
+        );
+        assert_eq!(
+            observed.request_id.as_deref(),
+            Some("root-request.nested.1")
+        );
+        assert_eq!(observed.model.as_deref(), Some("model-inherited"));
+        assert_eq!(observed.mode, Some(GooseMode::Auto));
+        assert!(!observed.headless);
+        assert!(!observed.coordinator);
+        // Keep the manager alive explicitly: the executor holds only a Weak.
+    }
+
+    #[tokio::test]
+    async fn real_nested_executor_blocks_chat_and_cancelled_calls_before_dispatch() {
+        let chat = real_nested_executor_result(GooseMode::Chat, None).await;
+        assert_eq!(chat["status"], "blocked");
+        assert!(chat["reason"].as_str().unwrap().contains("chat mode"));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let session_manager = Arc::new(SessionManager::new(tmp.path().to_path_buf()));
+        let session = session_manager
+            .create_session(
+                tmp.path().to_path_buf(),
+                "nested cancellation test".into(),
+                SessionType::User,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        let inspections = Arc::new(crate::tool_inspection::ToolInspectionManager::new());
+        let executor = Arc::new(AgentNestedToolExecutor::new(
+            Weak::new(),
+            inspections,
+            session_manager,
+        ));
+        let parent = ToolCallContext::new(session.id, None, Some("parent".into()))
+            .with_nested_execution_id("test-execution".into())
+            .with_nested_execution(GooseMode::Auto, false, executor.clone());
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+        let result = executor
+            .execute_nested(
+                &parent,
+                CallToolRequestParams::new("nested-test-tool"),
+                "parent.nested.1".into(),
+                cancellation,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["status"], "blocked");
+        assert!(result["reason"].as_str().unwrap().contains("cancelled"));
+    }
+
+    #[tokio::test]
+    async fn real_nested_executor_rechecks_cancellation_after_inspection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session_manager = Arc::new(SessionManager::new(tmp.path().to_path_buf()));
+        let session = session_manager
+            .create_session(
+                tmp.path().to_path_buf(),
+                "nested inspection cancellation test".into(),
+                SessionType::User,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        let extension_manager = Arc::new(ExtensionManager::new_without_provider(
+            tmp.path().to_path_buf(),
+        ));
+        let client = Arc::new(SentinelMcpClient {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            is_error: std::sync::atomic::AtomicBool::new(true),
+            observation: std::sync::Mutex::new(None),
+        });
+        extension_manager
+            .add_client(
+                "nested_test".to_string(),
+                ExtensionConfig::Builtin {
+                    name: "nested_test".to_string(),
+                    description: "test MCP extension".to_string(),
+                    display_name: Some("Nested test".to_string()),
+                    timeout: None,
+                    bundled: None,
+                    available_tools: vec![],
+                },
+                client.clone(),
+                None,
+                None,
+            )
+            .await;
+        extension_manager
+            .get_prefixed_tools(&session.id, Some("nested_test".to_string()))
+            .await
+            .expect("sentinel tool list should load");
+        let (started_tx, started_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let mut inspections = crate::tool_inspection::ToolInspectionManager::new();
+        inspections.add_inspector(Box::new(DelayedAllowInspector {
+            started: std::sync::Mutex::new(Some(started_tx)),
+            release: tokio::sync::Mutex::new(release_rx),
+        }));
+        let executor = Arc::new(AgentNestedToolExecutor::new(
+            Arc::downgrade(&extension_manager),
+            Arc::new(inspections),
+            session_manager,
+        ));
+        let parent = ToolCallContext::new(session.id, None, Some("parent".into()))
+            .with_nested_execution_id("test-execution".into())
+            .with_nested_execution(GooseMode::Auto, false, executor.clone());
+        let cancellation = CancellationToken::new();
+        let task = tokio::spawn({
+            let parent = parent;
+            let executor = executor.clone();
+            let cancellation = cancellation.clone();
+            async move {
+                executor
+                    .execute_nested(
+                        &parent,
+                        CallToolRequestParams::new("nested-test-tool"),
+                        "parent.nested.1".into(),
+                        cancellation,
+                    )
+                    .await
+            }
+        });
+        started_rx.await.unwrap();
+        cancellation.cancel();
+        let _ = release_tx.send(());
+        let result = task.await.unwrap().unwrap();
+        assert_eq!(result["status"], "blocked");
+        assert!(result["reason"]
+            .as_str()
+            .unwrap()
+            .contains("during tool inspection"));
+        assert_eq!(client.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn nested_result_preserves_mcp_error_status() {
+        let result = nested_result_value(
+            "nested-test-tool",
+            "parent.nested.1",
+            CallToolResult::error(vec![Content::text("tool failed")]),
+        );
+        assert_eq!(result["status"], "error");
+        assert_eq!(result["is_error"], true);
+        assert_eq!(result["result"], "tool failed");
+    }
 
     /// Isolated agent + session + pool (no globals beyond PermissionManager,
     /// which is read-only here and already exercised by manager.rs tests).

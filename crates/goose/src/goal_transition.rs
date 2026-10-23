@@ -80,6 +80,9 @@ pub const PROTECTED_GOAL_METADATA_KEYS: &[&str] = &[
     // one-salvage-per-goal counter via the agent-facing metadata PATCH tool
     // — same reasoning as `headless_unblock_count` above.
     "salvage_attempted",
+    // The commit the latest salvage attempt was stamped at: the once-per-goal
+    // allowance is per tip (twice at most), so a worker must not rewrite it.
+    "salvage_attempted_head",
     // Lane R21a (A21 Q1): whether this goal's acceptance is a code change
     // (`true`, the default) or a report/review with no change expected
     // (`false`) — decided once by the planner, from its own acceptance
@@ -326,6 +329,37 @@ fn claim_headless_dispatch_budget(
         serde_json::to_value(usage).map_err(|e| GuardError::Invalid(e.to_string()))?,
     );
     Ok(())
+}
+
+/// Lane N: claim one more automatic dispatch for a goal that already holds
+/// one (the best-of partner attempt is charged to the same goal as its
+/// primary, so it spends the same allowance and a re-dispatch later has that
+/// much less). Refuses, claiming nothing, when the allowance has no unit left.
+pub(crate) fn claim_extra_headless_dispatch(
+    metadata: &mut serde_json::Map<String, serde_json::Value>,
+    budget: &HeadlessDispatchBudget,
+) -> Result<(), String> {
+    claim_headless_dispatch_budget(metadata, budget).map_err(String::from)
+}
+
+/// Lane N: hand back the unit [`claim_extra_headless_dispatch`] took, for a
+/// partner whose worker never started. A no-op when no usage is recorded for
+/// this coordinator or the count is already zero.
+pub(crate) fn refund_extra_headless_dispatch(
+    metadata: &mut serde_json::Map<String, serde_json::Value>,
+    budget: &HeadlessDispatchBudget,
+) {
+    let value = serde_json::Value::Object(metadata.clone());
+    let Ok(mut usage) = scoped_dispatch_usage(&value, budget) else {
+        return;
+    };
+    if usage.coordinator_session_id != budget.coordinator_session_id || usage.dispatch_count == 0 {
+        return;
+    }
+    usage.dispatch_count -= 1;
+    if let Ok(updated) = serde_json::to_value(usage) {
+        metadata.insert(HEADLESS_DISPATCH_BUDGET_KEY.into(), updated);
+    }
 }
 
 /// Called only from the verified user's unblock decision effect.
@@ -644,6 +678,10 @@ pub async fn advance_goal_checked_with_auto_land(
     let new_state = validate_transition(current_state, action)
         .map_err(|e| GuardError::Invalid(e.to_string()))?;
 
+    if action == GoalAction::Dispatch {
+        ensure_dispatch_dependencies_landed_tx(&mut tx, &goal.metadata).await?;
+    }
+
     // Risk tier (fail-closed for unknown classes).
     let action_class = action_class_for(action);
     let tier: i64 = sqlx::query_scalar("SELECT tier FROM risk_policy WHERE action_class = ?")
@@ -818,6 +856,10 @@ pub(crate) async fn advance_goal_checked_in_tx(
         })?;
     let new_state = validate_transition(current_state, action)
         .map_err(|e| GuardError::Invalid(e.to_string()))?;
+
+    if action == GoalAction::Dispatch {
+        ensure_dispatch_dependencies_landed_tx(tx, &goal.metadata).await?;
+    }
 
     let tier: i64 = sqlx::query_scalar("SELECT tier FROM risk_policy WHERE action_class = ?")
         .bind(action_class_for(action))
@@ -2421,7 +2463,211 @@ pub fn clear_zero_progress_on_human_unblock(
 
 // ── Dependency promotion (pool-only, no orchestrator needed) ────────────────
 
-/// Promote Triage goals whose dependencies are all Complete to Ready
+/// Whether a completed dependency represents code/worktree output that must
+/// reach trunk before a successor can start. Historical/manual Complete cards
+/// without this evidence retain their prior behavior; an approved no-write
+/// contract remains exempt unless positive code evidence contradicts it.
+fn dependency_requires_trunk_landing(metadata: &serde_json::Value) -> bool {
+    let delivery = metadata
+        .pointer("/program/delivery")
+        .and_then(serde_json::Value::as_str);
+    if delivery == Some("code") {
+        return true;
+    }
+
+    let Some(evidence) = metadata.get("dispatch_evidence") else {
+        if delivery == Some("no_write") {
+            return false;
+        }
+        return metadata
+            .get("baseline_commit")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|baseline| !baseline.trim().is_empty());
+    };
+    let commits_present = evidence
+        .get("commits")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|commits| !commits.is_empty());
+    let changed_counts = ["files_changed", "insertions", "deletions"]
+        .iter()
+        .any(|key| {
+            evidence
+                .get(*key)
+                .and_then(serde_json::Value::as_u64)
+                .is_some_and(|n| n > 0)
+        });
+    let diff_errored = evidence
+        .get("diff_errored")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let baseline = evidence
+        .get("baseline_commit")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty());
+    let head = evidence
+        .get("head_commit")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty());
+    let known_head_delta =
+        baseline.is_some_and(|baseline| head.is_some_and(|head| head != baseline));
+    let positive_code_change = commits_present || changed_counts || known_head_delta;
+
+    if delivery == Some("no_write") {
+        // No-write is an approved typed contract for read-only tasks. A
+        // worktree path or failed diff probe alone is not code output; require
+        // landing only when the evidence positively records a commit, a
+        // non-empty diff, or a known changed HEAD.
+        return positive_code_change;
+    }
+
+    let observed_code_change =
+        positive_code_change || diff_errored || (head.is_some() && baseline.is_none());
+    if observed_code_change {
+        return true;
+    }
+    ["worktree_path", "baseline_commit", "head_commit"]
+        .iter()
+        .any(|key| {
+            evidence
+                .get(*key)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|value| !value.trim().is_empty())
+        })
+}
+
+/// Require a durable successful landing receipt for the dependency's current
+/// accepted head. A stale receipt from an earlier attempt cannot release the
+/// successor if the recorded head has since changed.
+fn dependency_landing_receipt_matches_current_head(metadata: &serde_json::Value) -> bool {
+    let Some(evidence) = metadata.get("dispatch_evidence") else {
+        return false;
+    };
+    let Some(landing) = evidence.get("landing") else {
+        return false;
+    };
+    if landing
+        .get("trunk_state")
+        .and_then(serde_json::Value::as_str)
+        != Some("landed_on_trunk")
+    {
+        return false;
+    }
+    let Some(landed_head) = landing
+        .get("landed_head")
+        .and_then(serde_json::Value::as_str)
+        .filter(|head| !head.trim().is_empty())
+    else {
+        return false;
+    };
+    let Some(current_head) = evidence
+        .get("head_commit")
+        .and_then(serde_json::Value::as_str)
+        .filter(|head| !head.trim().is_empty())
+    else {
+        return false;
+    };
+    landing
+        .get("source_head")
+        .and_then(serde_json::Value::as_str)
+        .map(|source_head| source_head == current_head)
+        // Backward-compatible only when the old receipt names exactly the
+        // current head. An `AlreadyLanded` trunk tip may be a descendant, and
+        // without a source_head old data cannot prove that it belongs here.
+        .unwrap_or_else(|| landed_head == current_head)
+}
+
+async fn ensure_dispatch_dependencies_landed_tx(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
+    metadata: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), GuardError> {
+    let Some(dependencies_value) = metadata.get("depends_on") else {
+        return Ok(());
+    };
+    let Some(dependencies) = dependencies_value.as_array() else {
+        return Err(GuardError::Invalid(
+            "goal depends_on metadata must be an array".to_string(),
+        ));
+    };
+    for dependency_value in dependencies {
+        let Some(dependency_id) = dependency_value
+            .as_str()
+            .filter(|dependency_id| !dependency_id.trim().is_empty())
+        else {
+            return Err(GuardError::Invalid(
+                "goal depends_on entries must be non-empty card IDs".to_string(),
+            ));
+        };
+        let dependency = sqlx::query_as::<_, (Option<String>, String)>(
+            "SELECT bc.state_binding, c.metadata_json FROM cards c \
+             LEFT JOIN board_columns bc ON c.column_id = bc.id \
+             WHERE c.id = ? AND c.archived_at IS NULL",
+        )
+        .bind(dependency_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db_err)?;
+        let Some((state, raw_metadata)) = dependency else {
+            return Err(GuardError::Denied(format!(
+                "dependency '{}' is missing or unavailable",
+                dependency_id
+            )));
+        };
+        if state.as_deref() != Some("complete") {
+            return Err(GuardError::Denied(format!(
+                "dependency '{}' is not complete",
+                dependency_id
+            )));
+        }
+        let dependency_metadata: serde_json::Value =
+            serde_json::from_str(&raw_metadata).map_err(|error| {
+                GuardError::Invalid(format!(
+                    "dependency '{}' metadata is malformed: {}",
+                    dependency_id, error
+                ))
+            })?;
+        if dependency_requires_trunk_landing(&dependency_metadata)
+            && !dependency_landing_receipt_matches_current_head(&dependency_metadata)
+        {
+            return Err(GuardError::Denied(format!(
+                "dependency '{}' has code/worktree evidence that is not confirmed landed on trunk",
+                dependency_id
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn dependency_is_ready_for_promotion(
+    pool: &Pool<Sqlite>,
+    complete_col: &str,
+    dependency_id: &str,
+) -> Result<bool, String> {
+    let dependency = sqlx::query_as::<_, (String, String)>(
+        "SELECT c.column_id, c.metadata_json FROM cards c \
+         WHERE c.id = ? AND c.archived_at IS NULL",
+    )
+    .bind(dependency_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some((state, raw_metadata)) = dependency else {
+        return Ok(false);
+    };
+    if state != complete_col {
+        return Ok(false);
+    }
+    let metadata: serde_json::Value = serde_json::from_str(&raw_metadata).map_err(|error| {
+        format!(
+            "dependency '{}' metadata is malformed: {}",
+            dependency_id, error
+        )
+    })?;
+    Ok(!dependency_requires_trunk_landing(&metadata)
+        || dependency_landing_receipt_matches_current_head(&metadata))
+}
+
+/// Promote Triage goals whose dependencies are all Complete and, when they
+/// carry code/worktree evidence, whose accepted code is confirmed on trunk.
 /// (tier-0 'ready' transitions through the guard). Dispatching the promoted
 /// goals remains the orchestrator's job.
 pub async fn promote_eligible_dependents(
@@ -2453,7 +2699,8 @@ pub async fn promote_eligible_dependents(
 
     let mut promoted = 0u32;
     for (goal_id, meta_str) in &triage_goals {
-        let meta: serde_json::Value = serde_json::from_str(meta_str).unwrap_or_default();
+        let meta: serde_json::Value = serde_json::from_str(meta_str)
+            .map_err(|error| format!("goal '{}' metadata is malformed: {}", goal_id, error))?;
 
         // Parked goals stay parked until their unblock decision is answered.
         if meta
@@ -2464,34 +2711,42 @@ pub async fn promote_eligible_dependents(
             continue;
         }
 
-        let deps: Vec<String> = meta
-            .get("depends_on")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let deps: Vec<String> = match meta.get("depends_on") {
+            None => Vec::new(),
+            Some(value) => {
+                let array = value.as_array().ok_or_else(|| {
+                    format!("goal '{}' depends_on metadata must be an array", goal_id)
+                })?;
+                array
+                    .iter()
+                    .map(|value| {
+                        value
+                            .as_str()
+                            .filter(|dependency_id| !dependency_id.trim().is_empty())
+                            .map(str::to_string)
+                            .ok_or_else(|| {
+                                format!(
+                                    "goal '{}' depends_on entries must be non-empty card IDs",
+                                    goal_id
+                                )
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+        };
         if deps.is_empty() {
             continue;
         }
 
-        let mut all_complete = true;
+        let mut all_complete_and_landed = true;
         for dep_id in &deps {
-            let dep_col: Option<String> =
-                sqlx::query_scalar("SELECT column_id FROM cards WHERE id = ?")
-                    .bind(dep_id)
-                    .fetch_optional(pool)
-                    .await
-                    .map_err(|e| e.to_string())?;
-            if dep_col.as_deref() != Some(complete_col.as_str()) {
-                all_complete = false;
+            if !dependency_is_ready_for_promotion(pool, &complete_col, dep_id).await? {
+                all_complete_and_landed = false;
                 break;
             }
         }
 
-        if all_complete {
+        if all_complete_and_landed {
             advance_goal_checked(
                 pool,
                 goal_id,
@@ -3736,6 +3991,35 @@ mod tests {
             &budget
         )
         .is_err());
+    }
+
+    /// Lane N: the best-of partner attempt is charged to the goal's headless
+    /// dispatch allowance like any other dispatch, is refused when none is
+    /// left, and is refunded when its worker never started.
+    #[test]
+    fn n1_a_best_of_partner_spends_the_same_allowance_and_refunds_it() {
+        let budget = HeadlessDispatchBudget {
+            coordinator_session_id: "coordinator".into(),
+            automatic_limit: 2,
+        };
+        let mut meta = serde_json::Map::new();
+        claim_headless_dispatch_budget(&mut meta, &budget).unwrap();
+        claim_extra_headless_dispatch(&mut meta, &budget).unwrap();
+        assert_eq!(meta[HEADLESS_DISPATCH_BUDGET_KEY]["dispatch_count"], 2);
+        // The allowance is spent by the two attempts: no third.
+        assert!(claim_extra_headless_dispatch(&mut meta, &budget).is_err());
+        assert_eq!(meta[HEADLESS_DISPATCH_BUDGET_KEY]["dispatch_count"], 2);
+        // A partner that never started gives its unit back.
+        refund_extra_headless_dispatch(&mut meta, &budget);
+        assert_eq!(meta[HEADLESS_DISPATCH_BUDGET_KEY]["dispatch_count"], 1);
+        claim_extra_headless_dispatch(&mut meta, &budget).unwrap();
+        // Another coordinator's usage is never refunded from here.
+        let other = HeadlessDispatchBudget {
+            coordinator_session_id: "other".into(),
+            automatic_limit: 2,
+        };
+        refund_extra_headless_dispatch(&mut meta, &other);
+        assert_eq!(meta[HEADLESS_DISPATCH_BUDGET_KEY]["dispatch_count"], 2);
     }
 
     #[tokio::test]
@@ -5488,6 +5772,336 @@ mod tests {
             .unwrap();
         assert_eq!(promoted, 0, "parked goals must not auto-promote");
         assert_eq!(state_of(&pool, &goal.id).await, "triage");
+    }
+
+    #[test]
+    fn landing_requirement_preserves_historical_and_no_write_dependencies() {
+        assert!(!dependency_requires_trunk_landing(&serde_json::json!({
+            "goal_state": "complete",
+            "title": "historical manual completion"
+        })));
+        assert!(!dependency_requires_trunk_landing(&serde_json::json!({
+            "program": { "delivery": "no_write" },
+            "dispatch_evidence": {
+                "worktree_path": "/tmp/worktree",
+                "baseline_commit": "abc",
+                "head_commit": "abc",
+                "commits": [],
+                "files_changed": 0,
+                "insertions": 0,
+                "deletions": 0,
+                "diff_errored": false
+            }
+        })));
+        assert!(
+            !dependency_requires_trunk_landing(&serde_json::json!({
+                "program": { "delivery": "no_write" }
+            })),
+            "a typed no-write task with no Git evidence remains eligible"
+        );
+        assert!(
+            !dependency_requires_trunk_landing(&serde_json::json!({
+                "program": { "delivery": "no_write" },
+                "dispatch_evidence": { "worktree_path": "/tmp/read-only-context" }
+            })),
+            "a worktree path alone does not prove a write"
+        );
+        assert!(
+            dependency_requires_trunk_landing(&serde_json::json!({
+                "program": { "delivery": "no_write" },
+                "dispatch_evidence": {
+                    "worktree_path": "/tmp/worktree",
+                    "baseline_commit": "base",
+                    "head_commit": "changed-head",
+                    "commits": [],
+                    "files_changed": 1,
+                    "insertions": 1,
+                    "deletions": 0,
+                    "diff_errored": false
+                }
+            })),
+            "a no-write declaration cannot waive evidence of an actual code change"
+        );
+        assert!(
+            !dependency_requires_trunk_landing(&serde_json::json!({
+                "program": { "delivery": "no_write" },
+                "dispatch_evidence": {
+                    "worktree_path": "/tmp/worktree",
+                    "diff_errored": true
+                }
+            })),
+            "a failed diff probe alone does not turn a no-repo read-only task into code work"
+        );
+        assert!(
+            !dependency_requires_trunk_landing(&serde_json::json!({
+                "program": { "delivery": "no_write" },
+                "baseline_commit": "base"
+            })),
+            "top-level workspace metadata alone does not override the no-write contract"
+        );
+        assert!(
+            dependency_requires_trunk_landing(&serde_json::json!({
+                "program": { "delivery": "no_write" },
+                "dispatch_evidence": {
+                    "head_commit": "selected-head",
+                    "commits": ["selected-head change"]
+                }
+            })),
+            "a head with commit evidence requires landing even without a baseline"
+        );
+        assert!(
+            dependency_requires_trunk_landing(&serde_json::json!({
+                "baseline_commit": "base"
+            })),
+            "legacy top-level baseline evidence still requires landing"
+        );
+        assert!(dependency_requires_trunk_landing(&serde_json::json!({
+            "program": { "delivery": "code" }
+        })));
+        assert!(dependency_requires_trunk_landing(&serde_json::json!({
+            "dispatch_evidence": {
+                "worktree_path": "/tmp/worktree",
+                "baseline_commit": "base",
+                "head_commit": "accepted-head",
+                "commits": ["accepted-head change"]
+            }
+        })));
+        assert!(
+            !dependency_landing_receipt_matches_current_head(&serde_json::json!({
+                "dispatch_evidence": {
+                    "head_commit": "new-head",
+                    "landing": {
+                        "trunk_state": "landed_on_trunk",
+                        "landed_head": "old-head"
+                    }
+                }
+            })),
+            "an earlier attempt's successful receipt cannot release a changed head"
+        );
+        assert!(dependency_landing_receipt_matches_current_head(
+            &serde_json::json!({
+                "dispatch_evidence": {
+                    "head_commit": "accepted-head",
+                    "landing": {
+                        "trunk_state": "landed_on_trunk",
+                        "landed_head": "accepted-head"
+                    }
+                }
+            })
+        ));
+        assert!(
+            dependency_landing_receipt_matches_current_head(&serde_json::json!({
+                "dispatch_evidence": {
+                    "head_commit": "accepted-head",
+                    "landing": {
+                        "trunk_state": "landed_on_trunk",
+                        "landed_head": "newer-trunk-tip",
+                        "source_head": "accepted-head"
+                    }
+                }
+            })),
+            "an AlreadyLanded receipt may name a newer trunk tip while binding the source head"
+        );
+    }
+
+    #[tokio::test]
+    async fn code_dependency_waits_for_landing_in_selector_and_dispatch_transaction() {
+        let pool = test_pool().await;
+        let parent = goal_in_state(&pool, "complete", 1).await;
+        crate::cards::set_goal_dispatch_evidence(
+            &pool,
+            &parent.id,
+            serde_json::json!({
+                "worktree_path": "/tmp/goal-worktree/parent",
+                "baseline_commit": "base-head",
+                "head_commit": "accepted-head",
+                "commits": ["accepted-head add implementation"],
+                "files_changed": 1,
+                "landing": {
+                    "outcome": "not_landed",
+                    "trunk_state": "left_in_working_tree",
+                    "landed_head": null
+                }
+            }),
+        )
+        .await
+        .unwrap();
+
+        let dependent = goal_in_state(&pool, "triage", 0).await;
+        let direct = goal_in_state(&pool, "triage", 0).await;
+        for child in [&dependent, &direct] {
+            let mut metadata = child.metadata_json.as_object().cloned().unwrap();
+            metadata.insert("depends_on".into(), serde_json::json!([parent.id]));
+            sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
+                .bind(serde_json::to_string(&serde_json::Value::Object(metadata)).unwrap())
+                .bind(&child.id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(
+            promote_eligible_dependents(&pool, PERSONAL_PROJECT_ID)
+                .await
+                .unwrap(),
+            0,
+            "the real promotion selector must not promote before the code head lands"
+        );
+        assert_eq!(state_of(&pool, &dependent.id).await, "triage");
+
+        // Simulate a competing selector that had already made B Ready. The
+        // final state-transition transaction still has to reject dispatch.
+        advance_goal_checked(
+            &pool,
+            &direct.id,
+            GoalAction::Ready,
+            decisions::ACTOR_SYSTEM,
+            None,
+            TransitionEffects::default(),
+        )
+        .await
+        .unwrap();
+        let dispatch_error = advance_goal_checked(
+            &pool,
+            &direct.id,
+            GoalAction::Dispatch,
+            decisions::ACTOR_SYSTEM,
+            None,
+            TransitionEffects::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(dispatch_error, GuardError::Denied(_)),
+            "{dispatch_error:?}"
+        );
+        assert_eq!(state_of(&pool, &direct.id).await, "ready");
+
+        let mut evidence = serde_json::json!({
+            "worktree_path": "/tmp/goal-worktree/parent",
+            "baseline_commit": "base-head",
+            "head_commit": "accepted-head",
+            "commits": ["accepted-head add implementation"],
+            "files_changed": 1
+        });
+        evidence["landing"] = serde_json::json!({
+            "outcome": "landed",
+            "trunk_state": "landed_on_trunk",
+            "landed_head": "accepted-head",
+            "source_head": "accepted-head"
+        });
+        crate::cards::set_goal_dispatch_evidence(&pool, &parent.id, evidence)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            promote_eligible_dependents(&pool, PERSONAL_PROJECT_ID)
+                .await
+                .unwrap(),
+            1,
+            "after the accepted head is durably landed the dependent can promote"
+        );
+        assert_eq!(state_of(&pool, &dependent.id).await, "ready");
+        for child in [&dependent, &direct] {
+            advance_goal_checked(
+                &pool,
+                &child.id,
+                GoalAction::Dispatch,
+                decisions::ACTOR_SYSTEM,
+                None,
+                TransitionEffects::default(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(state_of(&pool, &child.id).await, "in_progress");
+        }
+    }
+
+    #[tokio::test]
+    async fn final_dispatch_rejects_missing_and_unfinished_dependencies() {
+        let pool = test_pool().await;
+        let in_progress_parent = goal_in_state(&pool, "in_progress", 1).await;
+        let unfinished_child = goal_in_state(&pool, "ready", 0).await;
+        let mut metadata = unfinished_child.metadata_json.as_object().cloned().unwrap();
+        metadata.insert(
+            "depends_on".into(),
+            serde_json::json!([in_progress_parent.id]),
+        );
+        sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
+            .bind(serde_json::to_string(&serde_json::Value::Object(metadata)).unwrap())
+            .bind(&unfinished_child.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let error = advance_goal_checked(
+            &pool,
+            &unfinished_child.id,
+            GoalAction::Dispatch,
+            decisions::ACTOR_SYSTEM,
+            None,
+            TransitionEffects::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, GuardError::Denied(_)), "{error:?}");
+        assert_eq!(state_of(&pool, &unfinished_child.id).await, "ready");
+
+        let missing_child = goal_in_state(&pool, "ready", 0).await;
+        let mut metadata = missing_child.metadata_json.as_object().cloned().unwrap();
+        metadata.insert(
+            "depends_on".into(),
+            serde_json::json!(["missing-dependency-card"]),
+        );
+        sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
+            .bind(serde_json::to_string(&serde_json::Value::Object(metadata)).unwrap())
+            .bind(&missing_child.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let error = advance_goal_checked(
+            &pool,
+            &missing_child.id,
+            GoalAction::Dispatch,
+            decisions::ACTOR_SYSTEM,
+            None,
+            TransitionEffects::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, GuardError::Denied(_)), "{error:?}");
+        assert_eq!(state_of(&pool, &missing_child.id).await, "ready");
+
+        let malformed_parent = goal_in_state(&pool, "complete", 1).await;
+        sqlx::query("UPDATE cards SET metadata_json = '{broken' WHERE id = ?")
+            .bind(&malformed_parent.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let malformed_child = goal_in_state(&pool, "ready", 0).await;
+        let mut metadata = malformed_child.metadata_json.as_object().cloned().unwrap();
+        metadata.insert(
+            "depends_on".into(),
+            serde_json::json!([malformed_parent.id]),
+        );
+        sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
+            .bind(serde_json::to_string(&serde_json::Value::Object(metadata)).unwrap())
+            .bind(&malformed_child.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let error = advance_goal_checked(
+            &pool,
+            &malformed_child.id,
+            GoalAction::Dispatch,
+            decisions::ACTOR_SYSTEM,
+            None,
+            TransitionEffects::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, GuardError::Invalid(_)), "{error:?}");
+        assert_eq!(state_of(&pool, &malformed_child.id).await, "ready");
     }
 
     // ── Post-creation roadmap editing (#251) ────────────────────────────────
