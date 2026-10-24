@@ -1762,6 +1762,11 @@ struct SweReplayArgs {
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set, value_name = "BOOL")]
     unverified_lands: bool,
 
+    /// Use the harness's unattended best-effort fallback for
+    /// `filters_plus_review_score`; off by default.
+    #[arg(long, default_value_t = false)]
+    unattended_best_effort: bool,
+
     /// `filters_plus_review_score`: a known reviewer score below this rejects
     /// (0 = the score only ranks).
     #[arg(long, default_value_t = 0.0, value_name = "SCORE")]
@@ -1999,6 +2004,7 @@ fn cmd_swe_replay(args: SweReplayArgs) -> Result<()> {
     }
     let opts = PolicyOpts {
         unverified_lands: args.unverified_lands,
+        unattended_best_effort: args.unattended_best_effort,
         score_threshold: args.score_threshold,
         history_reads: if args.history_reads == "advisory" {
             permagent_eval::acceptance::HistoryReadMode::Advisory

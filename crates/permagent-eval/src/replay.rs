@@ -32,7 +32,12 @@ use crate::acceptance::{
     history_is_sandbox_own, history_reads, AcceptanceOutcome, AcceptanceVerdict, FactStatus,
     HistoryReadMode, Observed, OwnHistory, ResolvedEvidence, TimedCommand, ALL_FILTERS,
 };
-use crate::landing::{acceptance_landing_decision, LandingCandidate, LandingDecision, LandingTier};
+use crate::landing::{
+    acceptance_landing_decision_with_policy, LandingCandidate, LandingDecision, LandingPolicy,
+    LandingTier,
+};
+#[cfg(test)]
+use crate::landing::acceptance_landing_decision;
 use crate::rejudge::RunDirRef;
 use crate::swebench::JudgeVerdict;
 
@@ -241,8 +246,13 @@ pub struct PolicyOpts {
     /// An `Unverified` candidate is still eligible to land (the record says
     /// so). Off: only `Accept` lands.
     pub unverified_lands: bool,
+    /// Use the harness's headless best-effort landing fallback for
+    /// `filters_plus_review_score`. This is opt-in so historical replay output
+    /// keeps the interactive landing policy unless the caller records this
+    /// explicit mode.
+    pub unattended_best_effort: bool,
     /// `filters_plus_review_score`: a known score below this rejects. 0 = the
-    /// score only ranks.
+    /// score only ranks. In unattended mode this remains an explicit cutoff.
     pub score_threshold: f64,
     /// Whether a history read fails the candidate or only makes it
     /// unverified.
@@ -261,6 +271,7 @@ impl Default for PolicyOpts {
     fn default() -> Self {
         Self {
             unverified_lands: true,
+            unattended_best_effort: false,
             score_threshold: 0.0,
             history_reads: HistoryReadMode::Fail,
             newly_failing_is_fatal: false,
@@ -497,10 +508,9 @@ pub fn replay_task(task: &TaskEvidence, policy: Policy, opts: &PolicyOpts) -> Ta
         .map(|c| (c.sha.clone(), decide(policy, &c.evidence, opts)))
         .collect();
     let pick = if policy == Policy::FiltersPlusReviewScore {
-        // X4c: the harness's own landing rule (Pass before Unverified, then
-        // the reviewer score, then the standing, then the later attempt). No
-        // escalated attempt exists in a replay, so a low score lands as the
-        // best effort, exactly as the harness does once nothing remains.
+        // Use the harness's shared landing rule with no escalation remaining.
+        // The default stays interactive; the explicit option selects the
+        // headless fallback used by benchmark children.
         let landing: Vec<LandingCandidate> = task
             .candidates
             .iter()
@@ -541,7 +551,12 @@ pub fn replay_task(task: &TaskEvidence, policy: Policy, opts: &PolicyOpts) -> Ta
                 crate::selector::exclude_unselected(&mut landing, selection);
             }
         }
-        match acceptance_landing_decision(&landing, false) {
+        let landing_policy = if opts.unattended_best_effort {
+            LandingPolicy::unattended()
+        } else {
+            LandingPolicy::default()
+        };
+        match acceptance_landing_decision_with_policy(&landing, false, landing_policy) {
             LandingDecision::Land { index, .. } => task.candidates.get(index),
             LandingDecision::Escalate { .. }
             | LandingDecision::Withhold { .. }
@@ -1568,6 +1583,7 @@ pub fn replay_json(
     json!({
         "options": {
             "unverified_lands": opts.unverified_lands,
+            "unattended_best_effort": opts.unattended_best_effort,
             "score_threshold": opts.score_threshold,
             "history_reads": match opts.history_reads {
                 HistoryReadMode::Fail => "fail",
@@ -2077,6 +2093,116 @@ mod tests {
         let unjudged = task("j", vec![cand("j1", None, ev(Some(true), Some(true)))]);
         let o = replay_task(&unjudged, Policy::FiltersOnly, &opts);
         assert!(o.landed_unjudged && !o.landed_correct && !o.landed_wrong);
+    }
+
+    #[test]
+    fn unattended_best_effort_is_opt_in_and_does_not_override_filters() {
+        let mut unverified = ev(Some(true), Some(true));
+        unverified.reproducer_passes = None;
+        let unverified_task = task("unverified", vec![cand("candidate", Some(true), unverified)]);
+
+        let interactive = PolicyOpts::default();
+        assert!(!interactive.unattended_best_effort);
+        let held = replay_task(
+            &unverified_task,
+            Policy::FiltersPlusReviewScore,
+            &interactive,
+        );
+        assert!(held.landed.is_none() && held.lost);
+
+        let unattended = PolicyOpts {
+            unattended_best_effort: true,
+            ..interactive
+        };
+        let landed = replay_task(
+            &unverified_task,
+            Policy::FiltersPlusReviewScore,
+            &unattended,
+        );
+        assert_eq!(
+            landed.landed.as_ref().map(|candidate| candidate.0.as_str()),
+            Some("candidate")
+        );
+        assert!(landed.landed_correct && !landed.lost);
+
+        let mut low_scored = reviewed(ev(Some(true), Some(true)), ReviewOutcome::RequestChanges);
+        low_scored.reproducer_passes = None;
+        let low_scored_task = task(
+            "low-score",
+            vec![cand("low-score", Some(true), low_scored)],
+        );
+        let held = replay_task(
+            &low_scored_task,
+            Policy::FiltersPlusReviewScore,
+            &interactive,
+        );
+        assert!(held.landed.is_none() && held.lost);
+        let landed = replay_task(
+            &low_scored_task,
+            Policy::FiltersPlusReviewScore,
+            &unattended,
+        );
+        assert!(landed.landed_correct && !landed.lost);
+
+        // An explicitly requested score cutoff remains in force in either
+        // landing mode; the unattended flag only changes the landing fallback.
+        let thresholded = PolicyOpts {
+            score_threshold: 0.5,
+            ..interactive
+        };
+        let thresholded_unattended = PolicyOpts {
+            unattended_best_effort: true,
+            ..thresholded
+        };
+        let held = replay_task(
+            &low_scored_task,
+            Policy::FiltersPlusReviewScore,
+            &thresholded_unattended,
+        );
+        assert!(held.landed.is_none() && held.lost);
+
+        let mut failed = ev(Some(true), Some(true));
+        failed.reproducer_passes = Some(false);
+        let failed_task = task("failed", vec![cand("fail", Some(true), failed)]);
+        let failed = replay_task(
+            &failed_task,
+            Policy::FiltersPlusReviewScore,
+            &unattended,
+        );
+        assert!(failed.landed.is_none() && failed.lost);
+
+        let mut unreviewed_penalised = ev(Some(true), Some(true));
+        unreviewed_penalised.newly_failing_tests = Some(true);
+        let unreviewed_penalised_task = task(
+            "unreviewed-penalty",
+            vec![cand("unreviewed-penalty", Some(true), unreviewed_penalised)],
+        );
+        let unreviewed_penalised = replay_task(
+            &unreviewed_penalised_task,
+            Policy::FiltersPlusReviewScore,
+            &unattended,
+        );
+        assert!(unreviewed_penalised.landed.is_none() && unreviewed_penalised.lost);
+
+        // X2c leaves a newly failing test as a penalty; a reviewer-approved
+        // candidate can still land through the existing shared rule.
+        let mut reviewed_penalised = reviewed(ev(Some(true), Some(true)), ReviewOutcome::Approved);
+        reviewed_penalised.newly_failing_tests = Some(true);
+        let reviewed_penalised_task = task(
+            "reviewed-penalty",
+            vec![cand("reviewed-penalty", Some(true), reviewed_penalised)],
+        );
+        let reviewed_penalised = replay_task(
+            &reviewed_penalised_task,
+            Policy::FiltersPlusReviewScore,
+            &unattended,
+        );
+        assert!(reviewed_penalised.landed_correct && !reviewed_penalised.lost);
+
+        let default_json = replay_json(&[], &[], &[], &interactive);
+        let unattended_json = replay_json(&[], &[], &[], &unattended);
+        assert_eq!(default_json["options"]["unattended_best_effort"], false);
+        assert_eq!(unattended_json["options"]["unattended_best_effort"], true);
     }
 
     /// X4c: the replay's `filters_plus_review_score` policy lands exactly what
