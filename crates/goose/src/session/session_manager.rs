@@ -652,6 +652,25 @@ pub enum CostReservationOutcome {
 /// Extension uses the same granted/gate/refused/unknown vocabulary as a hold.
 pub type ExtendOutcome = CostReservationOutcome;
 
+/// Preserve the governor's error type across the session-manager boundary so
+/// retry callers can distinguish transient persistence failures from a real
+/// authorization refusal. Only terminal refusals carry the run-stop marker.
+fn retry_reservation_extension_error(
+    error: crate::cost_router::spend_governor::SpendGovernorError,
+) -> anyhow::Error {
+    let terminal = !error.is_storage()
+        && !matches!(
+            &error,
+            crate::cost_router::spend_governor::SpendGovernorError::HoldsPending(_)
+        );
+    let error = anyhow::Error::new(error);
+    if terminal {
+        error.context("SPEND_GOVERNOR_STOP: retry reservation extension refused")
+    } else {
+        error
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct ReservationExtension {
     attempts: u32,
@@ -1480,18 +1499,7 @@ impl SessionManager {
                 additional_attempts,
             )
             .await
-            .map_err(|error| {
-                // A holds-only refusal is transient and was not latched; keep
-                // the terminal marker off it so the runner does not stop the run.
-                if matches!(
-                    error,
-                    crate::cost_router::spend_governor::SpendGovernorError::HoldsPending(_)
-                ) {
-                    anyhow::anyhow!("{error}")
-                } else {
-                    anyhow::anyhow!("SPEND_GOVERNOR_STOP: {error}")
-                }
-            })?;
+            .map_err(retry_reservation_extension_error)?;
         }
         Ok(outcome)
     }
@@ -5193,6 +5201,26 @@ mod tests {
     use test_case::test_case;
 
     const NUM_CONCURRENT_SESSIONS: i32 = 10;
+
+    #[test]
+    fn retry_extension_error_mapping_preserves_transient_types() {
+        use crate::cost_router::spend_governor::SpendGovernorError;
+
+        for error in [
+            SpendGovernorError::Storage(rusqlite::Error::InvalidQuery),
+            SpendGovernorError::HoldsPending("live holds".into()),
+        ] {
+            let mapped = retry_reservation_extension_error(error);
+            assert!(mapped.downcast_ref::<SpendGovernorError>().is_some());
+            assert!(!mapped.to_string().contains("SPEND_GOVERNOR_STOP:"));
+        }
+
+        let mapped = retry_reservation_extension_error(SpendGovernorError::Stop(
+            "hard cap".into(),
+        ));
+        assert!(mapped.downcast_ref::<SpendGovernorError>().is_some());
+        assert!(mapped.to_string().contains("SPEND_GOVERNOR_STOP:"));
+    }
 
     fn reservation_config(
         task_gate: f64,

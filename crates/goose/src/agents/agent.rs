@@ -1141,6 +1141,24 @@ where
     F: Future<Output = Result<crate::providers::base::MessageStream, ProviderError>> + Send,
 {
     let extension_result = session_manager.extend_reservation(&invocation_id, 1).await;
+    retry_after_reservation_extension(
+        session_manager,
+        invocation_id,
+        extension_result,
+        retry,
+    )
+    .await
+}
+
+async fn retry_after_reservation_extension<F>(
+    session_manager: Arc<crate::session::SessionManager>,
+    invocation_id: String,
+    extension_result: Result<crate::session::CostReservationOutcome>,
+    retry: F,
+) -> Result<crate::providers::base::MessageStream, ProviderError>
+where
+    F: Future<Output = Result<crate::providers::base::MessageStream, ProviderError>> + Send,
+{
     match extension_result {
         Ok(crate::session::CostReservationOutcome::Granted { .. }) => {
             crate::cost_router::authorized_attempts::with_non_extending_reservation_attempts(
@@ -1154,10 +1172,41 @@ where
         Ok(other) => Err(first_byte_retry_refusal(format!(
             "the cost reservation would not authorize one retry attempt: {other:?}"
         ))),
-        Err(extend_err) => Err(first_byte_retry_refusal(format!(
-            "could not extend the reservation for one retry attempt: {extend_err}"
-        ))),
+        Err(extend_err) => {
+            if is_retry_extension_transient_error(&extend_err) {
+                Err(first_byte_retry_transient_refusal(format!(
+                    "could not extend the reservation for one retry attempt: {extend_err}"
+                )))
+            } else {
+                Err(first_byte_retry_refusal(format!(
+                    "could not extend the reservation for one retry attempt: {extend_err}"
+                )))
+            }
+        }
     }
+}
+
+fn is_retry_extension_transient_error(error: &anyhow::Error) -> bool {
+    if let Some(error) =
+        error.downcast_ref::<crate::cost_router::spend_governor::SpendGovernorError>()
+    {
+        return error.is_storage()
+            || matches!(
+                error,
+                crate::cost_router::spend_governor::SpendGovernorError::HoldsPending(_)
+            );
+    }
+    // `SessionManager::extend_reservation` reaches its durable reservation
+    // store before the shared governor. SQLx errors there are persistence
+    // failures too: refuse this retry, but don't turn unavailable storage into
+    // a run-wide spend stop. The paid retry is never sent without the hold.
+    error.downcast_ref::<sqlx::Error>().is_some()
+}
+
+fn first_byte_retry_transient_refusal(reason: String) -> ProviderError {
+    ProviderError::ExecutionError(format!(
+        "first-byte retry refused because reservation extension could not be confirmed; retry not dispatched: {reason}"
+    ))
 }
 
 fn first_byte_retry_refusal(reason: String) -> ProviderError {
@@ -7470,6 +7519,95 @@ mod tests {
             .unwrap()
             .unwrap();
         let governor = crate::cost_router::spend_governor::SpendGovernor::new(config).unwrap();
+        assert!(governor.ensure_run_active().is_err());
+    }
+
+    #[tokio::test]
+    async fn first_byte_retry_storage_errors_refuse_only_the_retry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("governor.sqlite");
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_SPEND_GOVERNOR_DB", Some(db_path.to_str().unwrap())),
+            ("PERMAGENT_SPEND_SCOPE", Some("first-byte-storage-test")),
+            ("PERMAGENT_SPEND_RUN_ID", Some("run")),
+            ("PERMAGENT_SPEND_RUN_CEILING_USD", Some("1")),
+            ("PERMAGENT_SPEND_AGGREGATE_CEILING_USD", Some("1")),
+            ("PERMAGENT_SPEND_PROVIDER_CEILINGS_JSON", None),
+        ]);
+        let manager = Arc::new(crate::session::SessionManager::new(temp.path().to_path_buf()));
+        let config = crate::cost_router::spend_governor::SpendGovernorConfig::from_env()
+            .unwrap()
+            .unwrap();
+        let governor = crate::cost_router::spend_governor::SpendGovernor::new(config).unwrap();
+        governor.ensure_run_active().unwrap();
+
+        let extension_errors = vec![
+            anyhow::Error::new(crate::cost_router::spend_governor::SpendGovernorError::Storage(
+                rusqlite::Error::InvalidQuery,
+            ))
+            .context("wrapped storage error"),
+            anyhow::Error::new(crate::cost_router::spend_governor::SpendGovernorError::HoldsPending(
+                "other calls still hold the remaining headroom".into(),
+            )),
+            anyhow::Error::new(sqlx::Error::PoolTimedOut).context("wrapped pool timeout"),
+        ];
+        for extension_error in extension_errors {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let retry_calls = Arc::clone(&calls);
+            let retry = async move {
+                retry_calls.fetch_add(1, Ordering::SeqCst);
+                Err::<crate::providers::base::MessageStream, _>(ProviderError::NetworkError(
+                    "retry should not dispatch".into(),
+                ))
+            };
+            let error = match retry_after_reservation_extension(
+                Arc::clone(&manager),
+                "first-byte-retry-call".into(),
+                Err(extension_error),
+                retry,
+            )
+            .await
+            {
+                Err(error) => error,
+                Ok(_) => panic!("transient reservation failure must refuse the retry"),
+            };
+
+            assert!(!error.to_string().contains("SPEND_GOVERNOR_STOP:"));
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            governor
+                .ensure_run_active()
+                .expect("transient reservation failure must not latch a run stop");
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let retry_calls = Arc::clone(&calls);
+        let retry = async move {
+            retry_calls.fetch_add(1, Ordering::SeqCst);
+            Err::<crate::providers::base::MessageStream, _>(ProviderError::NetworkError(
+                "retry should not dispatch".into(),
+            ))
+        };
+        let error = match retry_after_reservation_extension(
+            Arc::clone(&manager),
+            "first-byte-hard-cap-call".into(),
+            Ok(crate::session::CostReservationOutcome::Refused {
+                scope: crate::cost_router::budget::BudgetScope::Task,
+                spent_usd: 0.5,
+                held_usd: 0.5,
+                requested_usd: 0.25,
+                ceiling_usd: 1.0,
+            }),
+            retry,
+        )
+        .await
+        {
+            Err(error) => error,
+            Ok(_) => panic!("a hard-cap refusal must not dispatch the retry"),
+        };
+        assert!(error.to_string().contains("SPEND_GOVERNOR_STOP:"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert!(governor.ensure_run_active().is_err());
     }
 
