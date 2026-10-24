@@ -6375,6 +6375,31 @@ fn resolve_dispatch_role_model(
     })
 }
 
+/// A host-resolved CLI/resumed/recipe route is an explicit active-session
+/// choice and wins over Applied Laya. The configured `session` pin is only the
+/// normal fallback in role precedence, so it must not be mistaken for this
+/// higher-precedence override.
+fn has_matching_active_session_pin(
+    pins: &[crate::cost_router::inventory::PinInput],
+    active_session_route: Option<&crate::cost_router::RoleModel>,
+) -> bool {
+    let explicit_pins: Vec<_> = pins
+        .iter()
+        .filter(|pin| pin.label == "active_session")
+        .collect();
+    if explicit_pins.is_empty() {
+        return false;
+    }
+    match active_session_route {
+        Some(route) => explicit_pins.iter().any(|pin| {
+            pin.provider == route.provider && pin.model == route.model
+        }),
+        // The exact current route is unavailable, so preserve the explicit
+        // host-resolved pin rather than guessing that it is a default.
+        None => true,
+    }
+}
+
 /// Resolve a worker route from the same immutable inventory generation used
 /// to build its derived map and shadow-routing receipt. This prevents a
 /// concurrent config edit from changing a live role/pack pin midway through
@@ -6806,6 +6831,9 @@ const DISPATCH_INFRASTRUCTURE_SIGNALS: &[&str] = &[
 /// of one, so an unfamiliar error is judged on its content, not waved
 /// through as "probably the network."
 fn classify_dispatch_failure_kind(last_error: &str) -> DispatchFailureKind {
+    if goal_engine::is_applied_route_stale_failure(last_error) {
+        return DispatchFailureKind::Infrastructure;
+    }
     let haystack = last_error.to_ascii_lowercase();
     if DISPATCH_INFRASTRUCTURE_SIGNALS
         .iter()
@@ -8240,6 +8268,22 @@ pub(crate) fn worker_prompt_profile(
         Some(limit) if limit <= COMPACT_PROFILE_CONTEXT_LIMIT => WorkerPromptProfile::Compact,
         _ => WorkerPromptProfile::Default,
     }
+}
+
+/// Applied's preflight sizes the compact prompt. Refuse the route unless the
+/// same dispatch rules will actually choose that profile for either the
+/// selected route or the explicit worker persona.
+fn applied_fit_uses_compact_profile(
+    route_context_limit: Option<u64>,
+    route_is_local: bool,
+    persona_context_limit: Option<u64>,
+    persona_is_local: bool,
+    env_override: Option<&str>,
+) -> bool {
+    worker_prompt_profile(route_context_limit, route_is_local, env_override)
+        == WorkerPromptProfile::Compact
+        || worker_prompt_profile(persona_context_limit, persona_is_local, env_override)
+            == WorkerPromptProfile::Compact
 }
 
 /// R48c: caps a worker-brief block (the code map or the project digest) at
@@ -9733,6 +9777,8 @@ pub(crate) async fn dispatch_goal_fn(
     )> = None;
     let mut derived_for_dispatch: Option<Arc<crate::cost_router::derived::DerivedRoleMap>> = None;
     let mut inventory_for_dispatch: Option<Arc<crate::cost_router::inventory::InventorySnapshot>> = None;
+    let mut inventory_generation_for_dispatch: Option<u64> = None;
+    let mut provider_for_dispatch: Option<Arc<dyn Provider>> = None;
     // R48d: the routing decision actually applied to this dispatch, if any
     // (InternalSubagent only — an external/supervised CLI worker owns its
     // own model flag). Recorded onto the audit line and `capability_
@@ -9751,6 +9797,10 @@ pub(crate) async fn dispatch_goal_fn(
     // Set only under the task-scoped fixed-fixture permit. The strict local
     // choice is resolved before context/profile/brief construction.
     let mut local_trial_receipt = None;
+    // Production Applied Laya is an opt-in proposal, still subject to the
+    // dispatch's explicit-route, inventory-generation, and exact first-request
+    // fit guards below.
+    let mut applied_laya_receipt = None;
     // The brief the local-window fit check below built for a local route
     // (`local_route_first_request_fit`), sent as is when the route stands.
     let mut prebuilt_compact_brief: Option<String> = None;
@@ -9783,13 +9833,14 @@ pub(crate) async fn dispatch_goal_fn(
         let mut matched_decision = None;
         for _ in 0..4 {
             let derived = crate::cost_router::derived_role_map().await;
-            let snapshot = crate::cost_router::inventory::decision_snapshot().await;
+            let (snapshot, generation) =
+                crate::cost_router::inventory::decision_snapshot_with_generation().await;
             if derived.inventory_snapshot_id.as_deref() == Some(snapshot.snapshot_id()) {
-                matched_decision = Some((derived, snapshot));
+                matched_decision = Some((derived, snapshot, generation));
                 break;
             }
         }
-        let Some((derived, decision_snapshot)) = matched_decision else {
+        let Some((derived, decision_snapshot, generation)) = matched_decision else {
             return Err(
                 "routing inventory kept changing while resolving the worker route; dispatch was not started"
                     .to_string(),
@@ -9797,6 +9848,7 @@ pub(crate) async fn dispatch_goal_fn(
         };
         derived_for_dispatch = Some(Arc::clone(&derived));
         inventory_for_dispatch = Some(decision_snapshot);
+        inventory_generation_for_dispatch = Some(generation);
         let decision_snapshot = inventory_for_dispatch
             .as_ref()
             .expect("captured inventory snapshot")
@@ -10318,7 +10370,193 @@ pub(crate) async fn dispatch_goal_fn(
         // install this task-scoped permit. Apply it after every deterministic
         // precedence rule but before the worker profile, brief, and GoalTask
         // are derived, so all execution facts describe the model actually sent.
-        if let Some(permit) = super::local_routing_trial::current_trial_permit() {
+        if super::local_routing_trial::current_trial_permit().is_none()
+            && crate::cost_router::laya_routing::applied_mode_enabled()
+        {
+            let inventory = inventory_for_dispatch
+                .as_ref()
+                .expect("an InternalSubagent route captured its inventory snapshot");
+            let expected_generation = inventory_generation_for_dispatch
+                .expect("an InternalSubagent route captured its inventory generation");
+            let original_route = match resolved.as_ref() {
+                Some((mapping, source)) => crate::cost_router::laya_routing::AppliedRoute {
+                    role: role.map(|value| value.as_str().to_string()),
+                    provider: Some(mapping.provider.clone()),
+                    model: Some(mapping.model.clone()),
+                    source: Some(source.as_str().to_string()),
+                },
+                None => {
+                    // This route is the live provider the InternalSubagent
+                    // engine would otherwise resolve later. Capture it once so
+                    // both the receipt and the eventual worker use the same
+                    // actual fallback model.
+                    let fallback_provider = resolve_worker_provider_fn(context, policy).await?;
+                    let route = crate::cost_router::laya_routing::AppliedRoute {
+                        role: role.map(|value| value.as_str().to_string()),
+                        provider: Some(fallback_provider.get_name().to_string()),
+                        model: Some(fallback_provider.get_model_config().model_name.clone()),
+                        source: Some("session_fallback".into()),
+                    };
+                    provider_for_dispatch = Some(fallback_provider);
+                    route
+                }
+            };
+            let route_source_is_override = resolved.as_ref().is_some_and(|(_, source)| {
+                matches!(
+                    source,
+                    crate::cost_router::RoleSource::Configured
+                        | crate::cost_router::RoleSource::PackPin
+                )
+            });
+            let active_session_route = context.session.as_ref().and_then(|session| {
+                session.provider_name.as_ref().zip(session.model_config.as_ref()).map(
+                    |(provider, model)| crate::cost_router::RoleModel {
+                        provider: provider.clone(),
+                        model: model.model_name.clone(),
+                    },
+                )
+            });
+            let explicit_active_session_pin = has_matching_active_session_pin(
+                inventory.pins(),
+                active_session_route.as_ref(),
+            );
+            let skip_reason = if route_source_is_override {
+                Some("an explicit role or pack model pin takes precedence")
+            } else if explicit_active_session_pin {
+                Some("an explicit active-session model pin takes precedence")
+            } else if worker_cfg.is_some_and(|worker| worker.provider.is_some() || worker.model.is_some()) {
+                Some("the worker persona has an explicit provider or model")
+            } else if worker_escalation_applied.is_some() {
+                Some("the retry policy selected an escalation model")
+            } else if worker_fallback_applied.is_some() {
+                Some("the retry policy selected a fallback model")
+            } else if single_owner_mode() && single_owner::attempts(&card.metadata_json) > 0 {
+                Some("single-owner retry precedence is active")
+            } else if explicit_routing_choice(&card.metadata_json).is_some() {
+                Some("the goal has an explicit worker-tier choice")
+            } else {
+                None
+            };
+            let input = crate::cost_router::laya_routing::NodeDispatchInput {
+                node_id: card_id,
+                role,
+                title: &card.title,
+                description: &card.description,
+                applied_route: original_route,
+                // The existing provider-neutral request_context_window probe
+                // below is the authoritative fit check for this exact worker
+                // prompt. Cloud adapters currently return None, so this first
+                // slice safely abstains for them until typed context evidence
+                // and prompt estimation are available.
+                min_context_tokens: None,
+                require_tools: true,
+            };
+            if let Some(reason) = skip_reason {
+                applied_laya_receipt = crate::cost_router::laya_routing::record_applied_skip(
+                    input,
+                    inventory,
+                    reason,
+                );
+            } else if crate::cost_router::inventory::decision_generation()
+                != expected_generation
+            {
+                applied_laya_receipt = crate::cost_router::laya_routing::record_applied_skip(
+                    input,
+                    inventory,
+                    "inventory generation changed before route selection",
+                );
+            } else if let Some((receipt, selected)) =
+                crate::cost_router::laya_routing::applied_node_dispatch_with_snapshot(
+                    input,
+                    Arc::clone(inventory),
+                    expected_generation,
+                )
+                .await
+            {
+                if let Some(selected) = selected {
+                    // `local_route_first_request_fit` measures the compact
+                    // worker prompt and its matching extension set. Only
+                    // accept the route when the actual dispatch profile will
+                    // also be compact; otherwise this fit would undercount
+                    // the prompt that the engine later constructs.
+                    let profile_override = std::env::var(WORKER_PROMPT_PROFILE_ENV).ok();
+                    let selected_context_limit = crate::model::ModelConfig::new(&selected.model)
+                        .ok()
+                        .map(|model| {
+                            model
+                                .with_canonical_limits(&selected.provider)
+                                .context_limit() as u64
+                        });
+                    let persona_provider = worker_cfg
+                        .and_then(|worker| worker.provider.as_deref())
+                        .unwrap_or("");
+                    let persona_context_limit = worker_cfg
+                        .and_then(|worker| worker.model.as_deref())
+                        .and_then(|model| {
+                            crate::model::ModelConfig::new(model)
+                                .ok()
+                                .map(|config| {
+                                    config
+                                        .with_canonical_limits(persona_provider)
+                                        .context_limit() as u64
+                                })
+                        });
+                    let actual_compact_profile = applied_fit_uses_compact_profile(
+                        selected_context_limit,
+                        crate::cost_router::is_local_provider(&selected.provider),
+                        persona_context_limit,
+                        crate::cost_router::is_local_provider(persona_provider),
+                        profile_override.as_deref(),
+                    );
+                    let fit = local_route_first_request_fit(
+                        context,
+                        &pool,
+                        &card,
+                        &project,
+                        root_path,
+                        escalation_state.as_ref(),
+                        worker_cfg.and_then(|worker| worker.extension_grants.as_deref()),
+                        persona_override.as_ref().map(|(block, _)| block.as_str()),
+                        &selected,
+                    )
+                    .await;
+                    let refusal = if crate::cost_router::inventory::decision_generation()
+                        != expected_generation
+                    {
+                        Some("inventory generation changed during exact context-fit preflight")
+                    } else if !fit.measured {
+                        Some("provider context window is unmeasured; no model switch applied")
+                    } else if fit.brief.is_none() {
+                        Some("the exact first-request prompt could not be constructed")
+                    } else if fit.shortfall.is_some() {
+                        Some("the exact first request exceeds the candidate context window")
+                    } else if !actual_compact_profile {
+                        Some("the exact fit used a compact prompt but the actual worker profile is default")
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = refusal {
+                        applied_laya_receipt = crate::cost_router::laya_routing::finalize_applied_route(
+                            receipt,
+                            None,
+                            Some(reason),
+                        );
+                    } else {
+                        prebuilt_compact_brief = fit.brief;
+                        applied_laya_receipt = crate::cost_router::laya_routing::finalize_applied_route(
+                            receipt,
+                            Some(&selected),
+                            None,
+                        );
+                        resolved = Some((selected, crate::cost_router::RoleSource::Derived));
+                    }
+                } else {
+                    // Abstention or policy refusal leaves the deterministic
+                    // route and its already-built prompt untouched.
+                    applied_laya_receipt = Some(receipt);
+                }
+            }
+        } else if let Some(permit) = super::local_routing_trial::current_trial_permit() {
             let inventory = inventory_for_dispatch
                 .as_ref()
                 .expect("an InternalSubagent route captured its inventory snapshot");
@@ -10712,7 +10950,10 @@ pub(crate) async fn dispatch_goal_fn(
         }
         // InternalSubagent (default), or worker entry absent.
         _ => {
-            let provider = resolve_worker_provider_fn(context, policy).await?;
+            let provider = match provider_for_dispatch.take() {
+                Some(provider) => provider,
+                None => resolve_worker_provider_fn(context, policy).await?,
+            };
             // This is the one dispatch path whose tool set this process
             // composes, so extension grants are genuinely enforced here.
             let parent = parent_extensions_fn(context);
@@ -10787,6 +11028,17 @@ pub(crate) async fn dispatch_goal_fn(
                     object.remove("derived_at");
                 }
             }
+            if let Some(applied) = applied_laya_receipt.as_ref() {
+                if applied.status == "applied" {
+                    if let Some(object) = model_routing.as_object_mut() {
+                        object.insert("source".into(), serde_json::json!("laya_applied"));
+                        object.insert(
+                            "summary".into(),
+                            serde_json::json!("opt-in Laya choice passed production dispatch guards"),
+                        );
+                    }
+                }
+            }
             if role == Some(crate::cost_router::WorkflowRole::Orchestrate) && resolved.is_none() {
                 let (_, planner_reason) = resolve_planner_route_free().await;
                 model_routing = crate::cost_router::annotate_orchestrate_refusal(
@@ -10815,7 +11067,12 @@ pub(crate) async fn dispatch_goal_fn(
                     model: Some(mapping.model.clone()),
                     // Escalation is selected by the retry policy even though
                     // its configured worker identity is stored in `resolved`.
-                    source: Some(if local_trial_receipt.is_some() {
+                    source: Some(if applied_laya_receipt
+                        .as_ref()
+                        .is_some_and(|receipt| receipt.status == "applied")
+                    {
+                        "laya_applied".to_string()
+                    } else if local_trial_receipt.is_some() {
                         "local_development_trial".to_string()
                     } else if worker_escalation_applied.is_some() {
                         "worker_escalation".to_string()
@@ -10854,6 +11111,11 @@ pub(crate) async fn dispatch_goal_fn(
                         obj.insert("laya_development_trial".to_string(), receipt);
                     }
                 }
+                if let Some(receipt) = applied_laya_receipt.as_ref() {
+                    if let Ok(receipt) = serde_json::to_value(receipt) {
+                        obj.insert("laya_applied".to_string(), receipt);
+                    }
+                }
                 if let Some(receipt) = laya_shadow_receipt {
                     if let Ok(receipt) = serde_json::to_value(receipt) {
                         obj.insert("laya_shadow".to_string(), receipt);
@@ -10868,6 +11130,14 @@ pub(crate) async fn dispatch_goal_fn(
                 persona_override,
                 role,
                 model_override,
+                applied_route_generation: applied_laya_receipt
+                    .as_ref()
+                    .filter(|receipt| receipt.status == "applied")
+                    .and_then(|_| inventory_generation_for_dispatch),
+                applied_route_receipt: applied_laya_receipt
+                    .as_ref()
+                    .filter(|receipt| receipt.status == "applied")
+                    .cloned(),
                 compact_worker_profile,
                 dispatch_start_signal: Some(dispatch_start_signal.clone()),
                 temperature: worker_sampling_temperature(
@@ -11496,13 +11766,15 @@ pub(crate) async fn dispatch_goal_fn(
             goal_engine::GoalOutcome::Failed(error) => {
                 // QA 2026-09-26: a failed attempt moves the zero-progress
                 // streak too, before the handler (which may park) reads it.
-                record_unfinished_attempt_streak(
-                    &tracker_pool,
-                    &tracker_card_id,
-                    &tracker_session_id,
-                    &checkpoint,
-                )
-                .await;
+                if failed_outcome_counts_toward_unfinished_attempt_streak(&error) {
+                    record_unfinished_attempt_streak(
+                        &tracker_pool,
+                        &tracker_card_id,
+                        &tracker_session_id,
+                        &checkpoint,
+                    )
+                    .await;
+                }
                 handle_goal_completion(
                     &tracker_pool,
                     &tracker_card_id,
@@ -11838,6 +12110,12 @@ async fn unfinished_attempt_made_progress(
         Ok(None) => Some(false),
         Err(_) => None,
     }
+}
+
+/// A no-send route-staleness failure made no worker progress and should not
+/// affect the zero-progress streak. Other failures still count as before.
+fn failed_outcome_counts_toward_unfinished_attempt_streak(error: &str) -> bool {
+    !goal_engine::is_applied_route_stale_failure(error)
 }
 
 /// QA 2026-09-26: record a `Failed`/`TimedOut` attempt on the zero-progress
@@ -32313,6 +32591,11 @@ fn checkpoint_reason_for_outcome(outcome: &goal_engine::GoalOutcome) -> &'static
         }
         goal_engine::GoalOutcome::Failed(error) if error == goal_engine::STALLED_FAILURE => {
             "stalled"
+        }
+        goal_engine::GoalOutcome::Failed(error)
+            if goal_engine::is_applied_route_stale_failure(error) =>
+        {
+            "route_stale"
         }
         goal_engine::GoalOutcome::Failed(error)
             if crate::providers::errors::classify_unavailable(error).is_some()
@@ -57518,6 +57801,37 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     }
 
     #[test]
+    fn applied_laya_respects_only_explicit_active_session_pins_not_session_fallbacks() {
+        use crate::cost_router::inventory::PinInput;
+        let route = crate::cost_router::RoleModel {
+            provider: "ollama".into(),
+            model: "qwen3".into(),
+        };
+        let session_fallback = [PinInput {
+            label: "session".into(),
+            provider: "ollama".into(),
+            model: "qwen3".into(),
+        }];
+        assert!(
+            !has_matching_active_session_pin(&session_fallback, Some(&route)),
+            "the ordinary session fallback does not act as a user route override"
+        );
+        let explicit_active_session = [PinInput {
+            label: "active_session".into(),
+            provider: "ollama".into(),
+            model: "qwen3".into(),
+        }];
+        assert!(has_matching_active_session_pin(
+            &explicit_active_session,
+            Some(&route)
+        ));
+        assert!(has_matching_active_session_pin(
+            &explicit_active_session,
+            None
+        ));
+    }
+
+    #[test]
     #[serial_test::serial(receipts_global_registry, routing_env)]
     fn snapshot_dispatch_resolver_preserves_pin_precedence_and_fail_closed_escalation() {
         use crate::cost_router::inventory::{InventoryInputs, PinInput};
@@ -58995,6 +59309,29 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             classify_dispatch_failure_kind("something unexpected happened"),
             DispatchFailureKind::Capability
         );
+    }
+
+    #[test]
+    fn stale_applied_route_failure_is_infrastructure_without_penalizing_worker_progress() {
+        let error = goal_engine::applied_route_stale_failure(
+            "inventory generation changed; no request was sent",
+        );
+
+        assert!(goal_engine::is_applied_route_stale_failure(&error));
+        assert_eq!(
+            classify_dispatch_failure_kind(&error),
+            DispatchFailureKind::Infrastructure
+        );
+        assert_eq!(
+            checkpoint_reason_for_outcome(&goal_engine::GoalOutcome::Failed(error.clone())),
+            "route_stale"
+        );
+        assert!(!failed_outcome_counts_toward_unfinished_attempt_streak(
+            &error
+        ));
+        assert!(failed_outcome_counts_toward_unfinished_attempt_streak(
+            "provider failed after worker request"
+        ));
     }
 
     /// R55a: [`local_stall_budget`] — the floor always binds with no
@@ -81784,6 +82121,34 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         );
     }
 
+    #[test]
+    fn applied_laya_refuses_compact_fit_when_actual_profile_is_default() {
+        assert!(
+            !applied_fit_uses_compact_profile(
+                Some(200_000),
+                false,
+                None,
+                false,
+                None,
+            ),
+            "a remote large-context candidate would use Default, so the compact fit cannot authorize it"
+        );
+        assert!(applied_fit_uses_compact_profile(
+            Some(200_000),
+            false,
+            None,
+            true,
+            None,
+        ));
+        assert!(applied_fit_uses_compact_profile(
+            Some(200_000),
+            false,
+            None,
+            false,
+            Some("compact"),
+        ));
+    }
+
     /// R48g (A52): a real `std::env::var(WORKER_PROMPT_PROFILE_ENV)` round
     /// trip — not just the pure function with a literal string — mirroring
     /// exactly what `dispatch_goal_fn` does with the value `Tier::pack_env()`
@@ -86385,6 +86750,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         next_turn: Arc<std::sync::atomic::AtomicUsize>,
         requested_models: Arc<std::sync::Mutex<Vec<String>>>,
         requested_contexts: Arc<std::sync::Mutex<Vec<u64>>>,
+        laya_calls: Arc<std::sync::atomic::AtomicUsize>,
         choice_model: Arc<std::sync::Mutex<String>>,
         code_mode: bool,
     }
@@ -86395,6 +86761,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 next_turn: Arc::default(),
                 requested_models: Arc::default(),
                 requested_contexts: Arc::default(),
+                laya_calls: Arc::default(),
                 choice_model: Arc::new(std::sync::Mutex::new("qwen3-coder".into())),
                 code_mode: false,
             }
@@ -86667,30 +87034,48 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     #[tokio::test(flavor = "current_thread")]
     #[serial_test::serial(headless_dispatch_policy, receipts_global_registry, routing_env)]
     async fn fixed_local_trial_applies_laya_choice_to_real_ollama_request_and_verified_landing() {
-        run_scripted_local_dag_dispatch_mode(false, false, false, true, false, true).await;
+        run_scripted_local_dag_dispatch_mode(false, false, false, true, false, true, false, false).await;
     }
 
     #[cfg(feature = "code-mode")]
     #[tokio::test(flavor = "current_thread")]
     #[serial_test::serial(headless_dispatch_policy, receipts_global_registry, routing_env)]
     async fn fixed_local_trial_applies_laya_choice_through_code_mode_and_verified_landing() {
-        run_scripted_local_dag_dispatch_mode(true, false, false, true, false, true).await;
+        run_scripted_local_dag_dispatch_mode(true, false, false, true, false, true, false, false).await;
     }
 
     #[tokio::test(flavor = "current_thread")]
     #[serial_test::serial(headless_dispatch_policy, receipts_global_registry, routing_env)]
     async fn fixed_local_trial_rejects_invalid_choice_without_paid_or_session_fallback() {
-        run_scripted_local_dag_dispatch_mode(false, false, false, true, true, true).await;
+        run_scripted_local_dag_dispatch_mode(false, false, false, true, true, true, false, false).await;
     }
 
     #[tokio::test(flavor = "current_thread")]
     #[serial_test::serial(headless_dispatch_policy, receipts_global_registry, routing_env)]
     async fn fixed_local_trial_refuses_unmeasured_context_without_session_fallback() {
-        run_scripted_local_dag_dispatch_mode(false, false, false, true, false, false).await;
+        run_scripted_local_dag_dispatch_mode(false, false, false, true, false, false, false, false).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[serial_test::serial(headless_dispatch_policy, receipts_global_registry, routing_env)]
+    async fn applied_laya_routes_fake_dag_model_and_lands_through_production_path() {
+        run_scripted_local_dag_dispatch_mode(false, false, false, false, false, true, true, false).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[serial_test::serial(headless_dispatch_policy, receipts_global_registry, routing_env)]
+    async fn applied_laya_keeps_deterministic_route_when_exact_fit_is_unknown() {
+        run_scripted_local_dag_dispatch_mode(false, false, false, false, false, false, true, false).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[serial_test::serial(headless_dispatch_policy, receipts_global_registry, routing_env)]
+    async fn applied_laya_keeps_configured_role_pin_on_production_dispatch() {
+        run_scripted_local_dag_dispatch_mode(false, false, false, false, false, false, true, true).await;
     }
 
     async fn run_scripted_local_dag_dispatch(code_mode: bool, laya_shadow: bool, dependency_chain: bool) {
-        run_scripted_local_dag_dispatch_mode(code_mode, laya_shadow, dependency_chain, false, false, false).await;
+        run_scripted_local_dag_dispatch_mode(code_mode, laya_shadow, dependency_chain, false, false, false, false, false).await;
     }
 
     async fn run_scripted_local_dag_dispatch_mode(
@@ -86700,6 +87085,8 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         laya_trial: bool,
         invalid_trial_choice: bool,
         seed_trial_context_fit: bool,
+        laya_applied: bool,
+        explicit_role_pin: bool,
     ) {
         use std::sync::atomic::Ordering;
         use crate::agents::platform_extensions::acceptance_landing::{AcceptanceMode, ModeGuard};
@@ -86711,7 +87098,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let tmp = tempfile::tempdir().unwrap();
         let mut ollama_state = TrialOllamaState::default();
         ollama_state.code_mode = code_mode;
-        let (laya_url, laya_server) = if laya_shadow || laya_trial {
+        let (laya_url, laya_server) = if laya_shadow || laya_trial || laya_applied {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let app = axum::Router::new()
@@ -86724,7 +87111,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         } else {
             (None, None)
         };
-        let (ollama_url, ollama_server) = if laya_trial {
+        let (ollama_url, ollama_server) = if laya_trial || laya_applied {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let app = axum::Router::new()
@@ -86746,20 +87133,20 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             // local-model listing; Config::get_param reads OLLAMA_HOST from
             // the environment before its YAML value.
             ("OLLAMA_HOST", Some(ollama_host)),
-            ("OLLAMA_CONTEXT_LENGTH", if laya_trial { Some("32768") } else { None }),
+            ("OLLAMA_CONTEXT_LENGTH", if laya_trial || laya_applied { Some("32768") } else { None }),
             // The mock Modelfile advertises num_ctx=4096, which intentionally
             // overrides the server-wide context setting. Ask the client to
             // request the trained 32768-token window explicitly so the native
             // /api/chat path is exercised and the fit check sees that window.
-            ("GOOSE_INPUT_LIMIT", if laya_trial { Some("32768") } else { None }),
-            ("PERMAGENT_ROLE_EDIT_PROVIDER", None::<&str>),
-            ("PERMAGENT_ROLE_EDIT_MODEL", None::<&str>),
+            ("GOOSE_INPUT_LIMIT", if laya_trial || laya_applied { Some("32768") } else { None }),
+            ("PERMAGENT_ROLE_EDIT_PROVIDER", if explicit_role_pin { Some("ollama") } else { None }),
+            ("PERMAGENT_ROLE_EDIT_MODEL", if explicit_role_pin { Some("qwen3") } else { None }),
             ("PERMAGENT_PACK_EDIT_PROVIDER", None::<&str>),
             ("PERMAGENT_PACK_EDIT_MODEL", None::<&str>),
             ("PERMAGENT_WORKER_PROFILE", None::<&str>),
             ("PERMAGENT_BEST_OF", Some("1")),
             (PERMAGENT_HEADLESS_MAX_REDISPATCH_ENV, Some("1")),
-            ("PERMAGENT_LAYA_MODE", Some(if laya_shadow { "shadow" } else { "off" })),
+            ("PERMAGENT_LAYA_MODE", Some(if laya_applied { "applied" } else if laya_shadow { "shadow" } else { "off" })),
             ("PERMAGENT_LAYA_URL", laya_url.as_deref()),
             (
                 "PERMAGENT_LAYA_ALLOW_UNGRADUATED_SHADOW",
@@ -86769,7 +87156,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             ("PERMAGENT_VERIFY_DISCRIMINATION", Some("1")),
             ("CARGO_NET_OFFLINE", Some("true")),
         ]);
-        if laya_trial {
+        if laya_trial || laya_applied {
             for model in ["qwen3", "qwen3-coder"] {
                 let model_config = crate::model::ModelConfig::new(model)
                     .unwrap()
@@ -86787,10 +87174,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         // Clear any prior route cache before installing this fixture's pinned
         // snapshot. No routing invalidation may run after the snapshot install.
         crate::cost_router::invalidate_derived_role_map();
-        if laya_shadow || laya_trial {
+        if laya_shadow || laya_trial || laya_applied {
             let now = chrono::Utc::now();
             let _ = crate::cost_router::inventory::replace_decision_inputs_for_test(
-                scripted_laya_inventory(ollama_host, laya_trial),
+                scripted_laya_inventory(ollama_host, laya_trial || laya_applied, explicit_role_pin),
                 crate::providers::base::normalize_endpoint(ollama_host, None).unwrap_or_else(|| ollama_host.to_string()),
                 vec!["qwen3".into(), "qwen3-coder".into()],
                 now,
@@ -86814,9 +87201,9 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         std::fs::write(
             crate::config::agent_identity::agent_yaml_path(),
             if code_mode {
-                format!("workers:\n  permagent:\n    first_name: Scripted\n    tool_kinds: []\n    workflow_role: {}\n    extension_grants: [developer, code_execution]\n    engine:\n      type: internal_subagent\n", if laya_shadow || laya_trial { "edit" } else { "null" })
+                format!("workers:\n  permagent:\n    first_name: Scripted\n    tool_kinds: []\n    workflow_role: {}\n    extension_grants: [developer, code_execution]\n    engine:\n      type: internal_subagent\n", if laya_shadow || laya_trial || laya_applied { "edit" } else { "null" })
             } else {
-                format!("workers:\n  permagent:\n    first_name: Scripted\n    tool_kinds: []\n    workflow_role: {}\n    extension_grants: [developer]\n    engine:\n      type: internal_subagent\n", if laya_shadow || laya_trial { "edit" } else { "null" })
+                format!("workers:\n  permagent:\n    first_name: Scripted\n    tool_kinds: []\n    workflow_role: {}\n    extension_grants: [developer]\n    engine:\n      type: internal_subagent\n", if laya_shadow || laya_trial || laya_applied { "edit" } else { "null" })
             },
         )
         .unwrap();
@@ -86993,7 +87380,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         .unwrap();
 
         *predecessor_card_id.lock().unwrap() = Some(card.id.clone());
-        if laya_trial && seed_trial_context_fit {
+        if (laya_trial || laya_applied) && seed_trial_context_fit {
             // The production fit gate requires a previously observed compact
             // first-request overhead for this exact worker surface. This
             // synthetic value only opens the deterministic fixture; the
@@ -87124,7 +87511,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 "the role map must retain the exact snapshot consumed by the Laya test"
             );
         }
-        if laya_trial && !invalid_trial_choice {
+        if (laya_trial || laya_applied) && !invalid_trial_choice {
             let snapshot = crate::cost_router::inventory::current_snapshot()
                 .expect("trial fixture installs the exact eligibility snapshot");
             let derived = crate::cost_router::derived_role_map().await;
@@ -87229,7 +87616,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             (landed, None)
         };
 
-        assert_eq!(provider_calls.load(Ordering::SeqCst), if laya_trial { 0 } else if dependency_chain { 6 } else { 3 },
+        assert_eq!(provider_calls.load(Ordering::SeqCst), if laya_trial || (laya_applied && seed_trial_context_fit) || explicit_role_pin { 0 } else if dependency_chain { 6 } else { 3 },
             "the scripted coordinator handles ordinary nodes; trial worker calls use the selected Ollama endpoint");
         assert!(
             session_had_successful_verify(&pool, Some(&session_id)).await,
@@ -87340,6 +87727,43 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             assert!(contexts.iter().all(|context| *context == 32_768), "native /api/chat must carry the selected request's full requested window: {contexts:?}");
             assert_eq!(landed.metadata_json["capability_snapshot"]["model_routing"]["source"], "local_development_trial");
             assert_eq!(landed.metadata_json["capability_snapshot"]["model_routing"]["model"], selected_model);
+        }
+        if laya_applied && !explicit_role_pin {
+            let applied = landed.metadata_json
+                .pointer("/capability_snapshot/laya_applied")
+                .expect("the production Applied Laya receipt is persisted on the dispatched goal");
+            assert_eq!(applied["mode"], "applied", "{applied}");
+            if seed_trial_context_fit {
+                assert_eq!(applied["status"], "applied", "{applied}");
+                let selected_model = ollama_state.choice_model.lock().unwrap().clone();
+                assert_eq!(applied["proposal"]["model"], selected_model, "{applied}");
+                assert_eq!(applied["applied_route"]["provider"], "ollama", "{applied}");
+                assert_eq!(applied["applied_route"]["model"], selected_model, "{applied}");
+                assert_eq!(applied["applied_route"]["source"], "laya_applied", "{applied}");
+                let requested = ollama_state.requested_models.lock().unwrap().clone();
+                assert!(!requested.is_empty(), "the production provider factory must send the selected route to fake Ollama");
+                assert!(requested.iter().all(|model| model == &selected_model), "actual requests must match the applied route: {requested:?}");
+                assert_eq!(landed.metadata_json["capability_snapshot"]["model_routing"]["source"], "laya_applied");
+                assert_eq!(landed.metadata_json["capability_snapshot"]["model_routing"]["model"], selected_model);
+            } else {
+                assert_eq!(applied["status"], "rejected", "{applied}");
+                assert!(applied["fallback_provenance"].as_str().unwrap().contains("unmeasured"), "{applied}");
+                assert!(ollama_state.requested_models.lock().unwrap().is_empty(), "an unmeasured candidate must never receive a request");
+                assert_eq!(landed.metadata_json["capability_snapshot"]["model_routing"]["model"], "scripted-dag-model");
+            }
+        }
+        if explicit_role_pin {
+            let applied = landed.metadata_json
+                .pointer("/capability_snapshot/laya_applied")
+                .expect("explicit role pin is recorded as an Applied-mode skip");
+            assert_eq!(applied["status"], "skipped", "{applied}");
+            assert!(applied["fallback_provenance"].as_str().unwrap().contains("explicit role or pack model pin"), "{applied}");
+            assert_eq!(landed.metadata_json["capability_snapshot"]["model_routing"]["provider"], "ollama");
+            assert_eq!(landed.metadata_json["capability_snapshot"]["model_routing"]["model"], "qwen3");
+            assert_eq!(ollama_state.laya_calls.load(Ordering::SeqCst), 0, "an explicit role pin must skip Laya entirely");
+            let requested = ollama_state.requested_models.lock().unwrap().clone();
+            assert!(!requested.is_empty());
+            assert!(requested.iter().all(|model| model == "qwen3"), "the pinned model is what the production provider requested: {requested:?}");
         }
         if laya_shadow {
             let receipt_path = tmp.path().join(crate::cost_router::laya_routing::LAYA_ROUTING_LOG_FILE);
@@ -87452,7 +87876,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     }
 
     #[cfg(test)]
-    fn scripted_laya_inventory(endpoint: &str, graduated: bool) -> std::sync::Arc<crate::cost_router::inventory::InventorySnapshot> {
+    fn scripted_laya_inventory(endpoint: &str, graduated: bool, explicit_role_pin: bool) -> std::sync::Arc<crate::cost_router::inventory::InventorySnapshot> {
         use crate::cost_router::inventory::{AdapterInput, InventoryInputs, LocalModelListing, PinInput};
         use crate::cost_router::recommend::OllamaToolSupportObservation;
         use crate::providers::base::{AdapterAuth, AdapterContract, AdapterLocality, BillingClass, ProviderType};
@@ -87491,11 +87915,21 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                         known_models: vec![("scripted-dag-model".into(), Some(40_960))],
                     },
                 ],
-                pins: vec![PinInput {
-                    label: "session".into(),
-                    provider: "scripted-dag-local".into(),
-                    model: "scripted-dag-model".into(),
-                }],
+                pins: {
+                    let mut pins = vec![PinInput {
+                        label: "session".into(),
+                        provider: "scripted-dag-local".into(),
+                        model: "scripted-dag-model".into(),
+                    }];
+                    if explicit_role_pin {
+                        pins.push(PinInput {
+                            label: "edit".into(),
+                            provider: "ollama".into(),
+                            model: "qwen3".into(),
+                        });
+                    }
+                    pins
+                },
                 locally_installed: models.iter().map(|model| ("ollama".into(), (*model).into())).collect(),
                 local_model_listing: Some(LocalModelListing {
                     endpoint_ref: endpoint.clone(),
@@ -87528,6 +87962,9 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         axum::extract::Json(request): axum::extract::Json<serde_json::Value>,
     ) -> axum::Json<serde_json::Value> {
         use serde_json::{json, Map, Value};
+        laya_state
+            .laya_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
         let criteria = request["questions"]["candidate_model"]["criteria"]
             .as_object()
@@ -87536,11 +87973,20 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let invalid = request["state"]
             .as_str()
             .is_some_and(|state| state.contains("force-invalid-shortlist"));
-        let choice = if invalid { "not-in-shortlist".to_string() } else if let Some(state) = request["state"].as_str().filter(|state| state.contains("trial-select-b")) {
+        let choice = if invalid {
+            "not-in-shortlist".to_string()
+        } else {
             let target = laya_state.choice_model.lock().unwrap().clone();
-            criteria.iter().find(|(_, description)| description.as_str().is_some_and(|description| description.starts_with(&format!("ollama/{target} ·"))))
-                .map(|(label, _)| label.clone()).expect("trial fixture has the requested alternative model")
-        } else { labels[0].clone() };
+            criteria
+                .iter()
+                .find(|(_, description)| {
+                    description.as_str().is_some_and(|description| {
+                        description.starts_with(&format!("ollama/{target} ·"))
+                    })
+                })
+                .map(|(label, _)| label.clone())
+                .expect("scripted fixture has the requested candidate model")
+        };
         let mut probabilities = Map::new();
         for label in &labels {
             let probability = if invalid {

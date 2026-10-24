@@ -27,6 +27,7 @@ const MAX_AUDIO_SIZE: usize = 25 * 1024 * 1024;
 
 /// The model bundled in the shipped app (see scripts/copy-whisper-model.sh).
 /// "base" is the size/quality sweet spot for dictation.
+#[cfg(feature = "local-inference")]
 const BUNDLED_MODEL_ID: &str = "base";
 
 #[derive(Serialize)]
@@ -68,65 +69,71 @@ pub struct ProvisionResponse {
 /// model is already installed it only re-affirms the config. Never an error when
 /// the bundle is simply absent — that's the normal dev case.
 async fn provision_handler(
-    State(_state): State<Arc<AppState>>,
     Json(req): Json<ProvisionRequest>,
 ) -> Result<Json<ProvisionResponse>, (StatusCode, String)> {
-    let model = permagent::dictation::whisper::get_model(BUNDLED_MODEL_ID).ok_or((
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "unknown bundled model id".to_string(),
-    ))?;
-    let target = model.local_path();
-
-    // Already installed → make sure the config points at it and return.
-    if target.exists() {
-        set_dictation_model(BUNDLED_MODEL_ID)?;
-        return Ok(Json(ProvisionResponse {
-            status: "ready".to_string(),
-            model: Some(BUNDLED_MODEL_ID.to_string()),
-        }));
+    #[cfg(not(feature = "local-inference"))]
+    {
+        let _ = req;
+        return Ok(unavailable_provision_response());
     }
 
-    // No bundled model present (dev/unbundled build) — not an error.
-    let src = std::path::Path::new(&req.bundled_path);
-    if !src.is_file() {
-        return Ok(Json(ProvisionResponse {
-            status: "unavailable".to_string(),
-            model: None,
-        }));
-    }
+    #[cfg(feature = "local-inference")]
+    {
+        let model = permagent::dictation::whisper::get_model(BUNDLED_MODEL_ID).ok_or((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "unknown bundled model id".to_string(),
+        ))?;
+        let target = model.local_path();
 
-    if let Some(parent) = target.parent() {
-        tokio::fs::create_dir_all(parent).await.map_err(|e| {
+        // Already installed → make sure the config points at it and return.
+        if target.exists() {
+            set_dictation_model(BUNDLED_MODEL_ID)?;
+            return Ok(Json(ProvisionResponse {
+                status: "ready".to_string(),
+                model: Some(BUNDLED_MODEL_ID.to_string()),
+            }));
+        }
+
+        // No bundled model present (dev/unbundled build) — not an error.
+        let src = std::path::Path::new(&req.bundled_path);
+        if !src.is_file() {
+            return Ok(unavailable_provision_response());
+        }
+
+        if let Some(parent) = target.parent() {
+            tokio::fs::create_dir_all(parent).await.map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("create models dir: {e}"),
+                )
+            })?;
+        }
+        // Copy to a temp sibling then rename, so a crash mid-copy never leaves a
+        // truncated file that is_downloaded() would treat as a valid model.
+        let tmp = target.with_extension("partial");
+        tokio::fs::copy(src, &tmp).await.map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("create models dir: {e}"),
+                format!("copy model: {e}"),
             )
         })?;
-    }
-    // Copy to a temp sibling then rename, so a crash mid-copy never leaves a
-    // truncated file that is_downloaded() would treat as a valid model.
-    let tmp = target.with_extension("partial");
-    tokio::fs::copy(src, &tmp).await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("copy model: {e}"),
-        )
-    })?;
-    tokio::fs::rename(&tmp, &target).await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("finalize model: {e}"),
-        )
-    })?;
+        tokio::fs::rename(&tmp, &target).await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("finalize model: {e}"),
+            )
+        })?;
 
-    set_dictation_model(BUNDLED_MODEL_ID)?;
-    tracing::info!(model = BUNDLED_MODEL_ID, path = %target.display(), "bundled dictation model installed");
-    Ok(Json(ProvisionResponse {
-        status: "ready".to_string(),
-        model: Some(BUNDLED_MODEL_ID.to_string()),
-    }))
+        set_dictation_model(BUNDLED_MODEL_ID)?;
+        tracing::info!(model = BUNDLED_MODEL_ID, path = %target.display(), "bundled dictation model installed");
+        Ok(Json(ProvisionResponse {
+            status: "ready".to_string(),
+            model: Some(BUNDLED_MODEL_ID.to_string()),
+        }))
+    }
 }
 
+#[cfg(feature = "local-inference")]
 fn set_dictation_model(model_id: &str) -> Result<(), (StatusCode, String)> {
     permagent::config::Config::global()
         .set_param(
@@ -139,6 +146,13 @@ fn set_dictation_model(model_id: &str) -> Result<(), (StatusCode, String)> {
                 format!("set config: {e}"),
             )
         })
+}
+
+fn unavailable_provision_response() -> Json<ProvisionResponse> {
+    Json(ProvisionResponse {
+        status: "unavailable".to_string(),
+        model: None,
+    })
 }
 
 async fn transcribe_handler(
@@ -198,4 +212,36 @@ async fn transcribe(_audio: Vec<u8>) -> Result<Json<TranscribeResponse>, (Status
         StatusCode::SERVICE_UNAVAILABLE,
         "Dictation is not available in this build".to_string(),
     ))
+}
+
+#[cfg(all(test, not(feature = "local-inference")))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn disabled_build_keeps_dictation_endpoints_unavailable() {
+        let temp = tempfile::tempdir().unwrap();
+        let bundled_path = temp.path().join("whisper-base-q8_0.gguf");
+        std::fs::write(&bundled_path, b"fixture model bytes").unwrap();
+        let provision = provision_handler(Json(ProvisionRequest {
+            bundled_path: bundled_path.to_string_lossy().into_owned(),
+        }))
+        .await
+        .unwrap();
+        assert_eq!(provision.0.status, "unavailable");
+        assert_eq!(provision.0.model, None);
+        assert_eq!(
+            std::fs::read(&bundled_path).unwrap(),
+            b"fixture model bytes"
+        );
+
+        let transcription = transcribe(Vec::new()).await;
+        match transcription {
+            Err((status, message)) => {
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(message, "Dictation is not available in this build");
+            }
+            Ok(_) => panic!("dictation must stay unavailable without local inference"),
+        }
+    }
 }

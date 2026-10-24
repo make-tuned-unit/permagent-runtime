@@ -35,6 +35,7 @@
 //! `budget::load_budget_config` touch IO, and each is a thin wrapper over a pure
 //! core.
 
+pub(crate) mod applied_route_guard;
 pub mod assess;
 pub mod authorized_attempts;
 pub mod best_of_n;

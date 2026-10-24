@@ -472,6 +472,14 @@ impl<'a> ApiRequestBuilder<'a> {
     pub async fn response_post(self, payload: &Value) -> Result<Response> {
         let requested_model = payload.get("model").and_then(Value::as_str);
         let request = self.send_request(|url, client| client.post(url)).await?;
+        // Adapter setup and async auth can suspend before transport. Check the
+        // Applied route's first-request generation at the handoff itself;
+        // Ollama metadata probes run outside ACTIVE_PROVIDER_ATTEMPT and do
+        // not consume this one-shot guard.
+        if crate::cost_router::authorized_attempts::has_active_provider_attempt() {
+            crate::cost_router::applied_route_guard::admit_first_request()
+                .map_err(anyhow::Error::new)?;
+        }
         let response = request.json(payload).send().await?;
         self.record_attempt_response(&response, requested_model).await?;
         Ok(response)

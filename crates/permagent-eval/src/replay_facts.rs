@@ -14,7 +14,8 @@
 //!   touch what the issue shows).
 //!
 //! Results are cached beside the run (`<run>/replay-facts.json`) so a second
-//! replay runs nothing. The cache is keyed by the seed commit and each tip.
+//! replay runs nothing. Baselines are keyed by seed and test scope; tip test
+//! results are reusable only for the same seed, tip and test scope.
 //!
 //! Everything that executes goes through [`CommandRunner`], so the logic is
 //! tested with a scripted runner. This module is a pure mirror of the
@@ -49,7 +50,8 @@ pub const FACTS_FILE: &str = "replay-facts.json";
 /// carried a failure signal, and otherwise `unchanged` with
 /// [`COMPLETES_AT_SEED_FAILS_WITH_CHANGE_WHY`] (read as validated by
 /// [`ReproducerFact::unchanged_is_validated`]).
-pub const FACTS_VERSION: u32 = 2;
+/// Version 3 adds qualified test-module discovery and scopes tip test cache entries.
+pub const FACTS_VERSION: u32 = 3;
 /// Why a snippet that failed at the seed and still fails with the change, with
 /// different failure output, is judged `unchanged`. Shared verbatim by the
 /// harness's `judge_reproducer_runs`.
@@ -370,7 +372,32 @@ pub fn related_tests(changed: &[String], seed_files: &[String]) -> Vec<String> {
         if stem.is_empty() || stem == "__init__" {
             continue;
         }
-        let names = [format!("test_{stem}.py"), format!("{stem}_test.py")];
+        // Match the existing basename convention and qualified source-module
+        // suffixes (pkg/mod.py -> test_pkg_mod.py). Test filenames still match
+        // exactly, so this does not use loose substring or symbol similarity.
+        let parts: Vec<&str> = path
+            .strip_suffix(".py")
+            .unwrap_or(path)
+            .split('/')
+            .collect();
+        let mut module_stems = vec![stem.to_string()];
+        for start in 0..parts.len().saturating_sub(1) {
+            let qualified = parts[start..].join("_");
+            if !qualified.is_empty() && !module_stems.contains(&qualified) {
+                module_stems.push(qualified);
+            }
+        }
+        let mut names = Vec::new();
+        for module_stem in module_stems {
+            for name in [
+                format!("test_{module_stem}.py"),
+                format!("{module_stem}_test.py"),
+            ] {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
         for candidate in seed_files {
             let file = candidate.rsplit('/').next().unwrap_or("");
             if is_test_path(candidate) && names.iter().any(|n| n == file) {
@@ -1248,7 +1275,13 @@ pub fn apply_offline_facts(
         };
         let scope_key = scope.join(",");
         let need_seed_tests = !scope.is_empty() && !facts.baseline.contains_key(&scope_key);
-        let need_tip = !facts.tips.contains_key(&sha);
+        // A tip's post-change result is scoped to the exact test files run.
+        // Recompute it when discovery widens or narrows the scope, even when
+        // this SHA already has a cached result for a different scope.
+        let need_tip = facts
+            .tips
+            .get(&sha)
+            .is_none_or(|tip| tip.scope != scope);
         let need_reproducer = (snippet.is_some() || generated.is_some())
             && facts.tips.get(&sha).is_none_or(|t| t.reproducer.is_none());
         if need_seed_tests || need_tip || need_reproducer {
@@ -2255,6 +2288,31 @@ mod tests {
     }
 
     #[test]
+    fn related_tests_match_qualified_module_names_without_loose_matches() {
+        let seed: Vec<String> = [
+            "tests/test_ast.py",
+            "tests/test_pycode_ast.py",
+            "tests/test_sphinx_pycode_ast.py",
+            "tests/test_pycode_ast_helpers.py",
+            "tests/test_c_ast.py",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let scope = related_tests(&["sphinx/pycode/ast.py".to_string()], &seed);
+        assert_eq!(
+            scope,
+            vec![
+                "tests/test_ast.py".to_string(),
+                "tests/test_pycode_ast.py".to_string(),
+                "tests/test_sphinx_pycode_ast.py".to_string(),
+            ]
+        );
+        assert!(!scope.contains(&"tests/test_pycode_ast_helpers.py".to_string()));
+        assert!(!scope.contains(&"tests/test_c_ast.py".to_string()));
+    }
+
+    #[test]
     fn x2_related_tests_and_runner_selection() {
         let seed: Vec<String> = [
             "pkg/contrib/auth/forms.py",
@@ -2534,6 +2592,48 @@ mod tests {
         assert_eq!(ev.newly_failing_tests, Some(false), "{:?}", ev.fact_notes);
         assert_eq!(ev.reproducer_passes, None, "{:?}", ev.fact_notes);
         assert_eq!(runner.calls.borrow().len(), 4);
+    }
+
+    #[test]
+    fn a_cached_tip_is_rerun_when_its_related_test_scope_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (run, seed, tip) = fixture_run(dir.path());
+        let mut cached = ReplayFacts::empty(&seed);
+        cached.tips.insert(
+            tip.clone(),
+            TipFacts {
+                scope: Vec::new(),
+                after: TestRunFact::unverified("", "no related test file found"),
+                reproducer: Some(ReproducerFact::not_run("already cached")),
+            },
+        );
+        std::fs::write(
+            run.dir.join(FACTS_FILE),
+            serde_json::to_string_pretty(&cached).unwrap(),
+        )
+        .unwrap();
+
+        let runner = Scripted {
+            calls: RefCell::new(Vec::new()),
+            tip_output: "right 2",
+            tip_failures: "",
+        };
+        let scratch = dir.path().join("scratch");
+        let mut task = task_with(&tip);
+        apply_offline_facts(&mut task, &run, &runner, &scratch, false).unwrap();
+
+        let cached: ReplayFacts = serde_json::from_str(
+            &std::fs::read_to_string(run.dir.join(FACTS_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cached.tips[&tip].scope, vec!["tests/test_mod.py".to_string()]);
+        assert_eq!(cached.tips[&tip].after.status, "ok");
+        assert_eq!(task.candidates[0].evidence.newly_failing_tests, Some(false));
+        assert_eq!(
+            runner.calls.borrow().len(),
+            2,
+            "scope change must rerun baseline and tip tests, not reuse an unscoped tip fact"
+        );
     }
 
     #[test]

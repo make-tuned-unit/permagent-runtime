@@ -505,6 +505,10 @@ fn provider_error_from_reqwest(error: &reqwest::Error) -> ProviderError {
 
 impl From<anyhow::Error> for ProviderError {
     fn from(error: anyhow::Error) -> Self {
+        let error = match error.downcast::<ProviderError>() {
+            Ok(provider_error) => return provider_error,
+            Err(error) => error,
+        };
         if let Some(reqwest_err) = error.downcast_ref::<reqwest::Error>() {
             return provider_error_from_reqwest(reqwest_err);
         }
@@ -731,6 +735,14 @@ impl GoogleErrorCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_not_sent_survives_anyhow_provider_conversion() {
+        let expected = ProviderError::NotSent("Applied generation became stale".into());
+        let converted = ProviderError::from(anyhow::Error::new(expected.clone()));
+        assert_eq!(converted, expected);
+        assert!(converted.is_permanent());
+    }
 
     #[test]
     fn stream_decode_is_a_transient_network_error() {

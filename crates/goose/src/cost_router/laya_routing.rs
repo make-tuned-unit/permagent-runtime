@@ -147,6 +147,7 @@ struct RoutingSettings {
 enum RoutingMode {
     Off,
     Shadow,
+    Applied,
     Unsupported(String),
 }
 
@@ -201,6 +202,7 @@ fn parse_mode(value: Option<&str>) -> RoutingMode {
     match value {
         None | Some("") | Some("off") => RoutingMode::Off,
         Some("shadow") => RoutingMode::Shadow,
+        Some("applied") => RoutingMode::Applied,
         Some(other) => RoutingMode::Unsupported(other.to_string()),
     }
 }
@@ -259,8 +261,9 @@ pub async fn shadow_node_dispatch(
     path_override: Option<&Path>,
 ) -> Option<LayaRoutingReceipt> {
     let settings = RoutingSettings::from_env();
-    if settings.mode == RoutingMode::Off {
-        return None;
+    match &settings.mode {
+        RoutingMode::Off | RoutingMode::Applied => return None,
+        RoutingMode::Shadow | RoutingMode::Unsupported(_) => {}
     }
     let snapshot = if settings.mode == RoutingMode::Shadow && settings.config_error.is_none() {
         Some(super::inventory::decision_snapshot().await)
@@ -278,12 +281,245 @@ pub(crate) async fn shadow_node_dispatch_with_snapshot(
     decision_snapshot: Arc<super::inventory::InventorySnapshot>,
 ) -> Option<LayaRoutingReceipt> {
     let settings = RoutingSettings::from_env();
-    if settings.mode == RoutingMode::Off {
-        return None;
+    match &settings.mode {
+        RoutingMode::Off | RoutingMode::Applied => return None,
+        RoutingMode::Shadow | RoutingMode::Unsupported(_) => {}
     }
     let snapshot = (settings.mode == RoutingMode::Shadow && settings.config_error.is_none())
         .then_some(decision_snapshot);
     shadow_node_dispatch_with_settings(input, settings, snapshot, None).await
+}
+
+/// Evaluate one production Applied-mode decision against the exact inventory
+/// generation used to resolve this dispatch. The caller still owns the final
+/// context-fit and explicit-pin checks before applying the returned route.
+pub(crate) async fn applied_node_dispatch_with_snapshot(
+    input: NodeDispatchInput<'_>,
+    decision_snapshot: Arc<super::inventory::InventorySnapshot>,
+    expected_generation: u64,
+) -> Option<(LayaRoutingReceipt, Option<super::role_map::RoleModel>)> {
+    let settings = RoutingSettings::from_env();
+    if settings.mode != RoutingMode::Applied {
+        return None;
+    }
+    if settings.config_error.is_some() {
+        let receipt = applied_config_error_receipt(&input, &decision_snapshot, &settings)?;
+        return Some((receipt, None));
+    }
+    if super::inventory::decision_generation() != expected_generation {
+        return Some((
+            {
+                let mut receipt = receipt_with_hashes(
+                    &input,
+                    "rejected",
+                    "inventory generation changed before Laya decision; deterministic route retained".into(),
+                    semantic_input_hash(&input),
+                    Some(decision_snapshot.snapshot_id().to_string()),
+                    Some(decision_snapshot.price_snapshot_id().to_string()),
+                    None,
+                    None,
+                    Some(true),
+                    None,
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                );
+                receipt.mode = "applied".into();
+                persist_receipt(receipt, None)?
+            },
+            None,
+        ));
+    }
+
+    let mut applied_settings = settings.clone();
+    applied_settings.allow_ungraduated_shadow = false;
+    applied_settings.strict_local_trial = false;
+    let receipt = shadow_node_dispatch_with_settings(
+        input,
+        applied_settings,
+        Some(Arc::clone(&decision_snapshot)),
+        None,
+    )
+    .await?;
+    let mut receipt = receipt;
+    receipt.counterfactual_route = Some(receipt.applied_route.clone());
+    if super::inventory::decision_generation() != expected_generation
+        || receipt.inventory_snapshot_id.as_deref() != Some(decision_snapshot.snapshot_id())
+    {
+        receipt.status = "rejected".into();
+        receipt.fallback_provenance =
+            "inventory generation changed during Laya decision; deterministic route retained".into();
+        receipt = persist_receipt(receipt, None)?;
+        return Some((receipt, None));
+    }
+    if receipt.status != "proposed"
+        || !receipt.graduation_required.unwrap_or(false)
+        || receipt.inventory_snapshot_id.as_deref() != Some(decision_snapshot.snapshot_id())
+    {
+        return Some((receipt, None));
+    }
+    let Some(proposal) = receipt.proposal.as_ref() else {
+        return Some((receipt, None));
+    };
+    let Some(candidate) = decision_snapshot.candidate(&proposal.candidate_id) else {
+        receipt.status = "rejected".into();
+        receipt.fallback_provenance =
+            "Laya candidate is absent from the current inventory; deterministic route retained".into();
+        receipt = persist_receipt(receipt, None)?;
+        return Some((receipt, None));
+    };
+    let role = receipt.applied_route.role.as_deref();
+    let graduated = role.is_some_and(|role| {
+        candidate
+            .role_evidence
+            .as_ref()
+            .is_some_and(|e| e.evidence_roles.iter().any(|r| r == role))
+    });
+    let valid = candidate.adapter_registered
+        && candidate.configured
+        && candidate.availability == super::inventory::Availability::Available
+        && graduated
+        && (!receipt.tool_support_required
+            || candidate.has_fresh_tool_support_at(chrono::Utc::now()))
+        && proposal.provider == candidate.provider_id
+        && proposal.model == candidate.requested_model;
+    if !valid {
+        receipt.status = "rejected".into();
+        receipt.fallback_provenance =
+            "Laya candidate identity or evidence is no longer eligible; deterministic route retained".into();
+        receipt = persist_receipt(receipt, None)?;
+        return Some((receipt, None));
+    }
+    let selected = super::role_map::RoleModel {
+        provider: candidate.provider_id.clone(),
+        model: candidate.requested_model.clone(),
+    };
+    Some((receipt, Some(selected)))
+}
+
+pub(crate) fn applied_mode_enabled() -> bool {
+    let settings = RoutingSettings::from_env();
+    applied_mode_enabled_for_settings(&settings)
+}
+
+fn applied_mode_enabled_for_settings(settings: &RoutingSettings) -> bool {
+    settings.mode == RoutingMode::Applied
+}
+
+fn applied_config_error_receipt(
+    input: &NodeDispatchInput<'_>,
+    snapshot: &super::inventory::InventorySnapshot,
+    settings: &RoutingSettings,
+) -> Option<LayaRoutingReceipt> {
+    let error = settings.config_error.as_deref()?;
+    let mut receipt = receipt_base(
+        input,
+        "rejected",
+        format!("invalid Laya configuration: {error}; deterministic route retained"),
+    );
+    receipt.mode = "applied".into();
+    receipt.counterfactual_route = Some(input.applied_route.clone());
+    receipt.inventory_snapshot_id = Some(snapshot.snapshot_id().to_string());
+    receipt.price_snapshot_id = Some(snapshot.price_snapshot_id().to_string());
+    receipt.graduation_required = Some(true);
+    receipt.client_config_hash = Some(digest_json(&(
+        settings.client_digest_view(),
+        settings.config_error.as_deref(),
+    )));
+    persist_receipt(receipt, None)
+}
+
+pub(crate) fn record_applied_skip(
+    input: NodeDispatchInput<'_>,
+    snapshot: &super::inventory::InventorySnapshot,
+    reason: &str,
+) -> Option<LayaRoutingReceipt> {
+    let settings = RoutingSettings::from_env();
+    if settings.mode != RoutingMode::Applied {
+        return None;
+    }
+    let mut receipt = receipt_base(
+        &input,
+        "skipped",
+        format!("{reason}; deterministic route retained"),
+    );
+    receipt.mode = "applied".into();
+    receipt.inventory_snapshot_id = Some(snapshot.snapshot_id().to_string());
+    receipt.price_snapshot_id = Some(snapshot.price_snapshot_id().to_string());
+    receipt.graduation_required = Some(true);
+    persist_receipt(receipt, None)
+}
+
+pub(crate) fn finalize_applied_route(
+    mut receipt: LayaRoutingReceipt,
+    selected: Option<&super::role_map::RoleModel>,
+    refusal_reason: Option<&str>,
+) -> Option<LayaRoutingReceipt> {
+    receipt.mode = "applied".into();
+    if let Some(selected) = selected {
+        receipt.status = "applied".into();
+        receipt.applied_route = AppliedRoute {
+            role: receipt.applied_route.role.clone(),
+            provider: Some(selected.provider.clone()),
+            model: Some(selected.model.clone()),
+            source: Some("laya_applied".into()),
+        };
+        receipt.fallback_provenance =
+            "Laya route applied after pin, generation, eligibility, and context-fit checks".into();
+    } else {
+        receipt.status = "rejected".into();
+        if let Some(deterministic_route) = receipt.counterfactual_route.clone() {
+            receipt.applied_route = deterministic_route;
+        }
+        receipt.fallback_provenance = format!(
+            "{}; deterministic route retained",
+            refusal_reason.unwrap_or("Laya route failed caller-side preflight")
+        );
+    }
+    persist_receipt(receipt, None)
+}
+
+/// Record that a route passed preflight but became stale before a worker
+/// request could start. Keep the selected route and deterministic
+/// counterfactual distinct, and state explicitly that neither was sent.
+pub(crate) fn refuse_applied_route_before_send(
+    mut receipt: LayaRoutingReceipt,
+    reason: &str,
+) -> Option<LayaRoutingReceipt> {
+    receipt.mode = "applied".into();
+    receipt.status = "refused_before_send".into();
+    receipt.fallback_provenance = format!(
+        "{reason}; selected route was not sent and deterministic fallback was not dispatched"
+    );
+    persist_receipt(receipt, None)
+}
+
+#[cfg(test)]
+pub(crate) fn applied_route_guard_test_receipt() -> LayaRoutingReceipt {
+    let input = NodeDispatchInput {
+        node_id: "generation-gate-test",
+        role: Some(WorkflowRole::Edit),
+        title: "fixture",
+        description: "fixture",
+        applied_route: AppliedRoute {
+            role: Some("edit".into()),
+            provider: Some("scripted-dag-local".into()),
+            model: Some("scripted-dag-model".into()),
+            source: Some("session_fallback".into()),
+        },
+        min_context_tokens: None,
+        require_tools: true,
+    };
+    let mut receipt = receipt_base(&input, "applied", "preflight passed".into());
+    receipt.mode = "applied".into();
+    receipt.counterfactual_route = Some(input.applied_route);
+    receipt.applied_route = AppliedRoute {
+        role: Some("edit".into()),
+        provider: Some("ollama".into()),
+        model: Some("qwen3".into()),
+        source: Some("laya_applied".into()),
+    };
+    receipt
 }
 
 /// Evaluate a fixed development-trial proposal against the dispatch snapshot. This is not
@@ -363,6 +599,9 @@ async fn shadow_node_dispatch_with_settings(
     snapshot: Option<Arc<super::inventory::InventorySnapshot>>,
     path_override: Option<&Path>,
 ) -> Option<LayaRoutingReceipt> {
+    let require_graduation = settings.strict_local_trial
+        || settings.mode == RoutingMode::Applied
+        || !settings.allow_ungraduated_shadow;
     match &settings.mode {
         RoutingMode::Off => return None,
         RoutingMode::Unsupported(mode) => {
@@ -371,7 +610,7 @@ async fn shadow_node_dispatch_with_settings(
                 path_override,
             );
         }
-        RoutingMode::Shadow => {}
+        RoutingMode::Shadow | RoutingMode::Applied => {}
     }
 
     if let Some(error) = settings.config_error.as_deref() {
@@ -384,7 +623,7 @@ async fn shadow_node_dispatch_with_settings(
             settings.client_digest_view(),
             settings.config_error.as_deref(),
         )));
-        return persist_receipt(receipt, path_override);
+        return persist_for_settings(receipt, &settings, path_override);
     }
     let client = match LayaClient::new(settings.client.clone()) {
         Ok(client) => client,
@@ -395,7 +634,7 @@ async fn shadow_node_dispatch_with_settings(
                 format!("{}; deterministic route retained", laya_error_class(&error)),
             );
             receipt.client_config_hash = Some(digest_json(&settings.client_digest_view()));
-            return persist_receipt(receipt, path_override);
+            return persist_for_settings(receipt, &settings, path_override);
         }
     };
 
@@ -404,7 +643,7 @@ async fn shadow_node_dispatch_with_settings(
     let input_hash = semantic_input_hash(&input);
     let client_config_hash = digest_json(&settings.client_digest_view());
     let Some(role) = input.role else {
-        return persist_receipt(
+        return persist_for_settings(
             receipt_with_hashes(
                 &input,
                 "abstained",
@@ -414,17 +653,18 @@ async fn shadow_node_dispatch_with_settings(
                 None,
                 Some(super::laya_policy::LAYA_POLICY_VERSION.to_string()),
                 None,
-                Some(!settings.allow_ungraduated_shadow),
+                Some(require_graduation),
                 None,
                 Some(client_config_hash),
                 Vec::new(),
                 Vec::new(),
             ),
+            &settings,
             path_override,
         );
     };
     let Some(snapshot) = snapshot else {
-        return persist_receipt(
+        return persist_for_settings(
             receipt_with_hashes(
                 &input,
                 "abstained",
@@ -439,14 +679,15 @@ async fn shadow_node_dispatch_with_settings(
                     LocalPreference::LocalPreferred,
                     input.min_context_tokens,
                     input.require_tools,
-                    settings.allow_ungraduated_shadow,
+                    require_graduation,
                 ))),
-                Some(!settings.allow_ungraduated_shadow),
+                Some(require_graduation),
                 None,
                 Some(client_config_hash),
                 Vec::new(),
                 Vec::new(),
             ),
+            &settings,
             path_override,
         );
     };
@@ -462,7 +703,11 @@ async fn shadow_node_dispatch_with_settings(
         } else {
             LocalityRequirement::Any
         },
-        paid: PaidAuthorization::PinnedRolesOnly,
+        paid: if settings.mode == RoutingMode::Applied {
+            super::inventory::load_paid_authorization()
+        } else {
+            PaidAuthorization::PinnedRolesOnly
+        },
         max_blended_usd_per_mtok: None,
         require_confirmed_availability: true,
         allow_estimated_price: false,
@@ -474,7 +719,7 @@ async fn shadow_node_dispatch_with_settings(
         QualityRequirement {
             // Relaxing exact-role graduation requires a second explicit opt-in and remains
             // visibly marked on the shortlist. It is never a dispatch eligibility claim.
-            require_graduation: settings.strict_local_trial || !settings.allow_ungraduated_shadow,
+            require_graduation,
             min_context_tokens: input.min_context_tokens,
             require_tools: input.require_tools,
         },
@@ -494,7 +739,7 @@ async fn shadow_node_dispatch_with_settings(
     let roster_digest = decision_roster_digest(snapshot.snapshot_id(), &view);
     let policy_hash = decision_policy_hash(&shortlist, &view, &roster_digest);
 
-    let compact_state = match compact_node_state(&input) {
+    let compact_state = match compact_node_state(&input, settings.mode == RoutingMode::Applied) {
         Ok(state) => state,
         Err(()) => {
             let receipt = receipt_with_hashes(
@@ -512,8 +757,9 @@ async fn shadow_node_dispatch_with_settings(
                 labels,
                 shortlist.exclusions.clone(),
             );
-            return persist_receipt(
+            return persist_for_settings(
                 attach_roster(receipt, &view, roster_digest, false),
+                &settings,
                 path_override,
             );
         }
@@ -538,8 +784,9 @@ async fn shadow_node_dispatch_with_settings(
             labels,
             shortlist.exclusions.clone(),
         );
-        return persist_receipt(
+        return persist_for_settings(
             attach_roster(receipt, &view, roster_digest, false),
+            &settings,
             path_override,
         );
     }
@@ -562,8 +809,9 @@ async fn shadow_node_dispatch_with_settings(
                 labels,
                 shortlist.exclusions.clone(),
             );
-            return persist_receipt(
+            return persist_for_settings(
                 attach_roster(receipt, &view, roster_digest, false),
+                &settings,
                 path_override,
             );
         }
@@ -585,8 +833,9 @@ async fn shadow_node_dispatch_with_settings(
             labels,
             shortlist.exclusions.clone(),
         );
-        return persist_receipt(
+        return persist_for_settings(
             attach_roster(receipt, &view, roster_digest, view.roster_complete),
+            &settings,
             path_override,
         );
     }
@@ -608,8 +857,9 @@ async fn shadow_node_dispatch_with_settings(
             labels,
             shortlist.exclusions.clone(),
         );
-        return persist_receipt(
+        return persist_for_settings(
             attach_roster(receipt, &view, roster_digest, view.roster_complete),
+            &settings,
             path_override,
         );
     }
@@ -632,8 +882,9 @@ async fn shadow_node_dispatch_with_settings(
                 labels,
                 shortlist.exclusions.clone(),
             );
-            return persist_receipt(
+            return persist_for_settings(
                 attach_roster(receipt, &view, roster_digest, view.roster_complete),
+                &settings,
                 path_override,
             );
         }
@@ -644,6 +895,7 @@ async fn shadow_node_dispatch_with_settings(
         &snapshot_id,
         &shortlist.policy_version,
         &policy_hash,
+        routing_mode_name(&settings.mode),
         settings.strict_local_trial,
         &question_hash,
         &client_config_hash,
@@ -674,17 +926,16 @@ async fn shadow_node_dispatch_with_settings(
         .exclusions
         .len()
         .saturating_sub(MAX_RECORDED_EXCLUSIONS);
-    persist_receipt(
+    persist_for_settings(
         LayaRoutingReceipt {
             schema_version: 2,
             recorded_at: chrono::Utc::now().to_rfc3339(),
             node_id: input.node_id.to_string(),
             mode: if settings.strict_local_trial {
-                "local_development_trial"
+                "local_development_trial".to_string()
             } else {
-                "shadow"
-            }
-            .to_string(),
+                routing_mode_name(&settings.mode).to_string()
+            },
             status: status.to_string(),
             applied_route: input.applied_route,
             counterfactual_route: None,
@@ -720,6 +971,7 @@ async fn shadow_node_dispatch_with_settings(
             roster_omitted_count: view.roster_omitted_count,
             roster_digest: Some(roster_digest),
         },
+        &settings,
         path_override,
     )
 }
@@ -954,7 +1206,7 @@ fn laya_error_class(error: &LayaError) -> String {
     }
 }
 
-fn compact_node_state(input: &NodeDispatchInput<'_>) -> Result<String, ()> {
+fn compact_node_state(input: &NodeDispatchInput<'_>, applying: bool) -> Result<String, ()> {
     let role = input
         .role
         .map_or("unresolved".to_string(), |role| role.as_str().to_string());
@@ -979,8 +1231,13 @@ fn compact_node_state(input: &NodeDispatchInput<'_>) -> Result<String, ()> {
     if raw_components_len > MAX_STATE_CHARS.saturating_sub(320) {
         return Err(());
     }
+    let decision_instruction = if applying {
+        "This choice may be applied only after caller-side pin, context, inventory-generation and spend checks pass."
+    } else {
+        "This is a shadow proposal; keep the applied route unchanged."
+    };
     let raw = format!(
-        "Role: {}\nNode: {}\nTask title: {}\nTask description: {}\nMinimum context tokens: {}\nTool support required: {}\nCurrently applied route: provider={}, model={}, source={}\nUse only eligible options in the choice criteria. The configured roster that follows is awareness-only and includes excluded models; never select a roster-only entry. Prefer qualified local/self-hosted options before remote fallbacks. Respect shortlist order: role evidence outranks cost; compare numeric prices only within the same stated cost basis. This is a shadow proposal; keep the applied route unchanged.",
+        "Role: {}\nNode: {}\nTask title: {}\nTask description: {}\nMinimum context tokens: {}\nTool support required: {}\nCurrently applied route: provider={}, model={}, source={}\nUse only eligible options in the choice criteria. The configured roster that follows is awareness-only and includes excluded models; never select a roster-only entry. Prefer qualified local/self-hosted options before remote fallbacks. Respect shortlist order: role evidence outranks cost; compare numeric prices only within the same stated cost basis. {}",
         role,
         input.node_id,
         input.title.trim(),
@@ -990,6 +1247,7 @@ fn compact_node_state(input: &NodeDispatchInput<'_>) -> Result<String, ()> {
         route_provider,
         route_model,
         route_source,
+        decision_instruction,
     );
     if raw.chars().count() > MAX_STATE_CHARS {
         Err(())
@@ -1393,11 +1651,31 @@ fn context_gate_status(required_context_tokens: Option<usize>) -> &'static str {
     }
 }
 
+fn routing_mode_name(mode: &RoutingMode) -> &'static str {
+    match mode {
+        RoutingMode::Off => "off",
+        RoutingMode::Shadow => "shadow",
+        RoutingMode::Applied => "applied",
+        RoutingMode::Unsupported(_) => "unsupported",
+    }
+}
+
+fn persist_for_settings(
+    mut receipt: LayaRoutingReceipt,
+    settings: &RoutingSettings,
+    path_override: Option<&Path>,
+) -> Option<LayaRoutingReceipt> {
+    if !settings.strict_local_trial {
+        receipt.mode = routing_mode_name(&settings.mode).to_string();
+    }
+    persist_receipt(receipt, path_override)
+}
+
 fn persist_receipt(
     mut receipt: LayaRoutingReceipt,
     path_override: Option<&Path>,
 ) -> Option<LayaRoutingReceipt> {
-    if receipt.status == "rejected" {
+    if receipt.status == "rejected" && receipt.mode != "applied" {
         receipt.mode = "rejected".to_string();
     }
     let path = path_override
@@ -1453,10 +1731,62 @@ mod tests {
         assert_eq!(parse_mode(None), RoutingMode::Off);
         assert_eq!(parse_mode(Some("")), RoutingMode::Off);
         assert_eq!(parse_mode(Some("shadow")), RoutingMode::Shadow);
+        assert_eq!(parse_mode(Some("applied")), RoutingMode::Applied);
         assert_eq!(
             parse_mode(Some("active")),
             RoutingMode::Unsupported("active".into())
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(routing_env)]
+    async fn applied_configuration_error_records_rejection_without_constructing_client() {
+        let node = input("Repair parser", "Preserve the existing syntax behavior.");
+        let dir = tempfile::tempdir().unwrap();
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_PATH_ROOT", Some(dir.path().to_str().unwrap())),
+            ("PERMAGENT_LAYA_MODE", Some("applied")),
+            ("PERMAGENT_LAYA_URL", Some("")),
+            ("PERMAGENT_LAYA_CHECKPOINT", Some("english")),
+            ("PERMAGENT_LAYA_TIMEOUT_MS", Some("1500")),
+            ("PERMAGENT_LAYA_MAX_LEN", Some("512")),
+            ("PERMAGENT_LAYA_HEAD_MAX_LEN", Some("192")),
+            ("PERMAGENT_LAYA_SHADOW_MIN_ANSWER_CONFIDENCE", Some("0.9")),
+            ("PERMAGENT_LAYA_ALLOW_UNGRADUATED_SHADOW", Some("false")),
+        ]);
+        let snapshot = Arc::new(super::super::inventory::build_snapshot(
+            Default::default(),
+            &|_, _| None,
+        ));
+
+        assert!(applied_mode_enabled());
+        let (receipt, selected) = applied_node_dispatch_with_snapshot(
+            node.clone(),
+            Arc::clone(&snapshot),
+            super::super::inventory::decision_generation(),
+        )
+        .await
+        .expect("invalid opt-in config should return a rejection receipt");
+        let receipt_path = crate::config::paths::Paths::in_state_dir(LAYA_ROUTING_LOG_FILE);
+        assert_eq!(receipt.mode, "applied");
+        assert_eq!(receipt.status, "rejected");
+        assert_eq!(receipt.applied_route, node.applied_route);
+        assert_eq!(receipt.inventory_snapshot_id.as_deref(), Some(snapshot.snapshot_id()));
+        assert!(receipt.counterfactual_route.is_some());
+        assert!(selected.is_none());
+        assert!(receipt
+            .fallback_provenance
+            .contains("PERMAGENT_LAYA_URL must not be empty"));
+        let persisted: Value = serde_json::from_str(
+            std::fs::read_to_string(receipt_path)
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(persisted["mode"], "applied");
+        assert_eq!(persisted["status"], "rejected");
     }
 
     #[test]
@@ -1859,7 +2189,7 @@ mod tests {
     fn compact_roster_fits_six_choices_exclusions_and_moderate_task() {
         let view = six_choice_roster_with_excluded_routes();
         let task = "x".repeat(500);
-        let state = compact_node_state(&input("Refactor routing", &task)).unwrap();
+        let state = compact_node_state(&input("Refactor routing", &task), false).unwrap();
         let combined = append_roster_context(&state, &view)
             .expect("six choices and a few configured exclusions fit compact context");
         assert!(combined.chars().count() <= MAX_STATE_CHARS);
@@ -1968,7 +2298,7 @@ mod tests {
     fn roster_context_is_complete_separate_from_choices_and_preserves_applied_route() {
         let node = input("Repair parser", "Preserve syntax behavior.");
         let view = sample_decision_view();
-        let state = compact_node_state(&node).unwrap();
+        let state = compact_node_state(&node, false).unwrap();
         let expanded = append_roster_context(&state, &view).unwrap();
         assert!(expanded.chars().count() <= MAX_STATE_CHARS);
         assert!(expanded.contains("configured-paid-model"));
@@ -2017,7 +2347,7 @@ mod tests {
         assert_ne!(before_policy, after_policy);
 
         let client = LayaClient::new(test_settings(RoutingMode::Shadow).client).unwrap();
-        let input_state = compact_node_state(&input("title", "task")).unwrap();
+        let input_state = compact_node_state(&input("title", "task"), false).unwrap();
         let before_view = sample_decision_view();
         let before_state = append_roster_context(&input_state, &before_view).unwrap();
         let after_state = append_roster_context(&input_state, &view).unwrap();
@@ -2289,7 +2619,7 @@ mod tests {
             model: Some("gpt-4o-mini".into()),
             source: Some("session_fallback".into()),
         };
-        let state = compact_node_state(&node).unwrap();
+        let state = compact_node_state(&node, false).unwrap();
 
         let mut scoped = run_29_inputs();
         scope_catalogues_to_endpoints(

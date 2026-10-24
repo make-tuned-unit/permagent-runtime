@@ -27,8 +27,10 @@
 
 use chrono::{NaiveDate, Utc};
 use permagent::providers::canonical::{
-    install_snapshot, pricing_status, PricingStatus, MODELS_DEV_API_URL,
+    MODELS_DEV_API_URL, PricingStatus, catalog_snapshot_manifest,
+    install_snapshot_with_source_hash, pricing_status,
 };
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 /// Let boot settle before the first pass (same courtesy as `analytics_drain`).
@@ -54,6 +56,15 @@ fn http_client() -> &'static reqwest::Client {
             .build()
             .expect("reqwest client builds")
     })
+}
+
+/// Parse the response body while retaining a digest of its exact wire bytes.
+/// This stays separate from the HTTP client so the provenance handoff can be
+/// tested with a fixture and never needs a live models.dev request.
+fn parse_snapshot_body(bytes: &[u8]) -> Result<(serde_json::Value, String), String> {
+    let source_sha256 = hex::encode(Sha256::digest(bytes));
+    let json = serde_json::from_slice(bytes).map_err(|e| format!("response is not JSON: {e}"))?;
+    Ok((json, source_sha256))
 }
 
 /// How long to wait before the next fetch, given the age of the cached copy.
@@ -144,15 +155,39 @@ async fn fetch_and_install() -> Result<bool, String> {
     // Parse, convert, validate and write off the async runtime: a few MB of
     // JSON and a file write are not something to do on a reactor thread.
     let status = tokio::task::spawn_blocking(move || {
-        let json: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|e| format!("response is not JSON: {e}"))?;
-        install_snapshot(&json).map_err(|e| format!("{e:#}"))
+        let (json, source_sha256) = parse_snapshot_body(&bytes)?;
+        install_snapshot_with_source_hash(&json, source_sha256).map_err(|e| format!("{e:#}"))
     })
     .await
     .map_err(|e| format!("refresh task failed: {e}"))??;
 
     let (stale, line) = staleness_report(&status, Utc::now().date_naive());
-    tracing::info!(target: "pricing_refresh", "model prices refreshed: {line}");
+    if let Some(manifest) = catalog_snapshot_manifest() {
+        let changed_field_rows = manifest.changed_fields_by_model.len();
+        let changed_field_count: usize = manifest
+            .changed_fields_by_model
+            .values()
+            .map(Vec::len)
+            .sum();
+        tracing::info!(
+            target: "pricing_refresh",
+            "aggregated model catalog refreshed: source={} scope={} source_rows={} stored_rows={} skipped={} providers={} added={} removed={} changed_rows={} changed_fields={} sha256={} fetched_at={}; {line}",
+            manifest.source_id,
+            manifest.claim_scope,
+            manifest.source_model_count,
+            manifest.stored_model_count,
+            manifest.skipped_model_count,
+            manifest.provider_model_counts.len(),
+            manifest.added_model_ids.len(),
+            manifest.removed_model_ids.len(),
+            changed_field_rows,
+            changed_field_count,
+            manifest.source_sha256,
+            manifest.fetched_at,
+        );
+    } else {
+        tracing::info!(target: "pricing_refresh", "model prices refreshed: {line}");
+    }
     if stale {
         // A fresh fetch of a stale source (upstream stopped updating) is worth
         // knowing about, but `age` here is measured from the fetch, so this only
@@ -240,6 +275,22 @@ mod tests {
             fetched_at: fetched_at.map(str::to_string),
             newest_last_updated: newest.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn response_parser_hashes_exact_payload_bytes_without_network() {
+        let bytes = br#"{
+          "provider": {"models": {"model": {"name": "Example"}}}
+        }
+        "#;
+        let (json, hash) = parse_snapshot_body(bytes).unwrap();
+        assert_eq!(json["provider"]["models"]["model"]["name"], "Example");
+        assert_eq!(hash, hex::encode(Sha256::digest(bytes)));
+        assert_ne!(
+            hash,
+            hex::encode(Sha256::digest(serde_json::to_vec(&json).unwrap()))
+        );
+        assert!(parse_snapshot_body(b"not json").is_err());
     }
 
     #[test]

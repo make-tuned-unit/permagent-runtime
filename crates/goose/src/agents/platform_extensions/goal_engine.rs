@@ -426,6 +426,20 @@ pub const TURN_CAP_FAILURE: &str = "worker stopped at its turn cap with the atte
 pub const STALLED_FAILURE: &str =
     "worker stopped at a turn-budget progress check with no recent progress";
 
+/// Stable marker for an applied route rejected before the worker's first
+/// inference request. The orchestrator uses this narrowly to classify the
+/// failure as transient infrastructure and avoid counting a no-send dispatch
+/// as a zero-progress worker attempt.
+pub(crate) const APPLIED_ROUTE_STALE_FAILURE_PREFIX: &str = "applied_route_stale:";
+
+pub(crate) fn applied_route_stale_failure(reason: impl AsRef<str>) -> String {
+    format!("{APPLIED_ROUTE_STALE_FAILURE_PREFIX} {}", reason.as_ref())
+}
+
+pub(crate) fn is_applied_route_stale_failure(error: &str) -> bool {
+    error.starts_with(APPLIED_ROUTE_STALE_FAILURE_PREFIX)
+}
+
 /// The failure text a turn-limit stop maps to, when `msg` is the reply
 /// loop's own stop notice ([`crate::agents::agent::MAX_TURNS_REACHED_TEXT`]
 /// or [`crate::agents::agent::MAX_TURNS_STALLED_TEXT`]).
@@ -933,6 +947,11 @@ pub struct InternalSubagentEngine {
     /// `Some` ⇒ route the goal to it; `None` ⇒ clone the parent session's model
     /// — the single-model fallback, never a baked-in vendor default.
     pub model_override: Option<crate::cost_router::RoleModel>,
+    /// For a production Applied-Laya route, bind the selected model to the
+    /// inventory generation through provider construction and the first-turn
+    /// dispatch gate. A stale generation refuses the worker before inference.
+    pub applied_route_generation: Option<u64>,
+    pub applied_route_receipt: Option<crate::cost_router::laya_routing::LayaRoutingReceipt>,
     /// R48c: whether the dispatching orchestrator selected the compact
     /// worker prompt profile for this goal (`orchestrator::worker_prompt_
     /// profile`). `self.extensions`/`task.instructions` were already built
@@ -982,6 +1001,9 @@ async fn wait_for_dispatch_start(
 #[async_trait]
 impl GoalEngine for InternalSubagentEngine {
     async fn spawn(&self, task: GoalTask) -> Result<DispatchedWork, String> {
+        if let Some(reason) = self.applied_route_stale_reason() {
+            return Err(reason);
+        }
         let subagent_session = self
             .session_manager
             .create_session_with_parent(
@@ -1064,6 +1086,11 @@ impl GoalEngine for InternalSubagentEngine {
                 self.provider.get_model_config(),
             ),
         };
+        // Session/worktree setup above awaits filesystem and database work.
+        // Recheck immediately before the selected adapter is constructed.
+        if let Some(reason) = self.applied_route_stale_reason() {
+            return Err(reason);
+        }
         // With no role model to honour, the worker runs on the session's OWN
         // provider — so reuse the live object rather than asking the registry
         // to build a second one from its name. Rebuilding by name is not just
@@ -1170,6 +1197,8 @@ impl GoalEngine for InternalSubagentEngine {
         // own reply loop (`subagent_handler::get_agent_messages`), not from
         // an async task that could `.await` a lock.
         let dispatch_start_signal = self.dispatch_start_signal.clone();
+        let applied_route_generation = self.applied_route_generation;
+        let applied_route_receipt = self.applied_route_receipt.clone();
         let captured_plan: Arc<std::sync::Mutex<(Option<String>, bool)>> =
             Arc::new(std::sync::Mutex::new((None, false)));
         let captured_plan_for_hook = Arc::clone(&captured_plan);
@@ -1199,6 +1228,22 @@ impl GoalEngine for InternalSubagentEngine {
             {
                 return GoalOutcome::Blocked { reason: error };
             }
+            // The orchestrator persists the dispatch journal before opening
+            // this gate. If inventory/config changed during provider setup,
+            // never let the stale selected provider make its first request.
+            if applied_route_generation.is_some_and(|expected| {
+                crate::cost_router::inventory::decision_generation() != expected
+            }) {
+                if let Some(receipt) = applied_route_receipt.clone() {
+                    let _ = crate::cost_router::laya_routing::refuse_applied_route_before_send(
+                        receipt,
+                        "inventory generation changed before the first worker request",
+                    );
+                }
+                return GoalOutcome::Failed(applied_route_stale_failure(
+                    "inventory generation changed before the first worker request; no request was sent; retry with a fresh route",
+                ));
+            }
             // GM6 (dagK): `return_last_only: true` makes the Ok value the
             // worker's own closing message — the in-process counterpart to
             // what `worker_closing_summary` extracts for the external-CLI
@@ -1206,7 +1251,7 @@ impl GoalEngine for InternalSubagentEngine {
             // in-process subagent's Evidence panel showed the literal string
             // "in-process subagent run" instead of what the worker actually
             // said it did.
-            let run = run_subagent_task(SubagentRunParams {
+            let run_params = SubagentRunParams {
                 config: agent_config,
                 recipe,
                 task_config,
@@ -1216,9 +1261,32 @@ impl GoalEngine for InternalSubagentEngine {
                 on_message: Some(on_message),
                 notification_tx: None,
                 persona_override,
-            })
-            .await
-            .map_err(|e| {
+            };
+            let (run, request_guard) =
+                crate::cost_router::applied_route_guard::with_first_request_guard(
+                    applied_route_generation,
+                    run_subagent_task(run_params),
+                )
+                .await;
+            if request_guard
+                .as_ref()
+                .is_some_and(|guard| guard.was_refused_before_send())
+            {
+                let reason = request_guard
+                    .as_ref()
+                    .expect("refused guard is present")
+                    .refusal_reason();
+                if let Some(receipt) = applied_route_receipt {
+                    let _ = crate::cost_router::laya_routing::refuse_applied_route_before_send(
+                        receipt,
+                        &reason,
+                    );
+                }
+                return GoalOutcome::Failed(applied_route_stale_failure(format!(
+                    "route refused before first request; no request was sent; retry with a fresh route: {reason}"
+                )));
+            }
+            let run = run.map_err(|e| {
                 internal_run_failure_text(
                     e.to_string(),
                     ended_at_turn_stop.lock().ok().and_then(|slot| *slot),
@@ -1237,6 +1305,24 @@ impl GoalEngine for InternalSubagentEngine {
             // different seam (session message), not built yet.
             steer: None,
         })
+    }
+}
+
+impl InternalSubagentEngine {
+    fn applied_route_stale_reason(&self) -> Option<String> {
+        let expected = self.applied_route_generation?;
+        if crate::cost_router::inventory::decision_generation() == expected {
+            return None;
+        }
+        if let Some(receipt) = self.applied_route_receipt.clone() {
+            let _ = crate::cost_router::laya_routing::refuse_applied_route_before_send(
+                receipt,
+                "inventory generation changed before provider creation",
+            );
+        }
+        Some(applied_route_stale_failure(
+            "inventory generation changed before provider creation; worker was not started; no request was sent; retry with a fresh route",
+        ))
     }
 }
 
@@ -6120,6 +6206,8 @@ mod tests {
                 provider: "y3-unregistered-provider".to_string(),
                 model: "y3-test-model".to_string(),
             }),
+            applied_route_generation: None,
+            applied_route_receipt: None,
             compact_worker_profile: false,
             temperature: None,
             dispatch_start_signal: None,
@@ -6158,6 +6246,162 @@ mod tests {
             session.working_dir.is_dir(),
             "the worktree the session now points at must actually exist on disk"
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(routing_env, receipts_global_registry)]
+    async fn applied_route_generation_change_at_start_gate_refuses_before_request() {
+        let _routing_guard = crate::cost_router::derived::RoutingCacheTestGuard::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let inference_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let show_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        #[derive(Clone)]
+        struct RequestCounters {
+            inference: Arc<std::sync::atomic::AtomicUsize>,
+            show: Arc<std::sync::atomic::AtomicUsize>,
+        }
+        async fn fake_show(
+            axum::extract::State(counters): axum::extract::State<RequestCounters>,
+        ) -> axum::Json<serde_json::Value> {
+            counters
+                .show
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            axum::Json(serde_json::json!({
+                "parameters": "num_ctx 32768",
+                "model_info": {"general.context_length": 32768}
+            }))
+        }
+        async fn fake_inference(
+            axum::extract::State(counters): axum::extract::State<RequestCounters>,
+        ) -> axum::http::StatusCode {
+            counters
+                .inference
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        }
+        let app = axum::Router::new()
+            .route("/api/show", axum::routing::post(fake_show))
+            // Ollama may use its native endpoint or OpenAI-compatible endpoint
+            // depending on the served window. Count both, plus any future
+            // non-show endpoint, so a route change cannot evade the assertion.
+            .route("/api/chat", axum::routing::any(fake_inference))
+            .route("/v1/chat/completions", axum::routing::any(fake_inference))
+            .fallback(axum::routing::any(fake_inference))
+            .with_state(RequestCounters {
+                inference: Arc::clone(&inference_requests),
+                show: Arc::clone(&show_requests),
+            });
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let ollama_host = format!("http://{address}");
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_PATH_ROOT", Some(tmp.path().to_str().unwrap())),
+            ("OLLAMA_HOST", Some(ollama_host.as_str())),
+            // Keep the positive control deterministic if the test process
+            // inherited context settings. The fake Modelfile is the only
+            // source of its expected 32768-token served window.
+            ("GOOSE_INPUT_LIMIT", None::<&str>),
+            ("GOOSE_CONTEXT_LIMIT", None::<&str>),
+            ("OLLAMA_CONTEXT_LENGTH", None::<&str>),
+            ("OLLAMA_MAX_NUM_CTX", None::<&str>),
+            ("OLLAMA_HOST_MEMORY_GB", None::<&str>),
+        ]);
+        // Positive control: ask an Ollama provider for its known context window
+        // and prove that its `/api/show` call reaches this ephemeral server.
+        // If OLLAMA_HOST stops being honored, this fails before the generation
+        // guard test could give false confidence about the mock's isolation.
+        let probe_model = crate::model::ModelConfig::new("qwen3").unwrap();
+        let probe_provider =
+            crate::providers::ollama::OllamaProvider::from_env(probe_model.clone())
+                .await
+                .unwrap();
+        assert_eq!(
+            probe_provider.request_context_window(&probe_model).await,
+            Some(32768)
+        );
+        assert_eq!(
+            show_requests.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the positive control must use the local fake Ollama server"
+        );
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let manager = Arc::new(SessionManager::new(tmp.path().join("sessions")));
+        let start_signal = CancellationToken::new();
+        let generation = crate::cost_router::inventory::decision_generation();
+        let engine = InternalSubagentEngine {
+            session_manager: manager,
+            provider: Arc::new(UnregisteredProvider {
+                model_config: crate::model::ModelConfig::new("y3-test-model").unwrap(),
+            }),
+            extensions: Vec::new(),
+            persona_override: None,
+            role: Some(crate::cost_router::WorkflowRole::Edit),
+            model_override: Some(crate::cost_router::RoleModel {
+                provider: "ollama".into(),
+                model: "qwen3".into(),
+            }),
+            applied_route_generation: Some(generation),
+            applied_route_receipt: Some(
+                crate::cost_router::laya_routing::applied_route_guard_test_receipt(),
+            ),
+            compact_worker_profile: true,
+            temperature: None,
+            dispatch_start_signal: Some(start_signal.clone()),
+        };
+
+        let work = engine
+            .spawn(internal_worker_task(&repo, &baseline))
+            .await
+            .unwrap();
+        assert!(
+            !work.join.is_finished(),
+            "worker must remain behind the existing dispatch-start gate"
+        );
+        crate::cost_router::inventory::mark_stale();
+        start_signal.cancel();
+        let outcome = tokio::time::timeout(Duration::from_secs(5), work.join)
+            .await
+            .expect("the gated worker must settle promptly after release")
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            GoalOutcome::Failed(ref reason)
+                if reason.contains("no request was sent")
+                    && reason.contains("retry with a fresh route")
+        ));
+        assert_eq!(
+            inference_requests.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no Ollama inference endpoint may receive a request"
+        );
+        assert_eq!(
+            show_requests.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the blocked worker must not reach Ollama's request-preparation path"
+        );
+
+        let receipt_text = std::fs::read_to_string(crate::config::paths::Paths::in_state_dir(
+            crate::cost_router::laya_routing::LAYA_ROUTING_LOG_FILE,
+        ))
+        .unwrap();
+        let receipt: serde_json::Value =
+            serde_json::from_str(receipt_text.lines().last().unwrap()).unwrap();
+        assert_eq!(receipt["status"], "refused_before_send", "{receipt}");
+        assert_eq!(receipt["applied_route"]["provider"], "ollama", "{receipt}");
+        assert_eq!(
+            receipt["counterfactual_route"]["provider"], "scripted-dag-local",
+            "{receipt}"
+        );
+        assert!(
+            receipt["fallback_provenance"]
+                .as_str()
+                .unwrap()
+                .contains("fallback was not dispatched")
+        );
+        server.abort();
     }
 
     // ── Harness loop, Lane V (V3): headless Auto git-baseline fallback ──────

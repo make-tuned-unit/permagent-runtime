@@ -326,6 +326,12 @@ pub(crate) async fn with_active_provider_attempt<F: Future>(ordinal: u32, future
     ACTIVE_PROVIDER_ATTEMPT.scope(ordinal, future).await
 }
 
+/// Whether the current task is inside the physical provider-attempt scope.
+/// Metadata probes performed during adapter setup are outside this scope.
+pub(crate) fn has_active_provider_attempt() -> bool {
+    ACTIVE_PROVIDER_ATTEMPT.try_with(|_| ()).is_ok()
+}
+
 /// Record only bounded, non-secret metadata from the final HTTP response. The
 /// response body remains with the provider parser and is never persisted here.
 pub(crate) async fn record_provider_http_response(

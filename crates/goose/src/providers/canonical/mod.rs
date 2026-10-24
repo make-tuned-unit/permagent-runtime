@@ -5,20 +5,21 @@ mod name_builder;
 pub mod published_prices;
 mod registry;
 
-pub use cost::{cache_hit_rate_of, cache_savings_of, cost_breakdown, cost_of, CostBreakdown};
+pub use convert::{
+    MODELS_DEV_API_URL, ModelsDevConversion, normalize_provider_name, process_model,
+    registry_from_models_dev,
+};
+pub use cost::{CostBreakdown, cache_hit_rate_of, cache_savings_of, cost_breakdown, cost_of};
 pub use model::{CanonicalModel, Limit, Modalities, Modality, Pricing};
 pub use name_builder::{
     canonical_name, infer_provider_from_model, map_provider_name, map_to_canonical_model,
     strip_version_suffix,
 };
-pub use convert::{
-    normalize_provider_name, process_model, registry_from_models_dev, ModelsDevConversion,
-    MODELS_DEV_API_URL,
-};
 pub use registry::{
-    current as current_registry, install_snapshot, pricing_cache_dir, pricing_status,
-    reload_current as reload_current_registry, validate_models, CanonicalModelRegistry,
-    PricingSource, PricingStatus, STALE_AFTER_DAYS,
+    CanonicalModelRegistry, CatalogFieldChange, CatalogSnapshotManifest, PricingSource,
+    PricingStatus, STALE_AFTER_DAYS, catalog_snapshot_manifest, current as current_registry,
+    install_snapshot, install_snapshot_with_source_hash, pricing_cache_dir, pricing_status,
+    reload_current as reload_current_registry, validate_models,
 };
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
