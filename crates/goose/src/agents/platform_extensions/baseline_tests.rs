@@ -1332,8 +1332,19 @@ pub async fn run_recorded_on_candidate(
     .await
 }
 
-fn timeout_secs_left(deadline: Instant) -> u64 {
-    let left = deadline.saturating_duration_since(Instant::now());
+fn candidate_check_wall(remaining_wall: Option<Duration>, reserve: Duration) -> Option<Duration> {
+    super::goal_engine::check_time_box(None, remaining_wall, reserve)
+}
+
+fn phase_time_box(configured: Duration, shared_left: Duration) -> Duration {
+    configured.min(shared_left)
+}
+
+fn timeout_secs_left(deadline: Instant, configured_secs: u64) -> u64 {
+    let left = phase_time_box(
+        Duration::from_secs(configured_secs),
+        deadline.saturating_duration_since(Instant::now()),
+    );
     left.as_secs()
         .saturating_add(u64::from(left.subsec_nanos() != 0))
 }
@@ -1359,16 +1370,11 @@ async fn run_recorded_on_candidate_with_wall(
     // A bounded headless run gets one deadline for the primary and touched-file
     // checks together. Interactive/unbounded runs retain their existing
     // independent 300 s and 240 s boxes.
-    let deadline = remaining_wall.map(|remaining| {
-        Instant::now()
-            + super::goal_engine::check_time_box(
-                Some(Duration::from_secs(time_box_secs)),
-                Some(remaining),
-                reserve,
-            )
-            .unwrap_or_default()
+    let deadline =
+        candidate_check_wall(remaining_wall, reserve).map(|available| Instant::now() + available);
+    let primary_secs = deadline.map_or(time_box_secs, |deadline| {
+        timeout_secs_left(deadline, time_box_secs)
     });
-    let primary_secs = deadline.map_or(time_box_secs, timeout_secs_left);
     if primary_secs == 0 {
         return candidate_wall_timeout("no run wall remains for candidate baseline checks");
     }
@@ -1392,7 +1398,9 @@ async fn run_recorded_on_candidate_with_wall(
             .await
             .unwrap_or_default()
     };
-    let primary_secs = deadline.map_or(time_box_secs, timeout_secs_left);
+    let primary_secs = deadline.map_or(time_box_secs, |deadline| {
+        timeout_secs_left(deadline, time_box_secs)
+    });
     if primary_secs == 0 {
         return candidate_wall_timeout("no run wall remains for the primary candidate check");
     }
@@ -1418,7 +1426,7 @@ async fn run_recorded_on_candidate_with_wall(
         // A newly failing primary test is already a conclusive Fail. Returning
         // it now both preserves that evidence and avoids replacing it with an
         // Unverified result if the secondary touched-file run hits the wall.
-        if !newly_failing(baseline, &after.failing_ids).new.is_empty() {
+        if deadline.is_some() && !newly_failing(baseline, &after.failing_ids).new.is_empty() {
             return after;
         }
         if let Some(before) = baseline
@@ -1427,7 +1435,7 @@ async fn run_recorded_on_candidate_with_wall(
             .filter(|t| t.is_ok() && !t.files.is_empty() && touched_enabled())
         {
             let touched_secs = deadline.map_or(TOUCHED_TIME_BOX_SECS, |deadline| {
-                timeout_secs_left(deadline).min(TOUCHED_TIME_BOX_SECS)
+                timeout_secs_left(deadline, TOUCHED_TIME_BOX_SECS)
             });
             if touched_secs == 0 {
                 let mut touched = before.clone();
@@ -1459,7 +1467,7 @@ async fn run_recorded_on_candidate_with_wall(
             }
             // A timed-out touched-file check is only a partial candidate
             // measurement. It must not be represented as a full pass.
-            if ran.reason_after.starts_with("timeout:") {
+            if deadline.is_some() && ran.reason_after.starts_with("timeout:") {
                 after.status = BaselineStatus::Unverified;
                 after.reason = ran.reason_after.clone();
                 after.failing_ids.clear();
@@ -3476,6 +3484,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn x4_ample_bounded_wall_keeps_time_for_touched_after_primary_cap() {
+        let shared =
+            candidate_check_wall(Some(Duration::from_secs(600)), Duration::from_secs(180)).unwrap();
+        assert_eq!(shared, Duration::from_secs(420));
+
+        let primary = phase_time_box(Duration::from_secs(300), shared);
+        assert_eq!(primary, Duration::from_secs(300));
+        let touched = phase_time_box(Duration::from_secs(240), shared - primary);
+        assert_eq!(touched, Duration::from_secs(120));
+    }
+
     #[tokio::test]
     async fn x4_unbounded_candidate_keeps_the_independent_touched_run() {
         let dir = tempfile::tempdir().unwrap();
@@ -3505,6 +3525,31 @@ mod tests {
                 .and_then(|t| t.status_after),
             Some(BaselineStatus::Verified)
         );
+    }
+
+    #[tokio::test]
+    async fn x4_unbounded_primary_failure_still_runs_touched_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("touched-ran");
+        let mut baseline = ok_record(&[]);
+        baseline.runner = "other".into();
+        baseline.command = "echo 'FAILED t.py::new - boom'; exit 1".into();
+        baseline.touched_file_tests = Some(candidate_touched(
+            "touch touched-ran; echo '1 passed in 0s'".into(),
+        ));
+
+        let after = run_recorded_on_candidate_with_wall(
+            dir.path(),
+            &baseline,
+            30,
+            None,
+            Duration::from_secs(5),
+        )
+        .await;
+
+        assert_eq!(after.status, BaselineStatus::Verified, "{after:?}");
+        assert_eq!(after.failing_ids, vec!["t.py::new"]);
+        assert!(marker.exists(), "unbounded touched-file check did not run");
     }
 
     #[tokio::test]
