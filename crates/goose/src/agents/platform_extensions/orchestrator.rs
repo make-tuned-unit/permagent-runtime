@@ -43620,6 +43620,10 @@ pub(crate) struct GoalBranchTip {
     /// edit/write tool of the goal touched, newest first. Left on the branch;
     /// never reviewed or landed as the goal's result.
     pub(crate) skipped_checkpoints: Vec<String>,
+    /// The recorded attempt that owns `sha` when a candidate selector, rather
+    /// than branch-tip discovery, chose it. This may differ from the card's
+    /// current worker session; it never replaces that session identity.
+    pub(crate) selected_session: Option<String>,
 }
 
 impl GoalBranchTip {
@@ -43755,6 +43759,7 @@ async fn resolve_goal_branch_tip(
         recorded,
         dir,
         skipped_checkpoints,
+        selected_session: None,
     })
 }
 
@@ -43884,9 +43889,12 @@ async fn commits_ahead_of(dir: &std::path::Path, base: &str, tip: &str) -> Optio
 
 /// Re-point the card's `dispatch_evidence` at `tip.sha`: `head_commit`, the
 /// `baseline..sha` commit list, diffstat and counts. Every other evidence
-/// field (worktree, baseline, verdict, worker summary, ...) is kept. A
-/// `evidence_resync` receipt names both heads. `Err` (nothing written) when
-/// the card has no evidence or baseline, or git cannot read the range.
+/// field (baseline, verdict, worker summary, ...) is kept. A selector-owned
+/// tip also rebinds the worktree, but only to the exact recorded session's
+/// existing goal worktree at that HEAD. An `evidence_resync` receipt names
+/// both heads. `Err` (nothing written) when the card has no evidence or
+/// baseline, the selected worktree proof does not hold, or git cannot read
+/// the range.
 async fn sync_goal_evidence_to_tip(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     card: &cards::Card,
@@ -43916,6 +43924,67 @@ async fn sync_goal_evidence_to_tip(
             .await
             .ok_or_else(|| "the goal has no dispatch evidence to re-point".to_string())?,
     };
+    // A selector may choose an older attempt while the rolling evidence still
+    // names the current attempt's checkout. Bind the selected SHA to its own
+    // checkout only with three independent facts: the card records this
+    // session/SHA pair, the path is that session's actual goal worktree, and
+    // its HEAD is exactly the selected SHA. The card's `worker_session_id`
+    // remains the current worker; the distinct evidence field records whose
+    // candidate checkout landing now reads.
+    if let Some(session) = tip.selected_session.as_deref() {
+        let recorded_candidate = attempt_tips_from_meta(meta)
+            .iter()
+            .any(|candidate| {
+                candidate.session_id == session && sha_matches(&candidate.commit, &tip.sha)
+            })
+            || super::acceptance_landing::candidates_from_log(meta)
+                .iter()
+                .any(|candidate| {
+                    candidate.session.as_deref() == Some(session)
+                        && sha_matches(&candidate.tip, &tip.sha)
+                });
+        if !recorded_candidate {
+            return Err(format!(
+                "selected tip {} is not recorded for worker session {session}",
+                tip.sha
+            ));
+        }
+        let is_session_worktree = tip.dir.is_dir()
+            && tip.dir.file_name().and_then(|name| name.to_str()) == Some(session)
+            && tip
+                .dir
+                .parent()
+                .and_then(|parent| parent.file_name())
+                .and_then(|name| name.to_str())
+                == Some(goal_engine::GOAL_WORKTREES_DIR);
+        if !is_session_worktree {
+            return Err(format!(
+                "selected tip {} has no exact goal worktree for worker session {session}",
+                tip.sha
+            ));
+        }
+        let head = worktree_head_commit(&tip.dir)
+            .await
+            .ok_or_else(|| format!("selected candidate worktree for {session} has no HEAD"))?;
+        if !sha_matches(&head, &tip.sha) {
+            return Err(format!(
+                "selected candidate worktree for {session} is at {head}, not {}",
+                tip.sha
+            ));
+        }
+        evidence.insert(
+            "worktree_path".into(),
+            serde_json::json!(tip.dir.to_string_lossy()),
+        );
+        evidence.insert(
+            "worktree_source".into(),
+            serde_json::json!("selected_candidate_tip"),
+        );
+        evidence.insert(
+            "selected_candidate_session_id".into(),
+            serde_json::json!(session),
+        );
+    }
     let baseline = evidence
         .get("baseline_commit")
         .and_then(|v| v.as_str())
@@ -85053,53 +85122,76 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert_eq!(read(serde_json::Value::Null), None);
     }
 
-    /// Several candidates: the filtered-Pass earlier tip lands, not the later
-    /// unverified one.
+    /// The selected candidate may belong to an older attempt whose commit is
+    /// also the newer attempt's rolling baseline. Re-pointing the SHA without
+    /// its checkout makes the rolling range empty and leaves the verified-head
+    /// guard comparing that SHA with the newer worktree's HEAD. Bind all three
+    /// facts to the selected attempt and land its trunk-relative commit.
     #[tokio::test]
-    async fn x4_the_best_of_several_candidates_lands() {
+    async fn x4_the_best_older_candidate_rebinds_its_exact_worktree_and_lands() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        git_v1(root, &["init", "-b", "main"]);
-        git_v1(root, &["config", "user.email", "test@example.com"]);
-        git_v1(root, &["config", "user.name", "Test"]);
-        git_v1(root, &["config", "commit.gpgsign", "false"]);
-        std::fs::write(root.join("README.md"), "base\n").unwrap();
-        git_v1(root, &["add", "-A"]);
-        git_v1(root, &["commit", "-m", "base"]);
-        let base = git_v1(root, &["rev-parse", "HEAD"]);
-        git_v1(root, &["checkout", "-b", "goal/x4-multi"]);
-        std::fs::write(root.join("a.txt"), "first candidate\n").unwrap();
-        git_v1(root, &["add", "-A"]);
-        git_v1(root, &["commit", "-m", "first candidate"]);
-        let first = git_v1(root, &["rev-parse", "HEAD"]);
-        std::fs::write(root.join("b.txt"), "second candidate\n").unwrap();
-        git_v1(root, &["add", "-A"]);
-        git_v1(root, &["commit", "-m", "second candidate"]);
-        let second = git_v1(root, &["rev-parse", "HEAD"]);
-        git_v1(root, &["checkout", "main"]);
+        let (base_dir, repo, selected_worktree, trunk) =
+            b0_repo_with_goal_worktree("x4-selected-old");
+        std::fs::write(selected_worktree.join("selected.txt"), "selected\n").unwrap();
+        git_v1(&selected_worktree, &["add", "-A"]);
+        git_v1(&selected_worktree, &["commit", "-m", "selected candidate"]);
+        let selected = git_v1(&selected_worktree, &["rev-parse", "HEAD"]);
+
+        let current_session = "x4-current-new";
+        let current_worktree = base_dir
+            .path()
+            .join(goal_engine::GOAL_WORKTREES_DIR)
+            .join(current_session);
+        git_v1(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                &format!("goal/{current_session}"),
+                current_worktree.to_str().unwrap(),
+                &selected,
+            ],
+        );
+        std::fs::write(current_worktree.join("later.txt"), "later\n").unwrap();
+        git_v1(&current_worktree, &["add", "-A"]);
+        git_v1(&current_worktree, &["commit", "-m", "later candidate"]);
+        let current = git_v1(&current_worktree, &["rev-parse", "HEAD"]);
 
         let pool = test_pool().await;
         sqlx::query("UPDATE projects SET root_path = ? WHERE id = ?")
-            .bind(root.to_string_lossy().as_ref())
+            .bind(repo.to_string_lossy().as_ref())
             .bind(crate::projects::PERSONAL_PROJECT_ID)
             .execute(&pool)
             .await
             .unwrap();
+        for (session, worktree) in [
+            ("x4-selected-old", selected_worktree.as_path()),
+            (current_session, current_worktree.as_path()),
+        ] {
+            sqlx::query("INSERT INTO sessions (id, working_dir) VALUES (?, ?)")
+                .bind(session)
+                .bind(worktree.to_string_lossy().as_ref())
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
         let card = setup_goal_in_state(&pool, "review", 2).await;
         cards::set_goal_dispatch_evidence(
             &pool,
             &card.id,
             serde_json::json!({
-                "worktree_path": "/tmp/.permagent-goal-worktrees/x4-multi",
-                "head_commit": second,
-                "commits": ["second candidate", "first candidate"],
-                "baseline_commit": base,
-                "files_changed": 2,
-                "insertions": 2,
+                "worktree_path": current_worktree.to_string_lossy(),
+                "head_commit": current,
+                "commits": ["later candidate"],
+                // The live failure's rolling baseline was the selected older
+                // candidate, although that candidate is still ahead of trunk.
+                "baseline_commit": selected,
+                "files_changed": 1,
+                "insertions": 1,
                 "deletions": 0,
-                "diffstat": " a.txt | 1 +\n b.txt | 1 +\n",
-                "worker_summary": "did the work",
+                "diffstat": " later.txt | 1 +\n",
+                "worker_summary": "did the later work",
             }),
         )
         .await
@@ -85109,12 +85201,28 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             &pool,
             &card.id,
             serde_json::json!({
+                "worker_session_id": current_session,
+                "worker_session_ids": ["x4-selected-old", current_session],
+                "attempt_tips": [
+                    {
+                        "session_id": "x4-selected-old",
+                        "branch": "goal/x4-selected-old",
+                        "commit": selected,
+                        "standing": "verified_pass"
+                    },
+                    {
+                        "session_id": current_session,
+                        "branch": format!("goal/{current_session}"),
+                        "commit": current,
+                        "standing": "verified_pass"
+                    }
+                ],
                 "candidate_log": [{
                     "attempt": 1,
-                    "session": "x4-earlier-session",
-                    "tip": first,
+                    "session": "x4-selected-old",
+                    "tip": selected,
                     "standing": "verified_pass",
-                    "acceptance": {"outcome": "pass", "facts": [], "reasons": []},
+                    "acceptance": {"outcome": "pass", "facts": [], "reasons": []}
                 }],
             }),
         )
@@ -85124,18 +85232,95 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
 
         auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
 
-        assert_eq!(
-            git_v1(root, &["rev-parse", "HEAD"]),
-            first,
-            "the earlier candidate that passed the filters lands, not the later unverified one"
-        );
+        assert_eq!(git_v1(&repo, &["rev-parse", "HEAD"]), selected);
         let after = x4_meta(&pool, &card.id).await;
-        assert_eq!(after["acceptance_landing"]["basis"], "filter_pass");
-        assert_eq!(after["acceptance_landing"]["tip"], first);
         assert_eq!(
-            x4_entry(&after, &second)["acceptance"]["outcome"],
+            after["dispatch_evidence"]["worktree_path"],
+            selected_worktree.to_string_lossy().as_ref()
+        );
+        assert_eq!(
+            after["dispatch_evidence"]["selected_candidate_session_id"],
+            "x4-selected-old"
+        );
+        assert_eq!(after["worker_session_id"], current_session);
+        assert_eq!(after["dispatch_evidence"]["head_commit"], selected);
+        assert_eq!(after["dispatch_evidence"]["landing"]["outcome"], "landed");
+        assert_eq!(after["acceptance_landing"]["basis"], "filter_pass");
+        assert_eq!(after["acceptance_landing"]["tip"], selected);
+        assert_eq!(
+            x4_entry(&after, &current)["acceptance"]["outcome"],
             "unverified"
         );
+        assert_eq!(git_v1(&repo, &["rev-parse", "main"]), selected);
+        assert_ne!(selected, trunk);
+    }
+
+    /// A selected SHA is never rebound to an arbitrary repository checkout or
+    /// a goal worktree that has moved beyond it (including a scratch commit).
+    #[tokio::test]
+    async fn selected_tip_worktree_binding_refuses_fallback_and_mismatched_head() {
+        let (_base_dir, repo, worktree, baseline) =
+            b0_repo_with_goal_worktree("x4-binding-negative");
+        std::fs::write(worktree.join("candidate.txt"), "candidate\n").unwrap();
+        git_v1(&worktree, &["add", "-A"]);
+        git_v1(&worktree, &["commit", "-m", "candidate"]);
+        let candidate = git_v1(&worktree, &["rev-parse", "HEAD"]);
+        let pool = test_pool().await;
+        let card = setup_goal_in_state(&pool, "review", 1).await;
+        cards::set_goal_dispatch_evidence(
+            &pool,
+            &card.id,
+            serde_json::json!({
+                "worktree_path": worktree.to_string_lossy(),
+                "baseline_commit": baseline,
+                "head_commit": candidate,
+                "commits": ["candidate"]
+            }),
+        )
+        .await
+        .unwrap();
+        x4_merge(
+            &pool,
+            &card.id,
+            serde_json::json!({
+                "attempt_tips": [{
+                    "session_id": "x4-binding-negative",
+                    "branch": "goal/x4-binding-negative",
+                    "commit": candidate,
+                    "standing": "verified_pass"
+                }]
+            }),
+        )
+        .await;
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        let target = |dir| GoalBranchTip {
+            sha: candidate.clone(),
+            actual_tip: candidate.clone(),
+            recorded: None,
+            dir,
+            skipped_checkpoints: Vec::new(),
+            selected_session: Some("x4-binding-negative".to_string()),
+        };
+
+        let fallback_error = sync_goal_evidence_to_tip(&pool, &card, &target(repo.clone()))
+            .await
+            .unwrap_err();
+        assert!(fallback_error.contains("no exact goal worktree"));
+
+        std::fs::write(worktree.join("scratch.txt"), "scratch\n").unwrap();
+        git_v1(&worktree, &["add", "-A"]);
+        git_v1(&worktree, &["commit", "-m", "scratch checkpoint"]);
+        let mismatch_error = sync_goal_evidence_to_tip(&pool, &card, &target(worktree.clone()))
+            .await
+            .unwrap_err();
+        assert!(mismatch_error.contains("not"), "{mismatch_error}");
+
+        let after = x4_meta(&pool, &card.id).await;
+        assert_eq!(
+            after["dispatch_evidence"]["worktree_path"],
+            worktree.to_string_lossy().as_ref()
+        );
+        assert!(after["dispatch_evidence"]["selected_candidate_session_id"].is_null());
     }
 
     /// A salvaged tip (committed work whose verification could not run) is a

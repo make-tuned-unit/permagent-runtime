@@ -2073,6 +2073,7 @@ async fn point_evidence_at(
         recorded: recorded.or_else(|| Some(current.tip.clone())),
         dir: chosen.dir.clone(),
         skipped_checkpoints: Vec::new(),
+        selected_session: chosen.session.clone(),
     };
     let synced = sync_goal_evidence_to_tip(pool, card, &target).await;
     // The judged tip is the card's own tip: a failed re-point there leaves the
@@ -3066,6 +3067,7 @@ pub(super) async fn filter_best_tip_first(
             recorded,
             dir: best.dir.clone(),
             skipped_checkpoints: Vec::new(),
+            selected_session: Some(best.session.clone()),
         };
         if let Err(e) = sync_goal_evidence_to_tip(pool, card, &target).await {
             tracing::warn!(
