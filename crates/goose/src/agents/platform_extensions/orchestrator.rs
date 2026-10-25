@@ -13721,6 +13721,17 @@ impl OrchestratorClient {
                                 detail,
                             )
                             .await;
+                            // A coordinator may surface Review through this tool before
+                            // the completion tracker does. Bind its new decision at creation
+                            // so later deterministic headless salvage can use the ordinary
+                            // approval guard. Interactive and other sessions stay unbound.
+                            let mut payload = serde_json::json!({});
+                            if let Some(policy) = headless_dispatch_policy_config().filter(|policy| {
+                                policy.auto_land && self.context.session.as_ref()
+                                    .is_some_and(|session| session.id == policy.coordinator_session_id)
+                            }) {
+                                payload["minting_session_id"] = serde_json::json!(policy.coordinator_session_id);
+                            }
                             decisions::create_decision(
                                 &pool,
                                 decisions::NewDecision {
@@ -13729,7 +13740,7 @@ impl OrchestratorClient {
                                     project_id: Some(card.project_id.clone()),
                                     headline: Some(headline),
                                     detail: Some(detail),
-                                    payload: serde_json::json!({}),
+                                    payload,
                                     ..Default::default()
                                 },
                             )
@@ -69117,6 +69128,71 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             .await
             .expect_err("tier-2 approve without a jesse decision must fail via tool path");
         assert!(err.contains("requires an answered decision"), "{}", err);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy)]
+    async fn tool_path_review_decision_binds_only_the_auto_land_coordinator() {
+        for (auto_land, same_session) in [(true, true), (false, true), (true, false)] {
+            let _policy = take_headless_dispatch_policy_for_test();
+            let tmp = tempfile::tempdir().unwrap();
+            let sm = Arc::new(crate::session::SessionManager::new(
+                tmp.path().to_path_buf(),
+            ));
+            let pool = sm.pool_clone().await.unwrap();
+            let card = setup_goal_in_state(&pool, "review", 1).await;
+            let session = sm
+                .create_session(
+                    tmp.path().to_path_buf(),
+                    "review coordinator".into(),
+                    SessionType::Hidden,
+                    GooseMode::Auto,
+                )
+                .await
+                .unwrap();
+            let session_id = session.id.clone();
+            install_headless_dispatch_policy_config(HeadlessDispatchPolicyConfig {
+                pipeline_mode: PipelineMode::Default,
+                coordinator_session_id: if same_session {
+                    session_id.clone()
+                } else {
+                    "another-session".into()
+                },
+                restrict_ranked_selection_to_internal_engine: false,
+                auto_land,
+            });
+            let client = OrchestratorClient::new(PlatformExtensionContext {
+                extension_manager: None,
+                session_manager: sm,
+                session: Some(Arc::new(session)),
+            })
+            .unwrap();
+            let args = serde_json::json!({"card_id": card.id, "action": "reject"})
+                .as_object()
+                .unwrap()
+                .clone();
+            let error = client.handle_goal_advance(Some(args)).await.unwrap_err();
+            assert!(error.contains("requires an answered decision"));
+            let decision = decisions::find_open_decision_for_goal(&pool, &card.id, "approve_review")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                decision
+                    .payload
+                    .get("minting_session_id")
+                    .and_then(serde_json::Value::as_str),
+                if auto_land && same_session {
+                    Some(session_id.as_str())
+                } else {
+                    None
+                }
+            );
+            assert_eq!(
+                goal_state_for_card(&pool, &card.id).await.unwrap(),
+                GoalState::Review
+            );
+        }
     }
 
     // The code-map slicing tests moved to `super::super::code_map::tests`
