@@ -51,7 +51,8 @@ pub const FACTS_FILE: &str = "replay-facts.json";
 /// [`COMPLETES_AT_SEED_FAILS_WITH_CHANGE_WHY`] (read as validated by
 /// [`ReproducerFact::unchanged_is_validated`]).
 /// Version 3 adds qualified test-module discovery and scopes tip test cache entries.
-pub const FACTS_VERSION: u32 = 3;
+/// Version 4 uses Python method context when discovering touched test files.
+pub const FACTS_VERSION: u32 = 4;
 /// Why a snippet that failed at the seed and still fails with the change, with
 /// different failure output, is judged `unchanged`. Shared verbatim by the
 /// harness's `judge_reproducer_runs`.
@@ -1212,6 +1213,18 @@ pub fn apply_offline_facts(
     };
     let work = scratch.join(format!("{}-{}", run.task_id.replace('/', "_"), run.nanos));
     let _cleanup = Scratch(work.clone());
+    // Git's default hunk header often names only the outer class, even when
+    // a method body changed. That can spend the bounded test scope on broad
+    // class references and omit callers of the changed method. Select Git's
+    // Python driver for this command without changing the repository/config.
+    std::fs::create_dir_all(&work).context("creating offline-facts scratch")?;
+    let attributes = work.join("python-diff.attributes");
+    std::fs::write(&attributes, "*.py diff=python\n")
+        .context("writing offline-facts Python diff attributes")?;
+    let attributes = attributes
+        .canonicalize()
+        .context("resolving Python diff attributes")?;
+    let attributes_config = format!("core.attributesFile={}", attributes.display());
     let mut seed_exported = false;
     let mut seed_reproducer: Option<Side> = None;
     let snippet_file = work.join("reproducer.py");
@@ -1249,8 +1262,22 @@ pub fn apply_offline_facts(
         let scope = related_tests(&changed, &seed_files);
         // Lane T2: whole seed test files that mention a symbol the tip changed.
         let scope = {
-            let diff =
-                git_lines(&ws, &["diff", "-U0", &seed, &sha, "--", "*.py"]).unwrap_or_default();
+            let diff = git_lines(
+                &ws,
+                &[
+                    "-c",
+                    &attributes_config,
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "-U0",
+                    &seed,
+                    &sha,
+                    "--",
+                    "*.py",
+                ],
+            )
+            .unwrap_or_default();
             let symbols = changed_symbols(&diff);
             if symbols.is_empty() {
                 scope
@@ -2857,6 +2884,91 @@ mod tests {
             "file": "../a.py", "command": "python3 a", "code": "x"}});
         assert!(generated_reproducer_in(&bad).is_none());
         assert!(generated_reproducer_in(&json!({})).is_none());
+    }
+
+    #[test]
+    fn method_body_change_runs_method_tests_instead_of_broad_class_tests() {
+        let dir = tempfile::tempdir().unwrap();
+        let run_dir = dir.path().join("t-demo__task-3-1790000000003-0");
+        let ws = run_dir.join("workspace");
+        std::fs::create_dir_all(ws.join("pkg")).unwrap();
+        std::fs::create_dir_all(ws.join("tests")).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&ws)
+                .args(["-c", "user.email=a@b.c", "-c", "user.name=x"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        let source = "class QuerySet:\n    def in_bulk(self, values):\n        return values\n";
+        std::fs::write(ws.join("pkg/query.py"), source).unwrap();
+        for name in ["basic", "queries", "objects", "other"] {
+            std::fs::write(
+                ws.join(format!("tests/test_{name}.py")),
+                "from pkg.query import QuerySet\n# QuerySet\n# QuerySet\n",
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            ws.join("tests/test_lookup.py"),
+            "def test_bulk():\n    assert manager.in_bulk([1]) == [1]\n",
+        )
+        .unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "seed"]);
+        let seed = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-qb", "goal/s1"]);
+        std::fs::write(
+            ws.join("pkg/query.py"),
+            source.replace("return values", "return []"),
+        )
+        .unwrap();
+        git(&["commit", "-qam", "change method body"]);
+        let tip = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", "main"]);
+        let config_before = std::fs::read(ws.join(".git/config")).unwrap();
+
+        struct MethodRunner(RefCell<Vec<String>>);
+        impl CommandRunner for MethodRunner {
+            fn run(&self, dir: &Path, command: &str, _: Duration) -> CommandOutput {
+                self.0.borrow_mut().push(command.to_string());
+                assert!(command.ends_with("tests/test_lookup.py"), "{command}");
+                if dir.ends_with("seed") {
+                    out(0, "1 passed")
+                } else {
+                    out(1, "FAILED tests/test_lookup.py::test_bulk - AssertionError")
+                }
+            }
+        }
+        let runner = MethodRunner(RefCell::new(Vec::new()));
+        let run = RunDirRef {
+            tier: "t".into(),
+            task_id: "demo__task-3".into(),
+            dir: run_dir,
+            nanos: 1_790_000_000_003,
+        };
+        let mut task = task_with(&tip);
+        apply_offline_facts(&mut task, &run, &runner, &dir.path().join("scratch"), false).unwrap();
+        assert_eq!(runner.0.borrow().len(), 2);
+        assert_eq!(task.candidates[0].evidence.newly_failing_tests, Some(true));
+        let facts = load_cache(&run.dir.join(FACTS_FILE), &seed).unwrap();
+        assert_eq!(facts.tips[&tip].scope, vec!["tests/test_lookup.py"]);
+        assert_eq!(
+            std::fs::read(ws.join(".git/config")).unwrap(),
+            config_before
+        );
+        assert!(!ws.join(".git/info/attributes").exists());
+        assert!(git(&["status", "--porcelain"]).is_empty());
+        assert!(
+            !dir.path()
+                .join("scratch/demo__task-3-1790000000003")
+                .exists()
+        );
     }
 
     /// Lane T2: the symbols a tip's diff changes, the seed test files that
