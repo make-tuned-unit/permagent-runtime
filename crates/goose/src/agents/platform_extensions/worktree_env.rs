@@ -71,6 +71,7 @@ use std::process::Stdio;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime};
 
+use fs2::FileExt;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -2365,6 +2366,9 @@ pub fn spec_step_is_env_only(file: &str, expr: &str) -> bool {
 }
 
 const SPEC_CONSTRAINTS_FILE: &str = "spec-constraints.txt";
+const PYTHON_CACHE_KEY_FILE: &str = "python-cache-key";
+const CACHED_COMPAT_CONSTRAINTS_FILE: &str = "compatibility-constraints.txt";
+const CACHED_COMPAT_CONSTRAINTS_LOCK: &str = "compatibility-constraints.lock";
 
 /// The spec's pins as constraint lines: a bare package name constrains
 /// nothing, so it is dropped.
@@ -2522,8 +2526,16 @@ fn plan_python(ctx: &PlanContext<'_>, project: &DetectedProject) -> Plan {
     let marker = entry.join("ready.json");
     // Reuse is real only through uv's cache; pip reinstalls from its wheel cache.
     plan.cache_hit = uv.is_some() && marker.is_file();
-    plan.cache_key = Some(key);
+    plan.cache_key = Some(key.clone());
     plan.marker = Some(marker);
+    // Collection-time compatibility repair happens after bootstrap. Give it
+    // only this already-derived cache identity, never a path supplied by a
+    // worker, so a successful known-signature pin can be reused by the next
+    // same-environment attempt without sharing the mutable venv itself.
+    let _ = fs::write(
+        ctx.layout.run_dir(ctx.run_id).join(PYTHON_CACHE_KEY_FILE),
+        &key,
+    );
 
     let venv = ctx.layout.venv_dir(ctx.run_id);
     let vpy = venv
@@ -2593,9 +2605,27 @@ fn plan_python(ctx: &PlanContext<'_>, project: &DetectedProject) -> Plan {
 
     let targets = python_install_targets(&meta, spec.as_ref().map(|(spec, _, _)| *spec));
     // Lane E3: the spec's install target leads; its pins are written to a
-    // constraints file (spec first; lane E2's signature pins join it later).
+    // constraints file. Successful host-recognized compatibility repairs for
+    // this exact runtime/manifest/spec cache key join them; a worker's own pip
+    // commands are never consulted.
     let mut spec_constraints: Option<String> = None;
     let mut spec_requirements: Vec<String> = Vec::new();
+    let mut install_constraint_pins = spec
+        .as_ref()
+        .map(|(spec, _, _)| spec_pin_lines(spec))
+        .unwrap_or_default();
+    let cached_compatibility = cached_compatibility_pins(&entry);
+    for pin in &cached_compatibility {
+        if !install_constraint_pins.contains(pin) {
+            install_constraint_pins.push(pin.clone());
+        }
+    }
+    if !cached_compatibility.is_empty() {
+        plan.notes.push(format!(
+            "reused host-recognized compatibility constraints: {}",
+            cached_compatibility.join(", ")
+        ));
+    }
     if let Some((spec, repo, version)) = &spec {
         let (target, non_editable) = spec_install_target(spec.install);
         if target.is_empty() {
@@ -2608,27 +2638,30 @@ fn plan_python(ctx: &PlanContext<'_>, project: &DetectedProject) -> Plan {
                 spec.install
             ));
         }
-        let pins = spec_pin_lines(spec);
-        if !pins.is_empty() {
-            let file = ctx.layout.run_dir(ctx.run_id).join(SPEC_CONSTRAINTS_FILE);
-            if let Some(parent) = file.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let header = format!("# official spec {repo}@{version}\n");
-            if let Err(error) = fs::write(&file, format!("{header}{}\n", pins.join("\n"))) {
-                plan.blocked = Some(format!(
-                    "cannot write official environment constraints: {error}"
-                ));
-                return plan;
-            }
-            spec_constraints = Some(file.to_string_lossy().into_owned());
-        }
         spec_requirements = spec
             .requirements
             .iter()
             .filter(|r| project.dir.join(r).is_file())
             .map(|r| (*r).to_string())
             .collect();
+    }
+    if !install_constraint_pins.is_empty() {
+        let file = ctx.layout.run_dir(ctx.run_id).join(SPEC_CONSTRAINTS_FILE);
+        if let Some(parent) = file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let header = spec.as_ref().map_or_else(
+            || "# host-recognized compatibility constraints\n".to_string(),
+            |(_, repo, version)| format!("# official spec {repo}@{version} and host-recognized compatibility constraints\n"),
+        );
+        if let Err(error) = fs::write(
+            &file,
+            format!("{header}{}\n", install_constraint_pins.join("\n")),
+        ) {
+            plan.blocked = Some(format!("cannot write environment constraints: {error}"));
+            return plan;
+        }
+        spec_constraints = Some(file.to_string_lossy().into_owned());
     }
     let uv_install = |target: &Vec<String>, offline: bool| -> Option<Cmd> {
         let uv = uv.as_ref()?.to_string_lossy().into_owned();
@@ -2806,10 +2839,9 @@ fn plan_python(ctx: &PlanContext<'_>, project: &DetectedProject) -> Plan {
             import_name: python_import_name(&project.dir),
             version_files: scm_version_files(&project.dir),
             constraints: ctx.layout.run_dir(ctx.run_id).join(LEGACY_COMPAT_FILE),
-            spec_pins: spec
-                .as_ref()
-                .map(|(s, _, _)| spec_pin_lines(s))
-                .unwrap_or_default(),
+            // Any later signature repair must retain both official pins and
+            // compatibility pins learned for this exact cache identity.
+            spec_pins: install_constraint_pins.clone(),
         });
         plan.install_summary = format!(
             "{} install {}",
@@ -3469,6 +3501,83 @@ fn legacy_repair(
     }
 }
 
+fn cached_compatibility_pins(cache_entry: &Path) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(cache_entry.join(CACHED_COMPAT_CONSTRAINTS_FILE)) else {
+        return Vec::new();
+    };
+    LEGACY_PINS
+        .iter()
+        .filter(|known| text.lines().any(|line| line.trim() == **known))
+        .map(|pin| (*pin).to_string())
+        .collect()
+}
+
+fn python_cache_entry_for_run(run_dir: &Path) -> Option<PathBuf> {
+    let key = fs::read_to_string(run_dir.join(PYTHON_CACHE_KEY_FILE)).ok()?;
+    let key = key.trim();
+    if key.len() != 16 || !key.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let root = run_dir.parent()?.parent()?;
+    let entry = root.join("cache").join(format!("python-{key}"));
+    let marker = fs::read_to_string(entry.join("ready.json")).ok()?;
+    let recorded = serde_json::from_str::<serde_json::Value>(&marker)
+        .ok()?
+        .get("cache_key")?
+        .as_str()?
+        .to_string();
+    (recorded == key).then_some(entry)
+}
+
+/// Persist only pins from the fixed host signature matrix, and only after the
+/// host repair actually succeeded. The per-attempt venv remains isolated; the
+/// cache carries only deterministic resolution input for the same cache key.
+fn persist_successful_collection_repair(run_dir: &Path, pins: &[&str], succeeded: bool) -> bool {
+    if !succeeded {
+        return false;
+    }
+    let allowed: Vec<&'static str> = LEGACY_PINS
+        .iter()
+        .copied()
+        .filter(|known| pins.contains(known))
+        .collect();
+    if allowed.is_empty() {
+        return false;
+    }
+    let Some(entry) = python_cache_entry_for_run(run_dir) else {
+        return false;
+    };
+    let Ok(lock) = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(entry.join(CACHED_COMPAT_CONSTRAINTS_LOCK))
+    else {
+        return false;
+    };
+    if lock.lock_exclusive().is_err() {
+        return false;
+    }
+    let mut merged = cached_compatibility_pins(&entry);
+    for pin in allowed {
+        if !merged.iter().any(|present| present == pin) {
+            merged.push(pin.to_string());
+        }
+    }
+    merged.sort_by_key(|pin| {
+        LEGACY_PINS
+            .iter()
+            .position(|known| *known == pin.as_str())
+            .unwrap_or(LEGACY_PINS.len())
+    });
+    let path = entry.join(CACHED_COMPAT_CONSTRAINTS_FILE);
+    let tmp = entry.join(format!("{CACHED_COMPAT_CONSTRAINTS_FILE}.tmp"));
+    let persisted = fs::write(&tmp, format!("{}\n", merged.join("\n"))).is_ok()
+        && fs::rename(&tmp, &path).is_ok();
+    let _ = fs2::FileExt::unlock(&lock);
+    persisted
+}
+
 fn collection_constraint_lines(run_dir: &Path, pins: &[&str]) -> String {
     let mut lines = String::new();
     for file in [
@@ -3531,13 +3640,25 @@ pub fn repair_collection_dependencies(
             .find(|(k, _)| k == "PATH")
             .map(|(_, v)| v.clone()),
     };
-    run_logged(
+    let succeeded = run_logged(
         &runner,
         &cmd,
         &run_dir.join("collection-repair.log"),
         Instant::now() + Duration::from_secs(secs),
     )
-    .0
+    .0;
+    if succeeded {
+        let persisted = persist_successful_collection_repair(run_dir, &pins, true);
+        append_log(
+            &run_dir.join("collection-repair.log"),
+            if persisted {
+                "[permagent] saved host-recognized compatibility pins for the next same-environment attempt\n"
+            } else {
+                "[permagent] compatibility repair succeeded for this attempt; its pins could not be saved for reuse\n"
+            },
+        );
+    }
+    succeeded
 }
 
 // ── Node ──────────────────────────────────────────────────────────────────
@@ -9178,6 +9299,144 @@ mod tests {
             "unrelated assertion",
             5
         ));
+    }
+
+    fn make_python_cache_entry_ready(layout: &EnvLayout, plan: &Plan) -> PathBuf {
+        let key = plan.cache_key.as_deref().expect("python cache key");
+        let entry = layout.cache_entry(Ecosystem::Python, key);
+        fs::create_dir_all(&entry).unwrap();
+        write(
+            &entry,
+            "ready.json",
+            &serde_json::json!({"cache_key": key}).to_string(),
+        );
+        entry
+    }
+
+    /// A collection repair is resolution knowledge for this exact environment,
+    /// not mutable venv state: the next isolated venv with the same cache key
+    /// receives every successfully learned known pin on every install path.
+    #[test]
+    fn e6_successful_collection_repairs_merge_and_reuse_for_the_same_key() {
+        let worktree = tempfile::tempdir().unwrap();
+        e2_python_tree(worktree.path());
+        write(worktree.path(), "requirements-dev.txt", "pytest\npytest-httpbin\n");
+        e3_marker(worktree.path(), "psf/requests", "2.27");
+        let state = tempfile::tempdir().unwrap();
+        let layout = EnvLayout::at(state.path());
+        let runner = e3_runner();
+
+        let first = plan_bootstrap(worktree.path(), "repair-1", &layout, &runner, options());
+        let entry = make_python_cache_entry_ready(&layout, &first.plans[0]);
+        assert!(persist_successful_collection_repair(
+            &layout.run_dir("repair-1"),
+            &["markupsafe<2.1"],
+            true,
+        ));
+        assert!(persist_successful_collection_repair(
+            &layout.run_dir("repair-1"),
+            &["setuptools<81"],
+            true,
+        ));
+        assert_eq!(
+            cached_compatibility_pins(&entry),
+            vec!["setuptools<81".to_string(), "markupsafe<2.1".to_string()]
+        );
+
+        let second = plan_bootstrap(worktree.path(), "repair-2", &layout, &runner, options());
+        assert!(second.plans[0].cache_hit, "same key uses the cached resolution");
+        let constraints = layout.run_dir("repair-2").join(SPEC_CONSTRAINTS_FILE);
+        let text = fs::read_to_string(&constraints).unwrap();
+        assert!(text.contains("setuptools<81\n"), "{text}");
+        assert!(text.contains("markupsafe<2.1\n"), "{text}");
+        assert!(second.plans[0]
+            .notes
+            .iter()
+            .any(|note| note.contains("reused host-recognized compatibility constraints")));
+
+        let install_commands: Vec<&Cmd> = second.plans[0]
+            .steps
+            .iter()
+            .flat_map(|step| &step.attempts)
+            .filter(|cmd| cmd.argv.windows(2).any(|args| args == ["pip", "install"]))
+            .collect();
+        assert!(!install_commands.is_empty());
+        let constraints_s = constraints.to_string_lossy().into_owned();
+        for cmd in install_commands {
+            assert!(
+                cmd.argv.windows(2).any(|args| {
+                    args[0] == "-c" && args[1].as_str() == constraints_s.as_str()
+                }) || cmd.env.iter().any(|(key, value)| {
+                    key == "PIP_CONSTRAINT" && value == &constraints_s
+                }),
+                "every uv/pip, online/offline, project/dev install keeps the learned pins: {}",
+                cmd.display()
+            );
+        }
+    }
+
+    #[test]
+    fn e6_failed_or_unrecognized_collection_repairs_are_never_persisted() {
+        let state = tempfile::tempdir().unwrap();
+        let layout = EnvLayout::at(state.path());
+        let run = layout.run_dir("repair-refused");
+        fs::create_dir_all(&run).unwrap();
+        write(&run, PYTHON_CACHE_KEY_FILE, "0123456789abcdef");
+        let entry = layout.cache_entry(Ecosystem::Python, "0123456789abcdef");
+        fs::create_dir_all(&entry).unwrap();
+        write(
+            &entry,
+            "ready.json",
+            r#"{"cache_key":"0123456789abcdef"}"#,
+        );
+
+        assert!(!persist_successful_collection_repair(
+            &run,
+            &["markupsafe<2.1"],
+            false,
+        ));
+        assert!(!persist_successful_collection_repair(
+            &run,
+            &["worker-chosen-package==1"],
+            true,
+        ));
+        assert!(cached_compatibility_pins(&entry).is_empty());
+        assert!(!entry.join(CACHED_COMPAT_CONSTRAINTS_FILE).exists());
+    }
+
+    #[test]
+    fn e6_compatibility_repairs_do_not_cross_cache_keys() {
+        let worktree = tempfile::tempdir().unwrap();
+        e2_python_tree(worktree.path());
+        let state = tempfile::tempdir().unwrap();
+        let layout = EnvLayout::at(state.path());
+        let runner = e3_runner();
+
+        let first = plan_bootstrap(worktree.path(), "key-a", &layout, &runner, options());
+        make_python_cache_entry_ready(&layout, &first.plans[0]);
+        assert!(persist_successful_collection_repair(
+            &layout.run_dir("key-a"),
+            &["markupsafe<2.1"],
+            true,
+        ));
+
+        // setup.py is part of PYTHON_KEY_FILES, so this is a different
+        // runtime/manifest/spec identity and must not inherit key A's repair.
+        write(
+            worktree.path(),
+            "setup.py",
+            "from setuptools import setup\nsetup(name='mypkg', install_requires=['six'])\n",
+        );
+        let different = plan_bootstrap(worktree.path(), "key-b", &layout, &runner, options());
+        assert_ne!(first.plans[0].cache_key, different.plans[0].cache_key);
+        assert!(!layout
+            .run_dir("key-b")
+            .join(SPEC_CONSTRAINTS_FILE)
+            .exists());
+        assert!(different.plans[0]
+            .notes
+            .iter()
+            .all(|note| !note.contains("reused host-recognized")));
     }
 
     #[test]
