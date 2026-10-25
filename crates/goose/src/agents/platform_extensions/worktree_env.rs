@@ -2626,7 +2626,7 @@ fn plan_python(ctx: &PlanContext<'_>, project: &DetectedProject) -> Plan {
             cached_compatibility.join(", ")
         ));
     }
-    if let Some((spec, repo, version)) = &spec {
+    if let Some((spec, _, _)) = &spec {
         let (target, non_editable) = spec_install_target(spec.install);
         if target.is_empty() {
             plan.notes
