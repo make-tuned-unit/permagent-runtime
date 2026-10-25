@@ -601,7 +601,9 @@ impl RequestLog {
         self.write_provenance()?;
         if let Some(mut writer) = self.writer.take() {
             writer.flush()?;
+            drop(writer);
             if self.retain_request {
+                fs_err::rename(&self.temp_path, self.temp_path.with_extension("completed.jsonl"))?;
                 return Ok(());
             }
             let logs_dir = Paths::in_state_dir("logs");
@@ -719,7 +721,9 @@ mod tests {
             }
             let mut requests = Vec::new();
             for entry in std::fs::read_dir(Paths::in_state_dir("logs")).unwrap() {
-                let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+                let path = entry.unwrap().path();
+                assert_eq!(path.to_string_lossy().ends_with(".completed.jsonl"), retain);
+                let text = std::fs::read_to_string(path).unwrap();
                 let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
                 let request = lines[0]["input"]["request"].as_u64().unwrap() as usize;
                 assert_eq!(lines[1]["completed"].as_u64(), Some(request as u64));
