@@ -365,11 +365,18 @@ fn skip_whitespace(text: &str, mut at: usize) -> usize {
     at
 }
 
+/// Mutation verbs that are too ambiguous to classify affirmatively, but are
+/// unambiguous when directly governed by an explicit prohibition.
+const NEGATED_ONLY_CHANGE_KEYWORDS: &[&str] = &["edit", "write", "touch", "alter"];
+
 fn change_action_at(text: &str, at: usize) -> Option<usize> {
-    CHANGE_KEYWORDS.iter().find_map(|keyword| {
-        let action = keyword.trim();
-        whole_word_at(text, at, action).then_some(at + action.len())
-    })
+    CHANGE_KEYWORDS
+        .iter()
+        .chain(NEGATED_ONLY_CHANGE_KEYWORDS.iter())
+        .find_map(|keyword| {
+            let action = keyword.trim();
+            whole_word_at(text, at, action).then_some(at + action.len())
+        })
 }
 
 /// The next coordinated action after a negated action. Only commas and the
@@ -1005,6 +1012,9 @@ mod tests {
             "Audit only; don't add and update files.",
             "Inspect only; must not rename or remove files.",
             "Report only; do not implement, refactor, patch, or commit changes.",
+            "Review only; do not edit or create files.",
+            "Report only; don't write, modify, or delete files.",
+            "Audit only; must not touch and alter files.",
         ] {
             assert!(!infer_expects_change(&[], description), "{description}");
         }
@@ -1043,6 +1053,8 @@ mod tests {
             "Review first. Do not modify files. Then fix the implementation.",
             "Review; do not modify files; fix the implementation.",
             "Review; do not modify but fix the implementation.",
+            "Review; do not edit or create files; then fix the implementation.",
+            "Report only; don't write, touch, or alter files, but fix the bug.",
         ] {
             assert!(infer_expects_change(&[], description), "{description}");
         }
@@ -1063,6 +1075,25 @@ mod tests {
             &[],
             "Review only; do not modify, creator, or delete files.",
         ));
+    }
+
+    #[test]
+    fn negated_action_list_handles_unicode_boundaries_and_short_suffixes() {
+        for text in ["do not", "don't", "must not", "do not ", "must not 🦀"] {
+            assert_eq!(
+                normalize_explicit_change_prohibitions(text),
+                text.to_ascii_lowercase()
+            );
+        }
+
+        // Unicode alphanumerics are word characters, so neither an embedded
+        // prefix nor an action fragment is mistaken for a whole word.
+        for text in [
+            "Review édo not edit or create files.",
+            "Review; do not edité or create files.",
+        ] {
+            assert!(infer_expects_change(&[], text), "{text}");
+        }
     }
 
     #[test]
