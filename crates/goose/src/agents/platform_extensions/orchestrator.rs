@@ -67626,15 +67626,29 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         );
     }
 
-    /// Missing proof and proof bound to another head retain the original
-    /// contract-bearing no-diff refusal.
+    /// Missing proof, or proof whose live bindings no longer hold, retains
+    /// the original contract-bearing no-diff refusal.
     #[tokio::test]
     async fn missing_or_stale_already_satisfied_receipt_remains_unmeasured() {
-        for (name, receipt_head) in [
-            ("already-satisfied-missing", None),
+        #[derive(Clone, Copy)]
+        enum InvalidProof {
+            Missing,
+            WrongHead,
+            DirtyWorktree,
+            WrongSession,
+            TrunkAdvanced,
+        }
+        for (name, invalid) in [
+            ("already-satisfied-missing", InvalidProof::Missing),
+            ("already-satisfied-wrong-head", InvalidProof::WrongHead),
+            ("already-satisfied-dirty", InvalidProof::DirtyWorktree),
             (
-                "already-satisfied-stale",
-                Some("1111111111111111111111111111111111111111"),
+                "already-satisfied-wrong-session",
+                InvalidProof::WrongSession,
+            ),
+            (
+                "already-satisfied-trunk-advanced",
+                InvalidProof::TrunkAdvanced,
             ),
         ] {
             let (_tmp, repo, worktree, baseline) = b0_repo_with_goal_worktree(name);
@@ -67648,17 +67662,47 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 serde_json::json!([]),
             )
             .await;
-            if let Some(receipt_head) = receipt_head {
-                b0_stamp_already_satisfied(&pool, &card.id, receipt_head, &baseline).await;
-            } else {
-                persist_card_meta(&pool, &card.id, |m| {
-                    m.insert(
-                        TASK_CONTRACT_METADATA_KEY.to_string(),
-                        serde_json::json!({"text": "Apply the requested change."}),
-                    );
-                })
-                .await
-                .unwrap();
+            match invalid {
+                InvalidProof::Missing => {
+                    persist_card_meta(&pool, &card.id, |m| {
+                        m.insert(
+                            TASK_CONTRACT_METADATA_KEY.to_string(),
+                            serde_json::json!({"text": "Apply the requested change."}),
+                        );
+                    })
+                    .await
+                    .unwrap();
+                }
+                InvalidProof::WrongHead => {
+                    b0_stamp_already_satisfied(
+                        &pool,
+                        &card.id,
+                        "1111111111111111111111111111111111111111",
+                        &baseline,
+                    )
+                    .await;
+                }
+                InvalidProof::DirtyWorktree => {
+                    b0_stamp_already_satisfied(&pool, &card.id, &baseline, &baseline).await;
+                    std::fs::write(worktree.join("unfinished.txt"), "still working\n").unwrap();
+                }
+                InvalidProof::WrongSession => {
+                    b0_stamp_already_satisfied(&pool, &card.id, &baseline, &baseline).await;
+                    persist_card_meta(&pool, &card.id, |m| {
+                        m.insert(
+                            "worker_session_id".to_string(),
+                            serde_json::json!("later-worker-session"),
+                        );
+                    })
+                    .await
+                    .unwrap();
+                }
+                InvalidProof::TrunkAdvanced => {
+                    b0_stamp_already_satisfied(&pool, &card.id, &baseline, &baseline).await;
+                    std::fs::write(repo.join("later.txt"), "later trunk work\n").unwrap();
+                    git_v1(&repo, &["add", "later.txt"]);
+                    git_v1(&repo, &["commit", "-m", "advance trunk after receipt"]);
+                }
             }
             let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
 
