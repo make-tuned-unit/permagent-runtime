@@ -55870,6 +55870,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         ) -> (
             Option<String>,
             cards::Card,
+            sqlx::Pool<sqlx::Sqlite>,
             tempfile::TempDir,
             tempfile::TempDir,
         ) {
@@ -55949,10 +55950,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
             let held = maybe_hold_review(&pool, &card, false, None).await.unwrap();
             let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
-            (held, card, trunk, goal_dir)
+            (held, card, pool, trunk, goal_dir)
         }
 
-        let (held, card, _trunk, goal_dir) = run(Shape::Satisfied).await;
+        let (held, card, pool, _trunk, goal_dir) = run(Shape::Satisfied).await;
         assert!(
             held.is_none(),
             "already satisfied at baseline must Allow: {held:?}"
@@ -55993,7 +55994,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 "the trunk's copy of the file differs from what was verified",
             ),
         ] {
-            let (held, card, _trunk, _goal_dir) = run(shape).await;
+            let (held, card, _pool, _trunk, _goal_dir) = run(shape).await;
             assert!(held.is_some(), "{why}");
             assert!(
                 card.metadata_json
