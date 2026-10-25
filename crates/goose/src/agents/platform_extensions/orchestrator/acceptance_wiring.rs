@@ -358,6 +358,32 @@ async fn evaluate_candidate(
     AcceptanceFilter::default().evaluate(&input)
 }
 
+/// Test seam for production-path fixtures that need an earlier candidate's
+/// real filter facts before the current candidate is evaluated.
+#[cfg(test)]
+pub(super) async fn evaluate_prior_candidate_for_test(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card: &cards::Card,
+    diff: &str,
+    dir: &std::path::Path,
+    session: &str,
+    tip: &str,
+) -> AcceptanceVerdict {
+    evaluate_candidate(
+        pool,
+        card,
+        diff,
+        Some(dir),
+        Some(session),
+        tip,
+        false,
+        None,
+        Some(dir),
+        None,
+    )
+    .await
+}
+
 /// The commits the candidate owns — the goal's seed and everything it made on
 /// top of it — so a worker reading its own `git show <seed>:path` or
 /// `git diff HEAD~1` is not a history read. b11 (astropy-14309): the input

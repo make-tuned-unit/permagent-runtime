@@ -50509,6 +50509,42 @@ mod tests {
         stamp_verify_exchange(pool, card_id, true).await;
     }
 
+    /// Record the same genuine host-shaped verify exchange for an existing
+    /// attempt without changing which attempt the goal currently names.
+    async fn stamp_successful_verify_for_session(
+        pool: &sqlx::Pool<sqlx::Sqlite>,
+        session_id: &str,
+    ) {
+        use crate::conversation::message::MessageContent;
+        use rmcp::model::{CallToolRequestParams, CallToolResult, Content};
+
+        let call_id = format!("call-{}", uuid::Uuid::new_v4());
+        append_tool_message(
+            pool,
+            session_id,
+            "assistant",
+            MessageContent::tool_request(
+                &call_id,
+                Ok(CallToolRequestParams::new("developer__verify")),
+            ),
+        )
+        .await;
+        let mut result = CallToolResult::success(vec![Content::text("all checks passed")]);
+        result.structured_content = Some(serde_json::json!({
+            "kind": crate::agents::platform_extensions::developer::verify::VERIFICATION_OBSERVATION_KIND,
+            "command": "test",
+            "verdict": "pass",
+            "evidence": "all checks passed",
+        }));
+        append_tool_message(
+            pool,
+            session_id,
+            "user",
+            MessageContent::tool_response(&call_id, Ok(result)),
+        )
+        .await;
+    }
+
     /// R43b-c: set a card's `metadata_json.acceptance_criteria` directly, so
     /// a test can drive [`goal_still_carries_an_unresolved_unverified_ac`]
     /// through the real `auto_land_headless_goal` entry point rather than
@@ -85255,6 +85291,189 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert_ne!(selected, trunk);
     }
 
+    /// The live sphinx-8035 shape: both attempts are Unverified at score zero,
+    /// so the ordinary minimal-diff tie-break selects the smaller older tip.
+    /// Its rolling range is empty because it is also the newer attempt's
+    /// baseline, but its trunk-relative commit is verified in its own exact
+    /// checkout and lands without another dispatch.
+    #[tokio::test]
+    #[serial_test::serial(routing_env)]
+    async fn x4_minimal_diff_unverified_tie_lands_the_exact_older_worktree() {
+        let _mode = ModeGuard::set(AcceptanceMode::Filters);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(0.0), vec![]);
+        let (base_dir, repo, selected_worktree, trunk) =
+            b0_repo_with_goal_worktree("x4-minimal-old");
+        std::fs::write(selected_worktree.join("selected.txt"), "selected\n").unwrap();
+        git_v1(&selected_worktree, &["add", "-A"]);
+        git_v1(&selected_worktree, &["commit", "-m", "selected candidate"]);
+        let selected = git_v1(&selected_worktree, &["rev-parse", "HEAD"]);
+
+        let selected_session = "x4-minimal-old";
+        let current_session = "x4-minimal-current";
+        let current_worktree = base_dir
+            .path()
+            .join(goal_engine::GOAL_WORKTREES_DIR)
+            .join(current_session);
+        git_v1(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                &format!("goal/{current_session}"),
+                current_worktree.to_str().unwrap(),
+                &selected,
+            ],
+        );
+        std::fs::write(current_worktree.join("later.txt"), "later\n").unwrap();
+        git_v1(&current_worktree, &["add", "-A"]);
+        git_v1(&current_worktree, &["commit", "-m", "later candidate"]);
+        let current = git_v1(&current_worktree, &["rev-parse", "HEAD"]);
+
+        let pool = test_pool().await;
+        sqlx::query("UPDATE projects SET root_path = ? WHERE id = ?")
+            .bind(repo.to_string_lossy().as_ref())
+            .bind(crate::projects::PERSONAL_PROJECT_ID)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (session, worktree) in [
+            (selected_session, selected_worktree.as_path()),
+            (current_session, current_worktree.as_path()),
+        ] {
+            sqlx::query("INSERT INTO sessions (id, working_dir) VALUES (?, ?)")
+                .bind(session)
+                .bind(worktree.to_string_lossy().as_ref())
+                .execute(&pool)
+                .await
+                .unwrap();
+            stamp_successful_verify_for_session(&pool, session).await;
+        }
+        let card = setup_goal_in_state(&pool, "review", 2).await;
+        cards::set_goal_dispatch_evidence(
+            &pool,
+            &card.id,
+            serde_json::json!({
+                "worktree_path": current_worktree.to_string_lossy(),
+                "head_commit": current,
+                "commits": ["later candidate"],
+                "baseline_commit": selected,
+                "files_changed": 1,
+                "insertions": 1,
+                "deletions": 0,
+                "diffstat": " later.txt | 1 +\n",
+                "worker_summary": "did the later work",
+            }),
+        )
+        .await
+        .unwrap();
+        let card_for_selected = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        let selected_diff = git_v1(
+            &selected_worktree,
+            &["diff", &format!("{trunk}..{selected}")],
+        );
+        let selected_diff_lines =
+            permagent_eval::selector::diff_changed_lines(&selected_diff).unwrap();
+        let selected_verdict = acceptance_wiring::evaluate_prior_candidate_for_test(
+            &pool,
+            &card_for_selected,
+            &selected_diff,
+            &selected_worktree,
+            selected_session,
+            &selected,
+        )
+        .await;
+        let mut selected_acceptance =
+            super::super::acceptance_landing::CandidateAcceptance::from_verdict(
+                &selected_verdict,
+            );
+        assert_eq!(
+            selected_acceptance.tier(),
+            super::super::acceptance_landing::LandingTier::Unverified
+        );
+        selected_acceptance.score = Some(0.0);
+        x4_merge(
+            &pool,
+            &card.id,
+            serde_json::json!({
+                "worker_session_id": current_session,
+                "worker_session_ids": [selected_session, current_session],
+                // No escalation remains after this stronger second attempt.
+                "worker_escalated": {"session": current_session},
+                "attempt_tips": [
+                    {
+                        "session_id": selected_session,
+                        "branch": format!("goal/{selected_session}"),
+                        "commit": selected,
+                        "standing": "verified_pass"
+                    },
+                    {
+                        "session_id": current_session,
+                        "branch": format!("goal/{current_session}"),
+                        "commit": current,
+                        "standing": "verified_pass"
+                    }
+                ],
+                "candidate_log": [{
+                    "attempt": 1,
+                    "session": selected_session,
+                    "tip": selected,
+                    "standing": "verified_pass",
+                    "baseline": trunk,
+                    "diff_lines": selected_diff_lines,
+                    "acceptance": selected_acceptance.to_value()
+                }],
+            }),
+        )
+        .await;
+        let decision = v2_review_decision(&pool, &card.id, Some("coord-session-1")).await;
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+
+        auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
+
+        let after = x4_meta(&pool, &card.id).await;
+        assert_eq!(after["acceptance_landing"]["selector"], "minimal_diff");
+        assert_eq!(after["acceptance_landing"]["basis"], "unverified_best_effort");
+        assert_eq!(after["acceptance_landing"]["tip"], selected);
+        assert_eq!(
+            x4_entry(&after, &selected)["acceptance"]["outcome"],
+            "unverified"
+        );
+        assert_eq!(
+            x4_entry(&after, &current)["acceptance"]["outcome"],
+            "unverified"
+        );
+        assert_eq!(x4_entry(&after, &selected)["acceptance"]["score"], 0.0);
+        assert_eq!(x4_entry(&after, &current)["acceptance"]["score"], 0.0);
+        assert!(
+            x4_entry(&after, &selected)["diff_lines"].as_u64()
+                < x4_entry(&after, &current)["diff_lines"].as_u64(),
+            "the selected older candidate is the strict minimal diff"
+        );
+        assert_eq!(
+            after["dispatch_evidence"]["worktree_path"],
+            selected_worktree.to_string_lossy().as_ref()
+        );
+        assert_eq!(after["dispatch_evidence"]["head_commit"], selected);
+        assert_eq!(
+            git_v1(&selected_worktree, &["rev-parse", "HEAD"]),
+            selected
+        );
+        assert_eq!(
+            after["dispatch_evidence"]["selected_candidate_session_id"],
+            selected_session
+        );
+        assert_eq!(after["worker_session_id"], current_session);
+        assert_eq!(after["dispatch_evidence"]["landing"]["outcome"], "landed");
+        assert_eq!(git_v1(&repo, &["rev-parse", "main"]), selected);
+        assert_eq!(
+            after["worker_session_ids"].as_array().map(Vec::len),
+            Some(2),
+            "no third attempt was dispatched"
+        );
+        assert_eq!(acceptance_wiring::reviewer_score_calls(), 1);
+    }
+
     /// A selected SHA is never rebound to an arbitrary repository checkout or
     /// a goal worktree that has moved beyond it (including a scratch commit).
     #[tokio::test]
@@ -85301,6 +85520,19 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             skipped_checkpoints: Vec::new(),
             selected_session: Some("x4-binding-negative".to_string()),
         };
+
+        let unowned = GoalBranchTip {
+            sha: baseline.clone(),
+            actual_tip: baseline,
+            recorded: None,
+            dir: worktree.clone(),
+            skipped_checkpoints: Vec::new(),
+            selected_session: Some("x4-binding-negative".to_string()),
+        };
+        let ownership_error = sync_goal_evidence_to_tip(&pool, &card, &unowned)
+            .await
+            .unwrap_err();
+        assert!(ownership_error.contains("is not recorded for worker session"));
 
         let fallback_error = sync_goal_evidence_to_tip(&pool, &card, &target(repo.clone()))
             .await
