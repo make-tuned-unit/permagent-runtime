@@ -2620,28 +2620,14 @@ async fn salvage_by_filter_at(
     };
     match plan_landing(pool, &card.id, &current, true, calling_session_id).await {
         Plan::Land { chosen, basis } => {
-            record_landing_basis(pool, &card.id, &chosen, basis).await;
-            if let Err(why) = point_evidence_at(pool, &fresh, &current, &chosen).await {
-                let note = format!(
-                    "the acceptance filter chose candidate {} but the goal could not be pointed \
-                     at it: {why}",
-                    short(&chosen.tip)
-                );
-                record_salvage_receipt(pool, &card.id, "salvage_filter_repoint_failed", &note)
-                    .await;
-                return SalvageOutcome::NotSalvaged { note };
-            }
-            let label = basis.label();
-            land_salvage_approved_by_reviewer(
+            land_salvage_plan(
                 pool,
                 &fresh,
                 ahead,
                 verify_note,
-                SalvageReviewerApproval {
-                    checked: "the deterministic acceptance filter decided; no reviewer gate",
-                    reviewer_provider: "acceptance_filter",
-                    reviewer_model: &label,
-                },
+                &current,
+                &chosen,
+                basis,
                 calling_session_id,
             )
             .await
@@ -2924,6 +2910,103 @@ fn landing_policy_for(headless_auto_land: bool, env_on: bool) -> al::LandingPoli
     }
 }
 
+/// A run-end salvage may revisit a candidate whose worker already moved the
+/// goal to Review. Reuse its guarded approval path instead of attempting the
+/// invalid Review -> Review transition used for an in-progress salvage.
+async fn land_salvage_plan(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card: &cards::Card,
+    ahead: u64,
+    verify_note: &str,
+    current: &Current,
+    chosen: &Chosen,
+    basis: LandingBasis,
+    calling_session_id: Option<&str>,
+) -> SalvageOutcome {
+    if matches!(
+        goal_state_for_card(pool, &card.id).await,
+        Ok(GoalState::Review)
+    ) {
+        let decision =
+            match decisions::find_open_decision_for_goal(pool, &card.id, "approve_review").await {
+                Ok(Some(decision)) => decision,
+                Ok(None) => {
+                    return SalvageOutcome::NotSalvaged {
+                        note: "the goal is in Review without an open approval decision".to_string(),
+                    }
+                }
+                Err(note) => {
+                    return SalvageOutcome::NotSalvaged {
+                        note: note.to_string(),
+                    }
+                }
+            };
+        land_from_review(
+            pool,
+            &decision.id,
+            card,
+            current,
+            chosen,
+            basis,
+            true,
+            calling_session_id,
+        )
+        .await;
+        let landed = fresh_card(pool, &card.id).await.is_some_and(|updated| {
+            updated
+                .metadata_json
+                .pointer("/dispatch_evidence/landing/outcome")
+                .and_then(serde_json::Value::as_str)
+                == Some("landed")
+        });
+        let note = if landed {
+            "the acceptance filter's selected candidate was landed from Review"
+        } else {
+            "the acceptance filter selected a candidate, but the guarded Review landing did not reach the trunk"
+        }.to_string();
+        record_salvage_receipt(
+            pool,
+            &card.id,
+            if landed {
+                "salvaged_from_review_by_filter"
+            } else {
+                "salvage_land_refused"
+            },
+            &note,
+        )
+        .await;
+        return if landed {
+            SalvageOutcome::Salvaged { note }
+        } else {
+            SalvageOutcome::NotSalvaged { note }
+        };
+    }
+    record_landing_basis(pool, &card.id, chosen, basis).await;
+    if let Err(why) = point_evidence_at(pool, card, current, chosen).await {
+        let note = format!(
+            "the acceptance filter chose candidate {} but the goal could not be pointed \
+         at it: {why}",
+            short(&chosen.tip)
+        );
+        record_salvage_receipt(pool, &card.id, "salvage_filter_repoint_failed", &note).await;
+        return SalvageOutcome::NotSalvaged { note };
+    }
+    let label = basis.label();
+    land_salvage_approved_by_reviewer(
+        pool,
+        card,
+        ahead,
+        verify_note,
+        SalvageReviewerApproval {
+            checked: "the deterministic acceptance filter decided; no reviewer gate",
+            reviewer_provider: "acceptance_filter",
+            reviewer_model: &label,
+        },
+        calling_session_id,
+    )
+    .await
+}
+
 /// Whether [`filter_best_tip_first`] has a tip to judge.
 pub(super) async fn has_unjudged_best_tip(
     pool: &sqlx::Pool<sqlx::Sqlite>,
@@ -3110,23 +3193,133 @@ mod tests {
         let decisions = updated.metadata_json["candidate_log"][0]["decisions"]
             .as_array()
             .expect("score_candidate should append the review decision");
-        assert!(decisions.iter().any(|decision| {
-            decision["head"] == tip && decision["outcome"] == "scored"
-        }), "fallback score should retain the reviewed head and scored outcome: {decisions:?}");
+        assert!(
+            decisions
+                .iter()
+                .any(|decision| { decision["head"] == tip && decision["outcome"] == "scored" }),
+            "fallback score should retain the reviewed head and scored outcome: {decisions:?}"
+        );
 
-        let journal_text = std::fs::read_to_string(
-            crate::agents::platform_extensions::step_journal::log_path(),
-        )
-        .unwrap();
+        let journal_text =
+            std::fs::read_to_string(crate::agents::platform_extensions::step_journal::log_path())
+                .unwrap();
         let rows: Vec<serde_json::Value> = journal_text
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert!(rows.iter().any(|row| {
-            row["goal_id"] == card.id
-                && row["step"] == "score"
-                && row["outcome"]["behavior"] == "no_verdict"
-        }), "actual fallback score step must be journaled: {rows:?}");
+        assert!(
+            rows.iter().any(|row| {
+                row["goal_id"] == card.id
+                    && row["step"] == "score"
+                    && row["outcome"]["behavior"] == "no_verdict"
+            }),
+            "actual fallback score step must be journaled: {rows:?}"
+        );
+    }
+
+    async fn filtered_salvage_review_fixture(approval_session: Option<&str>) {
+        use super::super::tests::{
+            git_v1, setup_goal_in_state, test_pool, v1_repo_with_finished_goal_branch,
+            v1_stamp_dispatch_evidence, v2_review_decision,
+        };
+        let run_id = "filtered-review-salvage";
+        let (repo, head) = v1_repo_with_finished_goal_branch(run_id);
+        let original = git_v1(repo.path(), &["rev-parse", "HEAD"]);
+        let pool = test_pool().await;
+        sqlx::query("UPDATE projects SET root_path = ? WHERE id = ?")
+            .bind(repo.path().to_str().unwrap())
+            .bind(crate::projects::PERSONAL_PROJECT_ID)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let card = setup_goal_in_state(&pool, "review", 1).await;
+        v1_stamp_dispatch_evidence(&pool, &card.id, run_id, &head).await;
+        if let Some(session) = approval_session {
+            v2_review_decision(&pool, &card.id, Some(session)).await;
+        }
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        let current = Current {
+            session: None,
+            tip: head.clone(),
+            dir: repo.path().to_path_buf(),
+            diff: "diff --git a/work.txt b/work.txt\n+the goal's work\n".into(),
+            verification: None,
+            note: "no deterministic pass".into(),
+        };
+        let chosen = Chosen {
+            tip: head.clone(),
+            session: None,
+            dir: repo.path().to_path_buf(),
+            acceptance: CandidateAcceptance {
+                outcome: Some(LandingTier::Unverified),
+                ..CandidateAcceptance::default()
+            },
+            selector: None,
+        };
+        let outcome = land_salvage_plan(
+            &pool,
+            &card,
+            1,
+            "no automatic check",
+            &current,
+            &chosen,
+            LandingBasis::UnverifiedBestEffort,
+            Some("coordinator"),
+        )
+        .await;
+        let expected_land = approval_session == Some("coordinator");
+        assert_eq!(
+            matches!(outcome, SalvageOutcome::Salvaged { .. }),
+            expected_land,
+            "{outcome:?}"
+        );
+        assert_eq!(
+            git_v1(repo.path(), &["rev-parse", "HEAD"]),
+            if expected_land { head } else { original }
+        );
+        assert_eq!(
+            goal_state_for_card(&pool, &card.id).await.unwrap(),
+            if expected_land {
+                GoalState::Complete
+            } else {
+                GoalState::Review
+            }
+        );
+        if expected_land {
+            let updated = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+            assert_eq!(
+                updated
+                    .metadata_json
+                    .pointer("/dispatch_evidence/verdict/source")
+                    .and_then(serde_json::Value::as_str),
+                Some("headless_auto_acceptance_filter")
+            );
+            assert!(updated
+                .metadata_json
+                .get(goal_transition::UNVERIFIED_REVIEWER_APPROVAL_METADATA_KEY)
+                .is_none());
+            assert!(
+                decisions::find_open_decision_for_goal(&pool, &card.id, "approve_review")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn filtered_salvage_lands_candidate_already_in_review() {
+        filtered_salvage_review_fixture(Some("coordinator")).await;
+    }
+
+    #[tokio::test]
+    async fn filtered_salvage_review_preserves_session_proof_guard() {
+        filtered_salvage_review_fixture(Some("different-coordinator")).await;
+    }
+
+    #[tokio::test]
+    async fn filtered_salvage_review_without_open_decision_stays_unlanded() {
+        filtered_salvage_review_fixture(None).await;
     }
 
     #[test]

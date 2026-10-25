@@ -48409,7 +48409,7 @@ mod tests {
         assert!(try_file_exists(text, &text.to_ascii_lowercase(), root).is_none());
     }
 
-    async fn test_pool() -> sqlx::Pool<sqlx::Sqlite> {
+    pub(super) async fn test_pool() -> sqlx::Pool<sqlx::Sqlite> {
         use crate::session::spectral_schema::init_spectral_db;
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .connect("sqlite::memory:")
@@ -50276,7 +50276,7 @@ mod tests {
     }
 
     /// Create a goal card in a specific state for testing.
-    async fn setup_goal_in_state(
+    pub(super) async fn setup_goal_in_state(
         pool: &sqlx::Pool<sqlx::Sqlite>,
         state_binding: &str,
         attempt_count: u64,
@@ -66991,7 +66991,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
 
     // ── Harness loop, Lane V (V1): land on completion in headless Auto ──────
 
-    fn git_v1(root: &std::path::Path, args: &[&str]) -> String {
+    pub(super) fn git_v1(root: &std::path::Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
             .arg("-C")
             .arg(root)
@@ -67010,7 +67010,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// — the exact shape `goal_landing::land` fast-forwards, mirroring
     /// `decisions_effects::tests::repo_with_finished_goal_branch`. Returns
     /// (repo root, the branch's head commit).
-    fn v1_repo_with_finished_goal_branch(run_id: &str) -> (tempfile::TempDir, String) {
+    pub(super) fn v1_repo_with_finished_goal_branch(run_id: &str) -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         git_v1(root, &["init", "-b", "main"]);
@@ -67035,7 +67035,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// `handle_goal_completion`, for a worker whose worktree directory name
     /// is `run_id` (so `goal_landing::land_request_from_metadata` derives
     /// branch `goal/<run_id>`, matching [`v1_repo_with_finished_goal_branch`]).
-    async fn v1_stamp_dispatch_evidence(
+    pub(super) async fn v1_stamp_dispatch_evidence(
         pool: &sqlx::Pool<sqlx::Sqlite>,
         card_id: &str,
         run_id: &str,
@@ -67087,7 +67087,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// decision under a headless auto-land policy, and the ONLY thing
     /// `goal_transition::check_proof`'s Tier-1 arm will ever accept an
     /// `ACTOR_AUTO_LAUNCH` proof against.
-    async fn v2_review_decision(
+    pub(super) async fn v2_review_decision(
         pool: &sqlx::Pool<sqlx::Sqlite>,
         card_id: &str,
         minting_session_id: Option<&str>,
