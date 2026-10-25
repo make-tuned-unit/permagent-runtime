@@ -1589,6 +1589,51 @@ fn already_committed_instruction(facts: &PreviousAttemptFacts, d: &BranchDiff) -
 /// Most distinct verification attempts listed in the brief (the latest).
 const PREVIOUS_VERIFICATION_MAX: usize = 12;
 
+/// A shell-observed check the next worker should submit through native
+/// `verify`, rather than merely repeat through `shell`. This is guidance only:
+/// the shell result remains non-authoritative, and only the later native
+/// result can satisfy a verification gate.
+fn explicit_verify_retry_command(
+    attempts: &[super::developer::verify::VerificationAttempt],
+) -> Option<&str> {
+    use super::developer::verify::{AttemptSource, FailureAttribution};
+
+    // A genuine native pass already supplied the proof this guidance asks
+    // for. Never prompt another potentially expensive run in that case.
+    if attempts
+        .iter()
+        .any(|attempt| attempt.source == AttemptSource::Verify && attempt.genuine_pass)
+    {
+        return None;
+    }
+
+    let (at, command) = attempts
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(at, attempt)| {
+            let shell = attempt.shell.as_ref()?;
+            let counts = shell.counts?;
+            (attempt.source == AttemptSource::ShellObserved
+                && shell.exit_code == Some(0)
+                && shell.attribution == FailureAttribution::None
+                && counts.passed > 0
+                && counts.failed == 0
+                && counts.errors == 0
+                && !shell.command.ends_with('…'))
+            .then_some((at, shell.command.as_str()))
+        })?;
+
+    let same_command = |other: &str| other.split_whitespace().eq(command.split_whitespace());
+    // A later result for this exact check, native or shell-observed, is more
+    // current. In particular, never hide a later failure behind an older pass
+    // or ask for a native command the worker already tried.
+    (!attempts[at + 1..]
+        .iter()
+        .any(|attempt| same_command(&attempt.command)))
+    .then_some(command)
+}
+
 /// The first 12 characters of a commit id (the whole id when shorter).
 fn short_sha(sha: &str) -> &str {
     sha.get(..12).unwrap_or(sha)
@@ -1664,6 +1709,15 @@ fn render_verification_history(facts: &PreviousAttemptFacts) -> String {
                  command and ran it through the shell); a `verify` run of the same check is what \
                  counts as proof.\n",
             );
+        }
+        if let Some(command) = explicit_verify_retry_command(&facts.verification) {
+            let command = serde_json::to_string(command).unwrap_or_else(|_| "null".to_string());
+            out.push_str(&format!(
+                "The clean shell result is still not proof. Call native `verify` once with its \
+                 `command` argument set to {command}. If auto-detection reports no runner, keep \
+                 this explicit command. Do not run it through `shell` again. The native result \
+                 — pass, failure, timeout, or no-checks — is authoritative.\n"
+            ));
         }
         if facts
             .verification
@@ -3265,6 +3319,172 @@ mod tests {
             "{section}"
         );
         assert!(section.contains("reviewed UNVERIFIED"), "{section}");
+    }
+
+    /// A dependent goal can find that a sibling already landed its work in a
+    /// repository whose runner auto-detection cannot discover. A real test run
+    /// through shell is useful command-selection data, but never proof: the
+    /// retry brief names the exact native-verify call that can produce proof.
+    #[test]
+    fn clean_shell_check_guides_one_explicit_native_verify() {
+        use super::super::developer::verify::{
+            AttemptSource, FailureAttribution, ShellObservedEvidence, TestCounts,
+            VerificationAttempt, SHELL_OBSERVED_KIND,
+        };
+
+        let command = "node --test 'src/shipping/__tests__/*.test.ts'";
+        let attempt = VerificationAttempt {
+            source: AttemptSource::ShellObserved,
+            command: command.into(),
+            outcome: "exit 0".into(),
+            environment_reason: None,
+            code_failure: false,
+            genuine_pass: false,
+            missing_program: None,
+            shell: Some(ShellObservedEvidence {
+                kind: SHELL_OBSERVED_KIND.into(),
+                command: command.into(),
+                exit_code: Some(0),
+                counts: Some(TestCounts {
+                    passed: 7,
+                    failed: 0,
+                    errors: 0,
+                    skipped: 0,
+                }),
+                attribution: FailureAttribution::None,
+                environment_causes: Vec::new(),
+            }),
+            discriminates: None,
+        };
+        let no_checks = VerificationAttempt {
+            source: AttemptSource::Verify,
+            command: "verify (auto-detected checks)".into(),
+            outcome: "no_checks".into(),
+            environment_reason: None,
+            code_failure: false,
+            genuine_pass: false,
+            missing_program: None,
+            shell: None,
+            discriminates: None,
+        };
+        let mut facts = section_facts(PreviousWork::NothingCommitted {
+            branch: "goal/dependent".into(),
+            tip: "abc".into(),
+        });
+        facts.verification = vec![no_checks, attempt];
+
+        let history = render_verification_history(&facts);
+        assert!(
+            history.contains(&format!(
+                "`command` argument set to {}",
+                serde_json::to_string(command).unwrap()
+            )),
+            "{history}"
+        );
+        assert!(
+            history.contains("Do not run it through `shell` again"),
+            "{history}"
+        );
+        assert!(
+            history.contains("pass, failure, timeout, or no-checks — is authoritative"),
+            "{history}"
+        );
+    }
+
+    /// Guidance is reserved for one clean, non-vacuous shell result with no
+    /// newer result for that command. It never masks a failure, repeats a
+    /// native attempt, or treats environment/zero-test/truncated output as a
+    /// command worth replaying.
+    #[test]
+    fn explicit_native_verify_guidance_rejects_weak_or_superseded_attempts() {
+        use super::super::developer::verify::{
+            AttemptSource, FailureAttribution, ShellObservedEvidence, TestCounts,
+            VerificationAttempt, SHELL_OBSERVED_KIND,
+        };
+
+        let shell = |command: &str,
+                     exit: i32,
+                     passed: u64,
+                     failed: u64,
+                     attribution: FailureAttribution| VerificationAttempt {
+            source: AttemptSource::ShellObserved,
+            command: command.into(),
+            outcome: format!("exit {exit}"),
+            environment_reason: (attribution == FailureAttribution::Environment)
+                .then(|| "missing dependency".into()),
+            code_failure: attribution == FailureAttribution::Code,
+            genuine_pass: false,
+            missing_program: None,
+            shell: Some(ShellObservedEvidence {
+                kind: SHELL_OBSERVED_KIND.into(),
+                command: command.into(),
+                exit_code: Some(exit),
+                counts: Some(TestCounts {
+                    passed,
+                    failed,
+                    errors: 0,
+                    skipped: 0,
+                }),
+                attribution,
+                environment_causes: Vec::new(),
+            }),
+            discriminates: None,
+        };
+        let native = |command: &str, genuine_pass: bool| VerificationAttempt {
+            source: AttemptSource::Verify,
+            command: command.into(),
+            outcome: if genuine_pass { "pass" } else { "fail" }.into(),
+            environment_reason: None,
+            code_failure: !genuine_pass,
+            genuine_pass,
+            missing_program: None,
+            shell: None,
+            discriminates: None,
+        };
+        let command = "node --test tests/shipping.test.js";
+        let clean = shell(command, 0, 7, 0, FailureAttribution::None);
+
+        for (attempts, why) in [
+            (
+                vec![shell(command, 1, 6, 1, FailureAttribution::Code)],
+                "a failing shell run",
+            ),
+            (
+                vec![shell(command, 1, 0, 1, FailureAttribution::Environment)],
+                "an environment-blocked shell run",
+            ),
+            (
+                vec![shell(command, 0, 0, 0, FailureAttribution::None)],
+                "a zero-test shell run",
+            ),
+            (
+                vec![shell(
+                    "node --test tests/shipping.test.js…",
+                    0,
+                    7,
+                    0,
+                    FailureAttribution::None,
+                )],
+                "a truncated command",
+            ),
+            (
+                vec![clean.clone(), native(command, false)],
+                "a later native failure of the same command",
+            ),
+            (
+                vec![
+                    clean.clone(),
+                    shell(command, 1, 6, 1, FailureAttribution::Code),
+                ],
+                "a later shell failure of the same command",
+            ),
+            (
+                vec![clean.clone(), native("node --test", true)],
+                "an existing genuine native pass",
+            ),
+        ] {
+            assert_eq!(explicit_verify_retry_command(&attempts), None, "{why}");
+        }
     }
 
     /// An environment-first re-dispatch says what changed.
