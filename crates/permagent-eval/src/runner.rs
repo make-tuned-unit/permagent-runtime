@@ -3246,7 +3246,7 @@ mod tests {
     #[test]
     fn env_policy_scrubs_operator_router_env_for_a_native_routing_tier() {
         let tier = Tier::builtin("local").unwrap().with_pin_packs(false);
-        let inv = build_invocation(
+        let mut inv = build_invocation(
             &demo_spec(),
             &tier,
             Path::new("/w"),
@@ -3263,6 +3263,7 @@ mod tests {
             "PERMAGENT_CHEAP_PIN_MODEL",
             "PERMAGENT_CHEAP_ANCHOR_MODEL",
             "PERMAGENT_BUDGET_TASK_HARD_USD",
+            "PERMAGENT_REVIEW_PIN_STRICT",
             "ANTHROPIC_API_KEY",
             "PATH",
         ]
@@ -3278,6 +3279,7 @@ mod tests {
             "PERMAGENT_CHEAP_PIN_MODEL",
             "PERMAGENT_CHEAP_ANCHOR_MODEL",
             "PERMAGENT_BUDGET_TASK_HARD_USD",
+            "PERMAGENT_REVIEW_PIN_STRICT",
         ] {
             assert_eq!(
                 envs.get(std::ffi::OsStr::new(name)),
@@ -3299,6 +3301,24 @@ mod tests {
             envs.get(std::ffi::OsStr::new("PERMAGENT_PATH_ROOT")),
             Some(&Some(OsString::from("/d")))
         );
+        // Explicit arm settings still override the scrub and eval defaults.
+        for (name, value) in [
+            ("PERMAGENT_REVIEW_PIN_STRICT", "1"),
+            ("PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS", "900"),
+            ("PERMAGENT_RETAIN_REQUEST_LOGS", "0"),
+        ] {
+            inv.envs.push((name.into(), value.into()));
+        }
+        let mut explicit = Command::new(&inv.program);
+        apply_env_policy(&mut explicit, &inv, [OsString::from("PERMAGENT_REVIEW_PIN_STRICT")]);
+        let envs = env_map(&explicit);
+        for (name, value) in [
+            ("PERMAGENT_REVIEW_PIN_STRICT", "1"),
+            ("PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS", "900"),
+            ("PERMAGENT_RETAIN_REQUEST_LOGS", "0"),
+        ] {
+            assert_eq!(envs.get(std::ffi::OsStr::new(name)), Some(&Some(OsString::from(value))));
+        }
     }
 
     #[test]

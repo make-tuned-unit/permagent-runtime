@@ -401,9 +401,13 @@ pub struct RequestLog {
     writer: Option<BufWriter<File>>,
     temp_path: PathBuf,
     provenance: Option<Arc<Mutex<Value>>>,
+    retain_request: bool,
 }
 
 pub const LOGS_TO_KEEP: usize = 10;
+/// Opt-in for isolated benchmark runs: keep each request at its UUID path.
+/// This avoids both evidence loss and repeated renaming of a growing archive.
+pub const RETAIN_REQUEST_LOGS_ENV: &str = "PERMAGENT_RETAIN_REQUEST_LOGS";
 
 impl RequestLog {
     pub fn start<Payload>(model_config: &ModelConfig, payload: &Payload) -> Result<Self>
@@ -435,6 +439,7 @@ impl RequestLog {
             writer: Some(writer),
             temp_path,
             provenance: None,
+            retain_request: std::env::var(RETAIN_REQUEST_LOGS_ENV).as_deref() == Ok("1"),
         })
     }
 
@@ -596,6 +601,9 @@ impl RequestLog {
         self.write_provenance()?;
         if let Some(mut writer) = self.writer.take() {
             writer.flush()?;
+            if self.retain_request {
+                return Ok(());
+            }
             let logs_dir = Paths::in_state_dir("logs");
             let log_path = |i| logs_dir.join(format!("llm_request.{}.jsonl", i));
 
@@ -688,6 +696,40 @@ pub fn json_escape_control_chars_in_string(s: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn request_log_retention_preserves_every_request_only_when_opted_in() {
+        let _guard = env_lock::lock_env([
+            ("PERMAGENT_PATH_ROOT", None::<&str>),
+            (RETAIN_REQUEST_LOGS_ENV, None::<&str>),
+        ]);
+        for retain in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            std::env::set_var("PERMAGENT_PATH_ROOT", root.path());
+            std::env::set_var(RETAIN_REQUEST_LOGS_ENV, if retain { "1" } else { "0" });
+            let count = LOGS_TO_KEEP + 3;
+            for request in 0..count {
+                let mut log = RequestLog::start(
+                    &ModelConfig::new("test").unwrap(), &json!({"request": request}),
+                ).unwrap();
+                log.write_json(&json!({"completed": request})).unwrap();
+                log.finish().unwrap();
+                // Drop must not rotate or duplicate an already finished log.
+                drop(log);
+            }
+            let mut requests = Vec::new();
+            for entry in std::fs::read_dir(Paths::in_state_dir("logs")).unwrap() {
+                let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+                let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+                let request = lines[0]["input"]["request"].as_u64().unwrap() as usize;
+                assert_eq!(lines[1]["completed"].as_u64(), Some(request as u64));
+                requests.push(request);
+            }
+            requests.sort_unstable();
+            let first = if retain { 0 } else { count - LOGS_TO_KEEP };
+            assert_eq!(requests, (first..count).collect::<Vec<_>>());
+        }
+    }
 
     #[test]
     fn test_request_log_start_creates_logs_dir() {

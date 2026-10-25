@@ -30,6 +30,10 @@
 //!   database so the whole ledger is exactly this run (parent + any sub-agents),
 //!   with no cross-run contamination.
 //! - `GOOSE_MODE=auto` — unattended tool execution (headless can't confirm).
+//! - `PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS=600` — a forgotten shell timeout
+//!   cannot consume the whole unattended task window.
+//! - `PERMAGENT_RETAIN_REQUEST_LOGS=1` — preserve request evidence in this
+//!   task's isolated data root instead of rotating away earlier worker calls.
 //! - `PERMAGENT_DISABLE_KEYRING=1` — read provider secrets from the environment
 //!   instead of blocking on the OS keychain. Set UNLESS the invocation was built
 //!   with `use_keyring: true` (`--use-keyring`), in which case this var is left
@@ -74,6 +78,9 @@ use std::path::{Path, PathBuf};
 ///   ([`Tier::escalation_env`], set on top of this scrub); an operator's shell
 ///   export must not switch it on for a run that did not ask.
 ///
+/// `PERMAGENT_REVIEW_PIN_STRICT` is also scrubbed by exact name: an ambient
+/// export must not silently turn cross-family review into self-review. A
+/// deliberate strict-review experiment can set it through the arm's env.
 /// Everything else (notably provider API keys) is inherited on purpose.
 pub const SCRUBBED_ENV_PREFIXES: [&str; 4] = [
     "PERMAGENT_PACK_",
@@ -85,7 +92,7 @@ pub const SCRUBBED_ENV_PREFIXES: [&str; 4] = [
 /// True when `name` is a router-family variable that must not leak from the
 /// operator's environment into a child run (see [`SCRUBBED_ENV_PREFIXES`]).
 pub fn is_scrubbed_env(name: &str) -> bool {
-    SCRUBBED_ENV_PREFIXES
+    name == "PERMAGENT_REVIEW_PIN_STRICT" || SCRUBBED_ENV_PREFIXES
         .iter()
         .any(|prefix| name.starts_with(prefix))
 }
@@ -191,6 +198,8 @@ pub fn build_invocation(
             data_root.to_string_lossy().into_owned(),
         ),
         ("GOOSE_MODE".to_string(), "auto".to_string()),
+        ("PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS".to_string(), "600".to_string()),
+        ("PERMAGENT_RETAIN_REQUEST_LOGS".to_string(), "1".to_string()),
     ];
     let mut unset_envs: Vec<String> = Vec::new();
     if use_keyring {
@@ -361,6 +370,8 @@ mod tests {
         );
         assert_eq!(inv.program, "permagent");
         assert_eq!(inv.cwd, PathBuf::from("/tmp/work"));
+        assert_eq!(inv.env("PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS"), Some("600"));
+        assert_eq!(inv.env("PERMAGENT_RETAIN_REQUEST_LOGS"), Some("1"));
 
         // recipe / provider / model all present and paired; the PROMPT is not
         // a separate arg — it lives inside the recipe file (see
@@ -592,6 +603,7 @@ mod tests {
             "PERMAGENT_CHEAP_ANCHOR_MODEL",
             "PERMAGENT_BUDGET_TASK_HARD_USD",
             "PERMAGENT_BUDGET_SESSION_SOFT_USD",
+            "PERMAGENT_REVIEW_PIN_STRICT",
         ] {
             assert!(is_scrubbed_env(name), "{name} should be scrubbed");
         }
