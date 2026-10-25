@@ -22849,7 +22849,31 @@ async fn independent_review_before_auto_land(
             inconsistency = Some(reason);
         }
     }
+    // R62d follow-up: `maybe_hold_review` already proved this exact no-change
+    // completion with a genuine verify and recorded an `already_satisfied`
+    // receipt. Consult that proof before the generic contract-bearing
+    // no-diff refusal: there is intentionally no diff to review. The live
+    // validator rechecks the worker session, worktree head, clean state and
+    // trunk head, so stale or missing receipts still take the refusal below.
+    let already_satisfied = if measured.is_none() && inconsistency.is_none() {
+        already_satisfied_receipt_still_holds(pool, card, &session_dir).await
+    } else {
+        None
+    };
     let (outcome, mut record) = match measured {
+        None if already_satisfied.is_some() => {
+            let reason = already_satisfied.clone().unwrap_or_default();
+            (
+                AutoLandReview::NotRequired {
+                    reason: reason.clone(),
+                },
+                serde_json::json!({
+                    "required": false,
+                    "reason": reason,
+                    "already_satisfied": true,
+                }),
+            )
+        }
         // b31 (sphinx-8035): in `filters` mode the deterministic filter, with
         // the reviewer only a score (ruling 7), IS the required review. A tip it
         // judged and did not fail is not parked here because the legacy diff
@@ -44844,10 +44868,12 @@ async fn already_satisfied_at_baseline_receipt(
 /// R62d: the landing-side half of the already-satisfied rule. `Some(note)`
 /// when the card carries an [`crate::cost_router::hold_done::ALREADY_SATISFIED_METADATA_KEY`]
 /// receipt recorded for its CURRENT worker session at the worktree's CURRENT
-/// head (nothing moved since the hold allowed it) — the approval then
-/// completes the goal with that note and no landing outcome. `None`
-/// otherwise, and the landing path refuses exactly as before.
+/// head and trunk head, with the worktree still clean (nothing moved since
+/// the hold allowed it) — the approval then completes the goal with that note
+/// and no landing outcome. `None` otherwise, and the landing path refuses
+/// exactly as before.
 pub(crate) async fn already_satisfied_receipt_still_holds(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
     card: &cards::Card,
     worktree_path: &std::path::Path,
 ) -> Option<String> {
@@ -44866,6 +44892,19 @@ pub(crate) async fn already_satisfied_receipt_still_holds(
     let recorded_head = receipt.get("head").and_then(|v| v.as_str())?;
     let current_head = worktree_head_commit(worktree_path).await?;
     if !sha_matches(recorded_head, &current_head) {
+        return None;
+    }
+    let status = git_in_worktree(worktree_path, &["status", "--porcelain"])
+        .await
+        .ok()?;
+    if !without_generated_artefact_entries(&status).is_empty() {
+        return None;
+    }
+    let recorded_trunk = receipt.get("trunk_head").and_then(|v| v.as_str())?;
+    let (unlanded, current_trunk) = commits_unlanded_at_trunk(pool, card, worktree_path)
+        .await
+        .ok()?;
+    if unlanded != 0 || !sha_matches(recorded_trunk, &current_trunk) {
         return None;
     }
     receipt
@@ -55934,7 +55973,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             .and_then(|v| v.as_str())
             .is_some_and(|n| n.contains("nothing was landed")));
         assert!(
-            already_satisfied_receipt_still_holds(&card, goal_dir.path())
+            already_satisfied_receipt_still_holds(&pool, &card, goal_dir.path())
                 .await
                 .is_some(),
             "the landing path accepts the receipt while nothing has moved"
@@ -67504,6 +67543,136 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let decision = v2_review_decision(pool, &card.id, Some("coord-session-1")).await;
         let card = cards::get_card(pool, &card.id).await.unwrap().unwrap();
         (card, decision)
+    }
+
+    async fn b0_stamp_already_satisfied(
+        pool: &sqlx::Pool<sqlx::Sqlite>,
+        card_id: &str,
+        head: &str,
+        trunk_head: &str,
+    ) {
+        let card = cards::get_card(pool, card_id).await.unwrap().unwrap();
+        let worker_session = card
+            .metadata_json
+            .get("worker_session_id")
+            .and_then(|v| v.as_str())
+            .unwrap()
+            .to_string();
+        persist_card_meta(pool, card_id, |m| {
+            m.insert(
+                TASK_CONTRACT_METADATA_KEY.to_string(),
+                serde_json::json!({"text": "Apply the requested change."}),
+            );
+            m.insert(
+                crate::cost_router::hold_done::ALREADY_SATISFIED_METADATA_KEY.to_string(),
+                serde_json::json!({
+                    "note": "already satisfied at baseline: verified; nothing was landed for this goal",
+                    "trunk_head": trunk_head,
+                    "head": head,
+                    "worker_session_id": worker_session.clone(),
+                    "scope": [],
+                    "recorded_at": chrono::Utc::now().to_rfc3339(),
+                }),
+            );
+        })
+        .await
+        .unwrap();
+    }
+
+    /// A strict `already_satisfied` receipt is the independent proof for this
+    /// no-diff completion. It must pass the review gate before the generic
+    /// contract/no-diff refusal, then complete honestly without fabricating a
+    /// landing outcome.
+    #[tokio::test]
+    async fn already_satisfied_receipt_completes_without_a_fabricated_landing() {
+        let (_tmp, repo, worktree, baseline) =
+            b0_repo_with_goal_worktree("already-satisfied-complete");
+        let pool = test_pool().await;
+        let (card, decision) = b0_goal_in_review(
+            &pool,
+            &repo,
+            &worktree,
+            &baseline,
+            &baseline,
+            serde_json::json!([]),
+        )
+        .await;
+        b0_stamp_already_satisfied(&pool, &card.id, &baseline, &baseline).await;
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+
+        auto_land_headless_goal(
+            &pool,
+            &decision.id,
+            &card,
+            true,
+            Some("coord-session-1"),
+        )
+        .await;
+
+        let completed = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        assert_eq!(r66a_state(&pool, &card.id).await, "complete");
+        assert_eq!(git_v1(&repo, &["rev-parse", "HEAD"]), baseline);
+        assert_eq!(
+            completed.metadata_json[AUTO_LAND_REVIEW_METADATA_KEY]["already_satisfied"],
+            true
+        );
+        assert!(
+            completed
+                .metadata_json
+                .pointer("/dispatch_evidence/landing")
+                .is_none(),
+            "a no-change completion must not claim a commit landed: {}",
+            completed.metadata_json
+        );
+    }
+
+    /// Missing proof and proof bound to another head retain the original
+    /// contract-bearing no-diff refusal.
+    #[tokio::test]
+    async fn missing_or_stale_already_satisfied_receipt_remains_unmeasured() {
+        for (name, receipt_head) in [
+            ("already-satisfied-missing", None),
+            (
+                "already-satisfied-stale",
+                Some("1111111111111111111111111111111111111111"),
+            ),
+        ] {
+            let (_tmp, repo, worktree, baseline) = b0_repo_with_goal_worktree(name);
+            let pool = test_pool().await;
+            let (card, _decision) = b0_goal_in_review(
+                &pool,
+                &repo,
+                &worktree,
+                &baseline,
+                &baseline,
+                serde_json::json!([]),
+            )
+            .await;
+            if let Some(receipt_head) = receipt_head {
+                b0_stamp_already_satisfied(&pool, &card.id, receipt_head, &baseline).await;
+            } else {
+                persist_card_meta(&pool, &card.id, |m| {
+                    m.insert(
+                        TASK_CONTRACT_METADATA_KEY.to_string(),
+                        serde_json::json!({"text": "Apply the requested change."}),
+                    );
+                })
+                .await
+                .unwrap();
+            }
+            let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+
+            assert!(
+                matches!(
+                    independent_review_before_auto_land(&pool, &card, None, true).await,
+                    AutoLandReview::Refused {
+                        kind: AutoLandRefusalKind::Unmeasured,
+                        ..
+                    }
+                ),
+                "{name} must retain the no-diff refusal"
+            );
+        }
     }
 
     /// Every WARN line logged on this thread while the guard lives.

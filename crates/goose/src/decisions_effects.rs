@@ -755,6 +755,7 @@ async fn land_approved_goal(
         if let Some(worktree) = worktree_path_hint {
             if let Some(note) =
                 crate::agents::platform_extensions::orchestrator::already_satisfied_receipt_still_holds(
+                    pool,
                     &card,
                     std::path::Path::new(worktree),
                 )
