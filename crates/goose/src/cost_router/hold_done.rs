@@ -346,25 +346,91 @@ fn matches_word_boundary(haystack_words: &[&str], keyword: &str) -> bool {
             .any(|w| w == kw_words.as_slice())
 }
 
+fn whole_word_at(text: &str, at: usize, word: &str) -> bool {
+    text.get(at..at + word.len()).is_some_and(|found| found == word)
+        && text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric())
+        && text[at + word.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric())
+}
+
+fn skip_whitespace(text: &str, mut at: usize) -> usize {
+    while let Some(c) = text[at..].chars().next().filter(|c| c.is_whitespace()) {
+        at += c.len_utf8();
+    }
+    at
+}
+
+fn change_action_at(text: &str, at: usize) -> Option<usize> {
+    CHANGE_KEYWORDS.iter().find_map(|keyword| {
+        let action = keyword.trim();
+        whole_word_at(text, at, action).then_some(at + action.len())
+    })
+}
+
+/// The next coordinated action after a negated action. Only commas and the
+/// conjunctions `and`/`or` belong to the list: an object noun, sentence,
+/// semicolon, or contrast (`but`) ends it and leaves any later request intact.
+fn next_negated_action(text: &str, verb_end: usize) -> Option<(usize, usize)> {
+    let mut at = skip_whitespace(text, verb_end);
+    if text[at..].starts_with(',') {
+        at = skip_whitespace(text, at + 1);
+        for conjunction in ["and", "or"] {
+            if whole_word_at(text, at, conjunction) {
+                at = skip_whitespace(text, at + conjunction.len());
+                break;
+            }
+        }
+    } else {
+        let mut found = false;
+        for conjunction in ["and", "or"] {
+            if whole_word_at(text, at, conjunction) {
+                at = skip_whitespace(text, at + conjunction.len());
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return None;
+        }
+    }
+    change_action_at(text, at).map(|end| (at, end))
+}
+
 /// Remove only explicit, local prohibitions on mutation before looking for
-/// affirmative change verbs. This is deliberately phrase-based rather than a
-/// general negation parser: a separate request still wins ("do not modify the
-/// public API; fix the implementation" retains `fix`), while "do not modify",
-/// "no code change", and "review, not a fix" no longer turn a review-only
-/// goal into a coding goal merely because they contain a change keyword.
+/// affirmative change verbs. This is a small action-list grammar, not general
+/// sentence negation: `do not` / `don't` / `must not` may govern change verbs
+/// joined solely by commas, `and`, or `or`. An object, sentence, semicolon, or
+/// `but` stops the list, so a separate request still wins ("do not modify the
+/// public API; fix the implementation" retains `fix`). The fixed phrases "no
+/// code change" and "review, not a fix" remain unambiguous local prohibitions.
 fn normalize_explicit_change_prohibitions(text: &str) -> String {
     let mut normalized = text.to_ascii_lowercase();
-    for phrase in [
-        "do not modify",
-        "do not change",
-        "don't modify",
-        "don't change",
-        "must not modify",
-        "must not change",
-        "no code changes",
-        "no code change",
-        "review, not a fix",
-    ] {
+    let mut negated_actions: Vec<(usize, usize)> = Vec::new();
+    for prefix in ["do not", "don't", "must not"] {
+        for (at, _) in normalized.match_indices(prefix) {
+            if !whole_word_at(&normalized, at, prefix) {
+                continue;
+            }
+            let action_at = skip_whitespace(&normalized, at + prefix.len());
+            let Some(mut action_end) = change_action_at(&normalized, action_at) else {
+                continue;
+            };
+            negated_actions.push((action_at, action_end));
+            while let Some((next_at, next_end)) = next_negated_action(&normalized, action_end) {
+                negated_actions.push((next_at, next_end));
+                action_end = next_end;
+            }
+        }
+    }
+    for (start, end) in negated_actions.into_iter().rev() {
+        normalized.replace_range(start..end, &" ".repeat(end - start));
+    }
+    for phrase in ["no code changes", "no code change", "review, not a fix"] {
         normalized = normalized.replace(phrase, "without mutating");
     }
     normalized
@@ -921,6 +987,30 @@ mod tests {
     }
 
     #[test]
+    fn infer_expects_change_is_false_for_live_negated_action_list() {
+        assert!(!infer_expects_change(
+            &[],
+            "Read-only code review of `payment.py` in this repository. Find and assess \
+             correctness issues in it (logic errors, error handling gaps, edge cases, \
+             security-relevant flaws such as unvalidated input or unsafe money arithmetic), \
+             and report them as a written summary of findings. DO NOT modify, create, or delete \
+             any files — this is a review, not a fix. The deliverable is the review report only.",
+        ));
+    }
+
+    #[test]
+    fn infer_expects_change_normalizes_only_coordinated_negated_actions() {
+        for description in [
+            "Review only; do not modify, create, or delete files.",
+            "Audit only; don't add and update files.",
+            "Inspect only; must not rename or remove files.",
+            "Report only; do not implement, refactor, patch, or commit changes.",
+        ] {
+            assert!(!infer_expects_change(&[], description), "{description}");
+        }
+    }
+
+    #[test]
     fn infer_expects_change_is_false_for_narrow_negated_change_forms() {
         for description in [
             "Review the module; do not change any files; report findings.",
@@ -943,6 +1033,35 @@ mod tests {
         assert!(infer_expects_change(
             &[],
             "First produce a review, not a fix. Then fix the implementation bug you identify.",
+        ));
+    }
+
+    #[test]
+    fn infer_expects_change_negated_list_keeps_independent_affirmative_actions() {
+        for description in [
+            "Fix the implementation, but do not modify, create, or delete public API files.",
+            "Review first. Do not modify files. Then fix the implementation.",
+            "Review; do not modify files; fix the implementation.",
+            "Review; do not modify but fix the implementation.",
+        ] {
+            assert!(infer_expects_change(&[], description), "{description}");
+        }
+    }
+
+    #[test]
+    fn negated_action_list_uses_whole_words_and_stops_at_non_action_words() {
+        let partial = "Review only; do not modification, creator, or deletion details.";
+        assert_eq!(
+            normalize_explicit_change_prohibitions(partial),
+            partial.to_ascii_lowercase()
+        );
+
+        // `creator` ends the coordinated list; the later whole-word `delete`
+        // remains conservatively affirmative rather than being swept into a
+        // broad sentence-level negation.
+        assert!(infer_expects_change(
+            &[],
+            "Review only; do not modify, creator, or delete files.",
         ));
     }
 
