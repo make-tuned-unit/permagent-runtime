@@ -13659,6 +13659,21 @@ impl OrchestratorClient {
                 ))]))
             }
             GoalAction::Review => {
+                // The worker tracker owns InProgress -> Review while its
+                // completion handler is active. Running this manual path at
+                // the same time duplicates the expensive hold/salvage review
+                // against a stale InProgress snapshot; in the Sympy-18211
+                // race, that stale path later parked the goal after the owner
+                // had already landed it as Complete. Defer to the registered
+                // owner. The completion path retains every existing verify,
+                // review, approval and landing guard.
+                if goal_completion_in_flight(&card_id) {
+                    return Ok(CallToolResult::success(vec![Content::text(format!(
+                        "Goal '{}' is already being settled by its completion handler; the \
+                         review request made no change. Poll goal_status for the terminal result.",
+                        card.title
+                    ))]));
+                }
                 // A manual `goal_advance{action: review}` call is never a
                 // headless auto-land dispatch (that path always routes
                 // through `handle_goal_completion`) — same `false, None` this
@@ -45854,6 +45869,20 @@ async fn maybe_hold_review(
                     }
                     SalvageOutcome::NotSalvaged { note } => note,
                 };
+                // The review/acceptance work above can outlive the snapshot
+                // this manual hold path started from. If the authoritative
+                // completion owner landed or otherwise settled the card while
+                // we awaited it, the stale wall-budget conclusion has no goal
+                // left to park.
+                if goal_state_for_card(pool, &card.id).await.ok()
+                    != Some(GoalState::InProgress)
+                {
+                    return Ok(Some(
+                        "Goal settled while the review request was waiting; no stale hold or \
+                         wall-budget park was applied."
+                            .to_string(),
+                    ));
+                }
                 let reason = format!("{}; salvage: {salvage_note}", refusal.reason);
                 if let Err(e) = cards::merge_card_metadata(
                     pool,
@@ -51708,6 +51737,63 @@ mod tests {
             Some("review")
         );
         assert!(updated.metadata_json.get("completed_at").is_some());
+    }
+
+    #[tokio::test]
+    async fn manual_review_defers_to_the_overlapping_completion_owner() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sm = Arc::new(crate::session::SessionManager::new(
+            tmp.path().to_path_buf(),
+        ));
+        let pool = sm.pool_clone().await.unwrap();
+        let card = setup_goal_in_state(&pool, "in_progress", 1).await;
+        stamp_successful_verify(&pool, &card.id).await;
+        let client = OrchestratorClient::new(PlatformExtensionContext {
+            extension_manager: None,
+            session_manager: sm,
+            session: None,
+        })
+        .unwrap();
+
+        let completing = CompletionInFlight::begin(&card.id);
+        let args = serde_json::json!({"card_id": card.id, "action": "review"})
+            .as_object()
+            .unwrap()
+            .clone();
+        client
+            .handle_goal_advance(Some(args))
+            .await
+            .expect("the duplicate manual request is an informational no-op");
+        assert_eq!(
+            goal_state_for_card(&pool, &card.id).await.unwrap(),
+            GoalState::InProgress,
+            "the manual path must not race the registered completion owner"
+        );
+        assert!(
+            decisions::find_open_decision_for_goal(&pool, &card.id, "unblock")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        handle_goal_completion(&pool, &card.id, &card.project_id, Ok(()), false)
+            .await
+            .unwrap();
+        drop(completing);
+        assert_eq!(
+            goal_state_for_card(&pool, &card.id).await.unwrap(),
+            GoalState::Review,
+            "the authoritative completion path still runs all ordinary review guards"
+        );
+        let review_transitions: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM decision_audit WHERE goal_id = ? AND outcome = \
+             'transition:review'",
+        )
+        .bind(&card.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(review_transitions, 1, "exactly one path owns Review");
     }
 
     /// Only an empty baseline range holds verified work; tracked edits are

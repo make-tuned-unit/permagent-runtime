@@ -1014,8 +1014,16 @@ async fn park_goal_with_meta_filtered(
         )));
     }
 
+    // A stale timeout/hold handler may finish its review after another
+    // completion path has already committed the terminal success. Parking is
+    // restrictive only for a live goal; Complete and Cancelled are terminal
+    // decisions and must never be rewritten to Failed by stale work.
+    let binding = state_binding_of_column_tx(&mut tx, &goal.column_id).await?;
+    if matches!(binding.as_deref(), Some("complete" | "cancelled")) {
+        return Ok(false);
+    }
+
     if let Some(budget) = exhausted_budget {
-        let binding = state_binding_of_column_tx(&mut tx, &goal.column_id).await?;
         if binding.as_deref() != Some("ready")
             || check_headless_dispatch_budget(
                 &serde_json::Value::Object(goal.metadata.clone()),
@@ -2193,8 +2201,8 @@ pub async fn exhaust_and_park_with_cause(
     cause: Option<decisions::UnblockCause>,
 ) -> Result<String, String> {
     // Dedupe: one open unblock decision per goal.
-    let decision_id = match decisions::find_open_decision_for_goal(pool, card_id, "unblock").await?
-    {
+    let decision_id =
+        match decisions::find_open_decision_for_goal(pool, card_id, "unblock").await? {
         Some(existing) => existing.id,
         None => {
             let (spent, cap) = exhaustion.spent_and_cap();
@@ -2222,7 +2230,7 @@ pub async fn exhaust_and_park_with_cause(
             })
             .map_err(|e| e.to_string())?;
 
-            decisions::create_decision(
+            let decision = decisions::create_decision(
                 pool,
                 decisions::NewDecision {
                     kind: "unblock".to_string(),
@@ -2234,8 +2242,8 @@ pub async fn exhaust_and_park_with_cause(
                     ..Default::default()
                 },
             )
-            .await?
-            .id
+            .await?;
+            decision.id
         }
     };
 
@@ -2249,7 +2257,7 @@ pub async fn exhaust_and_park_with_cause(
         _ => Vec::new(),
     };
 
-    park_goal_with_meta(
+    let parked = park_goal_with_meta_filtered(
         pool,
         card_id,
         decisions::ACTOR_SYSTEM,
@@ -2261,9 +2269,20 @@ pub async fn exhaust_and_park_with_cause(
                 .unwrap_or_default()
         ),
         &attempt_meta,
+        None,
     )
     .await
     .map_err(String::from)?;
+
+    if !parked {
+        // The park transaction re-read a terminal Complete/Cancelled state:
+        // a concurrent authorized path won. The unblock minted from the
+        // stale pre-park snapshot is now moot and must not survive as an
+        // actionable decision on a finished goal.
+        let note = "budget park declined because the goal became terminal";
+        decisions::supersede_decision(pool, &decision_id, note).await?;
+        return Err(note.to_string());
+    }
 
     Ok(decision_id)
 }
@@ -4265,6 +4284,46 @@ mod tests {
         // park_goal of an already-failed goal is a failed->failed write; it must not error.
         let again = again.unwrap();
         assert_eq!(again, decision_id, "must not create a duplicate decision");
+    }
+
+    #[tokio::test]
+    async fn stale_parks_never_regress_terminal_success_or_leave_an_unblock() {
+        let pool = test_pool().await;
+        for state in ["complete", "cancelled"] {
+            let goal = goal_in_state(&pool, state, 1).await;
+            park_goal(&pool, &goal.id, decisions::ACTOR_SYSTEM, "stale park")
+                .await
+                .unwrap();
+            assert_eq!(
+                state_of(&pool, &goal.id).await,
+                state,
+                "a stale park must not rewrite terminal {state} as failed"
+            );
+        }
+
+        let complete = goal_in_state(&pool, "complete", 1).await;
+        let error = exhaust_and_park(
+            &pool,
+            &complete.id,
+            "already completed",
+            PERSONAL_PROJECT_ID,
+            BudgetExhaustion::Wallclock {
+                spent_secs: 10,
+                cap_secs: 10,
+            },
+            Some("stale post-await wall decision"),
+        )
+        .await
+        .expect_err("the atomic park must decline after completion wins");
+        assert!(error.contains("became terminal"), "{error}");
+        assert_eq!(state_of(&pool, &complete.id).await, "complete");
+        assert!(
+            crate::decisions::find_open_decision_for_goal(&pool, &complete.id, "unblock")
+                .await
+                .unwrap()
+                .is_none(),
+            "a declined stale park must supersede the unblock it minted"
+        );
     }
 
     /// The attempt that trips the cap is computed in flight by the caller
