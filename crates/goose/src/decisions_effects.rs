@@ -1,5 +1,6 @@
 //! Durable, retryable application of answered Decision Inbox effects.
 
+use crate::agents::platform_extensions::orchestrator::read_only_review_receipt_still_holds;
 use crate::decisions::{self, Decision, DecisionProof};
 use crate::goal_state::GoalAction;
 use crate::goal_transition::{self, GuardError, TransitionEffects};
@@ -2212,11 +2213,29 @@ pub async fn apply_decision_effect_with_auto_land(
                     ))
                 }
             }
-            match approve_review_verification_status(pool, goal_id)
+            let read_only_approval = match approve_review_verification_status(pool, goal_id)
                 .await?
                 .as_str()
             {
-                "pass" => {}
+                "pass" => false,
+                "read_only" => {
+                    let Some(card) = crate::cards::get_card(pool, goal_id)
+                        .await
+                        .map_err(|e| GuardError::Db(e.to_string()))?
+                    else {
+                        return already_applied("goal was already gone");
+                    };
+                    if read_only_review_receipt_still_holds(pool, &card)
+                        .await
+                        .is_none()
+                    {
+                        return already_applied(
+                            "approval not applied: read-only review receipt is missing or stale; \
+                             goal remains in Review",
+                        );
+                    }
+                    true
+                }
                 "pending" => {
                     // Retryable by design: the user already approved, but the
                     // asynchronous verifier has not earned permission to land
@@ -2233,7 +2252,7 @@ pub async fn apply_decision_effect_with_auto_land(
                         "approval not applied: verifier verdict is {status}; goal remains in Review"
                     ));
                 }
-            }
+            };
             goal_transition::advance_goal_checked_with_auto_land(
                 pool,
                 goal_id,
@@ -2263,7 +2282,7 @@ pub async fn apply_decision_effect_with_auto_land(
                 .and_then(|program| program.get("delivery").cloned())
                 .and_then(|delivery| delivery.as_str().map(str::to_owned))
                 == Some("no_write".to_string());
-            let (landing, landing_warning) = if no_write_program {
+            let (landing, landing_warning) = if no_write_program || read_only_approval {
                 (None, None)
             } else {
                 land_approved_goal(

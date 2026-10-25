@@ -21695,11 +21695,13 @@ async fn auto_land_headless_goal(
     // verify pass would (`status: "read_only"` rather than "pass"), instead
     // of falling into the `VerifyEvidence::None` arm below and parking for a
     // human who would find nothing to review beyond what the report already
-    // said. `land_approved_goal`'s own `LandOutcome::NoCommits` already
-    // handles a goal with nothing to merge honestly ("nothing to land: the
-    // worker produced no commits") — this only decides whether the approval
-    // is attempted at all; it never fabricates a merge.
+    // said. The approval effect revalidates the receipt immediately before
+    // transition and skips `land_approved_goal` entirely: a read-only report
+    // completes honestly without fabricating a merge or landing receipt.
     if card.metadata_json.get("read_only_review").is_some() {
+        let receipt_holds = read_only_review_receipt_still_holds(pool, card)
+            .await
+            .is_some();
         // Lane R29b (A28 Miss 3): `read_only_review` is scoped to the
         // CALLING worker session's own rolling baseline (`worktree_mutated`
         // in `maybe_hold_review` compares against THAT session's dispatch
@@ -21751,36 +21753,38 @@ async fn auto_land_headless_goal(
                 return;
             }
         }
-        if let Err(e) = cards::set_goal_verdict_and_program_receipts(
-            pool,
-            &card.id,
-            serde_json::json!({
-                "status": "read_only",
-                "source": "headless_auto_read_only_review",
-                "recorded_at": chrono::Utc::now().to_rfc3339(),
-            }),
-            None,
-        )
-        .await
-        {
-            tracing::warn!(
-                target: "permagentd::brain",
-                goal_id = %card.id,
-                "headless Auto: could not record the read-only auto-land receipt for goal '{}' \
-                 ({e}) — leaving the approve_review decision open",
-                card.title
-            );
+        if receipt_holds {
+            if let Err(e) = cards::set_goal_verdict_and_program_receipts(
+                pool,
+                &card.id,
+                serde_json::json!({
+                    "status": "read_only",
+                    "source": "headless_auto_read_only_review",
+                    "recorded_at": chrono::Utc::now().to_rfc3339(),
+                }),
+                None,
+            )
+            .await
+            {
+                tracing::warn!(
+                    target: "permagentd::brain",
+                    goal_id = %card.id,
+                    "headless Auto: could not record the read-only auto-land receipt for goal '{}' \
+                     ({e}) — leaving the approve_review decision open",
+                    card.title
+                );
+                return;
+            }
+            finish_headless_auto_land(
+                pool,
+                decision_id,
+                card,
+                auto_land_allowed,
+                calling_session_id,
+            )
+            .await;
             return;
         }
-        finish_headless_auto_land(
-            pool,
-            decision_id,
-            card,
-            auto_land_allowed,
-            calling_session_id,
-        )
-        .await;
-        return;
     }
 
     // Lane R22c-c: an unverified salvage (`hand_salvaged_work_to_review_
@@ -44934,6 +44938,132 @@ async fn already_satisfied_at_baseline_receipt(
     }))
 }
 
+/// Build the host-owned proof for a read-only completion. The worker's prose
+/// is only the deliverable; git/session bindings are measured here and are
+/// re-measured by [`read_only_review_receipt_still_holds`] at approval time.
+async fn read_only_review_receipt(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card: &cards::Card,
+    worker_session_id: Option<&str>,
+    report: &str,
+) -> Option<serde_json::Value> {
+    if crate::cost_router::hold_done::goal_expects_change(
+        card.metadata_json.as_object()?,
+    ) || !crate::cost_router::hold_done::looks_like_review_report(report)
+    {
+        return None;
+    }
+    let worker_session_id = worker_session_id?;
+    if card
+        .metadata_json
+        .get("worker_session_id")
+        .and_then(|v| v.as_str())
+        != Some(worker_session_id)
+    {
+        return None;
+    }
+    let (baseline, worktree) = resolve_goal_baseline_and_worktree(pool, &card.metadata_json)
+        .await
+        .ok()
+        .flatten()?;
+    let worktree_path = std::path::Path::new(&worktree);
+    let head = worktree_head_commit(worktree_path).await?;
+    let evidence_head = card
+        .metadata_json
+        .pointer("/dispatch_evidence/head_commit")
+        .and_then(|v| v.as_str())?;
+    if !sha_matches(&baseline, &head) || !sha_matches(evidence_head, &head) {
+        return None;
+    }
+    if !git_in_worktree(worktree_path, &["status", "--porcelain"])
+        .await
+        .ok()?
+        .is_empty()
+    {
+        return None;
+    }
+    let (unlanded, trunk_head) = commits_unlanded_at_trunk(pool, card, worktree_path)
+        .await
+        .ok()?;
+    if unlanded != 0 {
+        return None;
+    }
+    Some(serde_json::json!({
+        "report": report,
+        "landed_notes": "no change (read-only review)",
+        "worker_session_id": worker_session_id,
+        "baseline": baseline,
+        "head": head,
+        "trunk_head": trunk_head,
+        "recorded_at": chrono::Utc::now().to_rfc3339(),
+    }))
+}
+
+/// Revalidate a read-only receipt against live host state. `Some` is the one
+/// narrow authority for a `read_only` verifier verdict to complete without a
+/// landing: same current worker, same baseline and head, unchanged trunk, no
+/// commits to land, and an entirely clean worktree (including untracked
+/// files). Any missing/stale fact refuses closed.
+pub(crate) async fn read_only_review_receipt_still_holds(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card: &cards::Card,
+) -> Option<String> {
+    if crate::cost_router::hold_done::goal_expects_change(
+        card.metadata_json.as_object()?,
+    ) {
+        return None;
+    }
+    let receipt = card.metadata_json.get("read_only_review")?;
+    let report = receipt.get("report").and_then(|v| v.as_str())?;
+    if !crate::cost_router::hold_done::looks_like_review_report(report) {
+        return None;
+    }
+    let current_session = card
+        .metadata_json
+        .get("worker_session_id")
+        .and_then(|v| v.as_str());
+    if current_session.is_none()
+        || receipt.get("worker_session_id").and_then(|v| v.as_str()) != current_session
+    {
+        return None;
+    }
+    let (baseline, worktree) = resolve_goal_baseline_and_worktree(pool, &card.metadata_json)
+        .await
+        .ok()
+        .flatten()?;
+    if !sha_matches(receipt.get("baseline")?.as_str()?, &baseline) {
+        return None;
+    }
+    let worktree_path = std::path::Path::new(&worktree);
+    let current_head = worktree_head_commit(worktree_path).await?;
+    let evidence_head = card
+        .metadata_json
+        .pointer("/dispatch_evidence/head_commit")
+        .and_then(|v| v.as_str())?;
+    if !sha_matches(receipt.get("head")?.as_str()?, &current_head)
+        || !sha_matches(&baseline, &current_head)
+        || !sha_matches(evidence_head, &current_head)
+    {
+        return None;
+    }
+    if !git_in_worktree(worktree_path, &["status", "--porcelain"])
+        .await
+        .ok()?
+        .is_empty()
+    {
+        return None;
+    }
+    let (unlanded, current_trunk) = commits_unlanded_at_trunk(pool, card, worktree_path)
+        .await
+        .ok()?;
+    if unlanded != 0
+        || !sha_matches(receipt.get("trunk_head")?.as_str()?, &current_trunk)
+    {
+        return None;
+    }
+    Some(report.to_string())
+}
+
 /// R62d: the landing-side half of the already-satisfied rule. `Some(note)`
 /// when the card carries an [`crate::cost_router::hold_done::ALREADY_SATISFIED_METADATA_KEY`]
 /// receipt recorded for its CURRENT worker session at the worktree's CURRENT
@@ -45144,10 +45274,31 @@ async fn maybe_hold_review(
     } else {
         Ok((false, String::new()))
     };
-    let (mut uncommitted_work, tracked_status, inspection_error) = match inspection {
+    let (mut uncommitted_work, mut tracked_status, mut inspection_error) = match inspection {
         Ok((no_commits, status)) => (no_commits, status, None),
         Err(error) => (true, String::new(), Some(error)),
     };
+    // A read-only contract promises not to create files either. The ordinary
+    // mutating-goal check intentionally ignores untracked files, but a review
+    // report may only earn its no-change receipt when the complete porcelain
+    // status is empty.
+    if !expects_change && inspection_error.is_none() {
+        match resolve_goal_baseline_and_worktree(pool, &card.metadata_json).await {
+            Ok(Some((_baseline, worktree))) => {
+                match git_in_worktree(
+                    std::path::Path::new(&worktree),
+                    &["status", "--porcelain"],
+                )
+                .await
+                {
+                    Ok(status) => tracked_status = status,
+                    Err(error) => inspection_error = Some(error),
+                }
+            }
+            Ok(None) => {}
+            Err(error) => inspection_error = Some(error),
+        }
+    }
     // R42a (A37): `uncommitted_work` above is `goal_has_uncommitted_work`'s
     // rolling-per-attempt-baseline answer (Y16b resets `baseline_commit` to
     // the PRIOR attempt's own branch tip on every re-dispatch), so once one
@@ -45446,24 +45597,19 @@ async fn maybe_hold_review(
             // and land honestly as a no-change outcome, never a merge.
             if !expects_change && !worktree_mutated && has_review_report {
                 if let Some(report) = &review_report {
-                    let report = report.clone();
-                    if let Err(e) = persist_card_meta(pool, &card.id, |m| {
-                        m.insert(
-                            "read_only_review".to_string(),
-                            serde_json::json!({
-                                "report": report,
-                                "landed_notes": "no change (read-only review)",
-                                "recorded_at": chrono::Utc::now().to_rfc3339(),
-                            }),
-                        );
-                    })
-                    .await
-                    {
-                        tracing::warn!(
-                            target: "permagentd::brain",
-                            goal_id = %card.id,
-                            "could not record the read-only review receipt: {e}"
-                        );
+                    let receipt = read_only_review_receipt(pool, card, session_id, report).await;
+                    if let Some(receipt) = receipt {
+                        if let Err(e) = persist_card_meta(pool, &card.id, |m| {
+                            m.insert("read_only_review".to_string(), receipt.clone());
+                        })
+                        .await
+                        {
+                            tracing::warn!(
+                                target: "permagentd::brain",
+                                goal_id = %card.id,
+                                "could not record the read-only review receipt: {e}"
+                            );
+                        }
                     }
                 }
             }
@@ -69122,7 +69268,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     async fn read_only_auto_land_still_lands_when_nothing_is_unlanded_at_trunk() {
         let pool = test_pool().await;
         let run_id = "r29b-readonly-already-landed";
-        let (trunk, goal_dir, base_sha, fix_sha) = r22d_trunk_and_goal_worktree(run_id);
+        let (trunk, goal_dir, _base_sha, fix_sha) = r22d_trunk_and_goal_worktree(run_id);
         // Simulate the fix already having reached trunk (an earlier
         // salvage, or a human's own merge) — the goal branch's tip is now
         // an ancestor of trunk's HEAD, so nothing is left unlanded. `trunk`
@@ -69147,6 +69293,13 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             .unwrap();
 
         let card = setup_goal_in_state(&pool, "review", 1).await;
+        let worker_session = "r29b-readonly-worker";
+        sqlx::query("INSERT INTO sessions (id, working_dir) VALUES (?, ?)")
+            .bind(worker_session)
+            .bind(goal_dir.path().to_string_lossy().as_ref())
+            .execute(&pool)
+            .await
+            .unwrap();
         cards::set_goal_dispatch_evidence(
             &pool,
             &card.id,
@@ -69154,27 +69307,36 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 "worktree_path": goal_dir.path().to_string_lossy(),
                 "head_commit": fix_sha,
                 "commits": [],
-                "baseline_commit": base_sha,
-                "files_changed": 1,
-                "insertions": 1,
+                "baseline_commit": fix_sha,
+                "files_changed": 0,
+                "insertions": 0,
                 "deletions": 0,
             }),
         )
         .await
         .unwrap();
         persist_card_meta(&pool, &card.id, |m| {
+            m.insert("expects_change".to_string(), serde_json::json!(false));
+            m.insert(
+                "worker_session_id".to_string(),
+                serde_json::json!(worker_session),
+            );
             m.insert(
                 "read_only_review".to_string(),
                 serde_json::json!({
                     "report": "x".repeat(60),
                     "landed_notes": "no change (read-only review)",
+                    "worker_session_id": worker_session,
+                    "baseline": fix_sha,
+                    "head": fix_sha,
+                    "trunk_head": fix_sha,
                     "recorded_at": chrono::Utc::now().to_rfc3339(),
                 }),
             );
         })
         .await
         .unwrap();
-        let decision = v1_review_decision(&pool, &card.id).await;
+        let decision = v2_review_decision(&pool, &card.id, Some("coord-session-1")).await;
         let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
 
         auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
@@ -69189,6 +69351,22 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             "a goal with nothing unlanded at trunk must still take the ordinary read-only \
              auto-land path"
         );
+        let col = cards::get_column(&pool, &updated.column_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            col.state_binding.as_deref(),
+            Some("complete"),
+            "the host-bound report and approved read-only verdict must complete the goal"
+        );
+        assert!(
+            updated
+                .metadata_json
+                .pointer("/dispatch_evidence/landing")
+                .is_none(),
+            "read-only completion must not fabricate a landing outcome"
+        );
 
         let outcomes = salvage_audit_outcomes(&pool, &card.id).await;
         assert!(
@@ -69196,6 +69374,210 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 .iter()
                 .all(|o| o != "read_only_landing_refused_unlanded_commits=1"),
             "must not refuse a goal with nothing unlanded, got {outcomes:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn clean_read_only_completion_records_a_host_bound_report_receipt() {
+        let pool = test_pool().await;
+        let run_id = "r29b-readonly-receipt-producer";
+        let (trunk, goal_dir, _base_sha, fix_sha) =
+            r22d_trunk_and_goal_worktree(run_id);
+        let branch = format!("goal/{run_id}");
+        let goal_dir_str = goal_dir.path().to_string_lossy().into_owned();
+        r20b_git(trunk.path(), &["fetch", "-q", &goal_dir_str, &branch]);
+        r20b_git(trunk.path(), &["merge", "--ff-only", "-q", "FETCH_HEAD"]);
+        sqlx::query("UPDATE projects SET root_path = ? WHERE id = ?")
+            .bind(trunk.path().to_string_lossy().as_ref())
+            .bind(crate::projects::PERSONAL_PROJECT_ID)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let worker_session = "r29b-readonly-receipt-worker";
+        sqlx::query("INSERT INTO sessions (id, working_dir) VALUES (?, ?)")
+            .bind(worker_session)
+            .bind(goal_dir.path().to_string_lossy().as_ref())
+            .execute(&pool)
+            .await
+            .unwrap();
+        append_tool_message(
+            &pool,
+            worker_session,
+            "assistant",
+            crate::conversation::message::MessageContent::text(
+                "Finding: payment.py:42 should validate the identifier before use. The current \
+                 behavior can accept malformed input; severity medium and remediation is explicit.",
+            ),
+        )
+        .await;
+        let card = setup_goal_in_state(&pool, "in_progress", 1).await;
+        cards::set_goal_dispatch_evidence(
+            &pool,
+            &card.id,
+            serde_json::json!({
+                "worktree_path": goal_dir.path().to_string_lossy(),
+                "head_commit": fix_sha,
+                "commits": [],
+                "baseline_commit": fix_sha,
+                "files_changed": 0,
+                "insertions": 0,
+                "deletions": 0,
+            }),
+        )
+        .await
+        .unwrap();
+        persist_card_meta(&pool, &card.id, |m| {
+            m.insert("expects_change".to_string(), serde_json::json!(false));
+            m.insert(
+                "worker_session_id".to_string(),
+                serde_json::json!(worker_session),
+            );
+        })
+        .await
+        .unwrap();
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+
+        assert_eq!(maybe_hold_review(&pool, &card, true, None).await.unwrap(), None);
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        let receipt = &card.metadata_json["read_only_review"];
+        assert_eq!(receipt["worker_session_id"], worker_session);
+        assert_eq!(receipt["baseline"], fix_sha);
+        assert_eq!(receipt["head"], fix_sha);
+        assert_eq!(receipt["trunk_head"], fix_sha);
+        assert!(
+            read_only_review_receipt_still_holds(&pool, &card)
+                .await
+                .is_some(),
+            "the production hold path must emit a receipt its approval consumer accepts"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_only_receipt_refuses_missing_report_stale_session_head_and_dirty_tree() {
+        let pool = test_pool().await;
+        let run_id = "r29b-readonly-revalidation";
+        let (trunk, goal_dir, _base_sha, fix_sha) =
+            r22d_trunk_and_goal_worktree(run_id);
+        let branch = format!("goal/{run_id}");
+        let goal_dir_str = goal_dir.path().to_string_lossy().into_owned();
+        r20b_git(trunk.path(), &["fetch", "-q", &goal_dir_str, &branch]);
+        r20b_git(trunk.path(), &["merge", "--ff-only", "-q", "FETCH_HEAD"]);
+        sqlx::query("UPDATE projects SET root_path = ? WHERE id = ?")
+            .bind(trunk.path().to_string_lossy().as_ref())
+            .bind(crate::projects::PERSONAL_PROJECT_ID)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let worker_session = "r29b-readonly-revalidation-worker";
+        sqlx::query("INSERT INTO sessions (id, working_dir) VALUES (?, ?)")
+            .bind(worker_session)
+            .bind(goal_dir.path().to_string_lossy().as_ref())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let card = setup_goal_in_state(&pool, "review", 1).await;
+        cards::set_goal_dispatch_evidence(
+            &pool,
+            &card.id,
+            serde_json::json!({
+                "worktree_path": goal_dir.path().to_string_lossy(),
+                "head_commit": fix_sha,
+                "commits": [],
+                "baseline_commit": fix_sha,
+                "files_changed": 0,
+                "insertions": 0,
+                "deletions": 0,
+            }),
+        )
+        .await
+        .unwrap();
+        persist_card_meta(&pool, &card.id, |m| {
+            m.insert("expects_change".to_string(), serde_json::json!(false));
+            m.insert(
+                "worker_session_id".to_string(),
+                serde_json::json!(worker_session),
+            );
+            m.insert(
+                "read_only_review".to_string(),
+                serde_json::json!({
+                    "report": "A concrete review finding with file and line references. ".repeat(2),
+                    "landed_notes": "no change (read-only review)",
+                    "worker_session_id": worker_session,
+                    "baseline": fix_sha,
+                    "head": fix_sha,
+                    "trunk_head": fix_sha,
+                    "recorded_at": chrono::Utc::now().to_rfc3339(),
+                }),
+            );
+        })
+        .await
+        .unwrap();
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        assert!(
+            read_only_review_receipt_still_holds(&pool, &card)
+                .await
+                .is_some(),
+            "sanity: the freshly bound clean receipt must hold"
+        );
+
+        let mut missing_report = card.clone();
+        missing_report.metadata_json["read_only_review"]
+            .as_object_mut()
+            .unwrap()
+            .remove("report");
+        assert!(
+            read_only_review_receipt_still_holds(&pool, &missing_report)
+                .await
+                .is_none(),
+            "a receipt without the actual review deliverable must refuse"
+        );
+
+        let mut stale_session = card.clone();
+        stale_session.metadata_json["worker_session_id"] = serde_json::json!("later-worker");
+        assert!(
+            read_only_review_receipt_still_holds(&pool, &stale_session)
+                .await
+                .is_none(),
+            "a receipt from an older worker must not authorize the current attempt"
+        );
+
+        std::fs::write(goal_dir.path().join("later.txt"), "later committed work\n").unwrap();
+        r20b_git(goal_dir.path(), &["add", "later.txt"]);
+        r20b_git(goal_dir.path(), &["commit", "-q", "-m", "later work"]);
+        assert!(
+            read_only_review_receipt_still_holds(&pool, &card)
+                .await
+                .is_none(),
+            "a clean but different HEAD must make the receipt stale"
+        );
+        r20b_git(goal_dir.path(), &["reset", "--hard", "-q", &fix_sha]);
+
+        std::fs::write(goal_dir.path().join("untracked-review-output.txt"), "not allowed\n")
+            .unwrap();
+        assert!(
+            read_only_review_receipt_still_holds(&pool, &card)
+                .await
+                .is_none(),
+            "even an untracked deliverable violates the no-files-modified contract"
+        );
+        std::fs::remove_file(goal_dir.path().join("untracked-review-output.txt")).unwrap();
+        assert!(
+            read_only_review_receipt_still_holds(&pool, &card)
+                .await
+                .is_some(),
+            "sanity: removing the dirty output restores the bound receipt"
+        );
+
+        std::fs::write(trunk.path().join("trunk-advanced.txt"), "new trunk state\n").unwrap();
+        r20b_git(trunk.path(), &["add", "trunk-advanced.txt"]);
+        r20b_git(trunk.path(), &["commit", "-q", "-m", "advance trunk"]);
+        assert!(
+            read_only_review_receipt_still_holds(&pool, &card)
+                .await
+                .is_none(),
+            "trunk advancement after receipt creation requires a fresh host proof"
         );
     }
 
@@ -85297,9 +85679,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// baseline, but its trunk-relative commit is verified in its own exact
     /// checkout and lands without another dispatch.
     #[tokio::test]
-    #[serial_test::serial(routing_env)]
+    #[serial_test::serial(headless_dispatch_policy, routing_env)]
     async fn x4_minimal_diff_unverified_tie_lands_the_exact_older_worktree() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
+        let _policy = u1_install_policy();
         let _score = acceptance_wiring::stub_reviewer_score(Some(0.0), vec![]);
         let (base_dir, repo, selected_worktree, trunk) =
             b0_repo_with_goal_worktree("x4-minimal-old");
