@@ -977,7 +977,8 @@ pub fn parse_df_available_kib(output: &str) -> Option<u64> {
 
 /// Free GiB on the volume holding `path` (or its nearest existing ancestor),
 /// from `df -kP`. `None` when `df` cannot be run or its output is not
-/// understood — the guard then fails open rather than stalling the run.
+/// understood — an enabled disk guard retries within its wait budget and
+/// records an infrastructure error if the measurement remains unavailable.
 pub fn free_gib(path: &Path) -> Option<f64> {
     let mut probe = path;
     while !probe.exists() {
@@ -1028,19 +1029,18 @@ pub fn disk_floor_gate(
     };
     let mut waited = 0u64;
     loop {
-        let free = probe(&cfg.runs_root)?;
-        if free >= floor {
+        let free = probe(&cfg.runs_root).filter(|free| free.is_finite() && *free >= 0.0);
+        if free.is_some_and(|free| free >= floor) {
             return None;
         }
+        let reason = match free {
+            Some(free) => format!("local disk floor: {free:.1} GiB free, floor {floor}"),
+            None => format!("local disk floor: free space unavailable, floor {floor}"),
+        };
         if waited >= cfg.disk_wait_secs {
-            return Some(infra_error_result(
-                task,
-                format!("local disk floor: {free:.1} GiB free, floor {floor}"),
-            ));
+            return Some(infra_error_result(task, reason));
         }
-        safe_eprintln(&format!(
-            "waiting for disk: {free:.1} GiB free, need {floor}"
-        ));
+        safe_eprintln(&format!("waiting for disk: {reason}"));
         let step = poll.min(cfg.disk_wait_secs - waited);
         sleep(Duration::from_secs(step));
         waited += step;
@@ -4582,6 +4582,30 @@ mod tests {
             r.infra_reason.as_deref(),
             Some("local disk floor: 1.0 GiB free, floor 12")
         );
+    }
+
+    #[test]
+    fn d1_unknown_disk_space_cannot_bypass_an_enabled_floor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let task = make_task(&tmp.path().join("demo"), &[], &[]);
+        let cfg = RunConfig {
+            runs_root: tmp.path().join("runs"),
+            min_free_local_gib: 12.0,
+            disk_wait_secs: 90,
+            disk_poll_secs: 60,
+            disk_probe: Some(|_| None),
+            ..Default::default()
+        };
+        let mut slept = Vec::new();
+        let result = disk_floor_gate(&task, &cfg, &mut |d| slept.push(d))
+            .expect("missing measurement must not admit a task");
+        assert_eq!(slept, vec![Duration::from_secs(60), Duration::from_secs(30)]);
+        assert_eq!(result.oracle, OracleOutcome::InfraError);
+        assert!(!result.oracle.attempted());
+        assert_eq!(result.infra_reason.as_deref(),
+            Some("local disk floor: free space unavailable, floor 12"));
+        let disabled = RunConfig { min_free_local_gib: 0.0, ..cfg };
+        assert!(disk_floor_gate(&task, &disabled, &mut |_| panic!("disabled gate must not wait")).is_none());
     }
 
     #[test]
