@@ -85683,6 +85683,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     async fn x4_minimal_diff_unverified_tie_lands_the_exact_older_worktree() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _policy = u1_install_policy();
+        let _best_effort = env_lock::lock_env([(
+            super::super::acceptance_landing::UNATTENDED_BEST_EFFORT_ENV,
+            Some("1"),
+        )]);
         let _score = acceptance_wiring::stub_reviewer_score(Some(0.0), vec![]);
         let (base_dir, repo, selected_worktree, trunk) =
             b0_repo_with_goal_worktree("x4-minimal-old");
