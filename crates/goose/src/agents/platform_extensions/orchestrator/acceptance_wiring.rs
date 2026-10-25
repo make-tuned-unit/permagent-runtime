@@ -2952,7 +2952,10 @@ async fn land_salvage_plan(
             calling_session_id,
         )
         .await;
-        let landed = fresh_card(pool, &card.id).await.is_some_and(|updated| {
+        let landed = matches!(
+            goal_state_for_card(pool, &card.id).await,
+            Ok(GoalState::Complete)
+        ) && fresh_card(pool, &card.id).await.is_some_and(|updated| {
             updated
                 .metadata_json
                 .pointer("/dispatch_evidence/landing/outcome")
@@ -3236,6 +3239,19 @@ mod tests {
         v1_stamp_dispatch_evidence(&pool, &card.id, run_id, &head).await;
         if let Some(session) = approval_session {
             v2_review_decision(&pool, &card.id, Some(session)).await;
+        }
+        if approval_session == Some("different-coordinator") {
+            // A stale success receipt must not turn a refused approval into success.
+            let mut evidence = cards::get_card(&pool, &card.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .metadata_json["dispatch_evidence"]
+                .clone();
+            evidence["landing"] = serde_json::json!({"outcome": "landed"});
+            cards::set_goal_dispatch_evidence(&pool, &card.id, evidence)
+                .await
+                .unwrap();
         }
         let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
         let current = Current {
