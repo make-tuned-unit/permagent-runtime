@@ -72436,6 +72436,55 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert!(other.is_empty());
     }
 
+    /// Read-only intent is decided from the planner's goal text while the
+    /// roadmap is materialized, before any worker exists or can describe its
+    /// own actions. An explicit prohibition on edits must therefore persist as
+    /// `expects_change=false` on the card the hold path later reads.
+    #[tokio::test]
+    #[serial_test::serial(receipts_global_registry)]
+    async fn materialized_explicit_read_only_review_does_not_expect_a_change() {
+        let pool = test_pool().await;
+        let goals = vec![goal_state::ProposedGoal {
+            title: "Read-only code review of payment.py".to_string(),
+            description: "Read-only code review of payment.py. Do NOT modify any files — no \
+                          edits, no fixes, no new commits. Deliverable is a written review \
+                          report with findings and severity."
+                .to_string(),
+            acceptance_criteria: vec![],
+            tags: vec![],
+            depends_on: vec![],
+        }];
+        let (hash, decision_id) =
+            install_answered_roadmap_proof(&pool, crate::projects::PERSONAL_PROJECT_ID, &goals)
+                .await;
+        let order = goal_state::topological_order(&goals).unwrap();
+        let materialized = materialize_roadmap_transaction(
+            &pool,
+            crate::projects::PERSONAL_PROJECT_ID,
+            &goals,
+            &order,
+            &hash,
+            &decision_id,
+            None,
+            GooseMode::Approve,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let card = crate::cards::get_card(&pool, &materialized.created_ids[0])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            card.metadata_json
+                .get(crate::cost_router::hold_done::EXPECTS_CHANGE_METADATA_KEY)
+                .and_then(|v| v.as_bool()),
+            Some(false),
+            "the planner's explicit read-only intent must be durable before worker dispatch"
+        );
+    }
+
     /// X-dag-1, negative half: a `calling_session_id` of `None` (the
     /// daemon's own shape, and every existing non-headless caller before
     /// this lane) stamps nothing on any card — the pre-existing behavior is

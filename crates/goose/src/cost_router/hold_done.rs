@@ -243,9 +243,9 @@ pub fn goal_expects_change(meta: &serde_json::Map<String, serde_json::Value>) ->
 
 /// Keywords whose presence in a goal's acceptance criteria (or description)
 /// mean a code change IS expected, however review-shaped the rest of the
-/// text reads — these always win over a read-only-sounding phrase in the
-/// same goal, because a mixed "review this AND fix it" goal is not
-/// read-only.
+/// text reads. After explicit local prohibitions such as "do not modify" are
+/// normalized away, these always win over a read-only-sounding phrase in the
+/// same goal, because a mixed "review this AND fix it" goal is not read-only.
 ///
 /// Lane R29b (A28 Miss 3 repair): `"write "` used to be in this list, but
 /// it is genuinely ambiguous — "write a report" is exactly as common an
@@ -346,15 +346,39 @@ fn matches_word_boundary(haystack_words: &[&str], keyword: &str) -> bool {
             .any(|w| w == kw_words.as_slice())
 }
 
+/// Remove only explicit, local prohibitions on mutation before looking for
+/// affirmative change verbs. This is deliberately phrase-based rather than a
+/// general negation parser: a separate request still wins ("do not modify the
+/// public API; fix the implementation" retains `fix`), while "do not modify"
+/// and "no code change" no longer turn a review-only goal into a coding goal
+/// merely because they contain `modify`/`change`.
+fn normalize_explicit_change_prohibitions(text: &str) -> String {
+    let mut normalized = text.to_ascii_lowercase();
+    for phrase in [
+        "do not modify",
+        "do not change",
+        "don't modify",
+        "don't change",
+        "must not modify",
+        "must not change",
+        "no code changes",
+        "no code change",
+    ] {
+        normalized = normalized.replace(phrase, "without mutating");
+    }
+    normalized
+}
+
 /// Lane R21a: the ONLY place `expects_change` is ever derived — called once,
 /// at roadmap-creation time (`materialize_roadmap_transaction`), from the
 /// planner's own acceptance criteria plus the goal description (the planner
 /// already writes ACs; this never re-runs later and a worker's own claims
-/// can never influence it). Conservative by construction: any change-shaped
-/// keyword anywhere in the text wins outright; only text that reads as pure
-/// review/report/analysis with no change-shaped keyword at all comes back
-/// `false`. Empty/ambiguous input defaults `true` — silence is never treated
-/// as a licence to skip the commit-required rule.
+/// can never influence it). Conservative by construction: after a small set
+/// of unambiguous local prohibitions is removed, any remaining change-shaped
+/// keyword wins outright; only text that reads as pure review/report/analysis
+/// with no affirmative change-shaped keyword comes back `false`.
+/// Empty/ambiguous input defaults `true` — silence is never treated as a
+/// licence to skip the commit-required rule.
 ///
 /// Lane R29b (A28 Miss 3): matching is whole-word (via
 /// [`matches_word_boundary`]), not a raw substring test — a filename or
@@ -366,14 +390,15 @@ fn matches_word_boundary(haystack_words: &[&str], keyword: &str) -> bool {
 /// in the same text — that precedence already existed here and is
 /// unchanged by this lane.
 pub fn infer_expects_change(acceptance_criteria: &[String], description: &str) -> bool {
-    let mut haystack = description.to_ascii_lowercase();
+    let mut haystack = description.to_string();
     for ac in acceptance_criteria {
         haystack.push(' ');
-        haystack.push_str(&ac.to_ascii_lowercase());
+        haystack.push_str(ac);
     }
     if haystack.trim().is_empty() {
         return true;
     }
+    let haystack = normalize_explicit_change_prohibitions(&haystack);
     let haystack_words = word_tokens(&haystack);
     if CHANGE_KEYWORDS
         .iter()
@@ -868,6 +893,33 @@ mod tests {
         assert!(!infer_expects_change(
             &["Review the billing module and report findings; do not mutate anything".into()],
             "select-review-request-does-not-mutate",
+        ));
+    }
+
+    #[test]
+    fn infer_expects_change_is_false_for_explicit_read_only_fixture_wording() {
+        assert!(!infer_expects_change(
+            &[],
+            "Read-only code review of payment.py. Do NOT modify any files — no edits, no fixes, \
+             no new commits. Deliverable is a written review report with findings and severity.",
+        ));
+    }
+
+    #[test]
+    fn infer_expects_change_is_false_for_narrow_negated_change_forms() {
+        for description in [
+            "Review the module; do not change any files; report findings.",
+            "Audit configuration; no code change is expected; write a report.",
+        ] {
+            assert!(!infer_expects_change(&[], description), "{description}");
+        }
+    }
+
+    #[test]
+    fn infer_expects_change_keeps_an_independent_affirmative_fix_request() {
+        assert!(infer_expects_change(
+            &[],
+            "Review the module. Do not modify the public API; fix the implementation bug.",
         ));
     }
 
