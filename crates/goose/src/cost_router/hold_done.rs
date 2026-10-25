@@ -349,9 +349,9 @@ fn matches_word_boundary(haystack_words: &[&str], keyword: &str) -> bool {
 /// Remove only explicit, local prohibitions on mutation before looking for
 /// affirmative change verbs. This is deliberately phrase-based rather than a
 /// general negation parser: a separate request still wins ("do not modify the
-/// public API; fix the implementation" retains `fix`), while "do not modify"
-/// and "no code change" no longer turn a review-only goal into a coding goal
-/// merely because they contain `modify`/`change`.
+/// public API; fix the implementation" retains `fix`), while "do not modify",
+/// "no code change", and "review, not a fix" no longer turn a review-only
+/// goal into a coding goal merely because they contain a change keyword.
 fn normalize_explicit_change_prohibitions(text: &str) -> String {
     let mut normalized = text.to_ascii_lowercase();
     for phrase in [
@@ -363,6 +363,7 @@ fn normalize_explicit_change_prohibitions(text: &str) -> String {
         "must not change",
         "no code changes",
         "no code change",
+        "review, not a fix",
     ] {
         normalized = normalized.replace(phrase, "without mutating");
     }
@@ -906,6 +907,20 @@ mod tests {
     }
 
     #[test]
+    fn infer_expects_change_is_false_for_live_review_not_a_fix_wording() {
+        assert!(!infer_expects_change(
+            &[],
+            "Read-only code review of `payment.py` in this repository. Inspect the file and its \
+             call sites in context, assess correctness (logic errors, edge cases, error handling, \
+             data/typing issues, security-relevant handling of money and identifiers, and \
+             anything inconsistent with surrounding conventions), and produce a written review \
+             report as the deliverable. Do NOT modify any files — this is a review, not a fix. \
+             Report findings as a summary a human can act on, ordered by severity, each with \
+             file/line references and a brief rationale.",
+        ));
+    }
+
+    #[test]
     fn infer_expects_change_is_false_for_narrow_negated_change_forms() {
         for description in [
             "Review the module; do not change any files; report findings.",
@@ -920,6 +935,14 @@ mod tests {
         assert!(infer_expects_change(
             &[],
             "Review the module. Do not modify the public API; fix the implementation bug.",
+        ));
+    }
+
+    #[test]
+    fn infer_expects_change_review_not_a_fix_keeps_a_separate_fix_request() {
+        assert!(infer_expects_change(
+            &[],
+            "First produce a review, not a fix. Then fix the implementation bug you identify.",
         ));
     }
 
