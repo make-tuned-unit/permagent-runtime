@@ -4291,6 +4291,7 @@ mod tests {
         let pool = test_pool().await;
         for state in ["complete", "cancelled"] {
             let goal = goal_in_state(&pool, state, 1).await;
+            let metadata_before = goal.metadata_json.clone();
             park_goal(&pool, &goal.id, decisions::ACTOR_SYSTEM, "stale park")
                 .await
                 .unwrap();
@@ -4299,31 +4300,54 @@ mod tests {
                 state,
                 "a stale park must not rewrite terminal {state} as failed"
             );
-        }
-
-        let complete = goal_in_state(&pool, "complete", 1).await;
-        let error = exhaust_and_park(
-            &pool,
-            &complete.id,
-            "already completed",
-            PERSONAL_PROJECT_ID,
-            BudgetExhaustion::Wallclock {
-                spent_secs: 10,
-                cap_secs: 10,
-            },
-            Some("stale post-await wall decision"),
-        )
-        .await
-        .expect_err("the atomic park must decline after completion wins");
-        assert!(error.contains("became terminal"), "{error}");
-        assert_eq!(state_of(&pool, &complete.id).await, "complete");
-        assert!(
-            crate::decisions::find_open_decision_for_goal(&pool, &complete.id, "unblock")
+            let after_park = crate::cards::get_card(&pool, &goal.id)
                 .await
                 .unwrap()
-                .is_none(),
-            "a declined stale park must supersede the unblock it minted"
-        );
+                .unwrap();
+            assert_eq!(after_park.metadata_json, metadata_before);
+
+            let error = exhaust_and_park(
+                &pool,
+                &goal.id,
+                &format!("already {state}"),
+                PERSONAL_PROJECT_ID,
+                BudgetExhaustion::Wallclock {
+                    spent_secs: 10,
+                    cap_secs: 10,
+                },
+                Some("stale post-await wall decision"),
+            )
+            .await
+            .expect_err("the atomic park must decline after a terminal transition wins");
+            assert!(error.contains("became terminal"), "{error}");
+            assert_eq!(state_of(&pool, &goal.id).await, state);
+            let after_exhaustion = crate::cards::get_card(&pool, &goal.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                after_exhaustion.metadata_json, metadata_before,
+                "stale exhaustion must preserve terminal {state} metadata"
+            );
+            let stale_park_audits: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM decision_audit WHERE goal_id = ? AND outcome = 'park'",
+            )
+            .bind(&goal.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                stale_park_audits, 0,
+                "declined stale parks must not fabricate a park audit for terminal {state}"
+            );
+            assert!(
+                crate::decisions::find_open_decision_for_goal(&pool, &goal.id, "unblock")
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "a declined stale park must supersede the unblock it minted for terminal {state}"
+            );
+        }
     }
 
     /// The attempt that trips the cap is computed in flight by the caller

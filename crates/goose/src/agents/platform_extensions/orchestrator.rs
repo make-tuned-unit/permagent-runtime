@@ -45874,9 +45874,7 @@ async fn maybe_hold_review(
                 // completion owner landed or otherwise settled the card while
                 // we awaited it, the stale wall-budget conclusion has no goal
                 // left to park.
-                if goal_state_for_card(pool, &card.id).await.ok()
-                    != Some(GoalState::InProgress)
-                {
+                if goal_state_for_card(pool, &card.id).await? != GoalState::InProgress {
                     return Ok(Some(
                         "Goal settled while the review request was waiting; no stale hold or \
                          wall-budget park was applied."
@@ -51740,14 +51738,65 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy)]
     async fn manual_review_defers_to_the_overlapping_completion_owner() {
+        let _policy = u1_install_policy();
+        let (_repo_tmp, repo, worktree, baseline) =
+            b0_repo_with_goal_worktree("overlapping-completion-owner");
+        std::fs::write(worktree.join("completed.txt"), "completed\n").unwrap();
+        git_v1(&worktree, &["add", "-A"]);
+        git_v1(&worktree, &["commit", "-m", "complete goal"]);
+        let head = git_v1(&worktree, &["rev-parse", "HEAD"]);
+
         let tmp = tempfile::tempdir().unwrap();
         let sm = Arc::new(crate::session::SessionManager::new(
             tmp.path().to_path_buf(),
         ));
         let pool = sm.pool_clone().await.unwrap();
+        sqlx::query("UPDATE projects SET root_path = ? WHERE id = ?")
+            .bind(repo.to_string_lossy().as_ref())
+            .bind(crate::projects::PERSONAL_PROJECT_ID)
+            .execute(&pool)
+            .await
+            .unwrap();
         let card = setup_goal_in_state(&pool, "in_progress", 1).await;
-        stamp_successful_verify(&pool, &card.id).await;
+        let worker_session = "overlapping-completion-owner";
+        sqlx::query("INSERT INTO sessions (id, working_dir) VALUES (?, ?)")
+            .bind(worker_session)
+            .bind(worktree.to_string_lossy().as_ref())
+            .execute(&pool)
+            .await
+            .unwrap();
+        stamp_successful_verify_for_session(&pool, worker_session).await;
+        cards::set_goal_dispatch_evidence(
+            &pool,
+            &card.id,
+            serde_json::json!({
+                "worktree_path": worktree.to_string_lossy(),
+                "baseline_commit": baseline,
+                "head_commit": head,
+                "commits": ["complete goal"],
+                "files_changed": 1,
+                "insertions": 1,
+                "deletions": 0,
+                "diffstat": " completed.txt | 1 +\n",
+                "worker_summary": "completed the goal",
+            }),
+        )
+        .await
+        .unwrap();
+        persist_card_meta(&pool, &card.id, |m| {
+            m.insert(
+                "worker_session_id".to_string(),
+                serde_json::json!(worker_session),
+            );
+            m.insert(
+                "worker_session_ids".to_string(),
+                serde_json::json!([worker_session]),
+            );
+        })
+        .await
+        .unwrap();
         let client = OrchestratorClient::new(PlatformExtensionContext {
             extension_manager: None,
             session_manager: sm,
@@ -51776,14 +51825,20 @@ mod tests {
                 .is_none()
         );
 
-        handle_goal_completion(&pool, &card.id, &card.project_id, Ok(()), false)
+        handle_goal_completion(&pool, &card.id, &card.project_id, Ok(()), true)
             .await
             .unwrap();
         drop(completing);
         assert_eq!(
             goal_state_for_card(&pool, &card.id).await.unwrap(),
-            GoalState::Review,
-            "the authoritative completion path still runs all ordinary review guards"
+            GoalState::Complete,
+            "the authorized completion owner must finish the real landing path"
+        );
+        assert_eq!(git_v1(&repo, &["rev-parse", "HEAD"]), head);
+        let completed = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        assert_eq!(
+            completed.metadata_json["dispatch_evidence"]["landing"]["outcome"],
+            "landed"
         );
         let review_transitions: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM decision_audit WHERE goal_id = ? AND outcome = \
@@ -51794,6 +51849,21 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(review_transitions, 1, "exactly one path owns Review");
+        let completion_transitions: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM decision_audit WHERE goal_id = ? AND outcome = \
+             'transition:complete'",
+        )
+        .bind(&card.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(completion_transitions, 1, "exactly one path owns Complete");
+        assert!(
+            decisions::find_open_decision_for_goal(&pool, &card.id, "unblock")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// Only an empty baseline range holds verified work; tracked edits are
