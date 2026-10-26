@@ -136,8 +136,10 @@ pub const REPRODUCER_SYSTEM_PROMPT: &str = "You write one reproduction of a repo
 bug. You are given the report, what it says should happen, and some of the project's files. \
 Write ONE minimal, self-contained test file or script for the project's runner that FAILS on \
 the code as it is now, because of the behaviour the report describes, and would PASS once the \
-report is fixed. Assert the expected result; do not catch the failure, and do not print \
-instead of asserting: the file must exit non-zero when the bug is present. Import only what \
+report is fixed. Follow the report's public operation sequence and cover each explicitly \
+reported variant in that file. Assert the reported semantic result, not guessed details such as \
+string qualification or import spelling unless the report requires them. Do not catch a failure \
+or print instead of asserting: the file must exit non-zero when the bug is present. Import only what \
 exists in the project or the standard library; never import a test helper you have not been \
 shown. Reply with one line `PATH: <file name>` and then the file in one fenced code block. \
 Nothing else.";
