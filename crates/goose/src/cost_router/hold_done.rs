@@ -491,18 +491,52 @@ fn explicit_read_only_intent(text: &str) -> bool {
     if let Some(from) = start {
         tokens.push((&normalized[from..], from, normalized.len()));
     }
-    for (i, (word, start, _)) in tokens.iter().enumerate() {
+    for (i, (word, _, _)) in tokens.iter().enumerate() {
         let is_action = CHANGE_KEYWORDS
             .iter()
             .chain(["apply"].iter())
-            .any(|action| word == &action.trim());
+            .any(|action| word == &action.trim())
+            || [
+                "applying",
+                "fixing",
+                "implementing",
+                "updating",
+                "changing",
+                "modifying",
+            ]
+            .contains(word);
         if !is_action || tokens.get(i + 1).is_some_and(|(next, _, _)| *next == "no") {
             continue;
         }
-        let prior = i.checked_sub(1).and_then(|j| tokens.get(j));
+        // Modifiers can intervene between a clause boundary and its action:
+        // "then also fix", "afterwards implement", "followed by applying".
+        // Walk only adverbs, not arbitrary words such as "suggested" in a
+        // report's "give a suggested fix" recommendation.
+        let mut action_start = i;
+        while action_start > 0 {
+            let modifier = tokens[action_start - 1].0;
+            if modifier == "also" || modifier == "please" || modifier.ends_with("ly") {
+                action_start -= 1;
+            } else {
+                break;
+            }
+        }
+        let (_, start, _) = tokens[action_start];
+        let prior = action_start.checked_sub(1).and_then(|j| tokens.get(j));
         let begins_clause = prior.is_none_or(|(previous, _, end)| {
-            ["then", "and", "but", "please"].contains(previous)
-                || normalized[*end..*start]
+            [
+                "then",
+                "and",
+                "but",
+                "afterwards",
+                "afterward",
+                "subsequently",
+            ]
+            .contains(previous)
+                || (*previous == "by"
+                    && action_start >= 2
+                    && tokens[action_start - 2].0 == "followed")
+                || normalized[*end..start]
                     .chars()
                     .any(|c| matches!(c, '.' | ',' | ';' | ':' | '\n'))
         });
@@ -1152,6 +1186,10 @@ mod tests {
             "Read-only review first. Then fix the implementation bug.",
             "Read-only review and fix the implementation bug.",
             "Read-only review; apply the patch after the report.",
+            "Read-only review first, then also fix the bug.",
+            "Read-only review first. Afterwards implement the fix.",
+            "Read-only review followed by applying the patch.",
+            "Read-only review, then quickly update the implementation.",
         ] {
             assert!(infer_expects_change(&[], text), "{text}");
             assert!(infer_goal_expects_change(&[], text, Some(text)), "{text}");

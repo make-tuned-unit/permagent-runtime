@@ -73676,6 +73676,67 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         }
     }
 
+    #[tokio::test]
+    #[serial_test::serial(receipts_global_registry)]
+    async fn materialized_read_only_goal_uses_host_task_contract_over_edit_tag() {
+        for (source, expected_change) in [
+            ("budget_task_origin", false),
+            ("headless_launch", false),
+            ("objective", true),
+        ] {
+            let pool = test_pool().await;
+            let goals = vec![goal_state::ProposedGoal {
+                title: "Review payment.py".to_string(),
+                description: "Review payment.py and suggest a fix. Create no patch.".to_string(),
+                acceptance_criteria: vec![],
+                tags: vec!["code_edit".to_string()],
+                depends_on: vec![],
+            }];
+            let (hash, decision_id) = install_answered_roadmap_proof(
+                &pool,
+                crate::projects::PERSONAL_PROJECT_ID,
+                &goals,
+            )
+            .await;
+            let contract = serde_json::json!({
+                "text": "Read-only review of payment.py. Do not modify any files. Report findings.",
+                "source": source,
+            });
+            sqlx::query("UPDATE projects SET metadata_json = json_set(metadata_json, '$.roadmap_proposal.original_task_contract', json(?)) WHERE id = ?")
+                .bind(contract.to_string())
+                .bind(crate::projects::PERSONAL_PROJECT_ID)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let materialized = materialize_roadmap_transaction(
+                &pool,
+                crate::projects::PERSONAL_PROJECT_ID,
+                &goals,
+                &[0],
+                &hash,
+                &decision_id,
+                None,
+                GooseMode::Approve,
+                None,
+            )
+            .await
+            .unwrap();
+            let card = cards::get_card(&pool, &materialized.created_ids[0])
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                crate::cost_router::hold_done::goal_expects_change(
+                    card.metadata_json.as_object().unwrap()
+                ),
+                expected_change,
+                "source={source}"
+            );
+            assert_eq!(card.metadata_json["tags"], serde_json::json!(["code_edit"]));
+            assert_eq!(card.metadata_json[TASK_CONTRACT_METADATA_KEY], contract);
+        }
+    }
+
     /// R56a, durable. The derived scope must actually land on the card
     /// metadata the dispatcher reads (`write_scope_conflict` ->
     /// `write_scope::metadata_conflict`), not merely be computed. Pre-fix,
@@ -78160,6 +78221,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 roadmap_task_contract(&session, "current task slice", true).unwrap()["text"],
                 "current task slice",
                 "ambiguous user history must never attach an old task to a new roadmap"
+            );
+            assert_eq!(
+                roadmap_task_contract(&session, "current task slice", true).unwrap()["source"],
+                "objective"
             );
             session.conversation.as_mut().unwrap().pop();
         }
