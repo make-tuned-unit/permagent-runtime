@@ -1970,29 +1970,51 @@ fn goal_description_only_obtains_a_prerequisite(description: &str) -> bool {
 /// conditional sentence: a separate warning about credentials elsewhere in
 /// the goal must not turn ordinary code work into a blocker.
 fn goal_conditionally_defers_external_auth(description: &str) -> bool {
-    description.lines().flat_map(|line| line.split(". ")).any(|sentence| {
-        let words = blocker_normalized_words(sentence);
-        let conditional = blocker_has_any_phrase(&words, &["if", "unless", "when"]);
-        let unknown = blocker_has_any_phrase(
-            &words,
-            &[
-                "does not establish", "do not establish", "not established",
-                "not specified", "unspecified", "unknown", "missing",
-                "cannot determine", "can not determine", "not known",
-            ],
-        );
-        let external_auth = blocker_has_any_phrase(
-            &words,
-            &["provider", "credential", "credentials", "api key", "auth mechanism", "authentication service"],
-        );
-        let leave_unchanged = (blocker_has_any_phrase(&words, &["leave", "keep"])
-            && blocker_has_any_phrase(&words, &["unchanged", "unmodified", "untouched"]))
-            || blocker_has_any_phrase(
-                &words,
-                &["do not edit", "do not change", "do not modify", "make no changes", "make no edits"],
+    description
+        .lines()
+        .flat_map(|line| line.split(". "))
+        .filter_map(|sentence| {
+            let sentence = sentence.trim();
+            let conditional = ["if ", "unless ", "when "]
+                .iter()
+                .find_map(|prefix| sentence.to_ascii_lowercase().starts_with(*prefix).then_some(*prefix))?;
+            // A comma separates the uncertain prerequisite from the proposed
+            // response. Requiring both sides prevents unrelated facts in one
+            // sentence from satisfying the guard together.
+            let (condition, response) = sentence[conditional.len()..].split_once(',')?;
+            Some((blocker_normalized_words(condition), blocker_normalized_words(response)))
+        })
+        .any(|(condition, response)| {
+            let contract_unknown = blocker_has_any_phrase(
+                &condition,
+                &[
+                    "does not establish", "do not establish", "not established",
+                    "not specified", "unspecified", "unknown", "cannot determine",
+                    "can not determine", "not known",
+                ],
+            ) && !blocker_has_any_phrase(
+                &condition,
+                &["at runtime", "unset", "not set", "empty at runtime"],
             );
-        conditional && unknown && external_auth && leave_unchanged
-    })
+            let external_auth = blocker_has_any_phrase(
+                &condition,
+                &["credential", "credentials", "api key", "key variable", "auth mechanism", "authentication service"],
+            );
+            let reports_blocker = blocker_has_any_phrase(
+                &response,
+                &["report the blocker", "report this blocker", "escalate", "ask the user", "request clarification"],
+            );
+            let leave_unchanged = response
+                .split_once(" leave ")
+                .and_then(|(_, tail)| tail.split_once(" unchanged ").map(|(subject, _)| subject))
+                .is_some_and(|subject| {
+                    !blocker_has_any_phrase(
+                        &format!(" {subject} "),
+                        &["unrelated", "other files", "unaffected", "rest of", "existing behavior"],
+                    )
+                });
+            contract_unknown && external_auth && reports_blocker && leave_unchanged
+        })
 }
 
 /// Whether free text (a decompose objective, or a goal's title/description)
@@ -79614,7 +79636,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let refusal = roadmap_blocker_refusal(None, &[blocked], &facts).unwrap();
         assert!(refusal.contains("unknown external authentication contract"), "{refusal}");
         assert!(goal_conditionally_defers_external_auth(
-            "Use AWS_ACCESS_KEY_ID if suitable. If the required provider is not established, \
+            "Use AWS_ACCESS_KEY_ID if suitable. If the required provider and API key contract are not established, \
              report the blocker and leave the script unchanged."
         ));
 
@@ -79629,6 +79651,14 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
              deployment script's existing command unchanged.",
             "If a local test is missing, report it as skipped. The external provider is \
              documented; leave unrelated files unchanged while implementing auth.",
+            "If the API key is missing at runtime, implement a clear error and leave unrelated \
+             files unchanged.",
+            "If a local test is missing, add provider authentication and leave unrelated files \
+             unchanged.",
+            "If the API key contract is unknown, report the blocker and leave unrelated files \
+             unchanged while implementing a safe default.",
+            "If a local test is not specified, report the blocker. Add API key authentication \
+             and leave the deploy script unchanged only for unrelated cleanup.",
         ] {
             assert!(!goal_conditionally_defers_external_auth(description), "{description}");
         }
