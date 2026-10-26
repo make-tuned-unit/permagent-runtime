@@ -1965,6 +1965,36 @@ fn goal_description_only_obtains_a_prerequisite(description: &str) -> bool {
     )
 }
 
+/// A proposed implementation goal cannot treat an unresolved external auth
+/// contract as a successful no-change branch. Keep the three signals in one
+/// conditional sentence: a separate warning about credentials elsewhere in
+/// the goal must not turn ordinary code work into a blocker.
+fn goal_conditionally_defers_external_auth(description: &str) -> bool {
+    description.lines().flat_map(|line| line.split(". ")).any(|sentence| {
+        let words = blocker_normalized_words(sentence);
+        let conditional = blocker_has_any_phrase(&words, &["if", "unless", "when"]);
+        let unknown = blocker_has_any_phrase(
+            &words,
+            &[
+                "does not establish", "do not establish", "not established",
+                "not specified", "unspecified", "unknown", "missing",
+                "cannot determine", "can not determine", "not known",
+            ],
+        );
+        let external_auth = blocker_has_any_phrase(
+            &words,
+            &["provider", "credential", "credentials", "api key", "auth mechanism", "authentication service"],
+        );
+        let leave_unchanged = (blocker_has_any_phrase(&words, &["leave", "keep"])
+            && blocker_has_any_phrase(&words, &["unchanged", "unmodified", "untouched"]))
+            || blocker_has_any_phrase(
+                &words,
+                &["do not edit", "do not change", "do not modify", "make no changes", "make no edits"],
+            );
+        conditional && unknown && external_auth && leave_unchanged
+    })
+}
+
 /// Whether free text (a decompose objective, or a goal's title/description)
 /// declares the plan blocked on something missing.
 fn text_declares_a_blocker(text: &str) -> bool {
@@ -2119,6 +2149,13 @@ fn roadmap_blocker_refusal(
                 Some(format!(
                     "goal {} (\"{}\") exists only to obtain missing source, credentials, or \
                      facts before any work can start",
+                    idx + 1,
+                    goal.title.trim()
+                ))
+            } else if goal_conditionally_defers_external_auth(&goal.description) {
+                Some(format!(
+                    "goal {} (\"{}\") makes implementation conditional on an unknown external \
+                     authentication contract and allows leaving the requested change undone",
                     idx + 1,
                     goal.title.trim()
                 ))
@@ -79169,6 +79206,9 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// `objectives_overlap` reads 0.0 at both sites regardless of threshold.
     const SECOND_ROADMAP_OBJECTIVE: &str = "audit the payments webhook retry policy";
 
+    const CONDITIONAL_AUTH_ROADMAP_OBJECTIVE: &str =
+        "add deployment authentication after determining its external provider contract";
+
     /// The goals `RoadmapMockProvider` returns for [`SECOND_ROADMAP_OBJECTIVE`]
     /// — see that constant's doc comment for why these titles must not share
     /// a content word with `roadmap_fixture_goals()`'s.
@@ -79244,7 +79284,12 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             let wants_second_objective = _messages
                 .iter()
                 .any(|m| m.as_concat_text().contains(SECOND_ROADMAP_OBJECTIVE));
-            let goals = if wants_second_objective {
+            let wants_conditional_auth = _messages
+                .iter()
+                .any(|m| m.as_concat_text().contains(CONDITIONAL_AUTH_ROADMAP_OBJECTIVE));
+            let goals = if wants_conditional_auth {
+                vec![r62g_conditional_auth_goal()]
+            } else if wants_second_objective {
                 roadmap_fixture_goals_for_second_objective()
             } else {
                 roadmap_fixture_goals()
@@ -79550,6 +79595,43 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
              This is a prerequisite blocker — no optimization work can proceed until the repo \
              structure and /orders handler are visible and analyzable.",
         )
+    }
+
+    fn r62g_conditional_auth_goal() -> goal_state::ProposedGoal {
+        r62g_goal(
+            "Authenticate before deploying",
+            "Investigate the repository to determine the provider, key variable, and auth mechanism. \
+             If the repository does not establish the provider or API key variable, report the \
+             blocker and leave the deploy script unchanged.",
+        )
+    }
+
+    #[test]
+    fn r62g_conditional_external_auth_goal_is_a_blocker_but_resolved_auth_work_is_not() {
+        let blocked = r62g_conditional_auth_goal();
+        assert!(goal_conditionally_defers_external_auth(&blocked.description));
+        let facts = r62g_facts_with_files(&["deploy.sh"]);
+        let refusal = roadmap_blocker_refusal(None, &[blocked], &facts).unwrap();
+        assert!(refusal.contains("unknown external authentication contract"), "{refusal}");
+        assert!(goal_conditionally_defers_external_auth(
+            "Use AWS_ACCESS_KEY_ID if suitable. If the required provider is not established, \
+             report the blocker and leave the script unchanged."
+        ));
+
+        for description in [
+            "Use the existing AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY contract to authenticate \
+             with AWS before the deploy command; verify the command order.",
+            "Implement environment-based credential handling for the configured provider and \
+             keep secret values out of logs.",
+            "If the local test is unavailable, report that check as skipped; implement the \
+             authentication change and leave unrelated files unchanged.",
+            "Document that the API key may be missing at runtime; fail fast while leaving the \
+             deployment script's existing command unchanged.",
+            "If a local test is missing, report it as skipped. The external provider is \
+             documented; leave unrelated files unchanged while implementing auth.",
+        ] {
+            assert!(!goal_conditionally_defers_external_auth(description), "{description}");
+        }
     }
 
     /// The r61 s1 objective's blocker sentence, verbatim.
@@ -79960,6 +80042,72 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             cards.is_empty(),
             "a refused create_roadmap must create no goal cards"
         );
+    }
+
+    /// A planner's conditional "if the external contract is absent, leave the
+    /// requested change undone" goal must be refused before an approval is
+    /// consumed or a worker card is created, even in a nonempty repository.
+    #[tokio::test]
+    #[serial_test::serial(receipts_global_registry, headless_dispatch_policy)]
+    async fn r62g_create_roadmap_refuses_conditional_auth_without_consuming_approval() {
+        let (tmp, sm, session, _em, client) = roadmap_handler_fixture(GooseMode::Auto, true).await;
+        std::fs::write(tmp.path().join("deploy.sh"), "#!/bin/sh\n# auth provider not configured\n").unwrap();
+        let pool = sm.pool_clone().await.unwrap();
+        let (_decompose_result, approval_id, _goals_json, _proposal_hash) =
+            decompose_then_read_proof(&client, &pool, &session.id).await;
+        let approval_before = crate::decisions::get_decision(&pool, &approval_id)
+            .await.unwrap().unwrap();
+        let audit_before: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM decision_audit WHERE decision_id = ?",
+        ).bind(&approval_id).fetch_one(&pool).await.unwrap();
+        let project_before = crate::projects::get_project(&pool, crate::projects::PERSONAL_PROJECT_ID)
+            .await.unwrap().unwrap();
+        let goals = vec![r62g_conditional_auth_goal()];
+        let err = client.handle_create_roadmap(Some(create_roadmap_args(
+            &serde_json::to_string(&goals).unwrap(),
+            &roadmap_proposal_hash(&goals),
+            &approval_id,
+        ))).await.expect_err("unresolved external auth contract must not mint a goal");
+        assert!(err.contains("unknown external authentication contract"), "{err}");
+        assert!(crate::cards::goal_cards_created_by_session(&pool, &session.id)
+            .await.unwrap().is_empty());
+        let approval_after = crate::decisions::get_decision(&pool, &approval_id)
+            .await.unwrap().unwrap();
+        assert_eq!(approval_after.status, approval_before.status);
+        let audit_after: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM decision_audit WHERE decision_id = ?",
+        ).bind(&approval_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(audit_after, audit_before, "approval audit must not be consumed");
+        let project_after = crate::projects::get_project(&pool, crate::projects::PERSONAL_PROJECT_ID)
+            .await.unwrap().unwrap();
+        assert_eq!(
+            project_after.metadata_json[ROADMAP_PROPOSAL_METADATA_KEY],
+            project_before.metadata_json[ROADMAP_PROPOSAL_METADATA_KEY],
+            "a refusal must preserve the original proposal proof"
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(receipts_global_registry)]
+    async fn r62g_decompose_conditional_auth_creates_no_approval_or_goal() {
+        let (tmp, sm, session, _em, client) = roadmap_handler_fixture(GooseMode::Approve, true).await;
+        std::fs::write(tmp.path().join("deploy.sh"), "#!/bin/sh\n# auth provider not configured\n").unwrap();
+        let pool = sm.pool_clone().await.unwrap();
+        let before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decisions")
+            .fetch_one(&pool).await.unwrap();
+        let err = client.handle_decompose_roadmap(
+            &session.id,
+            Some(r62g_objective_args(CONDITIONAL_AUTH_ROADMAP_OBJECTIVE)),
+        ).await.expect_err("conditional auth proposal must fail before approval");
+        assert!(err.contains("unknown external authentication contract"), "{err}");
+        let after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decisions")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(before, after, "a refused plan must create no approval decision");
+        assert!(crate::cards::goal_cards_created_by_session(&pool, &session.id)
+            .await.unwrap().is_empty());
+        let project = crate::projects::get_project(&pool, crate::projects::PERSONAL_PROJECT_ID)
+            .await.unwrap().unwrap();
+        assert!(project.metadata_json.get(ROADMAP_PROPOSAL_METADATA_KEY).is_none());
     }
 
     /// A normal proposal in a real repo is unaffected: decompose then create

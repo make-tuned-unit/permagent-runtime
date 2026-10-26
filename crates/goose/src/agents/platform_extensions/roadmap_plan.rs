@@ -304,6 +304,10 @@ pub(crate) fn planner_system_prompt(complexity: PlanningComplexity) -> String {
          the request is to implement something: every worker is handed a ranked map of the \
          codebase and orients itself, so discovery is part of the goal that needs it, never a \
          goal of its own.\n\
+         - If implementation needs an external provider, credential, or authentication contract \
+         that the request and available repository facts do not establish, ask the coordinator \
+         to escalate that prerequisite before planning. Do not create a conditional implementation \
+         goal whose fallback is to leave the requested change undone when the contract is missing.\n\
          - Prefer ONE goal when the request's changes land in the same few files or the same \
          area. Split only when the parts are independently verifiable (each has its own \
          check) AND touch different areas of the repo, or when one part genuinely must land \
