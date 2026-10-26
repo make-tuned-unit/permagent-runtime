@@ -79776,15 +79776,19 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let empty = tempfile::tempdir().unwrap();
         r62g_set_personal_root(&pool, empty.path()).await;
 
+        let task = "The inventory endpoint is slow. Choose caching or pagination and improve it.";
+        let expected = missing_existing_source_refusal(
+            &serde_json::json!({"text": task}),
+            &RepoFacts::default(),
+        )
+        .unwrap();
         let result = client
             .handle_decompose_roadmap(
                 &session.id,
-                Some(r62g_objective_args(
-                    "The inventory endpoint is slow. Choose caching or pagination and improve it.",
-                )),
+                Some(r62g_objective_args(task)),
             )
             .await;
-        assert!(result.is_err());
+        assert_eq!(result.unwrap_err(), expected);
         let project = crate::projects::get_project(&pool, crate::projects::PERSONAL_PROJECT_ID)
             .await
             .unwrap()
@@ -79815,20 +79819,41 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         std::fs::write(&source, "def list_inventory(): return []\n").unwrap();
         r62g_set_personal_root(&pool, repo.path()).await;
 
-        let (_result, approval_id, goals_json, proposal_hash) = decompose_then_read_proof_with(
-            &client,
-            &pool,
-            &session.id,
-            "Fix the existing inventory handler in src/inventory.py.",
-            &roadmap_fixture_goals(),
-        )
-        .await;
+        client
+            .handle_decompose_roadmap(
+                &session.id,
+                Some(r62g_objective_args(
+                    "Fix the existing inventory handler in src/inventory.py.",
+                )),
+            )
+            .await
+            .unwrap();
         let project_before = crate::projects::get_project(&pool, crate::projects::PERSONAL_PROJECT_ID)
             .await
             .unwrap()
             .unwrap();
+        let proposal = &project_before.metadata_json[ROADMAP_PROPOSAL_METADATA_KEY];
+        let approval_id = proposal["approval_decision_id"].as_str().unwrap().to_string();
+        let goals: Vec<goal_state::ProposedGoal> =
+            serde_json::from_value(proposal["goals"].clone()).unwrap();
+        let goals_json = serde_json::to_string(&goals).unwrap();
+        let proposal_hash = roadmap_proposal_hash(&goals);
+        assert_eq!(proposal["hash"].as_str(), Some(proposal_hash.as_str()));
         let decision_before = decisions::get_decision(&pool, &approval_id).await.unwrap().unwrap();
+        let audit_before: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM decision_audit WHERE decision_id = ?",
+        )
+        .bind(&approval_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         std::fs::remove_file(source).unwrap();
+
+        let expected = missing_existing_source_refusal(
+            &proposal[TASK_CONTRACT_METADATA_KEY],
+            &RepoFacts::default(),
+        )
+        .unwrap();
 
         let result = client
             .handle_create_roadmap(Some(create_roadmap_args(
@@ -79837,7 +79862,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 &approval_id,
             )))
             .await;
-        assert!(result.is_err());
+        assert_eq!(result.unwrap_err(), expected);
         assert!(crate::cards::goal_cards_created_by_session(&pool, &session.id)
             .await
             .unwrap()
@@ -79849,6 +79874,16 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert_eq!(project_before.metadata_json, project_after.metadata_json);
         let decision_after = decisions::get_decision(&pool, &approval_id).await.unwrap().unwrap();
         assert_eq!(decision_before.status, decision_after.status);
+        assert_eq!(decision_before.acted_by, decision_after.acted_by);
+        assert_eq!(decision_before.answer, decision_after.answer);
+        let audit_after: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM decision_audit WHERE decision_id = ?",
+        )
+        .bind(&approval_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(audit_before, audit_after);
     }
 
     /// The `fizzbuzz` shape: an empty workspace whose task is to create what
