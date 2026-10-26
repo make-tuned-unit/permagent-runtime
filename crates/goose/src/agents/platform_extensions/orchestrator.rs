@@ -16522,7 +16522,10 @@ pub(crate) async fn headless_information_answer_policy(
         return Ok(None);
     }
     if let Some(goal_id) = d.goal_id.as_deref() {
-        if goal_state_for_card(pool, goal_id).await? != GoalState::InProgress {
+        if matches!(
+            goal_state_for_card(pool, goal_id).await?,
+            GoalState::Failed | GoalState::Complete | GoalState::Cancelled
+        ) {
             return Ok(None);
         }
     }
@@ -49166,6 +49169,40 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(audit_outcome, HEADLESS_INFORMATION_AUDIT_OUTCOME);
+    }
+
+    #[tokio::test]
+    async fn goal_bound_information_answer_preserves_ready_and_triage_but_not_closed_goals() {
+        use crate::decision_inbox::escalate::DecisionSink;
+        let pool = test_pool().await;
+        let sink = crate::decision_inbox::sink::SqlDecisionSink::new(pool.clone());
+        for (state, auto_answer) in [
+            ("triage", true),
+            ("ready", true),
+            ("in_progress", true),
+            ("failed", false),
+            ("complete", false),
+            ("cancelled", false),
+        ] {
+            let session_id = format!("information-state-{state}");
+            let goal = create_roadmap_goal(&pool, state, state, &session_id, &[]).await;
+            let mut draft = information_escalation_draft(&session_id);
+            draft.evidence_refs = vec![format!("goal:{}", goal.id)];
+            let id = sink.record(draft).await.unwrap().decision_id;
+            let answer = headless_information_answer_policy(
+                &pool,
+                &id,
+                Some(&session_id),
+                true,
+                2,
+            )
+            .await
+            .unwrap();
+            assert_eq!(answer.is_some(), auto_answer, "state {state}");
+            let decision = decisions::get_decision(&pool, &id).await.unwrap().unwrap();
+            assert_eq!(decision.status, if auto_answer { "answered" } else { "open" });
+            assert_eq!(state_binding_of(&pool, &goal.id).await, state);
+        }
     }
 
     /// `credential` and `information` both map to the SAME decisions-table
