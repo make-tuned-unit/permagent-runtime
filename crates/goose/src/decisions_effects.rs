@@ -576,6 +576,55 @@ async fn land_approved_goal(
     Option<(String, crate::goal_landing::LandOutcome)>,
     Option<String>,
 ) {
+    land_approved_goal_with_approval(pool, goal_id, project_id, headless_auto_land, None).await
+}
+
+async fn park_landing_refusal(
+    pool: &Pool<Sqlite>,
+    card: &crate::cards::Card,
+    reason: &str,
+    approval_decision_id: Option<&str>,
+) {
+    let cause = Some(decisions::UnblockCause::AutoLandRefused);
+    if let Some(decision_id) = approval_decision_id {
+        if let Some(worktree) = card
+            .metadata_json
+            .pointer("/dispatch_evidence/worktree_path")
+            .and_then(|v| v.as_str())
+        {
+            if crate::agents::platform_extensions::orchestrator::already_satisfied_receipt_still_holds(
+                pool,
+                card,
+                std::path::Path::new(worktree),
+            )
+            .await
+            .is_some()
+            {
+                return;
+            }
+        }
+        crate::agents::platform_extensions::orchestrator::park_refused_goal_after_approval(
+            pool, card, decision_id, reason, cause,
+        )
+        .await;
+    } else {
+        crate::agents::platform_extensions::orchestrator::park_refused_goal(
+            pool, card, reason, cause,
+        )
+        .await;
+    }
+}
+
+async fn land_approved_goal_with_approval(
+    pool: &Pool<Sqlite>,
+    goal_id: &str,
+    project_id: Option<&str>,
+    headless_auto_land: bool,
+    approval_decision_id: Option<&str>,
+) -> (
+    Option<(String, crate::goal_landing::LandOutcome)>,
+    Option<String>,
+) {
     let Some(mut card) = crate::cards::get_card(pool, goal_id).await.ok().flatten() else {
         return (None, None);
     };
@@ -794,13 +843,7 @@ async fn land_approved_goal(
         );
         let outcome = crate::goal_landing::LandOutcome::Skipped(note.clone());
         persist_landing_outcome(pool, goal_id, &card, &outcome, Some(refusal_reason), None).await;
-        crate::agents::platform_extensions::orchestrator::park_refused_goal(
-            pool,
-            &card,
-            &note,
-            Some(decisions::UnblockCause::AutoLandRefused),
-        )
-        .await;
+        park_landing_refusal(pool, &card, &note, approval_decision_id).await;
         return (Some((project_id, outcome)), Some(note));
     }
 
@@ -896,13 +939,7 @@ async fn land_approved_goal(
         tracing::warn!(goal_id, "{note}");
         let outcome = crate::goal_landing::LandOutcome::Skipped(note.clone());
         persist_landing_outcome(pool, goal_id, &card, &outcome, None, None).await;
-        crate::agents::platform_extensions::orchestrator::park_refused_goal(
-            pool,
-            &card,
-            &note,
-            Some(decisions::UnblockCause::AutoLandRefused),
-        )
-        .await;
+        park_landing_refusal(pool, &card, &note, approval_decision_id).await;
         return (Some((project_id, outcome)), Some(note));
     };
 
@@ -1012,13 +1049,7 @@ async fn land_approved_goal(
         tracing::warn!(goal_id, "{note}");
         let outcome = crate::goal_landing::LandOutcome::Skipped(note.clone());
         persist_landing_outcome(pool, goal_id, &card, &outcome, None, None).await;
-        crate::agents::platform_extensions::orchestrator::park_refused_goal(
-            pool,
-            &card,
-            &note,
-            Some(decisions::UnblockCause::AutoLandRefused),
-        )
-        .await;
+        park_landing_refusal(pool, &card, &note, approval_decision_id).await;
         return (Some((project_id, outcome)), Some(note));
     };
     let mut req = req;
@@ -1101,10 +1132,7 @@ async fn land_approved_goal(
                         None,
                     )
                     .await;
-                    crate::agents::platform_extensions::orchestrator::park_refused_goal(
-                        pool, &card, &note, Some(decisions::UnblockCause::AutoLandRefused),
-                    )
-                    .await;
+                    park_landing_refusal(pool, &card, &note, approval_decision_id).await;
                     // Feed the Brain here too (fix-as-found, 2026-09-25): this
                     // early return used to skip the landing-outcome feed
                     // entirely, so a headless rebase's failed re-verify — a
@@ -1380,6 +1408,57 @@ async fn persist_landing_outcome(
         }),
     )
     .await;
+    if !outcome.is_landed() {
+        // A stale refusal must never replace another approval's durable
+        // success receipt. Read and update under one write lock so a landing
+        // that won the race remains visible to the rollback guard.
+        let guarded = async {
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let raw: Option<String> = sqlx::query_scalar(
+                "SELECT metadata_json FROM cards WHERE id = ?",
+            )
+            .bind(goal_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some(raw) = raw else { return Ok::<(), sqlx::Error>(()); };
+            let Ok(mut current) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                return Ok(());
+            };
+            if current
+                .pointer("/dispatch_evidence/landing/trunk_state")
+                .and_then(|v| v.as_str())
+                == Some("landed_on_trunk")
+                || current
+                    .pointer("/dispatch_evidence/landing/outcome")
+                    .and_then(|v| v.as_str())
+                    == Some("landed")
+            {
+                return Ok(());
+            }
+            let Some(evidence) = current
+                .get_mut("dispatch_evidence")
+                .and_then(|v| v.as_object_mut())
+            else {
+                return Ok(());
+            };
+            if let Some(selected_head) = selected_head {
+                evidence.insert("head_commit".into(), serde_json::json!(selected_head));
+            }
+            evidence.insert("landing".into(), landing_json);
+            sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
+                .bind(current.to_string())
+                .bind(goal_id)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(())
+        }
+        .await;
+        if let Err(error) = guarded {
+            tracing::warn!(goal_id, %error, "could not persist the refused landing outcome");
+        }
+        return;
+    }
     if let Some(mut evidence) = card
         .metadata_json
         .get("dispatch_evidence")
@@ -2285,11 +2364,12 @@ pub async fn apply_decision_effect_with_auto_land(
             let (landing, landing_warning) = if no_write_program || read_only_approval {
                 (None, None)
             } else {
-                land_approved_goal(
+                land_approved_goal_with_approval(
                     pool,
                     goal_id,
                     decision.project_id.as_deref(),
                     auto_land_allowed,
+                    Some(&decision.id),
                 )
                 .await
             };
@@ -5398,7 +5478,11 @@ mod tests {
             _repo: tempfile::TempDir,
             _worktrees: tempfile::TempDir,
         }
-        async fn approve_with_receipt(receipt_session: &str) -> Approved {
+        async fn approve_with_receipt(
+            receipt_session: &str,
+            stale_head: bool,
+            prior_landed: bool,
+        ) -> Approved {
             let (repo, _head) = repo_with_finished_goal_branch();
             let root = repo.path().to_string_lossy().into_owned();
             let base_sha = git_in(repo.path(), &["rev-parse", "main"]);
@@ -5455,7 +5539,7 @@ mod tests {
                         "already_satisfied": {
                             "note": "already satisfied at baseline: test receipt — nothing was landed for this goal",
                             "trunk_head": base_sha,
-                            "head": base_sha,
+                            "head": if stale_head { "deadbeefdeadbeef" } else { base_sha.as_str() },
                             "worker_session_id": receipt_session,
                             "scope": [],
                         },
@@ -5464,6 +5548,18 @@ mod tests {
             )
             .await
             .unwrap();
+            if prior_landed {
+                sqlx::query(
+                    "UPDATE cards SET metadata_json = json_set(metadata_json, \
+                     '$.dispatch_evidence.landing', \
+                     json('{\"outcome\":\"landed\",\"trunk_state\":\"landed_on_trunk\"}')) \
+                     WHERE id = ?",
+                )
+                .bind(&goal.id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
             let d = decisions::create_decision(
                 &pool,
                 NewDecision {
@@ -5519,7 +5615,7 @@ mod tests {
             note,
             _repo,
             _worktrees,
-        } = approve_with_receipt("sess-current").await;
+        } = approve_with_receipt("sess-current", false, false).await;
         let effect = effect.unwrap_or_default();
         assert!(effect.contains("Review → Complete"), "effect: {effect}");
         assert!(!effect.contains("parked"), "effect: {effect}");
@@ -5553,12 +5649,44 @@ mod tests {
             note,
             _repo,
             _worktrees,
-        } = approve_with_receipt("sess-an-earlier-attempt").await;
+        } = approve_with_receipt("sess-an-earlier-attempt", false, false).await;
         assert!(effect.unwrap_or_default().contains("parked"));
         assert!(note
             .unwrap_or_default()
             .contains("no commits past the baseline"));
         assert_eq!(goal_state_of(&pool, &goal_id).await, "failed");
+
+        let Approved {
+            pool,
+            goal_id,
+            effect,
+            note,
+            _repo,
+            _worktrees,
+        } = approve_with_receipt("sess-current", true, false).await;
+        assert!(effect.unwrap_or_default().contains("parked"));
+        assert!(note.unwrap_or_default().contains("no commits past the baseline"));
+        assert_eq!(goal_state_of(&pool, &goal_id).await, "failed");
+
+        let Approved {
+            pool,
+            goal_id,
+            effect,
+            _repo,
+            _worktrees,
+            ..
+        } = approve_with_receipt("sess-an-earlier-attempt", false, true).await;
+        assert!(effect.unwrap_or_default().contains("Review → Complete"));
+        assert_eq!(goal_state_of(&pool, &goal_id).await, "complete");
+        let card = crate::cards::get_card(&pool, &goal_id).await.unwrap().unwrap();
+        assert_eq!(
+            card.metadata_json["dispatch_evidence"]["landing"]["trunk_state"],
+            "landed_on_trunk",
+        );
+        assert!(decisions::find_open_decision_for_goal(&pool, &goal_id, "unblock")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     /// R43a (A38 Miss 2): the override above must still refuse when there is

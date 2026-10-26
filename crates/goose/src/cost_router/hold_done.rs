@@ -414,7 +414,7 @@ fn next_negated_action(text: &str, verb_end: usize) -> Option<(usize, usize)> {
 /// joined solely by commas, `and`, or `or`. An object, sentence, semicolon, or
 /// `but` stops the list, so a separate request still wins ("do not modify the
 /// public API; fix the implementation" retains `fix`). The fixed phrases "no
-/// code change" and "review, not a fix" remain unambiguous local prohibitions.
+/// code change" and "not a fix" remain unambiguous local prohibitions.
 fn normalize_explicit_change_prohibitions(text: &str) -> String {
     let mut normalized = text.to_ascii_lowercase();
     let mut negated_actions: Vec<(usize, usize)> = Vec::new();
@@ -441,9 +441,22 @@ fn normalize_explicit_change_prohibitions(text: &str) -> String {
         "no code changes",
         "no code change",
         "review, not a fix",
-        "not a fix",
     ] {
         normalized = normalized.replace(phrase, "without mutating");
+    }
+    // A bare deliverable qualifier ("the report itself, not a fix") is
+    // equally unambiguous. Match whole words so a longer word beginning
+    // with "fix" cannot be partly erased before change intent is checked.
+    for (at, _) in normalized
+        .clone()
+        .match_indices("not a fix")
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
+        if whole_word_at(&normalized, at, "not a fix") {
+            normalized.replace_range(at..at + "not a fix".len(), "without mutating");
+        }
     }
     normalized
 }
@@ -1022,6 +1035,18 @@ mod tests {
              missing or mishandled error cases, unsafe edge cases (zero/negative amounts, \
              currency handling), and any bug risks — with file/line references and a concise \
              per-finding summary. The deliverable is the report itself, not a fix.",
+        ));
+    }
+
+    #[test]
+    fn bare_not_a_fix_normalization_keeps_longer_words_and_later_change_requests() {
+        assert_eq!(
+            normalize_explicit_change_prohibitions("Review a fixture, not a fixer."),
+            "review a fixture, not a fixer."
+        );
+        assert!(infer_expects_change(
+            &[],
+            "First deliver a report, not a fix. Then fix the implementation.",
         ));
     }
 

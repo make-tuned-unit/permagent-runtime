@@ -24906,6 +24906,63 @@ pub(crate) async fn park_refused_goal(
     reason: &str,
     cause: Option<decisions::UnblockCause>,
 ) {
+    match goal_transition::park_goal_if_live(pool, &card.id, decisions::ACTOR_SYSTEM, reason).await {
+        Ok(true) => {
+            open_refused_goal_unblock(pool, card, reason, cause).await;
+            tracing::warn!(
+            target: "permagentd::brain",
+            goal_id = %card.id,
+            "headless Auto: goal '{}' parked — {}",
+            card.title,
+            reason
+            );
+        }
+        Ok(false) => {}
+        Err(e) => tracing::error!(
+            target: "permagentd::brain",
+            goal_id = %card.id,
+            "goal '{}' could not be parked ({e}) — it stays where it was",
+            card.title
+        ),
+    }
+}
+
+/// An approved landing refusal may undo only its own just-completed approval.
+/// Open an unblock only after the conditional rollback succeeds; a stale
+/// refusal leaves the terminal goal and inbox untouched.
+pub(crate) async fn park_refused_goal_after_approval(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card: &cards::Card,
+    approval_decision_id: &str,
+    reason: &str,
+    cause: Option<decisions::UnblockCause>,
+) -> bool {
+    match goal_transition::rollback_failed_approval_landing(
+        pool,
+        &card.id,
+        approval_decision_id,
+        reason,
+    )
+    .await
+    {
+        Ok(true) => {
+            open_refused_goal_unblock(pool, card, reason, cause).await;
+            true
+        }
+        Ok(false) => false,
+        Err(error) => {
+            tracing::error!(goal_id = %card.id, %error, "approved landing rollback failed");
+            false
+        }
+    }
+}
+
+async fn open_refused_goal_unblock(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card: &cards::Card,
+    reason: &str,
+    cause: Option<decisions::UnblockCause>,
+) {
     // One open unblock per goal, same dedupe every other park path uses.
     match decisions::find_open_decision_for_goal(pool, &card.id, "unblock").await {
         Ok(Some(_)) => {}
@@ -24963,21 +25020,6 @@ pub(crate) async fn park_refused_goal(
         }
     }
 
-    match goal_transition::park_goal(pool, &card.id, decisions::ACTOR_SYSTEM, reason).await {
-        Ok(()) => tracing::warn!(
-            target: "permagentd::brain",
-            goal_id = %card.id,
-            "headless Auto: goal '{}' parked — {}",
-            card.title,
-            reason
-        ),
-        Err(e) => tracing::error!(
-            target: "permagentd::brain",
-            goal_id = %card.id,
-            "goal '{}' could not be parked ({e}) — it stays where it was",
-            card.title
-        ),
-    }
 }
 
 /// Card metadata key: the last attempt that was refused by the provider on

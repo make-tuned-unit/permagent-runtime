@@ -952,6 +952,106 @@ pub async fn park_goal(
     park_goal_with_meta(pool, card_id, actor, reason, &[]).await
 }
 
+/// Like [`park_goal`], but report whether the guard actually moved a live
+/// goal. Callers that open an unblock must not create one for a terminal goal.
+pub(crate) async fn park_goal_if_live(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    actor: &str,
+    reason: &str,
+) -> Result<bool, GuardError> {
+    park_goal_with_meta_filtered(pool, card_id, actor, reason, &[], None).await
+}
+
+/// Undo only the Complete transition made by this very approval when its
+/// subsequent landing refused. Ordinary parks must never move terminal goals.
+/// The decision audit is checked in the same write transaction as the state
+/// change, so a stale refusal cannot undo a later completion or cancellation.
+pub(crate) async fn rollback_failed_approval_landing(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    approval_decision_id: &str,
+    reason: &str,
+) -> Result<bool, GuardError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
+    let goal = read_goal_tx(&mut tx, card_id).await?;
+    if goal.card_type != "goal"
+        || state_binding_of_column_tx(&mut tx, &goal.column_id).await?.as_deref()
+            != Some("complete")
+    {
+        return Ok(false);
+    }
+    let latest: Option<(String, String)> = sqlx::query_as(
+        "SELECT decision_id, outcome FROM decision_audit WHERE goal_id = ? \
+         AND outcome LIKE 'transition:%' ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(card_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    if latest.as_ref().is_none_or(|(id, outcome)| {
+        id != approval_decision_id || outcome != "transition:approve"
+    }) {
+        return Ok(false);
+    }
+    let landing = goal
+        .metadata
+        .get("dispatch_evidence")
+        .and_then(|v| v.get("landing"));
+    if landing
+        .and_then(|v| v.get("trunk_state"))
+        .and_then(|v| v.as_str())
+        == Some("landed_on_trunk")
+        || landing
+            .and_then(|v| v.get("outcome"))
+            .and_then(|v| v.as_str())
+            == Some("landed")
+        || goal
+            .metadata
+            .get("dispatch_evidence")
+            .and_then(|v| v.get("verdict"))
+            .and_then(|v| v.get("status"))
+            .and_then(|v| v.as_str())
+            == Some("read_only")
+    {
+        return Ok(false);
+    }
+    let mut meta = goal.metadata;
+    meta.insert("goal_state".into(), serde_json::json!("failed"));
+    meta.insert("needs_human_attention".into(), serde_json::json!(true));
+    meta.insert("last_error".into(), serde_json::json!(reason));
+    let failed_col = goal_column_id_tx(&mut tx, &goal.project_id, "failed").await?;
+    let position = next_position_tx(&mut tx, &failed_col).await?;
+    sqlx::query("UPDATE cards SET metadata_json = ?, column_id = ?, position = ? WHERE id = ?")
+        .bind(serde_json::to_string(&serde_json::Value::Object(meta)).map_err(|e| GuardError::Db(e.to_string()))?)
+        .bind(&failed_col)
+        .bind(position)
+        .bind(card_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    decisions::append_audit_tx(
+        &mut tx,
+        approval_decision_id,
+        Some(card_id),
+        decisions::ACTOR_SYSTEM,
+        0,
+        "approval_landing_rollback",
+        None,
+    )
+    .await
+    .map_err(GuardError::Db)?;
+    tx.commit().await.map_err(db_err)?;
+    crate::events::emit(crate::events::goal_state_changed(
+        card_id,
+        Some(&goal.project_id),
+        Some("complete"),
+        "failed",
+        decisions::ACTOR_SYSTEM,
+    ));
+    Ok(true)
+}
+
 /// [`park_goal`], additionally merging `extra_meta` into the card's metadata
 /// inside the SAME transaction.
 ///
@@ -3398,6 +3498,84 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(acted_by, decisions::ACTOR_SYSTEM);
+    }
+
+    #[tokio::test]
+    async fn failed_approval_landing_rollback_is_owned_and_preserves_terminal_success() {
+        async fn approved_goal(pool: &Pool<Sqlite>) -> crate::cards::Card {
+            let goal = goal_in_state(pool, "complete", 1).await;
+            let mut tx = pool.begin().await.unwrap();
+            decisions::append_audit_tx(
+                &mut tx,
+                "approval-1",
+                Some(&goal.id),
+                decisions::ACTOR_JESSE,
+                1,
+                "transition:approve",
+                None,
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            goal
+        }
+        let pool = test_pool().await;
+        let goal = approved_goal(&pool).await;
+        assert!(!rollback_failed_approval_landing(&pool, &goal.id, "approval-other", "refused")
+            .await
+            .unwrap());
+        assert_eq!(state_of(&pool, &goal.id).await, "complete");
+        assert!(decisions::find_open_decision_for_goal(&pool, &goal.id, "unblock")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(rollback_failed_approval_landing(&pool, &goal.id, "approval-1", "refused")
+            .await
+            .unwrap());
+        assert_eq!(state_of(&pool, &goal.id).await, "failed");
+        assert!(!rollback_failed_approval_landing(&pool, &goal.id, "approval-1", "late")
+            .await
+            .unwrap());
+
+        let landed = approved_goal(&pool).await;
+        sqlx::query(
+            "UPDATE cards SET metadata_json = json_set(metadata_json, \
+             '$.dispatch_evidence', json('{\"landing\":{\"trunk_state\":\"landed_on_trunk\"}}')) \
+             WHERE id = ?",
+        )
+        .bind(&landed.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(!rollback_failed_approval_landing(&pool, &landed.id, "approval-1", "late")
+            .await
+            .unwrap());
+        assert_eq!(state_of(&pool, &landed.id).await, "complete");
+
+        let later = approved_goal(&pool).await;
+        let mut tx = pool.begin().await.unwrap();
+        decisions::append_audit_tx(
+            &mut tx,
+            "approval-2",
+            Some(&later.id),
+            decisions::ACTOR_JESSE,
+            1,
+            "transition:approve",
+            None,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        assert!(!rollback_failed_approval_landing(&pool, &later.id, "approval-1", "stale")
+            .await
+            .unwrap());
+        assert_eq!(state_of(&pool, &later.id).await, "complete");
+
+        let cancelled = goal_in_state(&pool, "cancelled", 1).await;
+        assert!(!rollback_failed_approval_landing(&pool, &cancelled.id, "approval-1", "late")
+            .await
+            .unwrap());
+        assert_eq!(state_of(&pool, &cancelled.id).await, "cancelled");
     }
 
     async fn approve_decision_proof(
