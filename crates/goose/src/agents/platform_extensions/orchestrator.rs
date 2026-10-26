@@ -5331,9 +5331,19 @@ async fn materialize_roadmap_transaction_with_budget(
         // comment and `maybe_hold_review`'s use of `hold_done::goal_expects_change`.
         meta.insert(
             crate::cost_router::hold_done::EXPECTS_CHANGE_METADATA_KEY.to_string(),
-            serde_json::json!(crate::cost_router::hold_done::infer_expects_change(
+            serde_json::json!(crate::cost_router::hold_done::infer_goal_expects_change(
                 &g.acceptance_criteria,
                 &g.description,
+                proof
+                    .get(TASK_CONTRACT_METADATA_KEY)
+                    .filter(|contract| {
+                        matches!(
+                            contract.get("source").and_then(serde_json::Value::as_str),
+                            Some("budget_task_origin" | "headless_launch")
+                        )
+                    })
+                    .and_then(|contract| contract.get("text"))
+                    .and_then(serde_json::Value::as_str),
             )),
         );
         // R21b: this goal's acceptance criteria were rewritten by the
