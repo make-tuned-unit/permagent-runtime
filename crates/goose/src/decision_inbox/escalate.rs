@@ -115,10 +115,16 @@ pub fn has_resumable_option(options: &[EscalationOption]) -> bool {
 /// Parameters for the `escalate` tool.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct EscalateParams {
-    /// What is being asked for: "credential" (a secret is needed),
+    /// What is being asked for: "credential" (the requested action needs
+    /// authentication, but a secret or its service/provider and secret-use
+    /// contract is missing from the request and available repository facts),
     /// "decision" (a choice between options), "capability" (a new
-    /// permission is needed), "information" (a question must be
-    /// answered), or "approval" (sign-off is needed). Any other value —
+    /// permission is needed), "information" (an ordinary question must be
+    /// answered), or "approval" (sign-off is needed). Do not guess a provider,
+    /// environment variable, or authentication method; ask for the missing
+    /// contract without requesting a secret value when runtime injection is
+    /// appropriate. Code merely mentioning credentials is not itself blocked.
+    /// Any other value —
     /// including a missing or unrecognized kind — is coerced to the
     /// closest of these five rather than rejected (e.g.
     /// "question"/"clarification"/"info" -> "information",

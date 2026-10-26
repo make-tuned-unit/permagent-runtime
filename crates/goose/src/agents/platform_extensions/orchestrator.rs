@@ -17162,9 +17162,15 @@ impl OrchestratorClient {
             Tool::new(
                 "escalate".to_string(),
                 "Escalate when you or a worker cannot proceed without a human decision. \
-                 Kinds: 'credential' (a secret is needed), 'decision' (a choice between \
+                 Kinds: 'credential' (authentication is required for the requested action, \
+                 but a secret or its service/provider and secret-use contract is missing \
+                 from the request and available repository facts; ask for the missing \
+                 contract instead of guessing a provider, env var, or auth method), \
+                 'decision' (a choice between \
                  options — requires 2-5 options), 'capability' (a new permission is needed), \
-                 'information' (a question must be answered), 'approval' (sign-off is needed). \
+                 'information' (an ordinary question must be answered), 'approval' \
+                 (sign-off is needed). Code merely mentioning credentials does not \
+                 require escalation. \
                  Any other value for kind is still accepted: it is coerced to the closest of \
                  these five (e.g. 'question'/'clarification'/'info' -> information, \
                  'choice'/'option' -> decision, 'blocked'/'missing' -> credential, anything \
@@ -78183,6 +78189,26 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 k,
                 schema_text
             );
+        }
+    }
+
+    #[test]
+    fn escalate_guidance_covers_missing_auth_contract_without_blocking_credential_code() {
+        let tool = OrchestratorClient::get_tools()
+            .into_iter()
+            .find(|tool| tool.name == "escalate")
+            .expect("escalate tool is registered");
+        let description = tool.description.as_deref().expect("escalate is described");
+        let schema = schema::<crate::decision_inbox::escalate::EscalateParams>();
+        let kind = schema["properties"]["kind"]["description"]
+            .as_str()
+            .expect("kind carries its own guidance");
+        for guidance in [description, kind] {
+            assert!(guidance.contains("service/provider"));
+            assert!(guidance.contains("available repository facts"));
+            assert!(guidance.contains("contract"));
+            assert!(guidance.contains("merely mentioning credentials"));
+            assert!(guidance.contains("information"));
         }
     }
 
