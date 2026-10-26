@@ -15990,8 +15990,8 @@ impl OrchestratorClient {
     /// L3: the `escalate` tool. Validates the typed payload, maps it to a
     /// [`crate::decision_inbox::escalate::DecisionDraft`], and records it
     /// through the DecisionSink seam (in-memory in Part A; L1's decisions
-    /// table in Part B). Malformed payloads are recorded for human review
-    /// and return success-with-notice — never dropped, never retry-looped.
+    /// table in Part B). Malformed payloads remain auditable; the caller gets
+    /// one bounded chance to correct the fields before human review.
     ///
     /// Lane R24a: an unrecognized `kind` is NOT one of the ways a payload
     /// can be malformed — [`crate::decision_inbox::escalate::draft_from_payload`]
@@ -16019,7 +16019,13 @@ impl OrchestratorClient {
             worker_roster_name: None,
         };
 
-        let draft = escalate_tool::draft_from_payload(raw, &source);
+        let mut draft = escalate_tool::draft_from_payload(raw, &source);
+        // The live worker registry is authoritative. A model-supplied goal
+        // reference must not redirect its decision to another card.
+        bind_live_worker_escalation(
+            &mut draft,
+            live_goal_worker_card_for_session(session_id).as_deref(),
+        );
         let sink = escalate_tool::global_decision_sink();
         // Whether THIS process is a headless coding-harness session — never
         // true for the daemon (see `HeadlessDispatchPolicyConfig`'s own doc
@@ -16031,9 +16037,49 @@ impl OrchestratorClient {
             .pool_clone()
             .await
             .map_err(|e| e.to_string())?;
+        if let Some(reason) = closed_worker_escalation_refusal(&pool, session_id).await? {
+            return Ok(CallToolResult::error(vec![Content::text(reason)]));
+        }
+        let malformed = draft.kind == escalate_tool::DecisionKind::Malformed;
         let text = record_escalation(&pool, sink.as_ref(), draft, headless).await?;
-        Ok(CallToolResult::success(vec![Content::text(text)]))
+        Ok(if malformed {
+            CallToolResult::error(vec![Content::text(text)])
+        } else {
+            CallToolResult::success(vec![Content::text(text)])
+        })
     }
+}
+
+async fn closed_worker_escalation_refusal(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    session_id: &str,
+) -> Result<Option<String>, String> {
+    let Some((goal_id, _)) = goal_card_for_worker_session(pool, session_id).await? else {
+        return Ok(None);
+    };
+    if goal_state_for_card(pool, &goal_id).await? != GoalState::InProgress {
+        return Ok(Some(format!(
+            "Goal {goal_id} is no longer in progress. Its human decision must be resolved and \
+             the goal resumed before this worker can escalate again."
+        )));
+    }
+    Ok(None)
+}
+
+fn bind_live_worker_escalation(
+    draft: &mut crate::decision_inbox::escalate::DecisionDraft,
+    goal_id: Option<&str>,
+) {
+    let Some(goal_id) = goal_id else {
+        return;
+    };
+    draft.evidence_refs.retain(|reference| {
+        !reference.starts_with("goal:") && !reference.starts_with("card:")
+    });
+    draft
+        .evidence_refs
+        .truncate(crate::decision_inbox::escalate::MAX_EVIDENCE_REFS - 1);
+    draft.evidence_refs.insert(0, format!("goal:{goal_id}"));
 }
 
 /// Z2-2 (harness loop, coding-harness excellence iteration, Round C, M6 #3):
@@ -16089,6 +16135,80 @@ async fn record_escalation(
         .await
         .map_err(|e| format!("Failed to record escalation: {}", e))?;
 
+    if draft.kind == crate::decision_inbox::escalate::DecisionKind::Malformed {
+        // The malformed row is an audit of an invalid tool call, not an
+        // actionable user decision. Scope the single correction to this goal,
+        // or to the host's budget-task identity for a coordinator session.
+        let goal_id = crate::decision_inbox::sink::goal_ref_from_evidence(&draft.evidence_refs);
+        let count: i64 = if let Some(goal_id) = goal_id.as_deref() {
+            sqlx::query_scalar(
+                "SELECT COUNT(*) FROM decisions WHERE kind = 'malformed' AND goal_id = ?",
+            )
+            .bind(goal_id)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| e.to_string())?
+        } else if let Some(session_id) = draft.source_session_id.as_deref() {
+            let task_id = decisions::get_decision(pool, &recorded.decision_id)
+                .await?
+                .and_then(|decision| {
+                    decision.payload["raw"]["budget_task_id"]
+                        .as_str()
+                        .map(str::to_owned)
+                });
+            if let Some(task_id) = task_id {
+                sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM decisions WHERE kind = 'malformed' AND goal_id IS NULL \
+                     AND json_extract(payload_json, '$.raw.budget_task_id') = ?",
+                )
+                .bind(task_id)
+                .fetch_one(pool)
+                .await
+                .map_err(|e| e.to_string())?
+            } else {
+                // Legacy sessions have no durable task identity. A session-
+                // wide cap is conservative and cannot be evaded by rephrasing.
+                sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM decisions WHERE kind = 'malformed' AND goal_id IS NULL \
+                     AND json_extract(payload_json, '$.raw.source_session_id') = ? \
+                     AND json_extract(payload_json, '$.raw.budget_task_id') IS NULL",
+                )
+                .bind(session_id)
+                .fetch_one(pool)
+                .await
+                .map_err(|e| e.to_string())?
+            }
+        } else {
+            2 // No stable scope for a retry; leave the audit for a human.
+        };
+        let issues = draft.validation_errors.join("; ");
+        if count == 1 {
+            return Ok(format!(
+                "Invalid escalation request (audit {}): {}. No actionable decision was filed. \
+                 Correct these fields and call escalate once more for this question.",
+                recorded.decision_id, issues
+            ));
+        }
+        if headless {
+            if let Some(goal_id) = goal_id.as_deref() {
+                if let Some(card) = cards::get_card(pool, goal_id).await? {
+                    park_refused_goal(
+                        pool,
+                        &card,
+                        "escalation payload remained invalid after one correction; human review required",
+                        None,
+                    )
+                    .await;
+                }
+            }
+        }
+        return Ok(format!(
+            "Invalid escalation request (audit {}): {}. Correction limit reached; human review \
+             is required. Do not retry this request or assume the blocker is resolved.",
+            recorded.decision_id, issues
+        ));
+    }
+
     // Lane R20a (RECEIPT CONTRACT v1.1): a coordinator `escalate` decision
     // was just minted through the sink above — this is the real observation
     // point, not the headless/interactive branches below (both of which are
@@ -16100,6 +16220,7 @@ async fn record_escalation(
     // is a headless CLI run actively collecting receipts
     // (`receipts::is_active`), the same gate every other counter in this
     // module relies on — see `handle_create_roadmap`'s `roadmap_dispatched`.
+    // Invalid audit rows returned above do not count as actionable decisions.
     crate::receipts::record_count("dag_enforcement", "escalated", 1);
 
     if headless {
@@ -16399,6 +16520,11 @@ pub(crate) async fn headless_information_answer_policy(
         .ok_or("Missing escalation")?;
     if d.status != "open" || d.kind != "unblock" {
         return Ok(None);
+    }
+    if let Some(goal_id) = d.goal_id.as_deref() {
+        if goal_state_for_card(pool, goal_id).await? != GoalState::InProgress {
+            return Ok(None);
+        }
     }
     if escalate_kind_from_detail(&d.detail) != Some("information") {
         return Ok(None);
@@ -49523,18 +49649,14 @@ mod tests {
         );
     }
 
-    /// Unusable arguments (no question text at all) must still be recorded
-    /// as a structured, actionable notice that names the missing field — not
-    /// a hard error that ends the turn. Unaffected by the kind-coercion fix
-    /// above: `specific_ask`/`why_blocked` are the reason for rejection
-    /// here, not `kind`.
+    /// Unusable arguments are audited, with one chance to correct the fields.
     // Lane T2: calls `record_escalation`, which bumps the shared receipts
     // registry when active — see `headless_escalate_mints_an_open_decision_
     // row_and_returns_a_visible_refusal` above for why this must share the
     // `receipts_global_registry` key.
     #[tokio::test]
     #[serial_test::serial(receipts_global_registry)]
-    async fn missing_question_text_returns_structured_notice_not_a_turn_ending_error() {
+    async fn missing_question_text_returns_structured_correction() {
         let pool = test_pool().await;
         let sink = crate::decision_inbox::sink::SqlDecisionSink::new(pool.clone());
         let draft = crate::decision_inbox::escalate::draft_from_payload(
@@ -49556,16 +49678,192 @@ mod tests {
 
         let text = record_escalation(&pool, &sink, draft, false)
             .await
-            .expect("an unusable payload must return Ok with a structured notice, not Err");
+            .expect("an unusable payload must return a structured correction");
 
         assert!(
             text.contains("specific_ask"),
             "the notice must name the missing field: {text}"
         );
         assert!(
-            text.contains("do not retry"),
-            "must tell the model not to retry-loop: {text}"
+            text.contains("call escalate once more"),
+            "must permit exactly one corrected call: {text}"
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(receipts_global_registry)]
+    async fn malformed_worker_escalation_can_be_corrected_to_a_goal_bound_credential() {
+        use crate::decision_inbox::escalate::{draft_from_payload, DraftSource};
+        let pool = test_pool().await;
+        let sink = crate::decision_inbox::sink::SqlDecisionSink::new(pool.clone());
+        let goal = create_roadmap_goal(&pool, "in_progress", "Deploy", "coord-credential", &[]).await;
+        let source = DraftSource {
+            session_id: Some("worker-credential-correction".to_string()),
+            worker_roster_name: None,
+        };
+        let mut invalid = draft_from_payload(
+            serde_json::json!({
+                "kind": "information",
+                "specific_ask": "Which provider and key should deployment use?",
+                "why_blocked": "The deployment script gives neither provider nor key.",
+                "options": [
+                    {"id":"a", "label":"First provider", "consequence":"Use first provider"},
+                    {"id":"b", "label":"Second provider", "consequence":"Use second provider"}
+                ],
+                "evidence_refs": ["goal:forged-card"],
+                "resume": "auto"
+            }),
+            &source,
+        );
+        bind_live_worker_escalation(&mut invalid, Some(&goal.id));
+        assert_eq!(invalid.evidence_refs, vec![format!("goal:{}", goal.id)]);
+        crate::receipts::begin_run();
+        let correction = record_escalation(&pool, &sink, invalid, true).await.unwrap();
+        let first_receipt = crate::receipts::snapshot().lines().join(" ");
+        crate::receipts::end_run();
+        assert!(correction.contains("options are only allowed when kind=decision"));
+        assert!(correction.contains("call escalate once more"));
+        assert!(first_receipt.contains("escalated=0"), "{first_receipt}");
+        assert_eq!(state_binding_of(&pool, &goal.id).await, "in_progress");
+
+        let mut credential = draft_from_payload(
+            serde_json::json!({
+                "kind": "credential",
+                "specific_ask": "Which provider and key should deployment use?",
+                "why_blocked": "No provider or API key reference is present in the task or script.",
+                "evidence_refs": [],
+                "resume": "auto"
+            }),
+            &source,
+        );
+        bind_live_worker_escalation(&mut credential, Some(&goal.id));
+        let blocked = record_escalation(&pool, &sink, credential, true).await.unwrap();
+        assert!(blocked.contains("needs a person's judgment"), "{blocked}");
+        assert_eq!(state_binding_of(&pool, &goal.id).await, "failed");
+        let parked = cards::get_card(&pool, &goal.id).await.unwrap().unwrap();
+        assert_eq!(parked.metadata_json["needs_human_attention"], true);
+        assert!(parked.metadata_json["last_error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("escalated without a headless-resolvable option"));
+        let rows: Vec<(String, Option<String>, String)> = sqlx::query_as(
+            "SELECT kind, goal_id, status FROM decisions WHERE kind IN ('malformed','unblock') ORDER BY created_at, id"
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.iter().filter(|row| row.0 == "malformed").count(), 1);
+        assert_eq!(rows.iter().filter(|row| row.0 == "unblock" && row.2 == "open").count(), 1);
+        assert!(rows.iter().all(|row| row.1.as_deref() == Some(goal.id.as_str())));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(receipts_global_registry)]
+    async fn repeated_overlong_choice_label_stops_after_one_correction() {
+        use crate::decision_inbox::escalate::{draft_from_payload, DraftSource};
+        let pool = test_pool().await;
+        let sink = crate::decision_inbox::sink::SqlDecisionSink::new(pool.clone());
+        let goal = create_roadmap_goal(&pool, "in_progress", "Choose provider", "coord-options", &[]).await;
+        let source = DraftSource {
+            session_id: Some("worker-overlong-choice".to_string()),
+            worker_roster_name: None,
+        };
+        sqlx::query("INSERT INTO sessions (id, working_dir, extension_data) VALUES (?, ?, ?)")
+            .bind("worker-overlong-choice")
+            .bind("/tmp")
+            .bind(serde_json::json!({"goal_worker.v1":goal.id.clone()}).to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let raw = serde_json::json!({
+            "kind": "decision",
+            "specific_ask": "Which provider should deployment use?",
+            "why_blocked": "The task and script do not identify a provider.",
+            "options": [
+                {"id":"a", "label":"A".repeat(81), "consequence":"Use first provider"},
+                {"id":"b", "label":"Second provider", "consequence":"Use second provider"}
+            ],
+            "resume": "auto"
+        });
+        for attempt in 1..=2 {
+            let mut draft = draft_from_payload(raw.clone(), &source);
+            bind_live_worker_escalation(&mut draft, Some(&goal.id));
+            let result = record_escalation(&pool, &sink, draft, true).await.unwrap();
+            assert!(result.contains("options[0].label must be 1-80 characters"), "{result}");
+            if attempt == 1 {
+                assert!(result.contains("call escalate once more"));
+                assert_eq!(state_binding_of(&pool, &goal.id).await, "in_progress");
+            } else {
+                assert!(result.contains("Correction limit reached"));
+                assert_eq!(state_binding_of(&pool, &goal.id).await, "failed");
+            }
+        }
+        let audited: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM decisions WHERE kind='malformed' AND goal_id=?"
+        )
+        .bind(&goal.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(audited, 2);
+        let third_call = closed_worker_escalation_refusal(&pool, "worker-overlong-choice")
+            .await
+            .unwrap();
+        assert!(third_call.is_some_and(|reason| reason.contains("no longer in progress")));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(receipts_global_registry)]
+    async fn malformed_correction_budget_is_scoped_to_the_coordinator_question() {
+        use crate::decision_inbox::escalate::{draft_from_payload, DraftSource};
+        let pool = test_pool().await;
+        let sink = crate::decision_inbox::sink::SqlDecisionSink::new(pool.clone());
+        let source = DraftSource {
+            session_id: Some("coordinator-multiple-questions".to_string()),
+            worker_roster_name: None,
+        };
+        sqlx::query(
+            "INSERT INTO sessions (id, working_dir, extension_data) VALUES (?, ?, ?)",
+        )
+        .bind("coordinator-multiple-questions")
+        .bind("/tmp")
+        .bind(serde_json::json!({"budget_task.v1":"task-one"}).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let invalid = |ask: &str| {
+            draft_from_payload(
+                serde_json::json!({
+                    "kind":"information",
+                    "specific_ask":ask,
+                    "why_blocked":"A user answer is required.",
+                    "options":[
+                        {"id":"a","label":"One","consequence":"Use one"},
+                        {"id":"b","label":"Two","consequence":"Use two"}
+                    ],
+                    "resume":"auto"
+                }),
+                &source,
+            )
+        };
+        let first = record_escalation(&pool, &sink, invalid("Which provider?"), true)
+            .await
+            .unwrap();
+        let second = record_escalation(&pool, &sink, invalid("Which provider and key?"), true)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE sessions SET extension_data = ? WHERE id = ?")
+            .bind(serde_json::json!({"budget_task.v1":"task-two"}).to_string())
+            .bind("coordinator-multiple-questions")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let next_task = record_escalation(&pool, &sink, invalid("Which region?"), true)
+            .await
+            .unwrap();
+        assert!(first.contains("call escalate once more"));
+        assert!(second.contains("Correction limit reached"));
+        assert!(next_task.contains("call escalate once more"));
     }
 
     #[test]

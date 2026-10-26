@@ -135,6 +135,29 @@ impl DecisionSink for SqlDecisionSink {
                 .map(|c| c.project_id),
             None => None,
         };
+        let budget_task_id: Option<String> = if draft.kind == DecisionKind::Malformed {
+            if let Some(session_id) = draft.source_session_id.as_deref() {
+                let path = format!(
+                    "$.\"{}.{}\"",
+                    crate::session::BUDGET_TASK_EXTENSION_NAME,
+                    crate::session::BUDGET_TASK_EXTENSION_VERSION
+                );
+                sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT json_extract(extension_data, ?) FROM sessions WHERE id = ?",
+                )
+                .bind(path)
+                .bind(session_id)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
+                .flatten()
+                .flatten()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
         let req = match draft.kind {
             DecisionKind::Malformed => NewDecision {
@@ -149,6 +172,8 @@ impl DecisionSink for SqlDecisionSink {
                 payload: serde_json::json!({
                     "escalate_raw": draft.raw_payload,
                     "validation_errors": draft.validation_errors,
+                    "source_session_id": draft.source_session_id,
+                    "budget_task_id": budget_task_id,
                 }),
                 ..Default::default()
             },

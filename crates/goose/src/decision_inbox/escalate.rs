@@ -765,13 +765,12 @@ pub fn draft_from_payload(raw: serde_json::Value, source: &DraftSource) -> Decis
     }
 }
 
-/// Tool result text returned to the calling agent. The malformed path is
-/// success-with-notice: the caller is told to wait, not retry-loop.
+/// Tool result text returned to callers outside the headless correction rail.
 pub fn tool_result_text(draft: &DecisionDraft, decision_id: &str) -> String {
     match draft.kind {
         DecisionKind::Malformed => format!(
-            "Escalation recorded as malformed (decision {}). Validation issues: {}. \
-             A human will review it — do not retry; wait for resolution.",
+            "Invalid escalation request (audit {}). Validation issues: {}. \
+             No actionable decision was filed; correct the fields before retrying.",
             decision_id,
             draft.validation_errors.join("; ")
         ),
@@ -1442,8 +1441,8 @@ mod tests {
 
         let draft = draft_from_payload(json!({"kind": "vibes"}), &source());
         let text = tool_result_text(&draft, "d-2");
-        assert!(text.contains("malformed"));
-        assert!(text.contains("do not retry"));
+        assert!(text.contains("Invalid escalation request"));
+        assert!(text.contains("No actionable decision was filed"));
     }
 
     // ── DecisionSink seam ──

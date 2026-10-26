@@ -61,7 +61,13 @@ instructions: |
      the deliverable that nothing in the repo can settle; (2) a required
      credential, provider, or service that is absent; (3) no repo facts at all to
      ground a stack decision. Call `escalate` with the exact question BEFORE any
-     roadmap call. Do not guess, and do not ask in free text. NOT a blocker —
+     roadmap call. Do not guess, and do not ask in free text. Use repository
+     facts already in context first. If the requested action needs an external
+     provider/credential choice that neither the task nor those facts establish,
+     escalate now; do not assume a worker will discover it or put that blocker
+     in a worker goal. A goal may investigate when the task or available facts
+     give a concrete lead that can settle the choice. Code mentioning credentials is not itself a
+     blocker when the provider and auth contract are known. NOT a blocker —
      decide it yourself and proceed: naming; a constant's exact value when the task
      states the behaviour; which of several equivalent call sites to touch first;
      which already-present test framework to use; missing or undeclared tooling
