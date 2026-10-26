@@ -2451,11 +2451,27 @@ fn detect_checks_for_ecosystems(
     )))
 }
 
-/// Documentation extensions accepted by the lightweight markdown check.
+/// Documentation paths accepted by the lightweight markdown check. Some
+/// projects keep their changelog and other repository prose in extensionless
+/// files at the root; those should not fall through to an unrelated test suite
+/// merely because the repository also has a package manifest.
 fn is_documentation_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     lower.starts_with("docs/")
         || lower.starts_with(".docs/")
+        || matches!(
+            lower.as_str(),
+            "changes"
+                | "changelog"
+                | "readme"
+                | "license"
+                | "licence"
+                | "authors"
+                | "contributors"
+                | "news"
+                | "notice"
+                | "copying"
+        )
         || matches!(
             Path::new(&lower).extension().and_then(|e| e.to_str()),
             Some("md" | "mdx" | "markdown" | "rst" | "txt")
@@ -13664,6 +13680,70 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
             )
             .unwrap(),])
         );
+    }
+
+    /// Sphinx-shaped repositories have both npm and pytest markers. A worker
+    /// that has committed an extensionless CHANGES entry should verify that
+    /// entry, without selecting Karma from package.json.
+    #[test]
+    fn committed_changes_entry_uses_documentation_check_in_mixed_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        git_y10e(&dir, &["init", "-b", "main"]);
+        git_y10e(&dir, &["config", "user.email", "t@example.com"]);
+        git_y10e(&dir, &["config", "user.name", "T"]);
+        git_y10e(&dir, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("package.json"), r#"{"scripts":{"test":"karma"}}"#).unwrap();
+        std::fs::write(dir.join("setup.py"), "").unwrap();
+        std::fs::write(dir.join("pytest.ini"), "[pytest]\n").unwrap();
+        std::fs::write(dir.join("CHANGES"), "Changes\n").unwrap();
+        git_y10e(&dir, &["add", "-A"]);
+        git_y10e(&dir, &["commit", "-m", "seed"]);
+        git_y10e(&dir, &["checkout", "-b", "goal/docs"]);
+        std::fs::write(dir.join("CHANGES"), "Changes\n\n* Fix nested types.\n").unwrap();
+        git_y10e(&dir, &["commit", "-am", "document fix"]);
+
+        assert_eq!(git_y10e(&dir, &["status", "--porcelain"]), "");
+        assert_eq!(git_changes_under(&dir).unwrap().paths, vec!["CHANGES"]);
+        let selected =
+            select_checks(&dir, VerificationScope::Auto, VerificationRisk::Low, None).unwrap();
+        assert_eq!(
+            selected,
+            DetectOutcome::Checks(vec![markdown_check(&dir, &["CHANGES".into()]).unwrap()])
+        );
+    }
+
+    #[test]
+    fn changes_plus_python_uses_python_check_and_extensionless_runner_is_not_docs() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{"scripts":{"test":"karma"}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("setup.py"), "").unwrap();
+        std::fs::write(dir.path().join("pytest.ini"), "[pytest]\n").unwrap();
+        std::fs::write(dir.path().join("CHANGES"), "Changes\n").unwrap();
+        std::fs::write(dir.path().join("module.py"), "value = 1\n").unwrap();
+        std::fs::write(dir.path().join("build"), "#!/bin/sh\nexit 0\n").unwrap();
+
+        assert_eq!(
+            select_checks(
+                dir.path(),
+                VerificationScope::Auto,
+                VerificationRisk::Low,
+                Some(&["CHANGES".into(), "module.py".into()]),
+            )
+            .unwrap(),
+            DetectOutcome::Checks(vec![Check::direct("pytest", &[])])
+        );
+        assert!(select_checks(
+            dir.path(),
+            VerificationScope::Docs,
+            VerificationRisk::Low,
+            Some(&["build".into()]),
+        )
+        .is_err());
     }
 
     #[test]
