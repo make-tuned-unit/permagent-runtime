@@ -2014,9 +2014,6 @@ fn task_requires_existing_source(text: &str) -> bool {
         ],
     );
     let explicitly_existing = blocker_has_any_phrase(&words, &["existing", "already present"]);
-    if greenfield && !explicitly_existing {
-        return false;
-    }
 
     let existing_target = blocker_has_any_phrase(
         &words,
@@ -2049,11 +2046,13 @@ fn task_requires_existing_source(text: &str) -> bool {
                 )
         })
     });
-    let change_requested = blocker_has_any_phrase(
+    // A new file can be part of a task that ALSO repairs old code. Only the
+    // additive "add" form gets the greenfield exception; a separate fix or
+    // performance complaint remains dependent on the absent implementation.
+    let existing_change_requested = blocker_has_any_phrase(
         &words,
         &[
             "fix",
-            "add",
             "repair",
             "change",
             "update",
@@ -2072,7 +2071,9 @@ fn task_requires_existing_source(text: &str) -> bool {
             "improve performance",
         ],
     );
-    existing_target && change_requested
+    let additive_change = blocker_has_any_phrase(&words, &["add"]);
+    existing_target
+        && (existing_change_requested || (additive_change && (!greenfield || explicitly_existing)))
 }
 
 /// Host backstop for a missing implementation, before a planner can create
@@ -16515,22 +16516,38 @@ fn asks_for_missing_source(headline: &str, detail: &str) -> bool {
             "can t access",
         ],
     );
-    let asks_for_prerequisite = blocker_has_any_phrase(
-        &words,
-        &[
-            "which repo",
-            "which repository",
-            "which checkout",
-            "which worktree",
-            "where is",
-            "provide",
-            "supply",
-            "share",
-            "cannot proceed",
-            "can t proceed",
-        ],
-    );
-    source && unavailable && asks_for_prerequisite
+    // The object of the request matters: an empty repo plus "provide a
+    // framework preference" is still an implementation-choice question. A
+    // request verb has to target the repo/source itself, across at most a few
+    // ordinary modifiers. This also recognizes a corrected escalation whose
+    // specific ask is quoted in the persisted detail.
+    let tokens: Vec<&str> = words.split_whitespace().collect();
+    let asks_for_source = tokens.iter().enumerate().any(|(i, token)| {
+        if !matches!(*token, "which" | "where" | "provide" | "supply" | "share" | "find" | "locate") {
+            return false;
+        }
+        let mut next = i + 1;
+        while next < tokens.len()
+            && next - i <= 6
+            && matches!(
+                tokens[next],
+                "is" | "are" | "the" | "a" | "an" | "correct" | "right" | "real"
+                    | "actual" | "missing" | "existing" | "original" | "complete"
+                    | "us" | "with" | "access" | "to" | "copy" | "of" | "path"
+            )
+        {
+            next += 1;
+        }
+        next - i <= 6
+            && tokens.get(next).is_some_and(|target| {
+                matches!(
+                    *target,
+                    "repo" | "repository" | "checkout" | "worktree" | "codebase"
+                        | "source" | "files" | "file" | "implementation"
+                )
+            })
+    });
+    source && unavailable && asks_for_source
 }
 
 /// Lane R40a (A36 cheap_model_usability, HARNESS_LOOP_LOG.md "Lane R40a"):
@@ -49639,6 +49656,43 @@ mod tests {
         assert_eq!(state_binding_of(&pool, &goal.id).await, "in_progress");
     }
 
+    #[tokio::test]
+    async fn empty_greenfield_repo_does_not_turn_a_framework_question_into_a_source_request() {
+        use crate::decision_inbox::escalate::DecisionSink;
+        let pool = test_pool().await;
+        let sink = crate::decision_inbox::sink::SqlDecisionSink::new(pool.clone());
+        let draft = crate::decision_inbox::escalate::draft_from_payload(
+            serde_json::json!({
+                "kind": "information",
+                "specific_ask": "The repo is empty. Please provide a preferred framework for this new app.",
+                "why_blocked": "There is no source code yet because this is a new application; the question is which standard framework to use.",
+                "evidence_refs": [],
+                "resume": "auto",
+            }),
+            &crate::decision_inbox::escalate::DraftSource {
+                session_id: Some("greenfield-framework-info".to_string()),
+                worker_roster_name: None,
+            },
+        );
+        let id = sink.record(draft).await.unwrap().decision_id;
+
+        assert!(
+            headless_information_answer_policy(
+                &pool,
+                &id,
+                Some("greenfield-framework-info"),
+                true,
+                2,
+            )
+            .await
+            .unwrap()
+            .is_some()
+        );
+        let decision = decisions::get_decision(&pool, &id).await.unwrap().unwrap();
+        assert_eq!(decision.status, "answered");
+        assert_eq!(decision.acted_by.as_deref(), Some(decisions::ACTOR_HEADLESS_POLICY));
+    }
+
     /// Bound: at most 2 information escalations answered per session; the
     /// third parks exactly as today.
     #[tokio::test]
@@ -79642,6 +79696,8 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             "Add pagination to the existing account endpoint.",
             "Fix the failing checkout handler in src/payments.py.",
             "Refactor the current query in payments.py to avoid duplicate rows.",
+            "Fix the payment handler and create a new file for its tests.",
+            "Build a new application and repair the current login route.",
         ] {
             let contract = serde_json::json!({"text": task});
             assert!(missing_existing_source_refusal(&contract, &empty).is_some(), "{task}");
@@ -79652,6 +79708,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             "Create a file fizzbuzz.py defining fizzbuzz(n).",
             "Implement a new route for orders in this empty repository.",
             "Add a new endpoint to a new application.",
+            "Create a new app and add pagination to its new endpoint.",
             "Choose whether a newly created app should use a cache or pagination.",
         ] {
             assert!(
