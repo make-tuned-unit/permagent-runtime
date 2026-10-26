@@ -437,7 +437,12 @@ fn normalize_explicit_change_prohibitions(text: &str) -> String {
     for (start, end) in negated_actions.into_iter().rev() {
         normalized.replace_range(start..end, &" ".repeat(end - start));
     }
-    for phrase in ["no code changes", "no code change", "review, not a fix"] {
+    for phrase in [
+        "no code changes",
+        "no code change",
+        "review, not a fix",
+        "not a fix",
+    ] {
         normalized = normalized.replace(phrase, "without mutating");
     }
     normalized
@@ -1002,6 +1007,21 @@ mod tests {
              security-relevant flaws such as unvalidated input or unsafe money arithmetic), \
              and report them as a written summary of findings. DO NOT modify, create, or delete \
              any files — this is a review, not a fix. The deliverable is the review report only.",
+        ));
+    }
+
+    #[test]
+    fn infer_expects_change_is_false_for_live_report_itself_not_a_fix_wording() {
+        assert!(!infer_expects_change(
+            &[],
+            "Review `payment.py` in this repository for correctness and report findings as a \
+             written summary. This is a READ-ONLY review: do not modify, create, or delete \
+             any files. Inspect payment.py (locate it in the repository if the path needs \
+             resolving), and produce a written review report covering correctness issues — \
+             including but not limited to logic errors, incorrect money/rounding handling, \
+             missing or mishandled error cases, unsafe edge cases (zero/negative amounts, \
+             currency handling), and any bug risks — with file/line references and a concise \
+             per-finding summary. The deliverable is the report itself, not a fix.",
         ));
     }
 

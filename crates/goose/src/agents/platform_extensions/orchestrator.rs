@@ -51851,7 +51851,7 @@ mod tests {
         assert_eq!(review_transitions, 1, "exactly one path owns Review");
         let completion_transitions: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM decision_audit WHERE goal_id = ? AND outcome = \
-             'transition:complete'",
+             'transition:approve'",
         )
         .bind(&card.id)
         .fetch_one(&pool)
