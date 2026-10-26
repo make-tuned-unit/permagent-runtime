@@ -16183,10 +16183,22 @@ async fn record_escalation(
         };
         let issues = draft.validation_errors.join("; ");
         if count == 1 {
+            let options_hint = if draft
+                .validation_errors
+                .iter()
+                .any(|error| error == "options are only allowed when kind=decision")
+            {
+                " Keep the kind that describes the missing requirement: remove options from a \
+                 credential, information, approval, or capability request instead of changing \
+                 kind just to fit the payload. Use kind=decision only when the task itself \
+                 requires a choice among alternatives."
+            } else {
+                ""
+            };
             return Ok(format!(
                 "Invalid escalation request (audit {}): {}. No actionable decision was filed. \
-                 Correct these fields and call escalate once more for this question.",
-                recorded.decision_id, issues
+                 Correct these fields and call escalate once more for this question.{}",
+                recorded.decision_id, issues, options_hint
             ));
         }
         if headless {
