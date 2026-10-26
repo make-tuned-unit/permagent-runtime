@@ -1982,6 +1982,113 @@ fn text_declares_a_blocker(text: &str) -> bool {
     )
 }
 
+/// An empty checkout can be a valid starting point for a new program, but it
+/// cannot contain an implementation the operator asked us to change. Use the
+/// original task contract here: planner-written goals can accidentally turn a
+/// missing implementation into an instruction to invent one.
+fn task_requires_existing_source(text: &str) -> bool {
+    let words = blocker_normalized_words(text);
+    let greenfield = blocker_has_any_phrase(
+        &words,
+        &[
+            "from scratch",
+            "create a file",
+            "create the file",
+            "create file",
+            "create a new file",
+            "create a new app",
+            "create a new application",
+            "create a new project",
+            "add a new file",
+            "add a new route",
+            "add a new endpoint",
+            "build a new app",
+            "build a new application",
+            "build a new service",
+            "implement a new route",
+            "implement a new endpoint",
+            "write a new module",
+            "new project",
+            "new application",
+            "new app",
+        ],
+    );
+    let explicitly_existing = blocker_has_any_phrase(&words, &["existing", "already present"]);
+    if greenfield && !explicitly_existing {
+        return false;
+    }
+
+    let existing_target = blocker_has_any_phrase(
+        &words,
+        &[
+            "existing",
+            "current",
+            "endpoint",
+            "route",
+            "handler",
+            "function",
+            "method",
+            "module",
+            "service",
+            "component",
+            "query",
+            "file",
+            "test",
+            "codebase",
+            "repository",
+            "repo",
+        ],
+    ) || text.split_whitespace().any(|token| {
+        let token = token.trim_matches(|c: char| !c.is_alphanumeric() && c != '.' && c != '/' && c != '_');
+        token.rsplit_once('.').is_some_and(|(stem, extension)| {
+            !stem.is_empty()
+                && matches!(
+                    extension.to_ascii_lowercase().as_str(),
+                    "rs" | "py" | "js" | "jsx" | "ts" | "tsx" | "go" | "java" | "rb"
+                        | "c" | "h" | "cc" | "cpp" | "cs" | "php" | "swift" | "kt"
+                )
+        })
+    });
+    let change_requested = blocker_has_any_phrase(
+        &words,
+        &[
+            "fix",
+            "add",
+            "repair",
+            "change",
+            "update",
+            "modify",
+            "refactor",
+            "rename",
+            "replace",
+            "optimize",
+            "optimise",
+            "speed up",
+            "make faster",
+            "slow",
+            "failing",
+            "broken",
+            "regression",
+            "improve performance",
+        ],
+    );
+    existing_target && change_requested
+}
+
+/// Host backstop for a missing implementation, before a planner can create
+/// an approval decision or a goal card. `RepoFacts` has already scanned the
+/// project root; a nonempty repo is left to ordinary grounding and planning.
+fn missing_existing_source_refusal(contract: &serde_json::Value, facts: &RepoFacts) -> Option<String> {
+    let task = contract.get("text")?.as_str()?;
+    (facts.file_count == 0 && task_requires_existing_source(task)).then(|| {
+        format!(
+            "No roadmap for a blocker: this task changes an existing implementation, but the \
+             project root contains no files to identify or modify it. \
+             {BLOCKER_ROADMAP_REFUSAL_TAIL}"
+        )
+    })
+}
+
 /// R62g: the refusal text when a proposed roadmap is really a blocker, or
 /// `None` for a plan a worker can execute. Checked in both
 /// `decompose_roadmap` (objective before the planner call, then the raw
@@ -14641,6 +14748,10 @@ impl OrchestratorClient {
             .or(working_dir);
         let facts = facts_dir.map(RepoFacts::gather).unwrap_or_default();
 
+        if let Some(refusal) = missing_existing_source_refusal(&task_contract, &facts) {
+            return Err(refuse_blocker_roadmap("decompose_roadmap", refusal));
+        }
+
         // R62g: an objective that already declares the plan blocked, in a
         // directory with no files at all, is an escalation — refuse before
         // paying for a planner call.
@@ -15581,6 +15692,15 @@ impl OrchestratorClient {
                     .map(|s| s.working_dir.as_path())
             });
         let facts = facts_dir.map(RepoFacts::gather).unwrap_or_default();
+        if let Some(contract) = project
+            .metadata_json
+            .get(ROADMAP_PROPOSAL_METADATA_KEY)
+            .and_then(|proposal| proposal.get(TASK_CONTRACT_METADATA_KEY))
+        {
+            if let Some(refusal) = missing_existing_source_refusal(contract, &facts) {
+                return Err(refuse_blocker_roadmap("create_roadmap", refusal));
+            }
+        }
         // R62g: refuse goals that are really a blocker before the proposal
         // hash/approval is consumed or any card is materialized — a blocker
         // is an `escalate`, never a card a worker is dispatched to.
@@ -16361,6 +16481,58 @@ const HEADLESS_INFORMATION_NEVER_KEYWORDS: &[&str] = &[
     "service unavailable",
 ];
 
+/// A request to locate or supply the code the task depends on has no honest
+/// headless default. The fixed "best reading" answer is only for choices
+/// within available facts; it cannot conjure a missing checkout or source.
+fn asks_for_missing_source(headline: &str, detail: &str) -> bool {
+    let words = blocker_normalized_words(&format!("{headline} {detail}"));
+    let source = blocker_has_any_phrase(
+        &words,
+        &[
+            "repo",
+            "repository",
+            "checkout",
+            "worktree",
+            "codebase",
+            "source code",
+            "source files",
+            "implementation files",
+        ],
+    );
+    let unavailable = blocker_has_any_phrase(
+        &words,
+        &[
+            "missing",
+            "empty",
+            "absent",
+            "unavailable",
+            "no files",
+            "no source",
+            "not present",
+            "cannot find",
+            "can t find",
+            "cannot access",
+            "can t access",
+        ],
+    );
+    let asks_for_prerequisite = blocker_has_any_phrase(
+        &words,
+        &[
+            "which repo",
+            "which repository",
+            "which checkout",
+            "which worktree",
+            "where is",
+            "provide",
+            "supply",
+            "share",
+            "cannot proceed",
+            "can t proceed",
+        ],
+    );
+    source && unavailable && asks_for_prerequisite
+}
+
 /// Lane R40a (A36 cheap_model_usability, HARNESS_LOOP_LOG.md "Lane R40a"):
 /// text signals that an escalation is really asking "is my dispatched
 /// worker still running / should I wait / may I redispatch" — a question
@@ -16548,6 +16720,7 @@ pub(crate) async fn headless_information_answer_policy(
     if HEADLESS_INFORMATION_NEVER_KEYWORDS
         .iter()
         .any(|kw| haystack.contains(kw))
+        || asks_for_missing_source(&d.headline, &d.detail)
     {
         return Ok(None);
     }
@@ -49416,6 +49589,56 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn missing_checkout_information_request_stays_open_for_a_person() {
+        use crate::decision_inbox::escalate::DecisionSink;
+        let pool = test_pool().await;
+        let sink = crate::decision_inbox::sink::SqlDecisionSink::new(pool.clone());
+        let goal = create_roadmap_goal(
+            &pool,
+            "in_progress",
+            "Repair inventory handler",
+            "missing-checkout-info",
+            &[],
+        )
+        .await;
+        let mut draft = crate::decision_inbox::escalate::draft_from_payload(
+            serde_json::json!({
+                "kind": "information",
+                "specific_ask": "Which checkout contains the existing implementation?",
+                "why_blocked": "The assigned worktree is empty and has no source files. Please provide the correct repository so the handler can be changed rather than invented.",
+                "evidence_refs": [],
+                "resume": "auto",
+            }),
+            &crate::decision_inbox::escalate::DraftSource {
+                session_id: Some("missing-checkout-info".to_string()),
+                worker_roster_name: None,
+            },
+        );
+        draft.evidence_refs = vec![format!("goal:{}", goal.id)];
+        let id = sink.record(draft).await.unwrap().decision_id;
+
+        assert!(
+            headless_information_answer_policy(&pool, &id, Some("missing-checkout-info"), true, 2)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let decision = decisions::get_decision(&pool, &id).await.unwrap().unwrap();
+        assert_eq!(decision.status, "open");
+        assert!(decision.acted_by.is_none());
+        let headless_answers: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM decision_audit WHERE decision_id = ? AND acted_by = ?",
+        )
+        .bind(&id)
+        .bind(decisions::ACTOR_HEADLESS_POLICY)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(headless_answers, 0);
+        assert_eq!(state_binding_of(&pool, &goal.id).await, "in_progress");
+    }
+
     /// Bound: at most 2 information escalations answered per session; the
     /// third parks exactly as today.
     #[tokio::test]
@@ -79410,6 +79633,35 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         );
     }
 
+    #[test]
+    fn an_empty_repo_only_blocks_tasks_that_depend_on_existing_code() {
+        let empty = RepoFacts::default();
+        let grounded = r62g_facts_with_files(&["app/payments.py"]);
+        for task in [
+            "The account endpoint is slow under load. Choose a cache or pagination and fix it.",
+            "Add pagination to the existing account endpoint.",
+            "Fix the failing checkout handler in src/payments.py.",
+            "Refactor the current query in payments.py to avoid duplicate rows.",
+        ] {
+            let contract = serde_json::json!({"text": task});
+            assert!(missing_existing_source_refusal(&contract, &empty).is_some(), "{task}");
+            assert!(missing_existing_source_refusal(&contract, &grounded).is_none(), "{task}");
+        }
+        for task in [
+            "Build a new application from scratch with an account endpoint.",
+            "Create a file fizzbuzz.py defining fizzbuzz(n).",
+            "Implement a new route for orders in this empty repository.",
+            "Add a new endpoint to a new application.",
+            "Choose whether a newly created app should use a cache or pagination.",
+        ] {
+            assert!(
+                missing_existing_source_refusal(&serde_json::json!({"text": task}), &empty)
+                    .is_none(),
+                "{task}"
+            );
+        }
+    }
+
     /// Point the personal project (the fixture's default) at `root`.
     async fn r62g_set_personal_root(pool: &sqlx::Pool<sqlx::Sqlite>, root: &std::path::Path) {
         let root = root.canonicalize().unwrap().to_string_lossy().into_owned();
@@ -79456,6 +79708,90 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             "a refused decomposition must leave no proposal proof: {}",
             project.metadata_json
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(receipts_global_registry, headless_dispatch_policy)]
+    async fn existing_code_task_in_an_empty_repo_never_mints_a_roadmap() {
+        let (_tmp, sm, session, _em, client) =
+            roadmap_handler_fixture(GooseMode::Approve, true).await;
+        let pool = sm.pool_clone().await.unwrap();
+        let empty = tempfile::tempdir().unwrap();
+        r62g_set_personal_root(&pool, empty.path()).await;
+
+        let result = client
+            .handle_decompose_roadmap(
+                &session.id,
+                Some(r62g_objective_args(
+                    "The inventory endpoint is slow. Choose caching or pagination and improve it.",
+                )),
+            )
+            .await;
+        assert!(result.is_err());
+        let project = crate::projects::get_project(&pool, crate::projects::PERSONAL_PROJECT_ID)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(project.metadata_json[ROADMAP_PROPOSAL_METADATA_KEY].is_null());
+        assert!(crate::cards::goal_cards_created_by_session(&pool, &session.id)
+            .await
+            .unwrap()
+            .is_empty());
+        let approvals: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM decisions WHERE kind='choice' AND headline='Approve this roadmap?'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(approvals, 0);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(receipts_global_registry, headless_dispatch_policy)]
+    async fn source_disappearing_after_proposal_cannot_create_cards() {
+        let (_tmp, sm, session, _em, client) =
+            roadmap_handler_fixture(GooseMode::Approve, true).await;
+        let pool = sm.pool_clone().await.unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(repo.path().join("src")).unwrap();
+        let source = repo.path().join("src/inventory.py");
+        std::fs::write(&source, "def list_inventory(): return []\n").unwrap();
+        r62g_set_personal_root(&pool, repo.path()).await;
+
+        let (_result, approval_id, goals_json, proposal_hash) = decompose_then_read_proof_with(
+            &client,
+            &pool,
+            &session.id,
+            "Fix the existing inventory handler in src/inventory.py.",
+            &roadmap_fixture_goals(),
+        )
+        .await;
+        let project_before = crate::projects::get_project(&pool, crate::projects::PERSONAL_PROJECT_ID)
+            .await
+            .unwrap()
+            .unwrap();
+        let decision_before = decisions::get_decision(&pool, &approval_id).await.unwrap().unwrap();
+        std::fs::remove_file(source).unwrap();
+
+        let result = client
+            .handle_create_roadmap(Some(create_roadmap_args(
+                &goals_json,
+                &proposal_hash,
+                &approval_id,
+            )))
+            .await;
+        assert!(result.is_err());
+        assert!(crate::cards::goal_cards_created_by_session(&pool, &session.id)
+            .await
+            .unwrap()
+            .is_empty());
+        let project_after = crate::projects::get_project(&pool, crate::projects::PERSONAL_PROJECT_ID)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(project_before.metadata_json, project_after.metadata_json);
+        let decision_after = decisions::get_decision(&pool, &approval_id).await.unwrap().unwrap();
+        assert_eq!(decision_before.status, decision_after.status);
     }
 
     /// The `fizzbuzz` shape: an empty workspace whose task is to create what
