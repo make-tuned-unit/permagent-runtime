@@ -16577,6 +16577,36 @@ async fn answer_decision_headlessly(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| e.to_string())?;
+    // The caller's eligibility read precedes this write lock. A guard may
+    // park or close the goal in between; recheck under the same lock as the
+    // answer so a stale information question cannot resume blocked work.
+    if let Some(goal_id) = goal_id {
+        let state: Option<(Option<String>, i64)> = sqlx::query_as(
+            "SELECT bc.state_binding, \
+                    COALESCE(json_extract(c.metadata_json, '$.needs_human_attention'), 0) \
+             FROM cards c JOIN board_columns bc ON bc.id = c.column_id \
+             WHERE c.id = ? AND c.card_type = 'goal' AND c.archived_at IS NULL",
+        )
+        .bind(goal_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        if state.as_ref().is_none_or(|(binding, parked)| {
+            *parked != 0
+                || !matches!(
+                    binding.as_deref().and_then(GoalState::from_binding),
+                    Some(
+                        GoalState::Triage
+                            | GoalState::Ready
+                            | GoalState::InProgress
+                            | GoalState::Review
+                    )
+                )
+        }) {
+            tx.rollback().await.map_err(|e| e.to_string())?;
+            return Ok(None);
+        }
+    }
     let session_marker = format!("(session {session_id})");
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM decisions WHERE acted_by = ? AND answer_note = ? \
@@ -49203,6 +49233,113 @@ mod tests {
             assert_eq!(decision.status, if auto_answer { "answered" } else { "open" });
             assert_eq!(state_binding_of(&pool, &goal.id).await, state);
         }
+    }
+
+    #[tokio::test]
+    async fn headless_answer_rechecks_goal_after_concurrent_park() {
+        use crate::decision_inbox::escalate::DecisionSink;
+        let pool = test_pool().await;
+        let sink = crate::decision_inbox::sink::SqlDecisionSink::new(pool.clone());
+        let goal = create_roadmap_goal(&pool, "ready", "Question", "information-race", &[]).await;
+        let mut draft = information_escalation_draft("information-race");
+        draft.evidence_refs = vec![format!("goal:{}", goal.id)];
+        let id = sink.record(draft).await.unwrap().decision_id;
+        let stale = decisions::get_decision(&pool, &id).await.unwrap().unwrap();
+        assert_eq!(stale.goal_id.as_deref(), Some(goal.id.as_str()));
+        assert_eq!(
+            goal_state_for_card(&pool, &goal.id).await.unwrap(),
+            GoalState::Ready
+        );
+
+        // Reproduce the interleaving after the policy's eligibility read but
+        // before its BEGIN IMMEDIATE write transaction.
+        goal_transition::park_goal(&pool, &goal.id, decisions::ACTOR_SYSTEM, "human review")
+            .await
+            .unwrap();
+        let answer = answer_decision_headlessly(
+            &pool,
+            &id,
+            &stale.kind,
+            stale.goal_id.as_deref(),
+            stale.tier,
+            "information-race",
+            2,
+            HEADLESS_INFORMATION_ANSWER_TEXT,
+            HEADLESS_INFORMATION_AUDIT_OUTCOME,
+        )
+        .await
+        .unwrap();
+        assert!(answer.is_none());
+        assert_eq!(
+            decisions::get_decision(&pool, &id).await.unwrap().unwrap().status,
+            "open"
+        );
+        let answers: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM decision_audit WHERE decision_id = ? AND outcome = ?",
+        )
+        .bind(&id)
+        .bind(HEADLESS_INFORMATION_AUDIT_OUTCOME)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(answers, 0);
+    }
+
+    #[tokio::test]
+    async fn headless_answer_refuses_attention_flag_without_state_change_or_missing_goal() {
+        use crate::decision_inbox::escalate::DecisionSink;
+        let pool = test_pool().await;
+        let sink = crate::decision_inbox::sink::SqlDecisionSink::new(pool.clone());
+        let goal =
+            create_roadmap_goal(&pool, "in_progress", "Question", "information-flag", &[]).await;
+        let mut draft = information_escalation_draft("information-flag");
+        draft.evidence_refs = vec![format!("goal:{}", goal.id)];
+        let id = sink.record(draft).await.unwrap().decision_id;
+        assert_eq!(
+            decisions::get_decision(&pool, &id).await.unwrap().unwrap().goal_id.as_deref(),
+            Some(goal.id.as_str())
+        );
+        goal_transition::flag_abandoned_work(&pool, &goal.id, "commit abc", "human review")
+            .await
+            .unwrap();
+        assert_eq!(state_binding_of(&pool, &goal.id).await, "in_progress");
+        assert!(
+            headless_information_answer_policy(&pool, &id, Some("information-flag"), true, 2)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            decisions::get_decision(&pool, &id).await.unwrap().unwrap().status,
+            "open"
+        );
+
+        let missing = sink.record(information_escalation_draft("information-missing"))
+            .await
+            .unwrap()
+            .decision_id;
+        assert!(answer_decision_headlessly(
+            &pool,
+            &missing,
+            "unblock",
+            Some("missing-goal"),
+            0,
+            "information-missing",
+            2,
+            HEADLESS_INFORMATION_ANSWER_TEXT,
+            HEADLESS_INFORMATION_AUDIT_OUTCOME,
+        )
+        .await
+        .unwrap()
+        .is_none());
+        assert_eq!(
+            decisions::get_decision(&pool, &missing)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "open"
+        );
     }
 
     /// `credential` and `information` both map to the SAME decisions-table
