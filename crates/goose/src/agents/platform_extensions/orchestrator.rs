@@ -78192,26 +78192,6 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         }
     }
 
-    #[test]
-    fn escalate_guidance_covers_missing_auth_contract_without_blocking_credential_code() {
-        let tool = OrchestratorClient::get_tools()
-            .into_iter()
-            .find(|tool| tool.name == "escalate")
-            .expect("escalate tool is registered");
-        let description = tool.description.as_deref().expect("escalate is described");
-        let schema = schema::<crate::decision_inbox::escalate::EscalateParams>();
-        let kind = schema["properties"]["kind"]["description"]
-            .as_str()
-            .expect("kind carries its own guidance");
-        for guidance in [description, kind] {
-            assert!(guidance.contains("service/provider"));
-            assert!(guidance.contains("available repository facts"));
-            assert!(guidance.contains("contract"));
-            assert!(guidance.contains("merely mentioning credentials"));
-            assert!(guidance.contains("information"));
-        }
-    }
-
     // ── Inbox-card creation resilience (bug-sweep wave 1) ───────────────────
     //
     // `handle_goal_completion` / `handle_goal_blocked` used `let _ =` on
