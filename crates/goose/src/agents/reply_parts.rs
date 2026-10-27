@@ -4498,6 +4498,14 @@ mod tests {
                 crate::cost_router::reservation::RESERVE_ATTEMPTS_ENV,
                 Some("1"),
             ),
+            // This test is about the WHOLE-WINDOW shared hold (the cap above
+            // is sized to exactly one such bound). Since 2026-10-27 the shared
+            // governor plans with the counted prompt by default, under which
+            // the second call's hold is tiny and fits; pin the legacy sizing.
+            (
+                crate::cost_router::reservation::SHARED_RESERVE_PROMPT_ENV,
+                Some("window"),
+            ),
         ]);
 
         let paid_calls = Arc::clone(&paid.calls);
