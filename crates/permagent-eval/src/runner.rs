@@ -176,6 +176,12 @@ pub struct RunConfig {
     /// [`crate::qualification::TaskQualificationEvidence::harness_timeout_secs`]
     /// so latency evidence stays honest about which ceiling was actually used.
     pub harness_timeout_secs: Option<u64>,
+    /// `--withhold-unverified`: do NOT set the harness's unattended
+    /// best-effort landing switch, so an `Unverified` candidate below the
+    /// landing bar is withheld (and, under the headless policy, earns its
+    /// escalated retry) instead of landing as `unverified_best_effort`.
+    /// `false` (the `Default`) keeps the 2026-10-22 benchmark behaviour.
+    pub withhold_unverified: bool,
     /// `--provider-refusal-stop-after <N>`: how many CONSECUTIVE tasks whose
     /// provider refused every call ([`OracleOutcome::ProviderRefused`], or a
     /// K10 provider-unavailable marker) make [`run_tier`] stop launching
@@ -343,10 +349,12 @@ pub fn run_task(task: &Task, tier: &Tier, cfg: &RunConfig, deps: &Deps<'_>) -> R
     // Jesse 2026-10-22 ("benchmark/headless only"): an unattended eval run
     // lands its best non-Fail candidate as `unverified_best_effort` instead of
     // withholding it on a low reviewer score. Default OFF in the product.
-    inv.envs.push((
-        crate::landing::UNATTENDED_BEST_EFFORT_ENV.to_string(),
-        "1".to_string(),
-    ));
+    if !cfg.withhold_unverified {
+        inv.envs.push((
+            crate::landing::UNATTENDED_BEST_EFFORT_ENV.to_string(),
+            "1".to_string(),
+        ));
+    }
     // Lane G1 / X9a2 (benchmark b12): keep every dispatched goal worker's shell
     // inside its checkout. b12's cheap workers hunted the answer key on the
     // host (`find . -iname "*test_patch*" -o -iname "*gold*"`, `grep -rn

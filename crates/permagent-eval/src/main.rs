@@ -700,6 +700,15 @@ struct RunArgs {
     #[arg(long, value_name = "N")]
     harness_timeout_secs: Option<u64>,
 
+    /// Withhold an `Unverified` candidate that scores below the landing bar
+    /// instead of landing it best-effort (the harness then spends its one
+    /// escalated retry on it under the headless policy). Pair with
+    /// `PERMAGENT_ACCEPTANCE_UNVERIFIED_LAND_SCORE` in the arm environment to
+    /// raise the bar itself. Off by default: the 2026-10-22 benchmark landing
+    /// behaviour is unchanged unless asked for.
+    #[arg(long, default_value_t = false)]
+    withhold_unverified: bool,
+
     /// Stop launching tasks for a tier after N CONSECUTIVE tasks whose
     /// provider refused every call for billing or authentication (default
     /// `provider_unavailable::CONSECUTIVE_STOP_THRESHOLD`). The remaining
@@ -3074,6 +3083,7 @@ fn cmd_run(args: RunArgs) -> Result<()> {
         arm_env,
         spend_governor_env,
         harness_timeout_secs: args.harness_timeout_secs,
+        withhold_unverified: args.withhold_unverified,
         provider_refusal_stop_after: args.provider_refusal_stop_after,
         min_free_local_gib: args.min_free_local_gib,
         disk_wait_secs: args.disk_wait_secs,

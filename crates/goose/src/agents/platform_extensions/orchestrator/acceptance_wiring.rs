@@ -2925,15 +2925,24 @@ fn landing_policy() -> al::LandingPolicy {
     let env_on = std::env::var(al::UNATTENDED_BEST_EFFORT_ENV)
         .map(|v| v.trim() == "1")
         .unwrap_or(false);
-    landing_policy_for(headless_auto_land, env_on)
+    let bar = std::env::var(al::UNVERIFIED_LAND_SCORE_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok());
+    landing_policy_for(headless_auto_land, env_on, bar)
 }
 
-/// Pure: [`landing_policy`] from its two inputs.
-fn landing_policy_for(headless_auto_land: bool, env_on: bool) -> al::LandingPolicy {
-    if headless_auto_land && env_on {
+/// Pure: [`landing_policy`] from its inputs. The landing bar override only
+/// applies under the headless auto-land policy: an interactive session keeps
+/// the default rule whatever the environment says.
+fn landing_policy_for(headless_auto_land: bool, env_on: bool, bar: Option<f64>) -> al::LandingPolicy {
+    let policy = if headless_auto_land && env_on {
         al::LandingPolicy::unattended()
     } else {
         al::LandingPolicy::default()
+    };
+    match bar {
+        Some(score) if headless_auto_land => policy.with_unverified_land_score(score),
+        _ => policy,
     }
 }
 
@@ -3132,10 +3141,22 @@ mod tests {
     /// app (no headless policy) and an unflagged headless run keep the veto.
     #[test]
     fn unattended_best_effort_needs_headless_auto_land_and_the_eval_flag() {
-        assert!(landing_policy_for(true, true).unattended_best_effort);
-        assert!(!landing_policy_for(false, true).unattended_best_effort);
-        assert!(!landing_policy_for(true, false).unattended_best_effort);
-        assert!(!landing_policy_for(false, false).unattended_best_effort);
+        assert!(landing_policy_for(true, true, None).unattended_best_effort);
+        assert!(!landing_policy_for(false, true, None).unattended_best_effort);
+        assert!(!landing_policy_for(true, false, None).unattended_best_effort);
+        assert!(!landing_policy_for(false, false, None).unattended_best_effort);
+        // The bar override is a headless-only knob and never lowers below a
+        // sane value; interactive sessions ignore it entirely.
+        assert_eq!(landing_policy_for(true, false, Some(1.5)).unverified_land_score, 1.5);
+        assert_eq!(landing_policy_for(true, true, Some(0.9)).unverified_land_score, 0.9);
+        assert_eq!(
+            landing_policy_for(false, false, Some(1.5)).unverified_land_score,
+            al::ACCEPTANCE_UNVERIFIED_LAND_SCORE
+        );
+        assert_eq!(
+            landing_policy_for(true, true, Some(f64::NAN)).unverified_land_score,
+            al::ACCEPTANCE_UNVERIFIED_LAND_SCORE
+        );
     }
 
     #[tokio::test]

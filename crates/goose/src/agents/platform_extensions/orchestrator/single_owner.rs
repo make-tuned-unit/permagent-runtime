@@ -84,9 +84,12 @@ pub(super) enum Failure {
     NoDiff,
     FailedChecks,
     /// Jesse 2026-10-19: the candidate is `Unverified` with no reviewer score,
-    /// or scored below the bar. Not execution evidence, so it never justifies
-    /// the single-owner escalation (`escalation_reason`): the goal parks with
-    /// the reason.
+    /// or scored below the bar. 2026-10-26 (harness measurement: four of five
+    /// wrong fixes the frozen bench accepted were `unverified_reviewed`): this
+    /// now earns the same single escalated retry as an execution failure, with
+    /// the withheld reason in the brief, instead of parking at once. The
+    /// headless dispatch policy and its budget still gate the re-dispatch, so
+    /// an interactive session (no policy installed) parks exactly as before.
     UnverifiedNotLandable,
 }
 
@@ -110,6 +113,7 @@ pub(super) fn escalation_reason(meta: &serde_json::Value) -> Option<&str> {
     {
         "no_candidate_diff" => Some("no_candidate_diff"),
         "failed_execution_checks" => Some("failed_execution_checks"),
+        "unverified_not_landable" => Some("unverified_not_landable"),
         _ => None,
     }
 }
@@ -362,7 +366,11 @@ mod tests {
 
     #[test]
     fn escalation_only_once_for_execution_failure() {
-        for kind in ["no_candidate_diff", "failed_execution_checks"] {
+        for kind in [
+            "no_candidate_diff",
+            "failed_execution_checks",
+            "unverified_not_landable",
+        ] {
             let mut meta = serde_json::json!({"attempt_count": 1,
                 FAILURE_KEY: {"kind": kind}});
             assert_eq!(escalation_reason(&meta), Some(kind));

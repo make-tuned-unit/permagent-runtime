@@ -54,6 +54,15 @@ use std::cmp::Ordering;
 /// uncertain reviewer still lets a filter-clean candidate land.
 pub const ACCEPTANCE_UNVERIFIED_LAND_SCORE: f64 = 0.5;
 
+/// Env var (read by the harness's headless landing policy only) that moves
+/// the `Unverified` landing bar above [`ACCEPTANCE_UNVERIFIED_LAND_SCORE`].
+/// A value above 1.0 means an `Unverified` candidate never lands on a
+/// reviewer score alone: only a filter `Pass` lands, everything else earns
+/// its escalation and is then withheld (or best-effort landed when that
+/// policy is on). Harness measurement 2026-10-26: four of five wrong fixes
+/// the frozen bench accepted landed as `unverified_reviewed` at or above 0.5.
+pub const UNVERIFIED_LAND_SCORE_ENV: &str = "PERMAGENT_ACCEPTANCE_UNVERIFIED_LAND_SCORE";
+
 /// The reviewer score of an approval.
 pub const REVIEW_SCORE_APPROVE: f64 = 1.0;
 /// The reviewer score of an "uncertain" review.
@@ -294,14 +303,14 @@ pub fn minimal_diff_decided(candidates: &[LandingCandidate], index: usize) -> bo
 
 /// The best un-penalised `Unverified` candidate a reviewer scored at or above
 /// the bar, with its score: what may land when the overall best has no score.
-fn best_reviewed_at_bar(candidates: &[LandingCandidate]) -> Option<(usize, f64)> {
+fn best_reviewed_at_bar(candidates: &[LandingCandidate], bar: f64) -> Option<(usize, f64)> {
     candidates
         .iter()
         .enumerate()
         .filter(|(_, c)| c.tier == LandingTier::Unverified && !c.penalised)
         .filter_map(|(i, c)| {
             c.score
-                .filter(|score| *score >= ACCEPTANCE_UNVERIFIED_LAND_SCORE)
+                .filter(|score| *score >= bar)
                 .map(|score| (i, c, score))
         })
         .max_by(|(ia, a, _), (ib, b, _)| landing_order(a, b).then(ia.cmp(ib)))
@@ -310,8 +319,13 @@ fn best_reviewed_at_bar(candidates: &[LandingCandidate]) -> Option<(usize, f64)>
 
 /// Switches on the landing rule that depend on how the run is driven, not on
 /// the candidates. The default is the interactive policy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LandingPolicy {
+    /// The reviewer score at or above which an `Unverified` candidate lands
+    /// (`unverified_reviewed`). [`ACCEPTANCE_UNVERIFIED_LAND_SCORE`] by
+    /// default; the headless policy may raise it from
+    /// [`UNVERIFIED_LAND_SCORE_ENV`]. Above 1.0 no score can clear it.
+    pub unverified_land_score: f64,
     /// Jesse 2026-10-22 ("benchmark/headless only"): in an unattended run,
     /// land the best non-`Fail` `Unverified` candidate as
     /// `unverified_best_effort` instead of withholding it for a low or
@@ -325,12 +339,31 @@ pub struct LandingPolicy {
 /// daemon/app never installs a headless policy, so it can never act on it.
 pub const UNATTENDED_BEST_EFFORT_ENV: &str = "PERMAGENT_UNATTENDED_BEST_EFFORT";
 
+impl Default for LandingPolicy {
+    fn default() -> Self {
+        Self {
+            unverified_land_score: ACCEPTANCE_UNVERIFIED_LAND_SCORE,
+            unattended_best_effort: false,
+        }
+    }
+}
+
 impl LandingPolicy {
     /// The unattended (headless / benchmark) policy.
     pub const fn unattended() -> Self {
         Self {
+            unverified_land_score: ACCEPTANCE_UNVERIFIED_LAND_SCORE,
             unattended_best_effort: true,
         }
+    }
+
+    /// Raise (or lower) the `Unverified` landing bar. Non-finite or negative
+    /// values are ignored so a bad setting cannot authorise more landings.
+    pub fn with_unverified_land_score(mut self, score: f64) -> Self {
+        if score.is_finite() && score >= 0.0 {
+            self.unverified_land_score = score;
+        }
+        self
     }
 }
 
@@ -367,14 +400,14 @@ pub fn acceptance_landing_decision_with_policy(
             index,
             basis: LandingBasis::FilterPass,
         },
-        (_, Some(score)) if score >= ACCEPTANCE_UNVERIFIED_LAND_SCORE => LandingDecision::Land {
+        (_, Some(score)) if score >= policy.unverified_land_score => LandingDecision::Land {
             index,
             basis: LandingBasis::UnverifiedReviewed(score),
         },
         (_, Some(_)) if escalation_available => LandingDecision::Escalate { index },
         // No reviewer score round: never lands. A candidate a reviewer scored
         // at the bar may land instead; otherwise nothing does.
-        _ if best.score.is_none() => match best_reviewed_at_bar(candidates) {
+        _ if best.score.is_none() => match best_reviewed_at_bar(candidates, policy.unverified_land_score) {
             Some((reviewed, score)) => LandingDecision::Land {
                 index: reviewed,
                 basis: LandingBasis::UnverifiedReviewed(score),
@@ -393,7 +426,7 @@ pub fn acceptance_landing_decision_with_policy(
         _ if best.penalised
             && best
                 .score
-                .is_some_and(|score| score >= ACCEPTANCE_UNVERIFIED_LAND_SCORE) =>
+                .is_some_and(|score| score >= policy.unverified_land_score) =>
         {
             LandingDecision::Land {
                 index,
@@ -440,6 +473,38 @@ mod tests {
 
     /// (a) unattended, Unverified best scored 0.0, no escalation: lands.
     /// (b) the default policy withholds exactly as before.
+    #[test]
+    fn a_raised_bar_withholds_a_reviewed_unverified_candidate_until_escalation() {
+        let reviewed = [c(LandingTier::Unverified, Some(0.9), 1)];
+        // Default bar: 0.9 lands as unverified_reviewed.
+        assert_eq!(
+            acceptance_landing_decision_with_policy(&reviewed, false, LandingPolicy::default()),
+            LandingDecision::Land { index: 0, basis: LandingBasis::UnverifiedReviewed(0.9) }
+        );
+        let strict = LandingPolicy::default().with_unverified_land_score(1.5);
+        // Above the bar nothing lands on a score: escalate while possible...
+        assert_eq!(
+            acceptance_landing_decision_with_policy(&reviewed, true, strict),
+            LandingDecision::Escalate { index: 0 }
+        );
+        // ...then withhold rather than land.
+        assert_eq!(
+            acceptance_landing_decision_with_policy(&reviewed, false, strict),
+            LandingDecision::Withhold { index: 0, reason: WithholdReason::ReviewedBelowBar }
+        );
+        // A filter Pass still lands under any bar.
+        let passed = [c(LandingTier::Pass, None, 1)];
+        assert_eq!(
+            acceptance_landing_decision_with_policy(&passed, false, strict),
+            LandingDecision::Land { index: 0, basis: LandingBasis::FilterPass }
+        );
+        // Bad values never move the bar.
+        assert_eq!(
+            LandingPolicy::default().with_unverified_land_score(-1.0).unverified_land_score,
+            ACCEPTANCE_UNVERIFIED_LAND_SCORE
+        );
+    }
+
     #[test]
     fn unattended_unverified_zero_score_lands_best_effort_and_default_withholds() {
         let set = [c(LandingTier::Unverified, Some(0.0), 1)];

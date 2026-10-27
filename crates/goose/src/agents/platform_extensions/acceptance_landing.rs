@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 pub use permagent_eval::landing::{
     acceptance_landing_decision, acceptance_landing_decision_with_policy, format_score,
     landing_order, minimal_diff_decided, reviewer_score_for_label, LandingBasis, LandingCandidate,
-    LandingDecision, LandingPolicy, LandingTier, WithholdReason, UNATTENDED_BEST_EFFORT_ENV, ACCEPTANCE_UNVERIFIED_LAND_SCORE, REVIEW_SCORE_APPROVE,
+    LandingDecision, LandingPolicy, LandingTier, WithholdReason, UNATTENDED_BEST_EFFORT_ENV, UNVERIFIED_LAND_SCORE_ENV, ACCEPTANCE_UNVERIFIED_LAND_SCORE, REVIEW_SCORE_APPROVE,
     REVIEW_SCORE_REQUEST_CHANGES, REVIEW_SCORE_UNCERTAIN, SELECTOR_MINIMAL_DIFF,
 };
 
