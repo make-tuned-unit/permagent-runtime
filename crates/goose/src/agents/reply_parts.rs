@@ -2237,10 +2237,17 @@ pub(crate) async fn reserve_provider_invocation_for_model(
         // must carry it in its price row; that is a data obligation, not a
         // reason to refuse. A pair with no complete price still fails above.
         // The local tokenizer plus margin is a planning estimate, not a
-        // provider-enforced upper bound. A shared hard ceiling therefore uses
-        // the full accepted context window; the request's output is separately
-        // capped to the priced amount below.
-        prompt_bound = None;
+        // provider-enforced upper bound, and until 2026-10-27 a shared hard
+        // ceiling therefore held the full accepted context window. Measured
+        // on the cost bench that meant $0.2077 held per reviewer call against
+        // $0.002-0.010 settled, with stalled calls stranding those holds as
+        // `unknown` until the provider ceiling was exhausted. The shared
+        // governor now plans with the counted prompt plus the same generous
+        // margin a task-scoped hold uses; `PERMAGENT_SHARED_RESERVE_PROMPT=
+        // window` restores the whole-window hold. The request's output is
+        // separately capped to the priced amount below either way.
+        prompt_bound =
+            crate::cost_router::reservation::shared_governor_prompt_bound(counted_prompt_tokens);
     }
     let bound = crate::cost_router::reservation::plan_reservation_bound_for_prompt(
         provider,

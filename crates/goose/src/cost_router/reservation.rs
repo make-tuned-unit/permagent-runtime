@@ -107,6 +107,47 @@ pub fn describe_pricing_source(provenance: PricingProvenance) -> &'static str {
 /// two-attempt bound to ~$1.23, comfortably under the current $3.00 task gate.
 pub const RESERVE_ATTEMPTS_ENV: &str = "PERMAGENT_RESERVE_ATTEMPTS";
 
+/// `PERMAGENT_SHARED_RESERVE_PROMPT`: how the SHARED spend governor sizes the
+/// input side of a paid hold.
+///
+/// - `counted` (default): the locally counted prompt plus
+///   [`prompt_token_margin`] (half again plus overhead), never more than the
+///   window, exactly as a task-scoped hold is sized.
+/// - `window`: the whole accepted context window, the behaviour before
+///   2026-10-27.
+///
+/// Why the default changed (harness cost lane, measured 2026-10-26 on the
+/// frozen 30-task bench): under the shared governor every MiniMax reviewer
+/// call held two attempts times the full 172k window, $0.2077, while the
+/// settled reviews cost $0.002-0.010. Eight such holds left stranded as
+/// `unknown` by first-byte stalls locked $1.66 of a $3.98 provider ceiling,
+/// so reviews were refused long before any money was spent. The counted
+/// prompt with its generous margin is the same estimate every task-scoped hold
+/// already trusts; the hold is still released or settled from returned usage.
+pub const SHARED_RESERVE_PROMPT_ENV: &str = "PERMAGENT_SHARED_RESERVE_PROMPT";
+
+/// The input bound the shared governor should plan with: the counted prompt
+/// (then padded by [`prompt_token_margin`] downstream) unless
+/// [`SHARED_RESERVE_PROMPT_ENV`] asks for the whole `window`. An uncounted
+/// prompt (`None`) is always the whole window.
+pub fn shared_governor_prompt_bound(counted_prompt_tokens: Option<usize>) -> Option<usize> {
+    shared_governor_prompt_bound_with(counted_prompt_tokens, |key| std::env::var(key).ok())
+}
+
+/// Testable core of [`shared_governor_prompt_bound`].
+pub fn shared_governor_prompt_bound_with(
+    counted_prompt_tokens: Option<usize>,
+    read: impl Fn(&str) -> Option<String>,
+) -> Option<usize> {
+    match read(SHARED_RESERVE_PROMPT_ENV)
+        .map(|value| value.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("window") => None,
+        _ => counted_prompt_tokens,
+    }
+}
+
 /// Physical attempts reserved when [`RESERVE_ATTEMPTS_ENV`] says nothing:
 /// one attempt plus one retry (see [`RESERVE_ATTEMPTS_ENV`] for why two).
 pub const DEFAULT_RESERVED_ATTEMPTS: u32 = 2;
@@ -955,6 +996,24 @@ mod tests {
             ),
             Err(ReservationBoundError::InvalidAttempts)
         );
+    }
+
+    #[test]
+    fn shared_governor_prompt_bound_uses_the_count_unless_window_is_asked_for() {
+        let env = |value: Option<&str>| {
+            let value = value.map(str::to_string);
+            move |key: &str| {
+                assert_eq!(key, SHARED_RESERVE_PROMPT_ENV);
+                value.clone()
+            }
+        };
+        assert_eq!(shared_governor_prompt_bound_with(Some(30_000), env(None)), Some(30_000));
+        assert_eq!(shared_governor_prompt_bound_with(Some(30_000), env(Some("counted"))), Some(30_000));
+        assert_eq!(shared_governor_prompt_bound_with(Some(30_000), env(Some(" Window "))), None);
+        // Meaningless values keep the default rather than widening the hold.
+        assert_eq!(shared_governor_prompt_bound_with(Some(30_000), env(Some("maybe"))), Some(30_000));
+        // An uncounted prompt is the whole window either way.
+        assert_eq!(shared_governor_prompt_bound_with(None, env(None)), None);
     }
 
     /// F2 pin: this is the ONLY assertion in this lane that fails to compile
