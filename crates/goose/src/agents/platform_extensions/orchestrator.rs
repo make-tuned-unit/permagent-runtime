@@ -88638,35 +88638,69 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// policy installed by the caller. Attempt 1 (index 0) is the partner's
     /// earlier log entry; attempt 2 (index 1) is the card's current worker.
     /// Returns (repo, base, tips, pool, card).
+    /// The trunk checkout of an [`n_goal_with_two_attempts`] fixture
+    /// (`<tempdir>/repo`); the attempts' goal worktrees sit beside it in
+    /// `<tempdir>/.permagent-goal-worktrees/<session>`, as production lays
+    /// them out.
+    struct NRepo {
+        _dir: tempfile::TempDir,
+        root: std::path::PathBuf,
+    }
+
+    impl NRepo {
+        fn path(&self) -> &std::path::Path {
+            &self.root
+        }
+    }
+
+    /// Each attempt has its own goal worktree named after its worker session
+    /// (`goal_engine::GOAL_WORKTREES_DIR/<session>`, HEAD at its tip): since
+    /// 6bf3ca87 a selector may re-point the goal at an older attempt only
+    /// through that attempt's exact worktree, never the project checkout.
     async fn n_goal_with_two_attempts(
         name: &str,
         files: [(&str, &str); 2],
     ) -> (
-        tempfile::TempDir,
+        NRepo,
         String,
         [String; 2],
         sqlx::Pool<sqlx::Sqlite>,
         cards::Card,
     ) {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        git_v1(root, &["init", "-b", "main"]);
-        git_v1(root, &["config", "user.email", "test@example.com"]);
-        git_v1(root, &["config", "user.name", "Test"]);
-        git_v1(root, &["config", "commit.gpgsign", "false"]);
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        git_v1(&root, &["init", "-b", "main"]);
+        git_v1(&root, &["config", "user.email", "test@example.com"]);
+        git_v1(&root, &["config", "user.name", "Test"]);
+        git_v1(&root, &["config", "commit.gpgsign", "false"]);
         std::fs::write(root.join("README.md"), "base\n").unwrap();
-        git_v1(root, &["add", "-A"]);
-        git_v1(root, &["commit", "-m", "base"]);
-        let base = git_v1(root, &["rev-parse", "HEAD"]);
+        git_v1(&root, &["add", "-A"]);
+        git_v1(&root, &["commit", "-m", "base"]);
+        let base = git_v1(&root, &["rev-parse", "HEAD"]);
+        let sessions: Vec<String> = (0..2)
+            .map(|i| format!("n-{name}-{i}-{}", uuid::Uuid::new_v4()))
+            .collect();
+        let worktrees: Vec<std::path::PathBuf> = sessions
+            .iter()
+            .map(|session| {
+                dir.path()
+                    .join(goal_engine::GOAL_WORKTREES_DIR)
+                    .join(session)
+            })
+            .collect();
         let mut tips: Vec<String> = Vec::new();
         for (i, (file, content)) in files.iter().enumerate() {
             let branch = format!("goal/n-{name}-{i}");
-            git_v1(root, &["checkout", "-b", &branch, &base]);
-            std::fs::write(root.join(file), content).unwrap();
-            git_v1(root, &["add", "-A"]);
-            git_v1(root, &["commit", "-m", &format!("attempt {i} of {name}")]);
-            tips.push(git_v1(root, &["rev-parse", "HEAD"]));
-            git_v1(root, &["checkout", "main"]);
+            let worktree = &worktrees[i];
+            git_v1(
+                &root,
+                &["worktree", "add", "-b", &branch, worktree.to_str().unwrap(), &base],
+            );
+            std::fs::write(worktree.join(file), content).unwrap();
+            git_v1(worktree, &["add", "-A"]);
+            git_v1(worktree, &["commit", "-m", &format!("attempt {i} of {name}")]);
+            tips.push(git_v1(worktree, &["rev-parse", "HEAD"]));
         }
         let pool = test_pool().await;
         sqlx::query("UPDATE projects SET root_path = ? WHERE id = ?")
@@ -88676,13 +88710,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             .await
             .unwrap();
         let card = setup_goal_in_state(&pool, "in_progress", 1).await;
-        let sessions: Vec<String> = (0..2)
-            .map(|i| format!("n-{name}-{i}-{}", uuid::Uuid::new_v4()))
-            .collect();
-        for session in &sessions {
+        for (session, worktree) in sessions.iter().zip(&worktrees) {
             sqlx::query("INSERT INTO sessions (id, working_dir) VALUES (?, ?)")
                 .bind(session)
-                .bind(root.to_string_lossy().as_ref())
+                .bind(worktree.to_string_lossy().as_ref())
                 .execute(&pool)
                 .await
                 .unwrap();
@@ -88691,7 +88722,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             &pool,
             &card.id,
             serde_json::json!({
-                "worktree_path": format!("/tmp/.permagent-goal-worktrees/n-{name}-1"),
+                "worktree_path": worktrees[1].to_string_lossy(),
                 "head_commit": tips[1],
                 "commits": ["attempt 1"],
                 "baseline_commit": base,
@@ -88742,7 +88773,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         .unwrap();
         let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
         let tips = [tips[0].clone(), tips[1].clone()];
-        (dir, base, tips, pool, card)
+        (NRepo { _dir: dir, root }, base, tips, pool, card)
     }
 
     // Astra review 2026-10-07: selector checkouts must not dirty the landing
@@ -88750,13 +88781,14 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     fn n_assert_selector_scratch_cleaned(root: &std::path::Path) {
         assert_eq!(git_v1(root, &["status", "--porcelain"]), "");
         let worktrees = git_v1(root, &["worktree", "list", "--porcelain"]);
+        // The trunk checkout plus the fixture's two attempt worktrees.
         assert_eq!(
             worktrees
                 .lines()
                 .filter(|line| line.starts_with("worktree "))
                 .count(),
-            1,
-            "only the fixture's original checkout remains: {worktrees}"
+            3,
+            "only the fixture's own checkouts remain: {worktrees}"
         );
         assert!(!root.join(".permagent/selector-checkouts").exists());
     }
@@ -89844,12 +89876,13 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             "[package]\nname = \"acceptance-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
         )
         .unwrap();
-        std::fs::write(
-            repo.join("Cargo.lock"),
-            "version = 3\n\n[[package]]\nname = \"acceptance-fixture\"\nversion = \"0.1.0\"\n",
-        )
-        .unwrap();
-        std::fs::write(repo.join(".gitignore"), "/target/\n").unwrap();
+        // No tracked Cargo.lock: cargo rewrites a hand-written one on the
+        // first `cargo test` (header, lockfile version), and that tracked
+        // churn is left out of the worker's checkpoint commit. The worktree
+        // then stays dirty, so since 28fbd6e9 the reproducer evidence can
+        // never be bound to the committed candidate and nothing lands. An
+        // ignored lockfile keeps the candidate checkout clean.
+        std::fs::write(repo.join(".gitignore"), "/target/\n/Cargo.lock\n").unwrap();
         // A per-run tracked hint makes the exact WorkerSurface key unique, so
         // a prior successful fixture cannot seed the unknown-fit refusal case.
         std::fs::write(
