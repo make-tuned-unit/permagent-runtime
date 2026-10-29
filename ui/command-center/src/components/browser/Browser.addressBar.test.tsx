@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import React from 'react';
+import React, { act } from 'react';
 import appCss from '../../index.css?raw';
 import { createRoot, type Root } from 'react-dom/client';
-import { act, Simulate } from 'react-dom/test-utils';
+import { Simulate } from 'react-dom/test-utils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SEARCH_TEMPLATE_KEY, DUCKDUCKGO_SEARCH, GOOGLE_SEARCH } from './addressInput';
 
@@ -91,6 +91,10 @@ it('keeps direct URL navigation and one address-bar focus treatment', async () =
   await act(async () => input.focus());
   expect(getComputedStyle(input).outline).toBe('none');
   expect(input.parentElement?.style.borderColor).toBe('rgb(0, 213, 255)');
+  const picker = container.querySelector('select') as HTMLSelectElement;
+  await act(async () => picker.focus());
+  expect(picker.style.outline).toBe('');
+  expect(getComputedStyle(picker).outline).not.toBe('none');
   await enter('localhost:3000/docs');
   expect(bridge.invoke).toHaveBeenCalledWith('create_browser_webview', expect.objectContaining({ url: 'http://localhost:3000/docs' }));
 });
