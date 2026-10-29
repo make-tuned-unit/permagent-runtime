@@ -325,8 +325,8 @@ fn trailing_true_streak(values: impl Iterator<Item = bool>) -> usize {
 
 /// Where a run's harness binary came from, for provenance in the retained
 /// record. `version`/`git_sha` are `None` when they could not be determined
-/// (e.g. `--version` produced no output, or `strings` found no git-sha-shaped
-/// token) — never defaulted to an empty string, which could be misread as "no
+/// (e.g. `--version` produced no output or no explicitly labeled source
+/// revision) — never defaulted to an empty string, which could be misread as "no
 /// version" rather than "unknown".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BinaryProvenance {
@@ -568,7 +568,7 @@ pub fn build_run_qualification_record(
     }
     if binary.git_sha.is_none() {
         missing.push(
-            "binary.git_sha: no git-sha-shaped token found via `strings` on the binary".to_string(),
+            "binary.git_sha: executable version did not report an explicit source revision".to_string(),
         );
     }
 

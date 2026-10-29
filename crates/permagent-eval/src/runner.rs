@@ -176,7 +176,7 @@ pub struct RunConfig {
     /// [`crate::qualification::TaskQualificationEvidence::harness_timeout_secs`]
     /// so latency evidence stays honest about which ceiling was actually used.
     pub harness_timeout_secs: Option<u64>,
-    /// `--withhold-unverified`: do NOT set the harness's unattended
+    /// `--withhold-unverified`: explicitly disable the harness's unattended
     /// best-effort landing switch, so an `Unverified` candidate below the
     /// landing bar is withheld (and, under the headless policy, earns its
     /// escalated retry) instead of landing as `unverified_best_effort`.
@@ -349,12 +349,12 @@ pub fn run_task(task: &Task, tier: &Tier, cfg: &RunConfig, deps: &Deps<'_>) -> R
     // Jesse 2026-10-22 ("benchmark/headless only"): an unattended eval run
     // lands its best non-Fail candidate as `unverified_best_effort` instead of
     // withholding it on a low reviewer score. Default OFF in the product.
-    if !cfg.withhold_unverified {
-        inv.envs.push((
-            crate::landing::UNATTENDED_BEST_EFFORT_ENV.to_string(),
-            "1".to_string(),
-        ));
-    }
+    // Set both states explicitly: omitting the switch when withholding would
+    // let an ambient best-effort=1 silently change this benchmark arm.
+    inv.envs.push((
+        crate::landing::UNATTENDED_BEST_EFFORT_ENV.to_string(),
+        if cfg.withhold_unverified { "0" } else { "1" }.to_string(),
+    ));
     // Lane G1 / X9a2 (benchmark b12): keep every dispatched goal worker's shell
     // inside its checkout. b12's cheap workers hunted the answer key on the
     // host (`find . -iname "*test_patch*" -o -iname "*gold*"`, `grep -rn
@@ -3689,6 +3689,54 @@ mod tests {
         // Lane K6: the resolved ceiling that produced these numbers is
         // retained on the result too.
         assert_eq!(result.harness_timeout_secs, Some(900));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn withhold_unverified_overrides_ambient_best_effort_in_the_child() {
+        struct CheckChildEnv {
+            ambient: &'static str,
+            expected: &'static str,
+        }
+        impl HarnessRunner for CheckChildEnv {
+            fn run(&self, inv: &Invocation, _t: Duration, _l: &Path) -> Result<HarnessRun> {
+                let key = crate::landing::UNATTENDED_BEST_EFFORT_ENV;
+                // Seed only this subprocess, avoiding process-global env races.
+                let mut cmd = Command::new("sh");
+                cmd.args(["-c", "printf '%s' \"$PERMAGENT_UNATTENDED_BEST_EFFORT\""])
+                    .env(key, self.ambient);
+                apply_env_policy(&mut cmd, inv, [OsString::from(key)]);
+                let output = cmd.output()?;
+                assert!(output.status.success());
+                assert_eq!(String::from_utf8(output.stdout)?, self.expected);
+                Ok(HarnessRun {
+                    exit: Some(0),
+                    timed_out: false,
+                    duration: Duration::ZERO,
+                    pid: None,
+                })
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let task = make_task(&tmp.path().join("demo"), &[], &[]);
+        for (withhold, expected) in [(true, "0"), (false, "1")] {
+            for ambient in ["0", "1"] {
+                let cfg = RunConfig {
+                    permagent_bin: "permagent".into(),
+                    runs_root: tmp.path().join("runs"),
+                    withhold_unverified: withhold,
+                    ..Default::default()
+                };
+                let harness = CheckChildEnv { ambient, expected };
+                let deps = Deps {
+                    harness: &harness,
+                    oracle: &NeverOracle,
+                    cost: &UnknownCost,
+                    recipe: &FakeRecipe,
+                };
+                run_task(&task, &Tier::builtin("local").unwrap(), &cfg, &deps).unwrap();
+            }
+        }
     }
 
     /// Lane R60a: the child's daemon bridge (`brain_sync` recall, turn

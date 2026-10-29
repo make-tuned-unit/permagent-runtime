@@ -3407,22 +3407,25 @@ fn detect_binary_version(bin_path: &str) -> Option<String> {
     }
 }
 
-/// The first git-sha-shaped (40 hex characters) token found via `strings` on
-/// the binary — a best-effort provenance signal for a binary built without
-/// `--version` embedding one. `None` when `strings` is unavailable, the
-/// binary cannot be read, or no such token appears.
+/// Accept only an explicitly labeled source revision from the executable's
+/// version response. Arbitrary hashes in binary strings can belong to a
+/// dependency or test fixture and are not evidence of this binary's source.
+/// Older executables that report only a package version remain unknown.
 fn detect_binary_git_sha(bin_path: &str) -> Option<String> {
-    static SHA_RE: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"\b[0-9a-f]{40}\b").expect("valid regex"));
-    let output = std::process::Command::new("strings")
-        .arg(bin_path)
-        .output()
-        .ok()?;
-    if !output.status.success() {
+    source_revision_from_version(&detect_binary_version(bin_path)?)
+}
+
+fn source_revision_from_version(version: &str) -> Option<String> {
+    static SHA_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\bgit[-_]sha[=:]\s*([0-9a-f]{40})\b").expect("valid regex")
+    });
+    let mut revisions = SHA_RE.captures_iter(version);
+    let revision = revisions.next()?.get(1)?.as_str();
+    // Conflicting metadata must not silently select whichever label came first.
+    if revisions.any(|capture| &capture[1] != revision) {
         return None;
     }
-    let text = String::from_utf8_lossy(&output.stdout);
-    SHA_RE.find(&text).map(|m| m.as_str().to_string())
+    Some(revision.to_string())
 }
 
 /// A short, unique id for one `run`/`ab` invocation's retained qualification
@@ -4271,6 +4274,49 @@ mod tests {
     use super::*;
     use permagent_eval::cost::CostReading;
     use permagent_eval::oracle::OracleOutcome;
+
+    #[test]
+    fn source_revision_requires_explicit_unambiguous_version_metadata() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(source_revision_from_version("permagent 1.31.0"), None);
+        assert_eq!(
+            source_revision_from_version(&format!("permagent 1.31.0 {sha}")),
+            None
+        );
+        assert_eq!(
+            source_revision_from_version(&format!("permagent 1.31.0 (git-sha: {sha})")),
+            Some(sha.into())
+        );
+        assert_eq!(
+            source_revision_from_version(&format!("git_sha={sha}")),
+            Some(sha.into())
+        );
+        assert_eq!(
+            source_revision_from_version(&format!("git_sha={sha}0")),
+            None
+        );
+        assert_eq!(source_revision_from_version("git_sha=01234567"), None);
+        assert_eq!(
+            source_revision_from_version(&format!(
+                "git_sha={sha} git_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            )),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn binary_revision_ignores_hashes_embedded_outside_the_version_response() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let binary = tmp.path().join("harness");
+        std::fs::write(
+            &binary,
+            "#!/bin/sh\n# dependency commit 1317252dfe8824fd9cfee125d2aaa94004db2f3b\nprintf 'permagent 1.31.0\\n'\n",
+        ).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(detect_binary_git_sha(binary.to_str().unwrap()), None);
+    }
 
     #[test]
     fn relative_binary_paths_are_resolved_before_scratch_cwd_changes() {
