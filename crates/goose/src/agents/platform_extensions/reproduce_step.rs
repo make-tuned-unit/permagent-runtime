@@ -879,7 +879,19 @@ pub async fn validate_at_tip(
     ) else {
         return record;
     };
+    // A previous tip's output is not evidence about this execution. In
+    // particular, an unavailable run must not retain a prior PASS transcript.
+    record.current_output.clear();
+    record.status = IssueReproducerStatus::NotRun;
+    if let Some(why) = dir.and_then(|dir| recorded_file_integrity_reason(&record, dir)) {
+        record.why = Some(why);
+        return record;
+    }
     let observation = host.run_tip(&command).await;
+    if let Some(why) = dir.and_then(|dir| recorded_file_integrity_reason(&record, dir)) {
+        record.why = Some(why);
+        return record;
+    }
     match classify_run(&observation, lang, dir) {
         RunClass::Passes(output) => {
             record.status = IssueReproducerStatus::Differs;
@@ -899,6 +911,63 @@ pub async fn validate_at_tip(
         }
     }
     record
+}
+
+/// Seed validation belongs to the stored script, not to a mutable filename.
+/// Do not execute a replacement or overwrite it with the trusted text: leave
+/// the mismatch visible, and require the original check to be restored.
+fn recorded_file_integrity_reason(record: &IssueReproducerRecord, dir: &Path) -> Option<String> {
+    let (Some(file), Some(code)) = (record.file.as_deref(), record.code.as_deref()) else {
+        return Some("the validated reproducer has no recorded file or code".into());
+    };
+    let relative = Path::new(file);
+    let safe_path = relative
+        .file_name()
+        .is_some_and(|name| relative == Path::new(REPRODUCER_SCRATCH_DIR).join(name));
+    if !safe_path {
+        return Some("the recorded reproducer path is outside its scratch directory".into());
+    }
+    let path = dir.join(relative);
+    let regular_file =
+        std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_file());
+    let regular_parent = std::fs::symlink_metadata(dir.join(REPRODUCER_SCRATCH_DIR))
+        .is_ok_and(|metadata| metadata.file_type().is_dir());
+    if !regular_file || !regular_parent {
+        return Some("the validated reproducer file is missing or redirected".into());
+    }
+    match std::fs::read(&path) {
+        Ok(bytes) if bytes == code.as_bytes() => None,
+        _ => Some("the reproducer file differs from the script validated on the seed".into()),
+    }
+}
+
+/// Restore a removed host check, but never follow a redirected scratch path
+/// or replace a worker's changed file. The caller still validates its bytes.
+fn restore_missing_recorded_file(
+    dir: &Path,
+    record: &IssueReproducerRecord,
+) -> Option<GeneratedFile> {
+    let (file, code) = (record.file.as_deref()?, record.code.as_deref()?);
+    let relative = Path::new(file);
+    let name = relative.file_name()?.to_str()?;
+    if relative != Path::new(REPRODUCER_SCRATCH_DIR).join(name) {
+        return None;
+    }
+    match std::fs::symlink_metadata(dir.join(REPRODUCER_SCRATCH_DIR)) {
+        Ok(metadata) if !metadata.file_type().is_dir() => return None,
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return None,
+        _ => {}
+    }
+    match std::fs::symlink_metadata(dir.join(relative)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return None,
+    }
+    let generated = GeneratedFile {
+        name: name.to_string(),
+        code: code.to_string(),
+    };
+    write_scratch(dir, &generated).ok()?;
+    Some(generated)
 }
 
 // --- the brief -----------------------------------------------------------------
@@ -1585,18 +1654,7 @@ pub async fn on_verify(goal_id: &str, dir: &Path, login_path: Option<&str>) {
         return;
     }
     // The worker may have cleaned the worktree; the file is the record's.
-    if let (Some(file), Some(code)) = (record.file.as_deref(), record.code.as_deref()) {
-        if !dir.join(file).exists() {
-            let name = file.rsplit('/').next().unwrap_or(file).to_string();
-            let _ = write_scratch(
-                dir,
-                &GeneratedFile {
-                    name,
-                    code: code.to_string(),
-                },
-            );
-        }
-    }
+    let _ = restore_missing_recorded_file(dir, &record);
     let Some(role) = reproducer_model() else {
         // Configured when the step began; a run without it still runs the file.
         let host = TipOnlyHost {
@@ -1673,21 +1731,22 @@ pub async fn passes_at(goal_id: &str, dir: &Path, login_path: Option<&str>) -> O
         return None;
     }
     let (lang, command) = (Lang::from_snippet(record.lang)?, record.command.clone()?);
-    let placed = match (record.file.as_deref(), record.code.as_deref()) {
-        (Some(file), Some(code)) if !dir.join(file).exists() => {
-            let generated = GeneratedFile {
-                name: file.rsplit('/').next().unwrap_or(file).to_string(),
-                code: code.to_string(),
-            };
-            write_scratch(dir, &generated).ok().map(|()| generated)
-        }
-        _ => None,
+    let placed = restore_missing_recorded_file(dir, &record);
+    let observation = if recorded_file_integrity_reason(&record, dir).is_none() {
+        let observation =
+            run_generated_reproducer(dir, &command, REPRODUCER_RUN_TIMEOUT_SECS, login_path).await;
+        recorded_file_integrity_reason(&record, dir).is_none().then_some(observation)
+    } else {
+        None
     };
-    let observation =
-        run_generated_reproducer(dir, &command, REPRODUCER_RUN_TIMEOUT_SECS, login_path).await;
     if let Some(generated) = placed {
-        remove_scratch(dir, &generated);
+        // A reproducer may have replaced its file or redirected the parent.
+        // Clean up only the unchanged file we installed, never its replacement.
+        if recorded_file_integrity_reason(&record, dir).is_none() {
+            remove_scratch(dir, &generated);
+        }
     }
+    let observation = observation?;
     match classify_run(&observation, lang, Some(dir)) {
         RunClass::Passes(_) => Some(true),
         RunClass::Fails(_) => Some(false),
@@ -1969,6 +2028,129 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[tokio::test]
+    async fn frozen_reproducer_rejects_a_weakened_file_without_running_it() {
+        let host = Scripted::new(
+            vec![REPLY],
+            vec![run(1, SEED_FAIL)],
+            vec![run(0, "1 passed")],
+        );
+        let record = generate_and_validate(&host, &inputs(), 1, None)
+            .await
+            .record;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(REPRODUCER_SCRATCH_DIR)).unwrap();
+        let path = dir.path().join(record.file.as_ref().unwrap());
+        std::fs::write(&path, "assert True\n").unwrap();
+
+        let rejected = validate_at_tip(&host, &record, Some(dir.path())).await;
+        assert_eq!(rejected.status, IssueReproducerStatus::NotRun);
+        assert!(rejected.why.unwrap().contains("differs from the script"));
+        assert_eq!(host.commands.lock().unwrap().len(), 1, "only the seed ran");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "assert True\n");
+
+        std::fs::write(&path, record.code.as_ref().unwrap()).unwrap();
+        let restored = validate_at_tip(&host, &record, Some(dir.path())).await;
+        assert_eq!(restored.status, IssueReproducerStatus::Differs);
+        assert_eq!(host.commands.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn frozen_reproducer_unavailable_tip_discards_previous_output() {
+        let host = Scripted::new(
+            vec![REPLY],
+            vec![run(1, SEED_FAIL)],
+            vec![run(0, "OLD PASS")],
+        );
+        let record = generate_and_validate(&host, &inputs(), 1, None)
+            .await
+            .record;
+        let previous = validate_at_tip(&host, &record, None).await;
+        host.tip_runs.lock().unwrap().push_back(RunObservation {
+            end: RunEnd::TimedOut,
+            output: String::new(),
+        });
+        let unavailable = validate_at_tip(&host, &previous, None).await;
+        assert_eq!(unavailable.status, IssueReproducerStatus::NotRun);
+        assert!(unavailable.current_output.is_empty());
+        assert!(unavailable.seed_validated);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn frozen_reproducer_rejects_self_modification_during_execution() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(REPRODUCER_SCRATCH_DIR)).unwrap();
+        let file = ".permagent-reproducer/repro.py";
+        let code = "from pathlib import Path\nPath(__file__).write_text('pass\\n')\n";
+        std::fs::write(dir.path().join(file), code).unwrap();
+        let mut record = IssueReproducerRecord::generated("seed failed");
+        record.seed_validated = true;
+        record.lang = Some(SnippetLang::Python);
+        record.file = Some(file.into());
+        record.code = Some(code.into());
+        record.command = Some(format!("python3 {file}"));
+        let host = TipOnlyHost {
+            worktree: dir.path().to_path_buf(),
+            login_path: None,
+        };
+        let result = validate_at_tip(&host, &record, Some(dir.path())).await;
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(file)).unwrap(),
+            "pass\n"
+        );
+        assert_eq!(result.status, IssueReproducerStatus::NotRun);
+        assert!(result.current_output.is_empty());
+        assert!(result.why.unwrap().contains("differs from the script"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn frozen_reproducer_cross_candidate_run_refuses_a_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(REPRODUCER_SCRATCH_DIR)).unwrap();
+        let file = ".permagent-reproducer/repro.py";
+        std::fs::write(dir.path().join(file), "assert True\n").unwrap();
+        let mut record = IssueReproducerRecord::generated("seed failed");
+        record.seed_validated = true;
+        record.lang = Some(SnippetLang::Python);
+        record.file = Some(file.into());
+        record.code = Some("assert False\n".into());
+        record.command = Some("touch unexpected_execution".into());
+        let goal_id = format!("frozen-reproducer-{}", uuid::Uuid::new_v4());
+        note_generated_reproducer(&goal_id, record);
+        assert_eq!(passes_at(&goal_id, dir.path(), None).await, None);
+        assert!(!dir.path().join("unexpected_execution").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(file)).unwrap(),
+            "assert True\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn frozen_reproducer_restore_does_not_follow_dangling_links() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success());
+        let file = ".permagent-reproducer/repro.py";
+        let mut record = IssueReproducerRecord::generated("seed failed");
+        record.file = Some(file.into());
+        record.code = Some("assert False\n".into());
+        assert!(restore_missing_recorded_file(dir.path(), &record).is_some());
+        assert!(recorded_file_integrity_reason(&record, dir.path()).is_none());
+        std::fs::remove_file(dir.path().join(file)).unwrap();
+        let outside = dir.path().join("must-not-be-created.py");
+        std::os::unix::fs::symlink(&outside, dir.path().join(file)).unwrap();
+        assert!(restore_missing_recorded_file(dir.path(), &record).is_none());
+        assert!(!outside.exists());
+        assert!(recorded_file_integrity_reason(&record, dir.path()).is_some());
     }
 
     #[tokio::test]

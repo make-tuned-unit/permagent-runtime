@@ -3888,10 +3888,9 @@ pub async fn auto_approve_reservation_gate(
 ///
 /// This function only answers the decision — it does NOT decide whether the
 /// goal deserves to land. That judgement belongs entirely to the caller
-/// (`orchestrator.rs`'s `auto_land_headless_goal`, which only reaches this
-/// after confirming the goal's worker session produced a durable verifier
-/// pass and recording it on the card), and it is re-checked independently, a
-/// second time, once the caller applies the effect this decision authorises:
+/// (`orchestrator.rs`'s `auto_land_headless_goal`, which records the basis
+/// accepted by its landing policy on the card), and it is re-checked
+/// independently once the caller applies the effect this decision authorises:
 /// `decisions_effects::apply_decision_effect`'s `approve_review` arm reads
 /// `approve_review_verification_status` itself (G4) before it will call
 /// `goal_landing::land`. A bug in the caller's judgement can make this
@@ -3939,7 +3938,7 @@ pub async fn auto_approve_headless_goal_review(
          staged_answer_json = NULL \
          WHERE id = ? AND status = 'open'",
     )
-    .bind("Pre-approved: unattended headless Auto landing — durable verifier pass confirmed")
+    .bind("Auto-approved by unattended headless landing policy")
     .bind(ACTOR_AUTO_LAUNCH)
     .bind(&resolved_at)
     .bind(decision_id)

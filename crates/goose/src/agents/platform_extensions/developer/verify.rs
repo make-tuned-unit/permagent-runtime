@@ -5938,6 +5938,46 @@ fn set_minus_e_masking_reason(segments: &[ShellSegment]) -> Option<String> {
     Some(masking_reason_text("set +e", None))
 }
 
+/// A later command need not be *infallible* to hide a failed check. For
+/// example, `pytest; git status` can succeed solely because Git succeeded.
+/// Reuse the existing check classifier to distinguish test/program execution
+/// from setup, and inspect every sequential boundary, not just the final one.
+/// This is bounded command analysis, not a general shell proof: callers with
+/// more elaborate status aggregation should submit the checks separately.
+fn sequential_check_masking_reason(segments: &[ShellSegment]) -> Option<String> {
+    let mut chain_start = 0;
+    for (index, next) in segments.iter().enumerate().skip(1) {
+        if next.connector_before != Some(ShellConnector::Seq) {
+            continue;
+        }
+        let chain = &segments[chain_start..index];
+        chain_start = index;
+        if !chain
+            .iter()
+            .any(|segment| classify_command(&segment.text, None).class == CheckClass::Genuine)
+        {
+            continue;
+        }
+        // These forms propagate failure without consulting a subsequent
+        // diagnostic's status. `|| false` does not: the shell continues.
+        let previous = &segments[index - 1];
+        let words = shell_words(&previous.text);
+        let exits_on_failure = previous.connector_before == Some(ShellConnector::Or)
+            && words.len() == 2
+            && words[0] == "exit"
+            && words[1].parse::<u8>().is_ok_and(|status| status != 0);
+        let next_words = shell_words(&next.text);
+        let forwards_status = index == segments.len() - 1 && next_words == ["exit", "$?"];
+        if !exits_on_failure && !forwards_status {
+            return Some(format!(
+                "{}; use `&&` between required checks or submit each check separately",
+                masking_reason_text(&format!("; {}", next.text), None)
+            ));
+        }
+    }
+    None
+}
+
 /// Lane R65b (M49 r65 s1, fixture `harness-refactor-shipping-quote-signature`):
 /// a check command whose own exit status structurally CANNOT reflect whether
 /// the real test/build step it wraps passed or failed. Evidence: the
@@ -5957,7 +5997,8 @@ fn set_minus_e_masking_reason(segments: &[ShellSegment]) -> Option<String> {
 /// succeeds ([`shell_word_always_succeeds`]) — `|| true`, `|| :`, `|| exit
 /// 0`, `|| echo …`; (3) a trailing unconditional command after a `;`/newline
 /// that always succeeds, since a shell's own exit status is always the LAST
-/// command's; (4) [`set_minus_e_masking_reason`]. Deliberately does NOT flag
+/// command's; (4) a recognized check followed by an unguarded sequential
+/// command; (5) [`set_minus_e_masking_reason`]. Deliberately does NOT flag
 /// an ordinary chain (`cmd1 && cmd2`, `cd dir && pytest`), a pipeline whose
 /// selected shell preserves every stage's status, or a `||` fallback that
 /// itself FAILS (`|| exit 1`, `|| false`).
@@ -5990,7 +6031,8 @@ fn exit_masking_reason(command: &str) -> Option<String> {
     }
 
     if masked.is_empty() {
-        return set_minus_e_masking_reason(&segments);
+        return sequential_check_masking_reason(&segments)
+            .or_else(|| set_minus_e_masking_reason(&segments));
     }
 
     let fragment: String = masked
@@ -16077,6 +16119,64 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
             dir.path(),
         );
         assert!(vacuous_pass_reason(&result).is_some());
+    }
+
+    /// A fallible diagnostic can succeed after a failed test just as easily
+    /// as `echo`. Its success must not certify an earlier check.
+    #[test]
+    fn sequential_diagnostics_cannot_certify_prior_tests() {
+        let dir = tempfile::tempdir().unwrap();
+        for command in [
+            "pytest -q; git status --short",
+            "pytest -q\ngit log -1 && git status --short",
+            "pytest -q | grep '^FAILED' > after.txt; diff before.txt after.txt && echo IDENTICAL; git status --short",
+            "python -c 'assert False'; wc -l results.txt",
+            "cargo test; cargo test other_target",
+        ] {
+            let result = pass_result(
+                &[Check::shell(command)],
+                &["1 passed".to_string()],
+                dir.path(),
+            );
+            assert!(
+                vacuous_pass_reason(&result).is_some(),
+                "must not certify earlier tests from the final status: {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn sequential_check_guard_preserves_status_propagation_and_setup() {
+        for command in [
+            "pytest -q && git status --short",
+            "export PYTHONPATH=.; pytest -q",
+            "pytest -q; exit $?",
+            "pytest -q || exit 1; git status --short",
+            "python -c 'assert \"a;b\" == \"a;b\"'",
+        ] {
+            assert_eq!(exit_masking_reason(command), None, "{command}");
+        }
+        assert_eq!(
+            exit_masking_reason("set -o pipefail; pytest -q | cat").is_some(),
+            !check_shell_supports_pipefail()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sequential_diagnostic_real_exit_is_not_verification_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        // Both programs execute successfully as shell commands; the Python
+        // assertion fails, but the final diagnostic overwrites its status.
+        let command = "python3 -c 'assert False'; pwd";
+        let outcome = run_check(&Check::shell(command), dir.path(), 5, None).await;
+        assert!(matches!(outcome, CheckOutcome::Passed { .. }));
+        let result = pass_result(
+            &[Check::shell(command)],
+            &["AssertionError".to_string()],
+            dir.path(),
+        );
+        assert!(!is_genuine_pass(&result));
     }
 
     /// Lane R65b: `set +e` with no later `$?`-checking propagation leaves the
