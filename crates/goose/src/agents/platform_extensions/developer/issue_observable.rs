@@ -1198,7 +1198,7 @@ pub fn judge_reproducer_runs(
     ) = (baseline, current)
     else {
         return IssueReproducerRecord::not_run(
-            "the issue's reproducer did not finish on both sides (timed out or could not start)",
+            "the issue's reproducer did not finish on both sides (timed out, terminated, or could not start)",
         );
     };
     let record = |status, why: Option<String>| IssueReproducerRecord {

@@ -607,6 +607,9 @@ pub fn classify_run(obs: &RunObservation, lang: Lang, dir: Option<&Path>) -> Run
     let code = match &obs.end {
         RunEnd::TimedOut => return RunClass::NoResult("it timed out".to_string()),
         RunEnd::Unavailable(why) => return RunClass::Environment(why.clone()),
+        RunEnd::Exited(None) => {
+            return RunClass::NoResult("it terminated without a normal exit status (signal)".to_string());
+        }
         RunEnd::Exited(code) => *code,
     };
     if code == Some(0) {
@@ -1903,6 +1906,54 @@ mod tests {
     }
 
     const SEED_FAIL: &str = "E   assert 0 == 1\nFAILED tests/test_size.py::test_size";
+
+    #[test]
+    fn reproducer_signal_termination_is_inconclusive_regardless_of_output() {
+        for lang in [Lang::Python, Lang::Node] {
+            for output in ["", SEED_FAIL, "1 passed", "SyntaxError: interrupted"] {
+                let observation = RunObservation {
+                    end: RunEnd::Exited(None),
+                    output: output.to_string(),
+                };
+                assert!(matches!(classify_run(&observation, lang, None), RunClass::NoResult(_)));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn reproducer_signal_at_seed_cannot_validate_or_spend_another_generation() {
+        let host = Scripted::new(
+            vec![REPLY],
+            vec![RunObservation { end: RunEnd::Exited(None), output: SEED_FAIL.to_string() }],
+            vec![run(0, "1 passed")],
+        );
+        let result = generate_and_validate(&host, &inputs(), 2, None).await;
+        assert!(!result.record.seed_validated);
+        assert_eq!(result.record.status, IssueReproducerStatus::NotRun);
+        assert_eq!(result.record.attempts, 1);
+        assert_eq!(host.prompts.lock().unwrap().len(), 1);
+        let tip = validate_at_tip(&host, &result.record, None).await;
+        assert!(matches!(reproducer_evidence(Some(&tip)), ReproducerEvidence::NotValidated(_)));
+        assert_eq!(host.tip_runs.lock().unwrap().len(), 1, "unvalidated seed must not run at tip");
+    }
+
+    #[tokio::test]
+    async fn reproducer_signal_at_tip_clears_prior_pass_evidence() {
+        let host = Scripted::new(
+            vec![REPLY], vec![run(1, SEED_FAIL)],
+            vec![run(0, "1 passed"), RunObservation {
+                end: RunEnd::Exited(None), output: "1 passed before termination".to_string(),
+            }],
+        );
+        let seed = generate_and_validate(&host, &inputs(), 2, None).await.record;
+        let passing = validate_at_tip(&host, &seed, None).await;
+        assert_eq!(passing.status, IssueReproducerStatus::Differs);
+        let interrupted = validate_at_tip(&host, &passing, None).await;
+        assert_eq!(interrupted.status, IssueReproducerStatus::NotRun);
+        assert!(interrupted.current_output.is_empty());
+        assert!(interrupted.why.as_deref().unwrap().contains("signal"));
+        assert!(matches!(reproducer_evidence(Some(&interrupted)), ReproducerEvidence::NotValidated(_)));
+    }
 
     #[test]
     fn x2b_the_prompt_is_bounded_and_vendor_neutral() {

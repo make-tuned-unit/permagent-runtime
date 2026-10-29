@@ -1690,6 +1690,9 @@ fn apply_entry_point_rule(
 fn reproducer_side(outcome: CheckOutcome) -> ReproducerSide {
     match outcome {
         CheckOutcome::Passed { output } => ReproducerSide::Completed { ok: true, output },
+        CheckOutcome::Failed { exit_code: None, .. } => ReproducerSide::Unusable(
+            "it terminated without a normal exit status (signal)".to_string(),
+        ),
         CheckOutcome::Failed { output, .. } => ReproducerSide::Completed { ok: false, output },
         CheckOutcome::TimedOut => ReproducerSide::Unusable("it timed out".to_string()),
         CheckOutcome::ToolMissing => {
@@ -12896,6 +12899,45 @@ mod tests {
     use super::*;
     use rmcp::model::RawContent;
     use serde_json::json;
+
+    #[test]
+    fn reproducer_signal_in_snippet_never_establishes_a_comparison() {
+        let interrupted = || reproducer_side(CheckOutcome::Failed {
+            exit_code: None,
+            output: "AssertionError: partial output before termination".to_string(),
+        });
+        let passed = || reproducer_side(CheckOutcome::Passed { output: "passed".to_string() });
+        let failed = || reproducer_side(CheckOutcome::Failed {
+            exit_code: Some(1), output: "AssertionError".to_string(),
+        });
+        for (baseline, current) in [(interrupted(), passed()), (failed(), interrupted())] {
+            let direct = judge_reproducer_runs(SnippetLang::Python, baseline.clone(), current.clone());
+            let runner = judge_runner_reproducer_runs(SnippetLang::Python, "pytest", baseline, current);
+            assert_eq!(direct.status, super::super::issue_observable::IssueReproducerStatus::NotRun);
+            assert_eq!(runner.status, super::super::issue_observable::IssueReproducerStatus::NotRun);
+        }
+        assert!(matches!(failed(), ReproducerSide::Completed { ok: false, .. }));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reproducer_signal_native_runner_keeps_termination_out_of_failure_proof() {
+        let dir = tempfile::tempdir().unwrap();
+        let outcome = run_check(
+            &Check::direct("/bin/sh", &["-c", "kill -TERM $$"]), dir.path(), 5, None,
+        ).await;
+        assert!(matches!(&outcome, CheckOutcome::Failed { exit_code: None, .. }),
+                "the native runner must retain signal termination without inventing an exit code");
+        let CheckOutcome::Failed { exit_code, output } = outcome else { unreachable!() };
+        let generated = generated_observation(CheckOutcome::Failed { exit_code, output: output.clone() });
+        assert!(matches!(
+            crate::agents::platform_extensions::reproduce_step::classify_run(
+                &generated, crate::agents::platform_extensions::reproduce_step::Lang::Python, None,
+            ),
+            crate::agents::platform_extensions::reproduce_step::RunClass::NoResult(_)
+        ));
+        assert!(matches!(reproducer_side(CheckOutcome::Failed { exit_code, output }), ReproducerSide::Unusable(_)));
+    }
 
     fn text_of(result: &CallToolResult) -> &str {
         match &result.content[0].raw {
