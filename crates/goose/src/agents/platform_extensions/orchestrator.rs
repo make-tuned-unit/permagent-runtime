@@ -68113,6 +68113,11 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             (AGGREGATE_CEILING_ENV, None::<&str>),
             (PROVIDER_CEILINGS_ENV, None::<&str>),
             (crate::cost_router::reservation::RESERVE_ATTEMPTS_ENV, Some("1")),
+            // The cap above is one WHOLE-WINDOW bound. Since 0284a306 the
+            // shared governor sizes holds to the counted prompt, so the second
+            // call's hold fits and nothing is refused; pin the window sizing
+            // this test is about (same fix as 1c34362d in reply_parts.rs).
+            (crate::cost_router::reservation::SHARED_RESERVE_PROMPT_ENV, Some("window")),
         ]);
 
         let charge_session = sm
