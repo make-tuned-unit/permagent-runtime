@@ -2,7 +2,7 @@ import { useState, useCallback, useRef, useEffect, useImperativeHandle, forwardR
 import { useCommandCenter } from '../../lib/store';
 import { QuickStartHint } from './QuickStartHint';
 import { SEARCH_TEMPLATE_KEY, DUCKDUCKGO_SEARCH, GOOGLE_SEARCH, getSearchTemplate, resolveAddress } from './addressInput';
-import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { concentric, duration, ease, font, radius, space } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { useGlass } from '../common/Glass';

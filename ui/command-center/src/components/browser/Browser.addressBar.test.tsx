@@ -61,7 +61,7 @@ async function mount() {
 }
 async function enter(text: string) {
   const input = container.querySelector('input[aria-label="Search or enter URL"]') as HTMLInputElement;
-  await act(async () => Simulate.change(input, { target: { value: text } } as unknown as React.ChangeEvent<HTMLInputElement>));
+  await act(async () => Simulate.change(input, { target: Object.assign(input, { value: text }) }));
   await act(async () => Simulate.keyDown(input, { key: 'Enter' }));
 }
 
@@ -75,7 +75,7 @@ it('persists Google selection, uses it immediately, and restores it after remoun
   await mount();
   const select = container.querySelector('select[aria-label="Search engine"]') as HTMLSelectElement;
   expect(select.value).toBe(DUCKDUCKGO_SEARCH);
-  await act(async () => Simulate.change(select, { target: { value: GOOGLE_SEARCH } } as unknown as React.ChangeEvent<HTMLSelectElement>));
+  await act(async () => Simulate.change(select, { target: Object.assign(select, { value: GOOGLE_SEARCH }) }));
   expect(localStorage.getItem(SEARCH_TEMPLATE_KEY)).toBe(GOOGLE_SEARCH);
   await enter('C++ examples');
   expect(bridge.invoke).toHaveBeenCalledWith('create_browser_webview', expect.objectContaining({ url: 'https://www.google.com/search?q=C%2B%2B%20examples' }));
