@@ -58161,7 +58161,13 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 .get_mut("dispatch_evidence")
                 .and_then(|e| e.get_mut("landing"))
             {
-                landing["landed_head"] = serde_json::json!(base_sha.replace('0', "f") + "0");
+                // A well-formed full sha no fixture commit has. The old
+                // `base_sha.replace('0', "f") + "0"` was 41 chars, and when
+                // `base_sha` had no '0' git resolved it to `base_sha` itself
+                // (an ancestor of HEAD), so the test failed ~1 run in 13.
+                let absent = "deadbeef".repeat(5);
+                assert!(absent != base_sha && absent != fix_sha);
+                landing["landed_head"] = serde_json::json!(absent);
             }
         })
         .await
@@ -59759,6 +59765,11 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         std::env::remove_var("PERMAGENT_ROLE_EDIT_MODEL");
         std::env::set_var("PERMAGENT_PACK_EDIT_PROVIDER", "ollama");
         std::env::set_var("PERMAGENT_PACK_EDIT_MODEL", "qwen3-coder");
+        // The decision inventory snapshot caches config-derived pins for
+        // minutes and is only invalidated by config writes, not raw env
+        // edits: drop any snapshot an earlier test published, or this pin is
+        // invisible to the dispatch below.
+        crate::cost_router::invalidate_derived_role_map();
 
         let tmp = tempfile::tempdir().unwrap();
         let sm = Arc::new(crate::session::SessionManager::new(
@@ -59810,6 +59821,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
 
         std::env::remove_var("PERMAGENT_PACK_EDIT_PROVIDER");
         std::env::remove_var("PERMAGENT_PACK_EDIT_MODEL");
+        crate::cost_router::invalidate_derived_role_map();
 
         let _session_id = result.expect("dispatch must succeed");
 
@@ -59865,6 +59877,11 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         std::env::remove_var("PERMAGENT_ROLE_LOCAL_MODEL");
         std::env::set_var("PERMAGENT_PACK_LOCAL_PROVIDER", "ollama");
         std::env::set_var("PERMAGENT_PACK_LOCAL_MODEL", "qwen3-coder");
+        // The decision inventory snapshot caches config-derived pins for
+        // minutes and is only invalidated by config writes, not raw env
+        // edits: drop any snapshot an earlier test published, or this pin is
+        // invisible to the dispatch below.
+        crate::cost_router::invalidate_derived_role_map();
 
         let tmp = tempfile::tempdir().unwrap();
         let sm = Arc::new(crate::session::SessionManager::new(
@@ -59924,6 +59941,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
 
         std::env::remove_var("PERMAGENT_PACK_LOCAL_PROVIDER");
         std::env::remove_var("PERMAGENT_PACK_LOCAL_MODEL");
+        crate::cost_router::invalidate_derived_role_map();
 
         let _session_id = result.expect("dispatch must succeed");
 
@@ -64282,6 +64300,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             ("PERMAGENT_PACK_HARD_PROVIDER", None),
             ("PERMAGENT_PACK_HARD_MODEL", None),
         ]);
+        // The decision inventory caches config-derived pins and only a config
+        // write invalidates it; an earlier test's snapshot would hide the
+        // ORCHESTRATE pin above and the breaker would find no coordinator.
+        crate::cost_router::invalidate_derived_role_map();
 
         let tmp = tempfile::tempdir().unwrap();
         let sm = Arc::new(crate::session::SessionManager::new(
