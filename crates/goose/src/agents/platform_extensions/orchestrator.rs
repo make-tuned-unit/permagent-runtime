@@ -86197,7 +86197,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         )
         .await;
         crate::agents::platform_extensions::developer::issue_observable::note_issue_reproducer_result(
-            &card.id, x4_validated_reproducer(),
+            &card.id, x4_validated_reproducer(&card),
         );
         let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
         auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
@@ -86362,6 +86362,20 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             .unwrap();
         let card = setup_goal_in_state(&pool, "review", 1).await;
         v1_stamp_dispatch_evidence(&pool, &card.id, run_id, &head).await;
+        // Acceptance now requires evidence from the actual committed checkout,
+        // rather than a synthetic goal-level result attached to a missing path.
+        let worktrees = repo.path().join("worktrees");
+        std::fs::create_dir_all(&worktrees).unwrap();
+        std::fs::write(repo.path().join(".git/info/exclude"), "worktrees/\n").unwrap();
+        let worktree = worktrees.join(run_id);
+        git_v1(repo.path(), &["worktree", "add", worktree.to_str().unwrap(), &format!("goal/{run_id}")]);
+        let mut dispatch = cards::get_card(&pool, &card.id).await.unwrap().unwrap()
+            .metadata_json["dispatch_evidence"].clone();
+        dispatch["worktree_path"] = serde_json::json!(worktree.to_string_lossy());
+        dispatch["baseline_commit"] = serde_json::json!(git_v1(repo.path(), &["rev-parse", "HEAD"]));
+        x4_merge(&pool, &card.id, serde_json::json!({
+            "dispatch_evidence": dispatch,
+        })).await;
         stamp_successful_verify(&pool, &card.id).await;
         let decision = v2_review_decision(&pool, &card.id, Some("coord-session-1")).await;
         let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
@@ -86408,6 +86422,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     }
 
     fn x4_validated_reproducer(
+        card: &cards::Card,
     ) -> crate::agents::platform_extensions::developer::issue_observable::IssueReproducerRecord
     {
         use crate::agents::platform_extensions::developer::issue_observable::{
@@ -86419,6 +86434,9 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             baseline_output: "IndexError".to_string(),
             current_output: "ok".to_string(),
             why: None,
+            candidate_content_hash: crate::agents::platform_extensions::developer::issue_observable::reproducer_candidate_hash(
+                std::path::Path::new(card.metadata_json["dispatch_evidence"]["worktree_path"].as_str().unwrap()),
+            ),
             ..IssueReproducerRecord::not_run("")
         }
     }
@@ -86427,13 +86445,13 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// failing baseline test is only a score penalty now, so the tests below
     /// that need a REAL filter Fail drive it with this fact, which stays
     /// fatal (ruling 12: a snippet that still fails is a failure).
-    fn x4_failing_reproducer(goal_id: &str) {
+    fn x4_failing_reproducer(card: &cards::Card) {
         use crate::agents::platform_extensions::developer::issue_observable::{
             note_issue_reproducer_result, IssueReproducerRecord, IssueReproducerStatus,
             ReproducerSource,
         };
         note_issue_reproducer_result(
-            goal_id,
+            &card.id,
             IssueReproducerRecord {
                 status: IssueReproducerStatus::Unchanged,
                 source: ReproducerSource::Snippet,
@@ -86441,6 +86459,9 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 baseline_output: "IndexError".to_string(),
                 current_output: "IndexError".to_string(),
                 why: None,
+                candidate_content_hash: crate::agents::platform_extensions::developer::issue_observable::reproducer_candidate_hash(
+                    std::path::Path::new(card.metadata_json["dispatch_evidence"]["worktree_path"].as_str().unwrap()),
+                ),
                 ..IssueReproducerRecord::not_run("")
             },
         );
@@ -86499,6 +86520,71 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// Pass: lands on the filters alone, no reviewer round, and a stale
     /// reviewer refusal left on the card (a `legacy` leftover) vetoes nothing.
     #[tokio::test]
+    async fn candidate_bound_reproducer_finalization_runs_without_worker_verify() {
+        use crate::agents::platform_extensions::developer::issue_observable as io;
+        let _mode = ModeGuard::set(AcceptanceMode::Filters);
+        let (_repo, _head, pool, card, decision) = x4_fixture("candidate-finalize").await;
+        x4_merge(&pool, &card.id, serde_json::json!({
+            "baseline_tests": x4_baseline("exit 0", &[]),
+        })).await;
+        let mut record = io::IssueReproducerRecord::generated("seed failed");
+        record.seed_validated = true;
+        record.lang = Some(io::SnippetLang::Python);
+        record.file = Some(".permagent-reproducer/check.py".into());
+        record.code = Some("from pathlib import Path\nassert Path('work.txt').read_text() == \"the goal's work\\n\"\n".into());
+        record.command = Some("python3 .permagent-reproducer/check.py".into());
+        io::note_generated_reproducer(&card.id, record);
+        // No worker on_verify call occurs. The landing boundary must execute
+        // the check, retain its candidate identity, and only then grade it.
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
+        let updated = io::generated_reproducer_for(&card.id).unwrap();
+        assert_eq!(updated.status, io::IssueReproducerStatus::Differs);
+        assert!(updated.candidate_content_hash.is_some());
+        assert_eq!(x4_meta(&pool, &card.id).await["acceptance_landing"]["basis"], "filter_pass");
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(routing_env)]
+    async fn candidate_bound_reproducer_landing_rejects_stale_or_dirty_pass() {
+        use crate::agents::platform_extensions::developer::issue_observable as io;
+        let _mode = ModeGuard::set(AcceptanceMode::Filters);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(0.0), vec![]);
+        for commit_edit in [false, true] {
+            let run = if commit_edit { "candidate-stale" } else { "candidate-dirty" };
+            let (repo, old_tip, pool, card, decision) = x4_fixture(run).await;
+            let trunk_before = git_v1(repo.path(), &["rev-parse", "HEAD"]);
+            x4_merge(&pool, &card.id, serde_json::json!({
+                "baseline_tests": x4_baseline("exit 0", &[]),
+            })).await;
+            // This was a valid pass on the earlier clean candidate. An edit
+            // after it must invalidate that proof even when HEAD is unchanged.
+            io::note_issue_reproducer_result(&card.id, x4_validated_reproducer(&card));
+            let dir = std::path::Path::new(
+                card.metadata_json["dispatch_evidence"]["worktree_path"].as_str().unwrap(),
+            );
+            std::fs::write(dir.join("work.txt"), "a later unverified edit\n").unwrap();
+            let tip = if commit_edit {
+                git_v1(dir, &["add", "work.txt"]);
+                git_v1(dir, &["commit", "-m", "later candidate"]);
+                git_v1(dir, &["rev-parse", "HEAD"])
+            } else {
+                old_tip
+            };
+            let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+            auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
+            let after = x4_meta(&pool, &card.id).await;
+            let entry = x4_entry(&after, &tip);
+            let facts = entry["acceptance"]["facts"].as_array().expect("candidate was judged");
+            let reproducer = facts.iter().find(|fact| fact["filter"] == "validated_reproducer")
+                .expect("reproducer fact was retained");
+            assert_eq!(reproducer["status"], "unverified", "{entry}");
+            assert!(after["acceptance_landing"].is_null(), "{after}");
+            assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), trunk_before);
+        }
+    }
+
+    #[tokio::test]
     async fn x4_a_passing_candidate_lands_without_a_reviewer() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let (repo, head, pool, card, decision) = x4_fixture("x4-pass").await;
@@ -86516,7 +86602,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         .await;
         crate::agents::platform_extensions::developer::issue_observable::note_issue_reproducer_result(
             &card.id,
-            x4_validated_reproducer(),
+            x4_validated_reproducer(&card),
         );
         let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
 
@@ -86761,7 +86847,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         .await;
         // X2c: the newly failing test is only a penalty; the Fail is the
         // issue's snippet reproducer that still fails.
-        x4_failing_reproducer(&card.id);
+        x4_failing_reproducer(&card);
         let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
 
         auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
@@ -86815,7 +86901,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             }),
         )
         .await;
-        x4_failing_reproducer(&card.id);
+        x4_failing_reproducer(&card);
         let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
         auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
         assert_eq!(r66a_state(&pool, &card.id).await, "ready");
@@ -87333,7 +87419,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             }),
         )
         .await;
-        x4_failing_reproducer(&card.id);
+        x4_failing_reproducer(&card);
         let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
         let baseline = card.metadata_json["dispatch_evidence"]["baseline_commit"]
             .as_str()
@@ -87929,7 +88015,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         .await;
         crate::agents::platform_extensions::developer::issue_observable::note_issue_reproducer_result(
             &card.id,
-            x4_validated_reproducer(),
+            x4_validated_reproducer(&card),
         );
         let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
         let token = tokio_util::sync::CancellationToken::new();
@@ -89057,7 +89143,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         .await;
         crate::agents::platform_extensions::developer::issue_observable::note_issue_reproducer_result(
             &card.id,
-            x4_validated_reproducer(),
+            x4_validated_reproducer(&card),
         );
         let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
         let token = tokio_util::sync::CancellationToken::new();

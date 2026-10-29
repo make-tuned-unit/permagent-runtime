@@ -167,3 +167,69 @@ before releasing their internal copies and linking the original paths. Receipt:
 The iCloud recovery session knows to preserve these links and leave the image
 mounted. Source, installed environments, benchmark runs and recovery archives
 remain untouched by relocation.
+
+## Candidate binding follow-up (local gates passed October 29)
+
+This candidate adds an optional content identity to both
+reproducer sources, captures it before/after execution, and refuses acceptance
+when the identity is missing, stale, or the live checkout is not the clean
+committed tip. It reuses native tracked-content hashing and conservatively
+refuses untracked inputs that are outside that identity. Historical records
+remain readable but cannot silently become current proof. The partner path now
+uses the existing isolated exact-tip checkout; cross-runs reject a changed
+candidate after execution.
+
+The primary worker-ended boundary now invokes the existing bounded snippet
+and generated-reproducer runners before acceptance. Snippet claiming can use a
+remaining run on a new identity after an earlier success, but does not repeat
+an already attempted identity or reset the two-run/four-attempt limits. The
+generated path reuses on_verify, including deferred work and its existing
+eight-tip-run cap. Fresh generated evidence can supersede a stale snippet;
+a current snippet retains precedence. Results are retained on candidate-log
+entries, through the existing persistence path.
+
+New tests cover stale/legacy evidence from both sources, byte changes under
+identical porcelain status, untracked inputs, mutation during a cross-run,
+run-limit preservation, stale-snippet precedence, finalization without a
+worker verify call, and the full landing path after either a later commit or
+an uncommitted edit invalidates an earlier pass. Existing landing fixtures now create real goal checkouts
+instead of nonexistent paths. The frozen source passed all 10 focused
+regressions, 373 adjacent tests, and one explicitly selected ignored replay
+smoke test. Counts overlap and must not be summed as unique coverage.
+Commands, exit codes, source hashes and logs are retained in
+`candidate-binding-verification.json`. All gates selected the library target,
+`--no-default-features --features rustls-tls`, and one Cargo job.
+These are local implementation and integration results, not default-feature
+release or held-out benchmark qualification. Recovery of in-memory reproducer state after daemon
+restart and full release qualification remain separate open requirements.
+
+The identity in this candidate covers the commit and tracked file bytes, with
+untracked inputs refused and the stored reproducer script checked separately.
+It also refuses index entries masked by assume-unchanged or skip-worktree.
+A local Git/Python probe demonstrated both flags hiding changed executable
+behavior while HEAD, porcelain status and the tracked-diff hash stayed equal.
+The retained probe is `candidate-index-mask-before.json`; the new Rust
+regression passed with the other candidate-binding tests. Inspection does
+not clear or otherwise modify the worker's index flags.
+It does not identify ignored dependency environments or interpreter versions.
+In particular, repairing only an ignored environment does not change the
+candidate identity, so duplicate-attempt suppression can prevent finalization
+from retrying an earlier unavailable check. Do not describe this as complete
+environment-bound verification. A follow-up needs an explicit environment
+identity or evidence of a changed failure condition before retrying; blindly
+retrying an unchanged failure would violate the existing resource policy.
+
+Source review of deferred finalization follows `on_verify` through the existing
+step journal, goal-parent accounting session and `AccountedFastCompletion`
+provider reservation path. It does not introduce a fresh budget envelope.
+The passing adjacent reproducer-module tests include existing parent/child
+accounting fixtures. These results do not close the task-budget DAG's
+outstanding integration and recovery qualification.
+
+The focused gate took 1,648.31 seconds including compilation and macOS loader
+startup; assertions ran in 2.55 seconds. Adjacent and replay commands completed
+in 23.74 and 3.48 seconds respectively. A diagnostic exact local copy listed
+7,541 tests successfully; that listing is not assertion evidence and does not
+establish the cause of the original loader delay. The original process was
+left intact and all three gates exited successfully. No new paid benchmark
+calls were launched for these gates.

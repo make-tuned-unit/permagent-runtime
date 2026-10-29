@@ -33,9 +33,9 @@ pub const ISSUE_REPRODUCER_MAX_BYTES: usize = 4096;
 /// Longest reproducer output quoted in a brief or record, in characters.
 pub const ISSUE_REPRODUCER_OUTPUT_MAX_CHARS: usize = 400;
 /// Most times the issue's reproducer is run (a baseline and a with-change run
-/// each) for one goal. Two: the first judges the worker's change, the second
-/// judges it again after the one send-back the first may cause. A reproducer
-/// that differs, or one that could not run, is never run a second time.
+/// each) for one goal. A second comparison can judge a changed candidate,
+/// including one produced after a send-back; it does not repeat an already
+/// attempted candidate identity.
 pub const ISSUE_REPRODUCER_MAX_RUNS_PER_GOAL: u32 = 2;
 /// Most attempts (runs that did not finish included) per goal.
 pub const ISSUE_REPRODUCER_MAX_ATTEMPTS_PER_GOAL: u32 = 4;
@@ -786,6 +786,10 @@ pub struct IssueReproducerRecord {
     /// `NotRun` until a tip has been run.
     #[serde(default, skip_serializing_if = "is_false")]
     pub seed_validated: bool,
+    /// Content observed by the current-side run. Historical records without
+    /// this identity are useful diagnostics, not current landing evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_content_hash: Option<String>,
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -835,6 +839,7 @@ impl IssueReproducerRecord {
             input_tokens: 0,
             output_tokens: 0,
             seed_validated: false,
+            candidate_content_hash: None,
         }
     }
 
@@ -843,6 +848,52 @@ impl IssueReproducerRecord {
         Self {
             source: ReproducerSource::Generated,
             ..Self::not_run(why)
+        }
+    }
+}
+
+/// Reuse the native verification identity, but refuse untracked inputs: they
+/// are absent from that identity and from the committed candidate being judged.
+pub fn reproducer_candidate_hash(dir: &std::path::Path) -> Option<String> {
+    let untracked = std::process::Command::new("git")
+        .args(["--no-optional-locks", "ls-files", "--others", "--exclude-standard", "-z"])
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    if !untracked.status.success() || !untracked.stdout.is_empty() {
+        return None;
+    }
+    // `diff HEAD` can report a clean tree while these index flags hide
+    // changed executable inputs. With -v, assume-unchanged entries have a
+    // lowercase tag and skip-worktree entries have S. Only ordinary cached
+    // entries (H) are eligible; do not alter the worker's index to inspect it.
+    let tracked = std::process::Command::new("git")
+        .args(["--no-optional-locks", "ls-files", "-v", "-z"])
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    if !tracked.status.success()
+        || tracked.stdout.split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+            .any(|entry| entry.first() != Some(&b'H'))
+    {
+        return None;
+    }
+    crate::after_turn::tree_content_hash(dir)
+}
+
+impl IssueReproducerRecord {
+    /// A check that changed its inputs cannot certify the resulting tree.
+    pub fn bind_candidate_run(&mut self, before: Option<String>, after: Option<String>) {
+        self.candidate_content_hash = None;
+        if let (Some(before), Some(after)) = (before, after) {
+            if before == after {
+                self.candidate_content_hash = Some(after);
+            } else {
+                self.status = IssueReproducerStatus::NotRun;
+                self.current_output.clear();
+                self.why = Some("the candidate changed while the reproducer ran".into());
+            }
         }
     }
 }
@@ -1287,6 +1338,7 @@ struct GoalReproducerState {
     attempts: u32,
     executed: u32,
     record: Option<IssueReproducerRecord>,
+    last_attempt_candidate: Option<String>,
 }
 
 static REPRODUCER_RUNS: LazyLock<Mutex<HashMap<String, GoalReproducerState>>> =
@@ -1295,25 +1347,37 @@ static REPRODUCER_RUNS: LazyLock<Mutex<HashMap<String, GoalReproducerState>>> =
 /// Whether the reproducer may be run now for `goal_id`, and if so, count the
 /// attempt. Bounded per goal: see [`ISSUE_REPRODUCER_MAX_RUNS_PER_GOAL`].
 pub fn claim_issue_reproducer_run(goal_id: &str) -> bool {
+    claim_issue_reproducer_run_at_candidate(goal_id, None)
+}
+
+/// A new candidate may use a remaining run even after an earlier success.
+/// An unchanged candidate never repeats an already attempted check.
+pub fn claim_issue_reproducer_run_at_candidate(goal_id: &str, candidate: Option<&str>) -> bool {
     let Ok(mut runs) = REPRODUCER_RUNS.lock() else {
         return false;
     };
     let state = runs.entry(goal_id.to_string()).or_default();
+    if candidate.is_some() && state.last_attempt_candidate.as_deref() == candidate {
+        return false;
+    }
     let again = state.executed == 0
         || (state
             .record
             .as_ref()
-            .is_some_and(|r| r.status == IssueReproducerStatus::Unchanged)
+            .is_some_and(|r| r.status == IssueReproducerStatus::Unchanged
+                || (candidate.is_some() && r.candidate_content_hash.as_deref() != candidate))
             && state.executed < ISSUE_REPRODUCER_MAX_RUNS_PER_GOAL);
     if state.attempts >= ISSUE_REPRODUCER_MAX_ATTEMPTS_PER_GOAL || !again {
         return false;
     }
     state.attempts += 1;
+    state.last_attempt_candidate = candidate.map(str::to_owned);
     true
 }
 
 /// Remember what the reproducer did for `goal_id`. A run that did not
-/// produce a comparison never replaces one that did.
+/// produce a comparison never replaces one that did. That older comparison
+/// remains diagnostic history; acceptance must still check candidate identity.
 pub fn note_issue_reproducer_result(goal_id: &str, record: IssueReproducerRecord) {
     let Ok(mut runs) = REPRODUCER_RUNS.lock() else {
         return;
@@ -1373,8 +1437,144 @@ pub fn issue_reproducer_for(goal_id: &str) -> Option<IssueReproducerRecord> {
     generated_reproducer_for(goal_id).or(snippet)
 }
 
+/// Prefer a current snippet, then a current generated check. A stale snippet
+/// must not conceal fresh generated evidence. The legacy fallback is diagnostic
+/// only: the acceptance adapter still rejects a mismatched identity.
+pub fn issue_reproducer_for_candidate(goal_id: &str, candidate: Option<&str>) -> Option<IssueReproducerRecord> {
+    if let Some(candidate) = candidate {
+        for record in [snippet_reproducer_for(goal_id), generated_reproducer_for(goal_id)] {
+            if let Some(record) = record {
+                if record.candidate_content_hash.as_deref() == Some(candidate)
+                    && record.status != IssueReproducerStatus::NotRun
+                {
+                    return Some(record);
+                }
+            }
+        }
+    }
+    issue_reproducer_for(goal_id)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn candidate_bound_reproducer_claims_new_tips_without_resetting_run_limits() {
+        let goal = format!("candidate-claim-{}", uuid::Uuid::new_v4());
+        for candidate in ["first", "second"] {
+            assert!(super::claim_issue_reproducer_run_at_candidate(&goal, Some(candidate)));
+            let mut record = super::IssueReproducerRecord::not_run("");
+            record.status = super::IssueReproducerStatus::Differs;
+            record.candidate_content_hash = Some(candidate.into());
+            super::note_issue_reproducer_result(&goal, record);
+            assert!(!super::claim_issue_reproducer_run_at_candidate(&goal, Some(candidate)));
+        }
+        assert!(!super::claim_issue_reproducer_run_at_candidate(&goal, Some("third")));
+        let unavailable = format!("candidate-unavailable-{}", uuid::Uuid::new_v4());
+        for n in 0..super::ISSUE_REPRODUCER_MAX_ATTEMPTS_PER_GOAL {
+            let identity = n.to_string();
+            assert!(super::claim_issue_reproducer_run_at_candidate(&unavailable, Some(&identity)));
+            super::note_issue_reproducer_result(&unavailable, super::IssueReproducerRecord::not_run("timeout"));
+            assert!(!super::claim_issue_reproducer_run_at_candidate(&unavailable, Some(&identity)));
+        }
+        assert!(!super::claim_issue_reproducer_run_at_candidate(&unavailable, Some("extra")));
+    }
+
+    #[test]
+    fn candidate_bound_reproducer_stale_snippet_does_not_hide_current_generated_check() {
+        let goal = format!("candidate-precedence-{}", uuid::Uuid::new_v4());
+        let mut snippet = super::IssueReproducerRecord::not_run("");
+        snippet.status = super::IssueReproducerStatus::Differs;
+        snippet.candidate_content_hash = Some("old".into());
+        super::note_issue_reproducer_result(&goal, snippet.clone());
+        let mut generated = super::IssueReproducerRecord::generated("");
+        generated.status = super::IssueReproducerStatus::Differs;
+        generated.candidate_content_hash = Some("new".into());
+        super::note_generated_reproducer(&goal, generated);
+        assert_eq!(super::issue_reproducer_for_candidate(&goal, Some("new")).unwrap().source,
+            super::ReproducerSource::Generated);
+        snippet.candidate_content_hash = Some("new".into());
+        super::note_issue_reproducer_result(&goal, snippet);
+        assert_eq!(super::issue_reproducer_for_candidate(&goal, Some("new")).unwrap().source,
+            super::ReproducerSource::Snippet);
+    }
+    #[test]
+    fn candidate_bound_reproducer_identity_tracks_bytes_and_refuses_untracked_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            out.stdout
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.path().join("code.py"), "value = 0\n").unwrap();
+        git(&["add", "code.py"]);
+        git(&["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "seed"]);
+        let clean = super::reproducer_candidate_hash(dir.path()).unwrap();
+        std::fs::write(dir.path().join("code.py"), "value = 1\n").unwrap();
+        let first = super::reproducer_candidate_hash(dir.path()).unwrap();
+        let status = git(&["status", "--porcelain"]);
+        std::fs::write(dir.path().join("code.py"), "value = 2\n").unwrap();
+        assert_eq!(status, git(&["status", "--porcelain"]));
+        assert_ne!(first, super::reproducer_candidate_hash(dir.path()).unwrap());
+        assert_ne!(clean, first);
+        std::fs::write(dir.path().join("helper.py"), "value = 3\n").unwrap();
+        assert!(super::reproducer_candidate_hash(dir.path()).is_none());
+    }
+
+    #[test]
+    fn candidate_bound_reproducer_drops_identity_and_output_after_mutation() {
+        let mut record = super::IssueReproducerRecord::generated("");
+        record.status = super::IssueReproducerStatus::Differs;
+        record.current_output = "old pass".into();
+        record.bind_candidate_run(Some("a".into()), Some("a".into()));
+        assert_eq!(record.candidate_content_hash.as_deref(), Some("a"));
+        record.bind_candidate_run(Some("a".into()), Some("b".into()));
+        assert_eq!(record.status, super::IssueReproducerStatus::NotRun);
+        assert!(record.current_output.is_empty());
+        assert!(record.candidate_content_hash.is_none());
+        let mut old = serde_json::to_value(&record).unwrap();
+        old.as_object_mut().unwrap().remove("candidate_content_hash");
+        let restored: super::IssueReproducerRecord = serde_json::from_value(old).unwrap();
+        assert!(restored.candidate_content_hash.is_none());
+    }
+
+    #[test]
+    fn candidate_bound_reproducer_refuses_index_hidden_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(dir.path()).args(args).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            output.stdout
+        };
+        git(&["init", "-q"]);
+        let file = dir.path().join("code.py");
+        std::fs::write(&file, "value = 0\n").unwrap();
+        git(&["add", "code.py"]);
+        git(&["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "seed"]);
+        let clean = super::reproducer_candidate_hash(dir.path()).unwrap();
+        for (hide, reveal) in [
+            ("--assume-unchanged", "--no-assume-unchanged"),
+            ("--skip-worktree", "--no-skip-worktree"),
+        ] {
+            git(&["update-index", hide, "code.py"]);
+            std::fs::write(&file, "value = 1\n").unwrap();
+            assert!(git(&["diff", "HEAD", "--binary"]).is_empty());
+            assert!(super::reproducer_candidate_hash(dir.path()).is_none(), "{hide}");
+            // Inspection must not clear the worker's index flag itself.
+            assert!(git(&["diff", "HEAD", "--binary"]).is_empty());
+            git(&["update-index", reveal, "code.py"]);
+            assert_ne!(super::reproducer_candidate_hash(dir.path()).unwrap(), clean);
+            std::fs::write(&file, "value = 0\n").unwrap();
+            assert_eq!(super::reproducer_candidate_hash(dir.path()).unwrap(), clean);
+        }
+    }
     use super::*;
 
     /// X2d (b18 pytest-dev__pytest-5809): a snippet that references a file

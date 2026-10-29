@@ -50,7 +50,8 @@ use serde_json::Value;
 
 use super::developer::issue_observable::{
     extract_issue_observable, generated_reproducer_for, note_generated_reproducer,
-    reproducer_command, IssueObservable, IssueReproducerRecord, IssueReproducerStatus, SnippetLang,
+    reproducer_candidate_hash, reproducer_command, IssueObservable, IssueReproducerRecord,
+    IssueReproducerStatus, SnippetLang,
 };
 use super::developer::verify::{
     environment_block_reason, pytest_importable, run_generated_reproducer,
@@ -786,6 +787,10 @@ pub async fn generate_and_validate(
             record.why = Some(format!("the reproducer file could not be written: {why}"));
             break;
         }
+        if let Some(why) = dir.and_then(|dir| recorded_file_integrity_reason(&record, dir)) {
+            record.why = Some(why);
+            break;
+        }
         let observation = match host.run_seed(&command).await {
             Ok(o) => o,
             Err(why) if why == SEED_TREE_MOVED => {
@@ -801,6 +806,10 @@ pub async fn generate_and_validate(
                 break;
             }
         };
+        if let Some(why) = dir.and_then(|dir| recorded_file_integrity_reason(&record, dir)) {
+            record.why = Some(why);
+            break;
+        }
         match apply_seed_class(&mut record, classify_run(&observation, inputs.lang, dir)) {
             SeedStep::Validated => {
                 return StepResult {
@@ -835,12 +844,25 @@ pub async fn seed_run_only(
     dir: Option<&Path>,
 ) -> IssueReproducerRecord {
     let mut record = record.clone();
+    record.seed_validated = false;
+    record.candidate_content_hash = None;
+    record.baseline_output.clear();
+    record.current_output.clear();
+    record.status = IssueReproducerStatus::NotRun;
     let (Some(lang), Some(command)) = (Lang::from_snippet(record.lang), record.command.clone())
     else {
         return record;
     };
+    if let Some(why) = dir.and_then(|dir| recorded_file_integrity_reason(&record, dir)) {
+        record.why = Some(why);
+        return record;
+    }
     match host.run_seed(&command).await {
         Ok(observation) => {
+            if let Some(why) = dir.and_then(|dir| recorded_file_integrity_reason(&record, dir)) {
+                record.why = Some(why);
+                return record;
+            }
             let class = classify_run(&observation, lang, dir);
             match apply_seed_class(&mut record, class) {
                 SeedStep::Validated => {}
@@ -883,10 +905,12 @@ pub async fn validate_at_tip(
     // particular, an unavailable run must not retain a prior PASS transcript.
     record.current_output.clear();
     record.status = IssueReproducerStatus::NotRun;
+    record.candidate_content_hash = None;
     if let Some(why) = dir.and_then(|dir| recorded_file_integrity_reason(&record, dir)) {
         record.why = Some(why);
         return record;
     }
+    let before = dir.and_then(reproducer_candidate_hash);
     let observation = host.run_tip(&command).await;
     if let Some(why) = dir.and_then(|dir| recorded_file_integrity_reason(&record, dir)) {
         record.why = Some(why);
@@ -910,6 +934,7 @@ pub async fn validate_at_tip(
             ));
         }
     }
+    record.bind_candidate_run(before, dir.and_then(reproducer_candidate_hash));
     record
 }
 
@@ -1185,7 +1210,7 @@ pub(crate) async fn call_model_with_purpose(
 
 async fn tree_hash_of(dir: &Path) -> String {
     let dir = dir.to_path_buf();
-    tokio::task::spawn_blocking(move || super::baseline_tests::tree_hash(&dir))
+    tokio::task::spawn_blocking(move || reproducer_candidate_hash(&dir).unwrap_or_default())
         .await
         .unwrap_or_default()
 }
@@ -1223,7 +1248,7 @@ impl ReproducerHost for LiveHost {
     async fn run_seed(&self, command: &str) -> Result<RunObservation, String> {
         match &self.seed_mode {
             SeedMode::AsIs { seed_tree } => {
-                if tree_hash_of(&self.worktree).await != *seed_tree {
+                if seed_tree.is_empty() || tree_hash_of(&self.worktree).await != *seed_tree {
                     return Err(SEED_TREE_MOVED.to_string());
                 }
                 let observation = run_generated_reproducer(
@@ -1579,12 +1604,23 @@ async fn run_at_dispatch(
     publish(&goal_id, result.record).await;
 }
 
-/// R3's second chance and R2's tip run: called from the worker's verify (the
-/// worker is blocked meanwhile, so its changed files may be restored to the
-/// baseline for a seed run). First finishes whatever dispatch left pending
-/// (generation after a pending bootstrap, or a deferred seed run), then runs a
-/// seed-validated reproducer on the tree as it is: that tree is a candidate
-/// tip. A no-op for a goal with no generated reproducer.
+/// Finish deferred work at the worker-ended boundary, without repeating a run
+/// already bound to this candidate. The caller establishes a clean committed
+/// checkout; the existing verify hook retains the execution and budget rules.
+pub async fn on_finalize(goal_id: &str, dir: &Path) {
+    let pending = PENDING.lock().is_ok_and(|p| p.contains_key(goal_id));
+    let current = reproducer_candidate_hash(dir);
+    if !pending && current.is_some() && generated_reproducer_for(goal_id)
+        .is_some_and(|record| record.candidate_content_hash == current)
+    {
+        return;
+    }
+    on_verify(goal_id, dir, None).await;
+}
+
+/// Called while the worker is blocked. Finish dispatch's pending generation
+/// or seed run, then run the seed-validated reproducer at the candidate tip.
+/// A no-op for a goal with no generated reproducer or deferred work.
 pub async fn on_verify(goal_id: &str, dir: &Path, login_path: Option<&str>) {
     let pending = PENDING.lock().ok().and_then(|mut p| p.remove(goal_id));
     if let Some(pending) = pending {
@@ -1732,10 +1768,13 @@ pub async fn passes_at(goal_id: &str, dir: &Path, login_path: Option<&str>) -> O
     }
     let (lang, command) = (Lang::from_snippet(record.lang)?, record.command.clone()?);
     let placed = restore_missing_recorded_file(dir, &record);
-    let observation = if recorded_file_integrity_reason(&record, dir).is_none() {
+    let before = reproducer_candidate_hash(dir);
+    let observation = if before.is_some() && recorded_file_integrity_reason(&record, dir).is_none() {
         let observation =
             run_generated_reproducer(dir, &command, REPRODUCER_RUN_TIMEOUT_SECS, login_path).await;
-        recorded_file_integrity_reason(&record, dir).is_none().then_some(observation)
+        (recorded_file_integrity_reason(&record, dir).is_none()
+            && before == reproducer_candidate_hash(dir))
+            .then_some(observation)
     } else {
         None
     };
@@ -2078,6 +2117,26 @@ mod tests {
         assert!(unavailable.seed_validated);
     }
 
+    #[tokio::test]
+    async fn candidate_bound_reproducer_deferred_seed_refuses_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(REPRODUCER_SCRATCH_DIR)).unwrap();
+        let file = ".permagent-reproducer/check.py";
+        let mut record = IssueReproducerRecord::generated("seed deferred");
+        record.lang = Some(SnippetLang::Python);
+        record.file = Some(file.into());
+        record.command = Some(format!("python3 {file}"));
+        record.code = Some("assert True\n".into());
+        std::fs::write(dir.path().join(file), "assert False\n").unwrap();
+        let host = Scripted::new(vec![], vec![run(1, "AssertionError")], vec![]);
+        let rejected = seed_run_only(&host, &record, Some(dir.path())).await;
+        assert!(!rejected.seed_validated);
+        assert!(rejected.baseline_output.is_empty());
+        assert!(host.commands.lock().unwrap().is_empty());
+        assert!(rejected.why.unwrap().contains("differs from the script"));
+        assert_eq!(std::fs::read_to_string(dir.path().join(file)).unwrap(), "assert False\n");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn frozen_reproducer_rejects_self_modification_during_execution() {
@@ -2151,6 +2210,39 @@ mod tests {
         assert!(restore_missing_recorded_file(dir.path(), &record).is_none());
         assert!(!outside.exists());
         assert!(recorded_file_integrity_reason(&record, dir.path()).is_some());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn candidate_bound_reproducer_cross_run_rejects_candidate_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap()
+                .status
+                .success());
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.path().join("value.txt"), "seed").unwrap();
+        git(&["add", "value.txt"]);
+        git(&["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "seed"]);
+        let goal = format!("candidate-bound-{}", uuid::Uuid::new_v4());
+        let mut record = IssueReproducerRecord::generated("");
+        record.seed_validated = true;
+        record.lang = Some(SnippetLang::Python);
+        record.file = Some(".permagent-reproducer/check.py".into());
+        record.command = Some("python3 .permagent-reproducer/check.py".into());
+        record.code = Some("from pathlib import Path\nassert Path('value.txt').read_text() == 'seed'\n".into());
+        note_generated_reproducer(&goal, record.clone());
+        assert_eq!(passes_at(&goal, dir.path(), None).await, Some(true));
+        record.code = Some("from pathlib import Path\nPath('value.txt').write_text('changed')\n".into());
+        note_generated_reproducer(&goal, record);
+        assert_eq!(passes_at(&goal, dir.path(), None).await, None);
+        assert_eq!(std::fs::read_to_string(dir.path().join("value.txt")).unwrap(), "changed");
     }
 
     #[tokio::test]

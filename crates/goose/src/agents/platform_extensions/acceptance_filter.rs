@@ -63,6 +63,23 @@ pub fn baseline_evidence_from_card(metadata: &Value) -> BaselineEvidence {
 /// shows), a different one is a reproducer that now behaves differently; a
 /// record that was not run, or was not a usable comparison, is no validated
 /// reproducer.
+pub fn reproducer_evidence_at_candidate(
+    record: Option<&IssueReproducerRecord>,
+    candidate_hash: Option<&str>,
+) -> ReproducerEvidence {
+    if let Some(record) = record {
+        if candidate_hash.is_none()
+            || record.candidate_content_hash.as_deref() != candidate_hash
+        {
+            return ReproducerEvidence::NotValidated(
+                "the reproducer result is not bound to this candidate; a current check is required"
+                    .into(),
+            );
+        }
+    }
+    reproducer_evidence(record)
+}
+
 pub fn reproducer_evidence(record: Option<&IssueReproducerRecord>) -> ReproducerEvidence {
     let Some(record) = record else {
         return ReproducerEvidence::Absent;
@@ -135,6 +152,33 @@ mod tests {
     use crate::agents::platform_extensions::baseline_tests::BaselineStatus;
     use permagent_eval::replay::{filters, CandidateEvidence, Decision};
     use serde_json::json;
+
+    #[test]
+    fn candidate_bound_reproducer_rejects_stale_and_legacy_evidence_from_both_sources() {
+        use super::super::developer::issue_observable::ReproducerSource;
+        for source in [ReproducerSource::Snippet, ReproducerSource::Generated] {
+            let mut record = IssueReproducerRecord::not_run("");
+            record.source = source;
+            record.status = IssueReproducerStatus::Differs;
+            record.seed_validated = true;
+            for identity in [None, Some("old-candidate")] {
+                record.candidate_content_hash = identity.map(str::to_owned);
+                assert!(matches!(
+                    reproducer_evidence_at_candidate(Some(&record), Some("current-candidate")),
+                    ReproducerEvidence::NotValidated(_)
+                ));
+            }
+            record.candidate_content_hash = Some("current-candidate".into());
+            assert!(matches!(
+                reproducer_evidence_at_candidate(Some(&record), Some("current-candidate")),
+                ReproducerEvidence::Validated { passes_after: true, .. }
+            ));
+            assert!(matches!(
+                reproducer_evidence_at_candidate(Some(&record), None),
+                ReproducerEvidence::NotValidated(_)
+            ));
+        }
+    }
 
     /// Ruling 12: a generated reproducer that still fails is inconclusive; the
     /// issue's own snippet that still fails is a failure.

@@ -337,8 +337,24 @@ async fn evaluate_candidate(
     let reproducer = if let Some(evidence) = reproducer_override {
         evidence
     } else if is_current {
-        filter::reproducer_evidence(
-            super::super::developer::issue_observable::issue_reproducer_for(&card.id).as_ref(),
+        let candidate_hash = if let Some(dir) = test_dir {
+            if head_matches_tip(dir, tip).await
+                && git_in_worktree(dir, &["diff", "--quiet", "HEAD", "--"])
+                    .await
+                    .is_ok()
+            {
+                super::super::developer::issue_observable::reproducer_candidate_hash(dir)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        filter::reproducer_evidence_at_candidate(
+            super::super::developer::issue_observable::issue_reproducer_for_candidate(
+                &card.id, candidate_hash.as_deref(),
+            ).as_ref(),
+            candidate_hash.as_deref(),
         )
     } else {
         filter::ReproducerEvidence::Absent
@@ -1490,7 +1506,11 @@ pub(super) async fn judge_partner_tip(
     if diff.trim().is_empty() {
         return None;
     }
-    let evidence = match super::super::reproduce_step::passes_at(card_id, &dir, None).await {
+    let (scratch, measured_tip) = dir_bound_to_tip(pool, &card, Some(session), &tip, &dir).await?;
+    if measured_tip.trim() != tip.trim() {
+        return None;
+    }
+    let evidence = match super::super::reproduce_step::passes_at(card_id, &scratch.dir, None).await {
         Some(true) => filter::ReproducerEvidence::Validated {
             passes_after: true,
             detail: "the goal's validated reproducer passes at this tip".to_string(),
@@ -1506,7 +1526,7 @@ pub(super) async fn judge_partner_tip(
         pool,
         &card,
         &diff,
-        Some(dir.as_path()),
+        Some(scratch.dir.as_path()),
         Some(session),
         &tip,
         false,
@@ -1541,6 +1561,32 @@ async fn plan_landing(
     let Some(card) = fresh_card(pool, card_id).await else {
         return missing();
     };
+
+    // A worker can finish, stall or exhaust its turn budget without ever
+    // invoking verify. Finish the bounded reproducer step on the committed
+    // candidate before reading acceptance evidence; do not certify dirty or
+    // mismatched checkouts. The runner binds evidence before and after use.
+    if head_matches_tip(&current.dir, &current.tip).await
+        && git_in_worktree(&current.dir, &["diff", "--quiet", "HEAD", "--"])
+            .await.is_ok()
+        && super::super::developer::issue_observable::reproducer_candidate_hash(&current.dir).is_some()
+    {
+        let task = goal_task_contract_text(&card.metadata_json)
+            .unwrap_or_else(|| format!("{}\n\n{}", card.title, card.description));
+        super::super::developer::verify::finalize_reproducer_evidence(
+            card_id, &task, &current.dir,
+        ).await;
+        let identity = super::super::developer::issue_observable::reproducer_candidate_hash(&current.dir);
+        let record = super::super::developer::issue_observable::issue_reproducer_for_candidate(
+            card_id, identity.as_deref(),
+        );
+        if let Some(record) = record {
+            record_candidate_log(
+                pool, card_id, current.session.as_deref(), Some(&current.tip),
+                serde_json::json!({ "reproducer": record, "reproducer_tip": current.tip }),
+            ).await;
+        }
+    }
 
     // 1. The candidate that just ended.
     let verdict = evaluate_candidate(

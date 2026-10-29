@@ -54,7 +54,7 @@ use crate::agents::platform_extensions::reproduce_step::{RunEnd, RunObservation}
 use crate::agents::platform_extensions::worktree_env::{self, Ecosystem};
 
 use super::issue_observable::{
-    claim_issue_reproducer_run, extract_issue_observable, judge_reproducer_runs,
+    claim_issue_reproducer_run_at_candidate, extract_issue_observable, judge_reproducer_runs,
     judge_runner_reproducer_runs, note_issue_reproducer_result, off_target_detail,
     plan_reproducer_run, referenced_entry_points, reproducer_command, snippet_shape,
     IssueObservable, IssueReproducerRecord, ReproducerPlan, ReproducerSide, SnippetLang,
@@ -1749,7 +1749,8 @@ async fn run_issue_reproducer(
         note_issue_reproducer_result(goal_id, IssueReproducerRecord::not_run(why.clone()));
         return;
     }
-    if !claim_issue_reproducer_run(goal_id) {
+    let before = super::issue_observable::reproducer_candidate_hash(dir);
+    if !claim_issue_reproducer_run_at_candidate(goal_id, before.as_deref()) {
         return;
     }
     let budget = if timeout_secs > 0 {
@@ -1757,7 +1758,7 @@ async fn run_issue_reproducer(
     } else {
         DISCRIMINATION_MAX_CHECK_SECS
     };
-    let record = match plan {
+    let mut record = match plan {
         ReproducerPlan::Runner {
             file,
             program,
@@ -1805,12 +1806,29 @@ async fn run_issue_reproducer(
             }
         }
     };
+    record.bind_candidate_run(before, super::issue_observable::reproducer_candidate_hash(dir));
     tracing::info!(
         goal_id = %goal_id,
         status = ?record.status,
         "verify: ran the issue's own reproducer with and without the change",
     );
     note_issue_reproducer_result(goal_id, record);
+}
+
+/// Worker-ended finalization uses the existing bounded runners. The caller
+/// must first establish that this checkout is the clean committed candidate.
+/// Baseline discovery deliberately stays in the goal's branch worktree rather
+/// than inferring a seed from a detached candidate's HEAD.
+pub(crate) async fn finalize_reproducer_evidence(goal_id: &str, task: &str, dir: &Path) {
+    if discrimination_enabled() {
+        if let Some(change) = change_set(dir) {
+            run_issue_reproducer(
+                goal_id, &extract_issue_observable(task), dir, &change,
+                DISCRIMINATION_MAX_CHECK_SECS, None,
+            ).await;
+        }
+    }
+    crate::agents::platform_extensions::reproduce_step::on_finalize(goal_id, dir).await;
 }
 
 /// X2b: one run of a generated reproducer, as the step's validation reads it.
