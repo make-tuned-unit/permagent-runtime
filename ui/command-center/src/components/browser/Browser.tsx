@@ -1391,7 +1391,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               value={searchTemplate}
               onChange={(event) => changeSearchEngine(event.target.value)}
               className="text-xs py-1 mr-2"
-              style={{ color: colors.textMuted, backgroundColor: colors.inputBg, border: 0, maxWidth: 112, outline: 'none' }}
+              style={{ color: colors.textMuted, backgroundColor: colors.inputBg, border: 0, maxWidth: 112 }}
             >
               <option value={DUCKDUCKGO_SEARCH}>DuckDuckGo</option>
               <option value={GOOGLE_SEARCH}>Google</option>
