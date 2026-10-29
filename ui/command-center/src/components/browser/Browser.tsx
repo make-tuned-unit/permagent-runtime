@@ -1,7 +1,7 @@
 import { useState, useCallback, useRef, useEffect, useImperativeHandle, forwardRef, type CSSProperties } from 'react';
 import { useCommandCenter } from '../../lib/store';
 import { QuickStartHint } from './QuickStartHint';
-import { SEARCH_TEMPLATE_KEY, getSearchTemplate, resolveAddress } from './addressInput';
+import { SEARCH_TEMPLATE_KEY, DUCKDUCKGO_SEARCH, GOOGLE_SEARCH, getSearchTemplate, resolveAddress } from './addressInput';
 import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
@@ -123,8 +123,18 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   const pendingBrowserUrl = useCommandCenter(s => s.pendingBrowserUrl);
   const clearPendingBrowserUrl = useCommandCenter(s => s.clearPendingBrowserUrl);
 
-  const [searchHint, setSearchHint] = useState(false);
-  const [searchDraft, setSearchDraft] = useState('');
+  const [searchTemplate, setSearchTemplate] = useState(getSearchTemplate);
+  useEffect(() => {
+    const syncSearchEngine = (event: StorageEvent) => {
+      if (event.key === SEARCH_TEMPLATE_KEY || event.key === null) setSearchTemplate(getSearchTemplate());
+    };
+    window.addEventListener('storage', syncSearchEngine);
+    return () => window.removeEventListener('storage', syncSearchEngine);
+  }, []);
+  const changeSearchEngine = (template: string) => {
+    setSearchTemplate(template);
+    try { localStorage.setItem(SEARCH_TEMPLATE_KEY, template); } catch { /* Keep this window's choice. */ }
+  };
   const [tabs, setTabs] = useState<BrowserTab[]>(() => {
     if (initialTab) return [initialTab];
     if (!detached && persistedTabs) return persistedTabs;
@@ -898,13 +908,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   // buttons) would otherwise report a dead click as a success.
   const handleNavigate = useCallback(
     async (url: string): Promise<boolean> => {
-      const resolved = resolveAddress(url, getSearchTemplate());
-      if (resolved.kind === 'needs-search-setup') {
-        // Not a URL and no search engine chosen: say so, never pick a vendor.
-        setSearchHint(true);
-        return false;
-      }
-      setSearchHint(false);
+      const resolved = resolveAddress(url, searchTemplate);
       const normalized = resolved.kind === 'url' ? resolved.url : '';
       if (!normalized || !apiRef.current) return false;
 
@@ -975,7 +979,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
         }
       }
     },
-    [tabs, activeTabId, history, ownerWindowLabel],
+    [tabs, activeTabId, history, ownerWindowLabel, searchTemplate],
   );
 
   const handleNewTab = useCallback(() => {
@@ -1373,12 +1377,28 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               autoCorrect="off"
               spellCheck={false}
               list={`browser-history-${ownerWindowLabel}`}
-              placeholder={getSearchTemplate() ? 'Search or enter URL...' : 'Enter a URL...'}
+              placeholder="Search or enter URL..."
               // text-xs / py-1.5 / pr-3 kept as classes so the URL row's box
               // (and the flex-1 webview leftover) stays pixel-identical.
               className="browser-url-input flex-1 bg-transparent text-xs py-1.5 pr-3 outline-none"
-              style={{ fontFamily: font.mono, color: colors.text }}
+              // The containing address bar already supplies a visible focus border.
+              style={{ fontFamily: font.mono, color: colors.text, outline: 'none', minWidth: 0 }}
+              aria-label="Search or enter URL"
             />
+            <select
+              aria-label="Search engine"
+              title="Search engine"
+              value={searchTemplate}
+              onChange={(event) => changeSearchEngine(event.target.value)}
+              className="text-xs py-1 mr-2"
+              style={{ color: colors.textMuted, backgroundColor: colors.inputBg, border: 0, maxWidth: 112, outline: 'none' }}
+            >
+              <option value={DUCKDUCKGO_SEARCH}>DuckDuckGo</option>
+              <option value={GOOGLE_SEARCH}>Google</option>
+              {searchTemplate !== DUCKDUCKGO_SEARCH && searchTemplate !== GOOGLE_SEARCH && (
+                <option value={searchTemplate}>Custom engine</option>
+              )}
+            </select>
             {/* Daemon-persisted history, offered as native suggestions. The id
                 is per-window so a popped-out browser does not share the list
                 with the docked one. */}
@@ -1390,32 +1410,6 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
             <style>{`.browser-url-input::placeholder { color: ${colors.textMuted}; opacity: 0.6; }`}</style>
           </div>
         </div>
-
-        {searchHint && (
-          <form
-            data-testid="browser-search-hint"
-            role="status"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const value = searchDraft.trim();
-              if (!/^https?:\/\/.+%s/i.test(value)) return;
-              try { localStorage.setItem(SEARCH_TEMPLATE_KEY, value); } catch { /* not remembered */ }
-              setSearchHint(false);
-              setSearchDraft('');
-            }}
-            style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: textSize.micro, color: colors.textMuted, fontFamily: font.body, padding: '2px 12px 4px' }}
-          >
-            <span>Web search isn't set up. Enter a full address, or choose a search engine:</span>
-            <input
-              aria-label="Search address, with %s where the query goes"
-              value={searchDraft}
-              onChange={(e) => setSearchDraft(e.target.value)}
-              placeholder="https://…/search?q=%s"
-              style={{ flex: 1, minWidth: 0, background: 'transparent', border: `1px solid ${colors.border}`, borderRadius: radius.xs, padding: '2px 6px', color: colors.text, fontFamily: font.mono, fontSize: textSize.micro }}
-            />
-            <Button colors={colors} variant="bare" type="submit" flashSuccess={false}>Save</Button>
-          </form>
-        )}
 
         {/* Bookmarks + saved tab sets row (#790) — daemon-persisted state */}
         <BookmarksBar
@@ -1449,12 +1443,12 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               <FiGlobe size={28} className="shrink-0" style={{ color: colors.cyan, opacity: 0.3 }} />
               <h3 className="text-sm" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>Ready to Browse</h3>
               <p className="text-xs" style={{ fontFamily: font.body, color: colors.textMuted, maxWidth: '100%', overflowWrap: 'anywhere' }}>
-                Enter a URL above or press{' '}
+                Search or enter a URL above, or press{' '}
                 <kbd className="px-1.5 py-0.5 rounded text-[10px]" style={{ fontFamily: font.mono, backgroundColor: colors.fillSubtle }}>Cmd+L</kbd> to
                 focus the address bar
               </p>
               <QuickStartHint
-                template={getSearchTemplate()}
+                template={searchTemplate}
                 colors={colors}
                 onFocusAddress={() => document.querySelector<HTMLInputElement>('.browser-url-input')?.focus()}
               />
