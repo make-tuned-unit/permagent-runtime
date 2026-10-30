@@ -8407,6 +8407,19 @@ pub(crate) enum WorkerPromptProfile {
 /// a local worker in it somewhere".
 pub(crate) const WORKER_PROMPT_PROFILE_ENV: &str = "PERMAGENT_WORKER_PROFILE";
 
+/// `PERMAGENT_WORKER_PROFILE=lean` (an experiment switch, default off): the
+/// dispatched in-process goal worker runs a minimal loop — the lean system
+/// prompt (`prompts/subagent_system_lean.md`: no turn budget, no efficiency
+/// or map-first wording, an explicit find/reproduce/fix/test/commit
+/// workflow), only `agent::LEAN_WORKER_TOOLS`, and a brief without the
+/// codebase map. Acceptance, verification and landing are unchanged. Only
+/// goal workers read it; the coordinator, reviewer, reproducer and planner
+/// never do. Independent of [`worker_prompt_profile`]: `lean` never selects
+/// `Compact` there.
+pub(crate) fn lean_worker_profile(env_value: Option<&str>) -> bool {
+    env_value.is_some_and(|v| v.trim().eq_ignore_ascii_case("lean"))
+}
+
 /// R48c: the model context-limit ceiling at or under which `worker_prompt_
 /// profile` selects `Compact` by default — the same 32,768 ceiling A39's
 /// MiniCPM5-2B probe measured overflowing against (`## A45 design` Q1/Q4).
@@ -10881,10 +10894,17 @@ pub(crate) async fn dispatch_goal_fn(
             persona_provider_is_local,
             worker_profile_env.as_deref(),
         ) == WorkerPromptProfile::Compact;
+    let lean_worker_profile = lean_worker_profile(worker_profile_env.as_deref());
     tracing::info!(
         target: "permagentd::brain",
         card_id,
-        worker_profile = if compact_worker_profile { "compact" } else { "default" },
+        worker_profile = if lean_worker_profile {
+            "lean"
+        } else if compact_worker_profile {
+            "compact"
+        } else {
+            "default"
+        },
         "dispatch worker prompt profile resolved",
     );
 
@@ -11316,6 +11336,7 @@ pub(crate) async fn dispatch_goal_fn(
                     .filter(|receipt| receipt.status == "applied")
                     .cloned(),
                 compact_worker_profile,
+                lean_worker_profile,
                 dispatch_start_signal: Some(dispatch_start_signal.clone()),
                 temperature: worker_sampling_temperature(
                     role,
@@ -11343,7 +11364,13 @@ pub(crate) async fn dispatch_goal_fn(
         // global env var. Recorded unconditionally, for every engine kind,
         // matching `compact_worker_profile`'s own scope (it bounds the
         // code-map/digest blocks for every profile, not only InternalSubagent).
-        "worker_profile": if compact_worker_profile { "compact" } else { "default" },
+        "worker_profile": if lean_worker_profile {
+            "lean"
+        } else if compact_worker_profile {
+            "compact"
+        } else {
+            "default"
+        },
     });
     // R48d: record the routing choice actually applied to this dispatch (an
     // explicit worker_tier, a verify-loop escalation, or the default
@@ -84256,6 +84283,21 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// a local provider OR a known context limit at or under the 32,768
     /// ceiling selects `Compact`; nothing resolved (`None`/`false`) keeps
     /// `Default`.
+    #[test]
+    fn lean_worker_profile_is_selected_only_by_the_lean_value() {
+        assert!(!lean_worker_profile(None));
+        assert!(!lean_worker_profile(Some("")));
+        assert!(!lean_worker_profile(Some("compact")));
+        assert!(!lean_worker_profile(Some("default")));
+        assert!(lean_worker_profile(Some("lean")));
+        assert!(lean_worker_profile(Some(" LEAN ")));
+        // `lean` never forces the compact profile on a cloud route.
+        assert_eq!(
+            worker_prompt_profile(Some(128_000), false, Some("lean")),
+            WorkerPromptProfile::Default
+        );
+    }
+
     #[test]
     fn worker_prompt_profile_selects_compact_from_any_signal() {
         // The named case from the lane brief: a model with exactly a 32,768
