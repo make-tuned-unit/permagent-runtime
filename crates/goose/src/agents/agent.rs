@@ -374,6 +374,12 @@ pub struct AgentRunnerConfig {
     /// extension-grant mechanism entirely and so is otherwise unreachable
     /// by the profile's tool-set narrowing.
     pub compact_worker_profile: bool,
+    /// `PERMAGENT_WORKER_PROFILE=lean`: a dispatched goal worker running the
+    /// lean profile. `new()` defaults this to `false`; only
+    /// `with_lean_worker_profile` (`InternalSubagentEngine::spawn`) sets it.
+    /// Read by `Agent::list_tools` (only [`LEAN_WORKER_TOOLS`] are listed)
+    /// and by `subagent_handler::build_subagent_prompt` (the lean template).
+    pub lean_worker_profile: bool,
     /// Only the headless coding recipe's top-level coordinator. Goal workers
     /// get fresh AgentRunnerConfig values and retain their own tool grants.
     pub headless_coding_coordinator: bool,
@@ -396,6 +402,7 @@ impl AgentRunnerConfig {
             disable_session_naming,
             goose_platform,
             compact_worker_profile: false,
+            lean_worker_profile: false,
             headless_coding_coordinator: false,
         }
     }
@@ -406,6 +413,12 @@ impl AgentRunnerConfig {
     /// worth of plumbing — it's set at exactly one call site.
     pub fn with_compact_worker_profile(mut self, compact: bool) -> Self {
         self.compact_worker_profile = compact;
+        self
+    }
+
+    /// Opt a dispatched goal worker into the lean profile (see the field).
+    pub fn with_lean_worker_profile(mut self, lean: bool) -> Self {
+        self.lean_worker_profile = lean;
         self
     }
 }
@@ -569,6 +582,19 @@ pub struct Agent {
 /// schemas rode every one of its calls; host code resolves any file the
 /// request names (`planner_complexity`), and each dispatched worker orients
 /// from its own worktree map.
+/// The whole tool set of a lean-profile goal worker
+/// (`PERMAGENT_WORKER_PROFILE=lean`): a shell, the two file writers (`edit`
+/// cannot create a file) and `verify`, whose passing run is the only build
+/// evidence the acceptance filters credit (`acceptance_wiring::builds_fact`).
+pub(crate) const LEAN_WORKER_TOOLS: &[&str] = &["edit", "shell", "verify", "write"];
+
+/// Whether a lean-profile goal worker is shown `name` (unprefixed or under
+/// the `developer` extension's prefix).
+pub(crate) fn lean_worker_allows_tool(name: &str) -> bool {
+    let base = name.strip_prefix("developer__").unwrap_or(name);
+    LEAN_WORKER_TOOLS.contains(&base)
+}
+
 pub(super) fn headless_coding_coordinator_allows_tool(name: &str) -> bool {
     matches!(
         name,
@@ -3030,8 +3056,13 @@ impl Agent {
         // 1 of the 12 tools measured).
         if (extension_name.is_none() || extension_name.as_deref() == Some("platform"))
             && !self.config.compact_worker_profile
+            && !self.config.lean_worker_profile
         {
             prefixed_tools.push(platform_tools::load_feature_lesson_tool());
+        }
+
+        if self.config.lean_worker_profile {
+            prefixed_tools.retain(|tool| lean_worker_allows_tool(&tool.name));
         }
 
         if extension_name.is_none() {

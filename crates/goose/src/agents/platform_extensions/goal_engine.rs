@@ -131,6 +131,18 @@ pub(crate) fn worktree_scope_brief(worktree: &Path) -> String {
     )
 }
 
+/// The task part of an in-process goal worker's first message: the brief as
+/// dispatched, then the worktree's codebase map, then [`COMMIT_ONLY_BRIEF`].
+/// The lean profile (`PERMAGENT_WORKER_PROFILE=lean`) leaves the map out; the
+/// brief (and the task text it carries) is passed through unchanged either way.
+pub(crate) fn worker_task_body(instructions: &str, code_map: &str, lean: bool) -> String {
+    if lean {
+        format!("{instructions}{COMMIT_ONLY_BRIEF}")
+    } else {
+        format!("{}{}{}", instructions, code_map, COMMIT_ONLY_BRIEF)
+    }
+}
+
 /// Put the actual execution directory before any preserved task paths. The
 /// original contract remains byte-for-byte task data, not a cwd override.
 /// `environment` is [`worker_environment_block`]'s output: it sits between
@@ -961,6 +973,11 @@ pub struct InternalSubagentEngine {
     /// tools` layer, outside the extension-grant mechanism entirely — see
     /// that function's own doc comment) is dropped for a compact worker too.
     pub compact_worker_profile: bool,
+    /// `PERMAGENT_WORKER_PROFILE=lean` (`orchestrator::lean_worker_profile`):
+    /// the worker gets the lean system prompt and tool set
+    /// (`AgentRunnerConfig::lean_worker_profile`) and a brief without the
+    /// codebase map ([`worker_task_body`]).
+    pub lean_worker_profile: bool,
     /// Role-scoped sampling temperature (`PERMAGENT_ROLE_<ROLE>_TEMPERATURE`)
     /// for this worker, resolved by the dispatching orchestrator; `None` for an
     /// escalation-worker attempt or when the role's variable is unset. Takes
@@ -1168,11 +1185,16 @@ impl GoalEngine for InternalSubagentEngine {
             true,
             GoosePlatform::GooseCli,
         )
-        .with_compact_worker_profile(self.compact_worker_profile);
+        .with_compact_worker_profile(self.compact_worker_profile)
+        .with_lean_worker_profile(self.lean_worker_profile);
 
-        let code_map = worktree_code_map_section(&task, &work_dir).await;
+        let code_map = if self.lean_worker_profile {
+            String::new()
+        } else {
+            worktree_code_map_section(&task, &work_dir).await
+        };
         let worker_prompt = scoped_worker_prompt(
-            &format!("{}{}{}", task.instructions, code_map, COMMIT_ONLY_BRIEF),
+            &worker_task_body(&task.instructions, &code_map, self.lean_worker_profile),
             &work_dir,
             &worker_environment_brief(&task, &environment, &work_dir).await,
         );
@@ -4622,6 +4644,38 @@ mod tests {
     /// a brief that says "this worktree" without saying WHICH is exactly what
     /// the workers that edited the trunk by absolute path already had.
     #[test]
+    fn default_worker_task_body_is_unchanged() {
+        let task = "You are working in a checkout of x.\n<issue>\nbug\n</issue>\n";
+        let map = "\n\nCodebase map, built at dispatch from your worktree (commit abc).";
+        assert_eq!(
+            worker_task_body(task, map, false),
+            format!("{}{}{}", task, map, COMMIT_ONLY_BRIEF)
+        );
+    }
+
+    /// Lean profile, brief: no map block; the task text verbatim (its own
+    /// guideline lines included) and the commit/no-push note kept.
+    #[test]
+    fn lean_worker_task_body_drops_the_map_and_keeps_the_task_verbatim() {
+        let task = "You are working in a checkout of the pylint-dev/pylint repository.\n\
+                    <issue>\n`--recursive=y` ignores `ignore-paths`\n</issue>\n\n\
+                    Guidelines:\n- The project's full test environment may not be installed \
+                    here, so its test suite may not run locally.\n";
+        let map = "\n\nCodebase map, built at dispatch from your worktree (commit abc). Orient \
+                   from it instead of exploring.\nStart here:\n- examples/pyproject.toml";
+        let body = worker_task_body(task, map, true);
+        assert!(body.starts_with(task), "{body}");
+        assert_eq!(body, format!("{task}{COMMIT_ONLY_BRIEF}"));
+        assert!(!body.contains("Codebase map"));
+        assert!(!body.contains("Orient from it"));
+        assert!(body.contains("do NOT push"));
+        let scoped = scoped_worker_prompt(&body, Path::new("/w/t"), "\n\nENVIRONMENT: x");
+        assert!(scoped.contains("EXECUTION DIRECTORY / WRITABLE ROOT: /w/t"));
+        assert!(scoped.contains("ENVIRONMENT: x"));
+        assert!(scoped.contains(task));
+    }
+
+    #[test]
     fn worktree_scope_brief_names_the_worktree_as_the_only_writable_root() {
         let brief = worktree_scope_brief(Path::new("/repos/.permagent-goal-worktrees/run-1"));
         assert!(
@@ -6209,6 +6263,7 @@ mod tests {
             applied_route_generation: None,
             applied_route_receipt: None,
             compact_worker_profile: false,
+            lean_worker_profile: false,
             temperature: None,
             dispatch_start_signal: None,
         };
@@ -6348,6 +6403,7 @@ mod tests {
                 crate::cost_router::laya_routing::applied_route_guard_test_receipt(),
             ),
             compact_worker_profile: true,
+            lean_worker_profile: false,
             temperature: None,
             dispatch_start_signal: Some(start_signal.clone()),
         };

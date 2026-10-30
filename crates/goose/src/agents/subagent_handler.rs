@@ -414,6 +414,18 @@ fn classified_subagent_failure_message(
     "Subagent runtime failed".to_string()
 }
 
+/// The system-prompt template a subagent run renders: the lean goal-worker
+/// template under `PERMAGENT_WORKER_PROFILE=lean` (no turn budget, no
+/// efficiency or map-first wording, an explicit reproduce-fix-test workflow),
+/// otherwise the ordinary subagent template, unchanged.
+pub(crate) fn subagent_prompt_template(lean_worker_profile: bool) -> &'static str {
+    if lean_worker_profile {
+        "subagent_system_lean.md"
+    } else {
+        "subagent_system.md"
+    }
+}
+
 async fn build_subagent_prompt(
     agent: &Agent,
     task_config: &TaskConfig,
@@ -427,7 +439,7 @@ async fn build_subagent_prompt(
         .filter(super::reply_parts::is_tool_visible_to_model)
         .collect();
     render_template(
-        "subagent_system.md",
+        subagent_prompt_template(agent.config.lean_worker_profile),
         &SubagentPromptContext {
             max_turns: task_config
                 .max_turns
@@ -614,7 +626,8 @@ pub fn create_tool_notification(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_subagent_agent, create_tool_notification, preflight_first_request,
+        build_subagent_agent, build_subagent_prompt, create_tool_notification,
+        preflight_first_request,
         runtime_outcome_error, SUBAGENT_TOOL_REQUEST_TYPE,
     };
     use crate::agents::{AgentRunnerConfig, AgentRuntimeOutcome, GoosePlatform};
@@ -1015,4 +1028,166 @@ mod tests {
         assert_eq!(reviewer.max_turns, Some(3));
         assert_eq!(reviewer.hard_max_turns, None);
     }
+
+    /// Builds a subagent prompt the way `get_agent_messages` does, for an agent
+    /// carrying the `developer` extension; returns the rendered prompt and the
+    /// model-visible tool names.
+    async fn rendered_worker_prompt(lean: bool) -> (String, Vec<String>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let sm = std::sync::Arc::new(crate::session::SessionManager::new(
+            tmp.path().join("sessions"),
+        ));
+        let session = sm
+            .create_session(
+                tmp.path().to_path_buf(),
+                "lean worker prompt".to_string(),
+                crate::session::SessionType::Hidden,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        let config = AgentRunnerConfig::new(
+            sm,
+            PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            GoosePlatform::GooseCli,
+        )
+        .with_lean_worker_profile(lean);
+        let agent = build_subagent_agent(config);
+        agent
+            .add_extension(
+                crate::agents::extension::ExtensionConfig::Builtin {
+                    name: "developer".to_string(),
+                    description: String::new(),
+                    display_name: None,
+                    timeout: None,
+                    bundled: None,
+                    available_tools: Vec::new(),
+                },
+                &session.id,
+            )
+            .await
+            .unwrap();
+        let provider: std::sync::Arc<dyn crate::providers::base::Provider> =
+            std::sync::Arc::new(HintSensitiveProvider {
+                model_config: crate::model::ModelConfig::new_or_fail("lean-profile-test"),
+                seen_system: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            });
+        let task_config = crate::agents::subagent_task_config::TaskConfig::new(
+            provider,
+            &session.id,
+            &session.working_dir,
+            Vec::new(),
+        );
+        let prompt = build_subagent_prompt(
+            &agent,
+            &task_config,
+            "20261030_1",
+            "Persona block: call public_api_call for data.".to_string(),
+        )
+        .await
+        .unwrap();
+        let mut tools: Vec<String> = agent
+            .list_tools(&session.id, None)
+            .await
+            .into_iter()
+            .map(|t| t.name.into_owned())
+            .collect();
+        tools.sort();
+        (prompt, tools)
+    }
+
+    /// Lean profile, tools: exactly `shell`, `edit`, `write` and `verify` —
+    /// no read/tree/search, no orchestrator, public-API or lesson tools.
+    #[tokio::test]
+    async fn lean_worker_lists_exactly_the_lean_tools() {
+        let (_, tools) = rendered_worker_prompt(true).await;
+        assert_eq!(tools, ["edit", "shell", "verify", "write"]);
+    }
+
+    /// Default profile, tools: unchanged — every developer tool plus the
+    /// always-on lesson loader.
+    #[tokio::test]
+    async fn default_worker_tool_list_is_unchanged() {
+        let (_, tools) = rendered_worker_prompt(false).await;
+        assert_eq!(
+            tools,
+            [
+                "edit",
+                "platform__load_feature_lesson",
+                "read",
+                "search",
+                "shell",
+                "tree",
+                "verify",
+                "write"
+            ]
+        );
+    }
+
+    /// Lean profile, prompt: no turn budget, no efficiency or anti-exploration
+    /// pressure, no codebase-map wording, no persona block; the workflow
+    /// steps and the Committing section (verbatim from the default template,
+    /// which landing relies on) are present.
+    #[tokio::test]
+    async fn lean_worker_prompt_has_the_workflow_and_no_turn_pressure() {
+        let (prompt, _) = rendered_worker_prompt(true).await;
+        let lower = prompt.to_lowercase();
+        for banned in [
+            "turns",
+            "max_turns",
+            "turn count",
+            "efficien",
+            "exploration",
+            "codebase map",
+            "orient from",
+            "public_api_call",
+        ] {
+            assert!(!lower.contains(banned), "lean prompt says {banned:?}: {prompt}");
+        }
+        for step in [
+            "1. Find and read the code relevant to the task.",
+            "2. Write a script that reproduces the issue in the scratch directory",
+            "3. Edit the source code to fix the issue.",
+            "4. Rerun your reproduction script",
+            "5. Run the nearest existing tests with the `verify` tool",
+            "think about edge cases",
+            "6. Commit only the files you intended to change",
+            "Never push",
+            "install anything missing only into that environment",
+        ] {
+            assert!(prompt.contains(step), "lean prompt lacks {step:?}: {prompt}");
+        }
+        let default_template = include_str!("../prompts/subagent_system.md");
+        let committing = default_template
+            .split("# Committing\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n\n#").next())
+            .expect("the default template has a Committing section");
+        assert!(
+            prompt.contains(&format!("# Committing\n{committing}")),
+            "the lean prompt must carry the Committing section verbatim: {prompt}"
+        );
+        assert!(prompt.contains("**Subagent ID**: 20261030_1"));
+    }
+
+    /// Default profile, prompt: byte-identical to the template before the lean
+    /// profile existed (sha256 of the render for a fixed context).
+    #[tokio::test]
+    async fn default_worker_prompt_is_unchanged() {
+        use sha2::{Digest, Sha256};
+        assert_eq!(super::subagent_prompt_template(false), "subagent_system.md");
+        let (prompt, _) = rendered_worker_prompt(false).await;
+        let digest = hex::encode(Sha256::digest(prompt.as_bytes()));
+        assert_eq!(digest, DEFAULT_PROMPT_SHA256, "{prompt}");
+        assert!(prompt.contains("The maximum number of turns to respond is"));
+        assert!(prompt.contains("Persona block: call public_api_call for data."));
+    }
+
+    /// sha256 of the default render above, taken at 28fbd6e9 (before the
+    /// lean profile).
+    const DEFAULT_PROMPT_SHA256: &str =
+        "5bf2a864caa9530e0953d256c13881f412200d33f8561c0192038f7ca3293f1e";
 }
