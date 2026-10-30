@@ -518,8 +518,7 @@ pub struct Agent {
 
     pub(super) retry_manager: RetryManager,
     pub(super) tool_inspection_manager: Arc<ToolInspectionManager>,
-    pub(super) guarded_nested_tool_executor:
-        Arc<super::tool_execution::AgentNestedToolExecutor>,
+    pub(super) guarded_nested_tool_executor: Arc<super::tool_execution::AgentNestedToolExecutor>,
     /// Hooks consulted at the one point the reply loop decides a turn is over.
     /// The `ToolInspector` chain covers "before a tool runs"; this covers
     /// "the model thinks it is finished" — see `crate::after_turn`.
@@ -1167,13 +1166,7 @@ where
     F: Future<Output = Result<crate::providers::base::MessageStream, ProviderError>> + Send,
 {
     let extension_result = session_manager.extend_reservation(&invocation_id, 1).await;
-    retry_after_reservation_extension(
-        session_manager,
-        invocation_id,
-        extension_result,
-        retry,
-    )
-    .await
+    retry_after_reservation_extension(session_manager, invocation_id, extension_result, retry).await
 }
 
 async fn retry_after_reservation_extension<F>(
@@ -1239,7 +1232,9 @@ fn first_byte_retry_refusal(reason: String) -> ProviderError {
     let marker = format!("SPEND_GOVERNOR_STOP: first-byte retry reservation refused: {reason}");
     match crate::cost_router::spend_governor::stop_run_from_env(&marker) {
         Ok(()) => ProviderError::ExecutionError(marker),
-        Err(latch_error) => ProviderError::ExecutionError(format!("{marker}; failed to persist run stop: {latch_error}")),
+        Err(latch_error) => ProviderError::ExecutionError(format!(
+            "{marker}; failed to persist run stop: {latch_error}"
+        )),
     }
 }
 
@@ -1964,13 +1959,12 @@ impl Agent {
             session_manager_for_inspectors,
         ));
         let tool_confirmation_router = ToolConfirmationRouter::new();
-        let guarded_nested_tool_executor = Arc::new(
-            super::tool_execution::AgentNestedToolExecutor::new(
+        let guarded_nested_tool_executor =
+            Arc::new(super::tool_execution::AgentNestedToolExecutor::new(
                 Arc::downgrade(&extension_manager),
                 tool_inspection_manager.clone(),
                 Arc::clone(&config.session_manager),
-            ),
-        );
+            ));
         Self {
             provider: provider.clone(),
             config,
@@ -6078,9 +6072,13 @@ impl Agent {
                         worktree_baseline = worktree_fingerprint(&working_dir).await;
                     }
                     if !exit_chat {
-                        let can_edit = tools
-                            .iter()
-                            .any(|tool| crate::after_turn::is_mutating_tool_name(&tool.name));
+                        // Lean workers get no "edit now" push: across 41 sessions
+                        // it fired at turn 8-10 and led to edits before any
+                        // reproduction (r41-r43 trajectory review, 2026-10-30).
+                        let can_edit = !self.config.lean_worker_profile
+                            && tools
+                                .iter()
+                                .any(|tool| crate::after_turn::is_mutating_tool_name(&tool.name));
                         if let Some(text) = turn_budget.first_edit_nudge(turns_taken, can_edit) {
                             budget_notices.push(text);
                         }
@@ -7339,16 +7337,17 @@ mod tests {
 
     #[tokio::test]
     async fn successful_first_byte_retry_keeps_the_original_shared_hold_unknown() {
-        use crate::agents::reply_parts::{
-            record_provider_usage, ProviderInvocationContext,
-        };
+        use crate::agents::reply_parts::{record_provider_usage, ProviderInvocationContext};
         use crate::session::session_manager::{CallOutcome, CallProvenance};
         use crate::session::CostTier;
 
         let temp = tempfile::tempdir().unwrap();
         let db_path = temp.path().join("spend-governor.sqlite");
         let _env = env_lock::lock_env([
-            ("PERMAGENT_SPEND_GOVERNOR_DB", Some(db_path.to_str().unwrap())),
+            (
+                "PERMAGENT_SPEND_GOVERNOR_DB",
+                Some(db_path.to_str().unwrap()),
+            ),
             ("PERMAGENT_SPEND_SCOPE", Some("first-byte-settlement-test")),
             ("PERMAGENT_SPEND_RUN_ID", Some("run")),
             ("PERMAGENT_SPEND_RUN_CEILING_USD", Some("2")),
@@ -7390,7 +7389,8 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let crate::session::CostReservationOutcome::Granted { reservation_id } = local_grant else {
+            let crate::session::CostReservationOutcome::Granted { reservation_id } = local_grant
+            else {
                 panic!("expected local reservation grant, got {local_grant:?}");
             };
             governor
@@ -7454,7 +7454,10 @@ mod tests {
         let (retry_state, retry_held, retry_actual) = read_state("stalled-then-retried");
         assert_eq!(retry_state, "unknown");
         assert!((retry_held - 0.5).abs() < f64::EPSILON);
-        assert!(retry_actual.is_none(), "an unknown hold does not claim an authoritative settlement");
+        assert!(
+            retry_actual.is_none(),
+            "an unknown hold does not claim an authoritative settlement"
+        );
 
         let (single_state, _single_held, single_actual) = read_state("single-attempt");
         assert_eq!(single_state, "settled");
@@ -7468,7 +7471,10 @@ mod tests {
         .fetch_one(&session_pool)
         .await
         .unwrap();
-        assert_eq!(ledger_count, 2, "both actual costs remain in the session ledger");
+        assert_eq!(
+            ledger_count, 2,
+            "both actual costs remain in the session ledger"
+        );
         let minimum_observed_cost: Option<f64> = sqlx::query_scalar(
             "SELECT MIN(cost_usd) FROM cost_ledger WHERE session_id = ?1 AND call_id IN ('stalled-then-retried', 'single-attempt')",
         )
@@ -7484,7 +7490,10 @@ mod tests {
         .fetch_one(&session_pool)
         .await
         .unwrap();
-        assert_eq!(estimated_rows, 0, "the regression uses known, measured pricing");
+        assert_eq!(
+            estimated_rows, 0,
+            "the regression uses known, measured pricing"
+        );
     }
 
     #[tokio::test]
@@ -7494,14 +7503,19 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let db_path = temp.path().join("governor.sqlite");
         let _env = env_lock::lock_env([
-            ("PERMAGENT_SPEND_GOVERNOR_DB", Some(db_path.to_str().unwrap())),
+            (
+                "PERMAGENT_SPEND_GOVERNOR_DB",
+                Some(db_path.to_str().unwrap()),
+            ),
             ("PERMAGENT_SPEND_SCOPE", Some("first-byte-refusal-test")),
             ("PERMAGENT_SPEND_RUN_ID", Some("run")),
             ("PERMAGENT_SPEND_RUN_CEILING_USD", Some("1")),
             ("PERMAGENT_SPEND_AGGREGATE_CEILING_USD", Some("1")),
             ("PERMAGENT_SPEND_PROVIDER_CEILINGS_JSON", None),
         ]);
-        let manager = Arc::new(crate::session::SessionManager::new(temp.path().to_path_buf()));
+        let manager = Arc::new(crate::session::SessionManager::new(
+            temp.path().to_path_buf(),
+        ));
         let session = manager
             .create_session(
                 temp.path().to_path_buf(),
@@ -7523,7 +7537,10 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(matches!(reserve, crate::session::CostReservationOutcome::Granted { .. }));
+        assert!(matches!(
+            reserve,
+            crate::session::CostReservationOutcome::Granted { .. }
+        ));
 
         let calls = Arc::new(AtomicUsize::new(0));
         let retry_calls = Arc::clone(&calls);
@@ -7560,14 +7577,19 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let db_path = temp.path().join("governor.sqlite");
         let _env = env_lock::lock_env([
-            ("PERMAGENT_SPEND_GOVERNOR_DB", Some(db_path.to_str().unwrap())),
+            (
+                "PERMAGENT_SPEND_GOVERNOR_DB",
+                Some(db_path.to_str().unwrap()),
+            ),
             ("PERMAGENT_SPEND_SCOPE", Some("first-byte-storage-test")),
             ("PERMAGENT_SPEND_RUN_ID", Some("run")),
             ("PERMAGENT_SPEND_RUN_CEILING_USD", Some("1")),
             ("PERMAGENT_SPEND_AGGREGATE_CEILING_USD", Some("1")),
             ("PERMAGENT_SPEND_PROVIDER_CEILINGS_JSON", None),
         ]);
-        let manager = Arc::new(crate::session::SessionManager::new(temp.path().to_path_buf()));
+        let manager = Arc::new(crate::session::SessionManager::new(
+            temp.path().to_path_buf(),
+        ));
         let config = crate::cost_router::spend_governor::SpendGovernorConfig::from_env()
             .unwrap()
             .unwrap();
@@ -7575,13 +7597,17 @@ mod tests {
         governor.ensure_run_active().unwrap();
 
         let extension_errors = vec![
-            anyhow::Error::new(crate::cost_router::spend_governor::SpendGovernorError::Storage(
-                rusqlite::Error::InvalidQuery,
-            ))
+            anyhow::Error::new(
+                crate::cost_router::spend_governor::SpendGovernorError::Storage(
+                    rusqlite::Error::InvalidQuery,
+                ),
+            )
             .context("wrapped storage error"),
-            anyhow::Error::new(crate::cost_router::spend_governor::SpendGovernorError::HoldsPending(
-                "other calls still hold the remaining headroom".into(),
-            )),
+            anyhow::Error::new(
+                crate::cost_router::spend_governor::SpendGovernorError::HoldsPending(
+                    "other calls still hold the remaining headroom".into(),
+                ),
+            ),
             anyhow::Error::new(sqlx::Error::PoolTimedOut).context("wrapped pool timeout"),
         ];
         for extension_error in extension_errors {
@@ -8130,7 +8156,10 @@ mod tests {
             }
         }
         assert!(response_text.contains("not found"), "{response_text}");
-        assert_eq!(outcome, None, "text-encoded command errors stay unclassified");
+        assert_eq!(
+            outcome, None,
+            "text-encoded command errors stay unclassified"
+        );
         assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         Ok(())
     }
@@ -8726,8 +8755,8 @@ mod tests {
     #[tokio::test]
     async fn w2_billing_refusal_without_fallback_ends_the_run_at_once() -> anyhow::Result<()> {
         let work = tempfile::tempdir()?;
-        let run = run_budget_fixture(|_| BudgetStep::CreditsExhausted, 3, None, work.path())
-            .await?;
+        let run =
+            run_budget_fixture(|_| BudgetStep::CreditsExhausted, 3, None, work.path()).await?;
         assert_eq!(run.calls, 1, "never re-sent: {run:?}");
         assert!(run.notices.is_empty(), "no Continue or nag text: {run:?}");
         assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed), "{run:?}");
