@@ -1377,6 +1377,15 @@ impl Agent {
             tools = vec![];
         }
 
+        // Lean goal workers: no volatile suffix (Live Status / briefings /
+        // turn-specific extras). It rides as a trailing system message that is
+        // replaced every turn, so ~330 tokens were re-billed uncached on every
+        // call (r44-parity-e request diffs), and a headless lean worker uses
+        // none of it.
+        if self.config.lean_worker_profile && !system_prompt.volatile_suffix().is_empty() {
+            system_prompt = SystemPromptParts::all_stable(system_prompt.stable_prefix().to_string());
+        }
+
         Ok((tools, toolshim_tools, system_prompt))
     }
 
