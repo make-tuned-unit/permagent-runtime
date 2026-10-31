@@ -6201,9 +6201,11 @@ impl EnvironmentReport {
                 "\n- STILL INSTALLING: the environment below is being installed in the \
                  background (time cap {} s); log: {}. Meanwhile, read the code relevant to the \
                  task (the codebase map's \"Start here\" files, when a map is given). Before running tests or the project's code, \
-                 wait for {} to exist (`cat` it): `ok` means ready, `failed: <reason>` means \
-                 the install did not finish (see the log). The environment goes on your PATH \
-                 as soon as it exists; do not start a second install of the same dependencies.",
+                 wait for {} to exist (`cat` it): `ok` means ready, `failed: <reason>` names \
+                 only the project(s) whose install did not finish (see the log); every other \
+                 project is ready and still goes on your PATH, so a failed Node install does \
+                 not stop you running a Python project's code and tests. Do not start a \
+                 second install of the same dependencies.",
                 self.timeout.as_secs(),
                 self.log_path.display(),
                 self.ready_marker.display()
