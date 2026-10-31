@@ -6199,8 +6199,8 @@ impl EnvironmentReport {
             ),
             ReportState::Installing => out.push_str(&format!(
                 "\n- STILL INSTALLING: the environment below is being installed in the \
-                 background (time cap {} s); log: {}. Begin by reading the files the codebase \
-                 map points you to (\"Start here\"). Before running tests or the project's code, \
+                 background (time cap {} s); log: {}. Meanwhile, read the code relevant to the \
+                 task (the codebase map's \"Start here\" files, when a map is given). Before running tests or the project's code, \
                  wait for {} to exist (`cat` it): `ok` means ready, `failed: <reason>` means \
                  the install did not finish (see the log). The environment goes on your PATH \
                  as soon as it exists; do not start a second install of the same dependencies.",
@@ -9320,7 +9320,11 @@ mod tests {
     fn e6_successful_collection_repairs_merge_and_reuse_for_the_same_key() {
         let worktree = tempfile::tempdir().unwrap();
         e2_python_tree(worktree.path());
-        write(worktree.path(), "requirements-dev.txt", "pytest\npytest-httpbin\n");
+        write(
+            worktree.path(),
+            "requirements-dev.txt",
+            "pytest\npytest-httpbin\n",
+        );
         e3_marker(worktree.path(), "psf/requests", "2.27");
         let state = tempfile::tempdir().unwrap();
         let layout = EnvLayout::at(state.path());
@@ -9344,7 +9348,10 @@ mod tests {
         );
 
         let second = plan_bootstrap(worktree.path(), "repair-2", &layout, &runner, options());
-        assert!(second.plans[0].cache_hit, "same key uses the cached resolution");
+        assert!(
+            second.plans[0].cache_hit,
+            "same key uses the cached resolution"
+        );
         let constraints = layout.run_dir("repair-2").join(SPEC_CONSTRAINTS_FILE);
         let text = fs::read_to_string(&constraints).unwrap();
         assert!(text.contains("setuptools<81\n"), "{text}");
@@ -9364,11 +9371,13 @@ mod tests {
         let constraints_s = constraints.to_string_lossy().into_owned();
         for cmd in install_commands {
             assert!(
-                cmd.argv.windows(2).any(|args| {
-                    args[0] == "-c" && args[1].as_str() == constraints_s.as_str()
-                }) || cmd.env.iter().any(|(key, value)| {
-                    key == "PIP_CONSTRAINT" && value == &constraints_s
-                }),
+                cmd.argv
+                    .windows(2)
+                    .any(|args| { args[0] == "-c" && args[1].as_str() == constraints_s.as_str() })
+                    || cmd
+                        .env
+                        .iter()
+                        .any(|(key, value)| { key == "PIP_CONSTRAINT" && value == &constraints_s }),
                 "every uv/pip, online/offline, project/dev install keeps the learned pins: {}",
                 cmd.display()
             );
@@ -9384,11 +9393,7 @@ mod tests {
         write(&run, PYTHON_CACHE_KEY_FILE, "0123456789abcdef");
         let entry = layout.cache_entry(Ecosystem::Python, "0123456789abcdef");
         fs::create_dir_all(&entry).unwrap();
-        write(
-            &entry,
-            "ready.json",
-            r#"{"cache_key":"0123456789abcdef"}"#,
-        );
+        write(&entry, "ready.json", r#"{"cache_key":"0123456789abcdef"}"#);
 
         assert!(!persist_successful_collection_repair(
             &run,
@@ -9429,10 +9434,7 @@ mod tests {
         );
         let different = plan_bootstrap(worktree.path(), "key-b", &layout, &runner, options());
         assert_ne!(first.plans[0].cache_key, different.plans[0].cache_key);
-        assert!(!layout
-            .run_dir("key-b")
-            .join(SPEC_CONSTRAINTS_FILE)
-            .exists());
+        assert!(!layout.run_dir("key-b").join(SPEC_CONSTRAINTS_FILE).exists());
         assert!(different.plans[0]
             .notes
             .iter()
