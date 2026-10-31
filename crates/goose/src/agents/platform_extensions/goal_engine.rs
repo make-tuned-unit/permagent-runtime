@@ -131,13 +131,30 @@ pub(crate) fn worktree_scope_brief(worktree: &Path) -> String {
     )
 }
 
+/// Lean profile only: the response format, repeated in the task message (not
+/// just the system prompt) with an example, the way mini-swe-agent's instance
+/// template does. With it only in the system prompt, the worker still sent
+/// bare tool calls on ~60% of steps (r44-parity-b, 2026-10-31).
+pub(crate) const LEAN_RESPOND_BRIEF: &str = "\n\n## How to respond\n\
+This is an interactive process: you think, run at least one command, see the result, then think \
+and run your next command(s). Every response MUST contain:\n\
+1. A THOUGHT: what the last result showed, what you now believe about the cause, and what you \
+will do next and why.\n\
+2. At least one tool call. Independent commands (searching several files, reading different \
+parts of the code) can go in the same response.\n\n\
+Example of a correct response:\n\
+THOUGHT: The traceback ends in `parse_args`, but the value is already wrong when it arrives \
+there, so the bug is upstream. I'll find every caller of `parse_args` and read the one the \
+issue's example goes through.\n\
+[tool calls: shell `grep -rn \"parse_args(\" src/`, shell `sed -n 1,80p src/cli.py`]";
+
 /// The task part of an in-process goal worker's first message: the brief as
 /// dispatched, then the worktree's codebase map, then [`COMMIT_ONLY_BRIEF`].
 /// The lean profile (`PERMAGENT_WORKER_PROFILE=lean`) leaves the map out; the
 /// brief (and the task text it carries) is passed through unchanged either way.
 pub(crate) fn worker_task_body(instructions: &str, code_map: &str, lean: bool) -> String {
     if lean {
-        format!("{instructions}{COMMIT_ONLY_BRIEF}")
+        format!("{instructions}{COMMIT_ONLY_BRIEF}{LEAN_RESPOND_BRIEF}")
     } else {
         format!("{}{}{}", instructions, code_map, COMMIT_ONLY_BRIEF)
     }
@@ -1300,8 +1317,7 @@ impl GoalEngine for InternalSubagentEngine {
                     .refusal_reason();
                 if let Some(receipt) = applied_route_receipt {
                     let _ = crate::cost_router::laya_routing::refuse_applied_route_before_send(
-                        receipt,
-                        &reason,
+                        receipt, &reason,
                     );
                 }
                 return GoalOutcome::Failed(applied_route_stale_failure(format!(
@@ -4665,7 +4681,8 @@ mod tests {
                    from it instead of exploring.\nStart here:\n- examples/pyproject.toml";
         let body = worker_task_body(task, map, true);
         assert!(body.starts_with(task), "{body}");
-        assert_eq!(body, format!("{task}{COMMIT_ONLY_BRIEF}"));
+        assert_eq!(body, format!("{task}{COMMIT_ONLY_BRIEF}{LEAN_RESPOND_BRIEF}"));
+        assert!(body.contains("Every response MUST contain"));
         assert!(!body.contains("Codebase map"));
         assert!(!body.contains("Orient from it"));
         assert!(body.contains("do NOT push"));
@@ -6451,12 +6468,10 @@ mod tests {
             receipt["counterfactual_route"]["provider"], "scripted-dag-local",
             "{receipt}"
         );
-        assert!(
-            receipt["fallback_provenance"]
-                .as_str()
-                .unwrap()
-                .contains("fallback was not dispatched")
-        );
+        assert!(receipt["fallback_provenance"]
+            .as_str()
+            .unwrap()
+            .contains("fallback was not dispatched"));
         server.abort();
     }
 
