@@ -3790,12 +3790,22 @@ impl Agent {
                 // exists (the ProgressMonitor S1–S5 and the S7 turn cap already
                 // bound a loop in the meantime).
 
-                let conversation_with_moim = super::moim::inject_moim(
-                    &session_config.id,
-                    conversation.clone(),
-                    &self.extension_manager,
-                    &working_dir,
-                ).await;
+                // Lean goal workers get no per-turn <info-msg> (time, working
+                // dir, Live Status/briefings): it is re-sent fresh every turn,
+                // so its ~450 tokens miss the provider prefix cache on every
+                // call (r44-parity-d: 1,536 missed tokens/call vs 398 for
+                // mini-swe-agent), and a headless worker uses none of it — its
+                // brief already names the execution directory.
+                let conversation_with_moim = if self.config.lean_worker_profile {
+                    conversation.clone()
+                } else {
+                    super::moim::inject_moim(
+                        &session_config.id,
+                        conversation.clone(),
+                        &self.extension_manager,
+                        &working_dir,
+                    ).await
+                };
 
                 // Prompt-cache observability. The prefix hash is emitted BEFORE
                 // the request so a turn that errors out still leaves the hash in
