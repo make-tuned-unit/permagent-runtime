@@ -666,6 +666,18 @@ fn single_owner_mode() -> bool {
     pipeline_mode() == PipelineMode::SingleOwner
 }
 
+/// `PERMAGENT_SINGLE_OWNER_BEST_OF=1` (experiment switch, default off): let a
+/// single-owner run use best-of-N attempts (`PERMAGENT_BEST_OF`) and the
+/// landing selector, which single-owner otherwise skips.
+pub(crate) const SINGLE_OWNER_BEST_OF_ENV: &str = "PERMAGENT_SINGLE_OWNER_BEST_OF";
+
+/// Whether best-of attempts are blocked by the pipeline: always in the default
+/// pipeline never; in single-owner unless [`SINGLE_OWNER_BEST_OF_ENV`] is `1`.
+fn best_of_blocked_by_pipeline() -> bool {
+    single_owner_mode()
+        && std::env::var(SINGLE_OWNER_BEST_OF_ENV).ok().as_deref().map(str::trim) != Some("1")
+}
+
 #[cfg(test)]
 mod p5_task_text_tests {
     use super::*;
@@ -11635,7 +11647,7 @@ pub(crate) async fn dispatch_goal_fn(
     // final (`best_of_wiring::start_partner`).
     let best_of_partner_task =
         super::best_of_attempts::wants_partner(super::best_of_attempts::PartnerFacts {
-            headless: policy.is_some() && !single_owner_mode(),
+            headless: policy.is_some() && !best_of_blocked_by_pipeline(),
             filters_mode: super::acceptance_landing::filters_mode(),
             best_of: super::best_of_attempts::best_of(),
             first_attempt: next_attempt == 1,

@@ -1815,7 +1815,7 @@ async fn plan_landing(
     let mut landing = al::landing_candidates(&candidates);
     // Lane N: with best-of-2, break a tie at the top of the landing order
     // before the (unchanged) rule runs.
-    let outcome = if !single_owner_mode() && bo::best_of() >= 2 {
+    let outcome = if !best_of_blocked_by_pipeline() && bo::best_of() >= 2 {
         apply_selector(
             pool,
             &card,
