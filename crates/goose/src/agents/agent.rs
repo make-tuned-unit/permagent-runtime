@@ -77,6 +77,13 @@ use tracing::{debug, error, info, instrument, warn};
 // this cap is the floor. Overridable per-session (`max_turns`) or via
 // `GOOSE_MAX_TURNS` for the rare legitimately-long autonomous run.
 const DEFAULT_MAX_TURNS: u32 = 50;
+
+/// Lean goal workers: most text-only replies answered with
+/// [`LEAN_TEXT_ONLY_NUDGE`] before the session may end without any change.
+const LEAN_TEXT_ONLY_NUDGE_LIMIT: u32 = 3;
+const LEAN_TEXT_ONLY_NUDGE: &str = "Your last response had no tool call, and you have not changed \
+any file yet, so the task is not done. Every response must include at least one tool call. \
+Continue with your next step now.";
 /// Consecutive turns whose tool calls could not be parsed, before giving up.
 /// Two: one retry with the error echoed back fixes the ordinary malformed
 /// call; a model that cannot recover twice will not recover on the third.
@@ -3579,6 +3586,9 @@ impl Agent {
             // Consecutive turns that produced no text and no tool call, each
             // answered with a continuation — see `decide_empty_turn`.
             let mut empty_turn_continuations = 0u32;
+            // Lean goal workers: text-only replies answered with "include a
+            // tool call" before the worker has changed anything.
+            let mut lean_text_only_nudges = 0u32;
             // Consecutive turns whose tool calls could not be parsed. A
             // malformed call used to END the session — the single most common
             // weak-model failure mode, terminating instead of being corrected.
@@ -5925,6 +5935,21 @@ impl Agent {
                             // just compacted, or the model was just swapped after a
                             // permanent provider rejection. Both changed the inputs, so
                             // the turn is worth re-running rather than ending.
+                        }
+                        None if self.config.lean_worker_profile
+                            && produced_text_this_turn
+                            && !requested_tool_this_turn
+                            && !turn_budget.has_mutated()
+                            && lean_text_only_nudges < LEAN_TEXT_ONLY_NUDGE_LIMIT =>
+                        {
+                            // mini-swe-agent's format-error recovery: a reply
+                            // with no command is not a finish. r44-parity-c2
+                            // sphinx-10673 ended twice on "Let me write the
+                            // edits now." with no tool call and no change made.
+                            lean_text_only_nudges += 1;
+                            let message = Message::user().with_text(LEAN_TEXT_ONLY_NUDGE);
+                            messages_to_add.push(message.clone());
+                            yield AgentEvent::Message(message);
                         }
                         None => {
                             let empty_turn = decide_empty_turn(

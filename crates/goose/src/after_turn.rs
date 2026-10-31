@@ -4101,6 +4101,11 @@ impl WorkerTurnBudget {
     }
 
     /// Record what completed turn `turn` (1-based) showed.
+    /// Whether any turn so far changed a file.
+    pub fn has_mutated(&self) -> bool {
+        self.has_mutated
+    }
+
     pub fn record_turn(&mut self, turn: u32, progress: TurnProgress) {
         // E2b: an environment-repair turn is not paid for: the limit and
         // backstop move out by one, up to the ceiling. Only a goal worker
