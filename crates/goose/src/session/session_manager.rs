@@ -658,11 +658,7 @@ pub type ExtendOutcome = CostReservationOutcome;
 fn retry_reservation_extension_error(
     error: crate::cost_router::spend_governor::SpendGovernorError,
 ) -> anyhow::Error {
-    let terminal = !error.is_storage()
-        && !matches!(
-            &error,
-            crate::cost_router::spend_governor::SpendGovernorError::HoldsPending(_)
-        );
+    let terminal = !error.is_storage() && !error.is_request_only_refusal();
     let error = anyhow::Error::new(error);
     if terminal {
         error.context("SPEND_GOVERNOR_STOP: retry reservation extension refused")

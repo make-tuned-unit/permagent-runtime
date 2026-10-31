@@ -42466,6 +42466,9 @@ fn servable_reviewers(
                 && !session_id.is_some_and(|sid| {
                     crate::cost_router::provider_circuit::reason_if_open(sid, &m.provider).is_some()
                 })
+                // A run that names its provider ceilings never escalates a
+                // review to a provider it did not budget for.
+                && crate::cost_router::spend_governor::provider_is_budgeted(&m.provider)
         })
         .cloned()
         .collect()

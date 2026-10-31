@@ -67,6 +67,44 @@ pub enum SpendGovernorError {
     /// and it must NEVER be latched as a terminal run stop.
     #[error("shared spend governor holds pending (no room until in-flight calls settle): {0}")]
     HoldsPending(String),
+    /// This one request's hold alone is larger than a whole ceiling, so it can
+    /// never be served — but nothing was spent. Refuse this call only; never
+    /// latch a run stop. (r44-parity-c, 2026-10-31: a reviewer escalation to a
+    /// $50/M-output model held $1.77 against a $1.50 run ceiling after $0.06 of
+    /// real spend and terminally stopped the run.)
+    #[error("shared spend governor refused an oversized request: {0}")]
+    RequestExceedsCeiling(String),
+}
+
+impl SpendGovernorError {
+    /// Refuses only the current request; never a terminal run stop.
+    pub fn is_request_only_refusal(&self) -> bool {
+        matches!(self, Self::HoldsPending(_) | Self::RequestExceedsCeiling(_))
+    }
+}
+
+/// Whether `provider` may be chosen for a paid call under this process's
+/// configured provider ceilings: true when no provider-ceiling map is set,
+/// else only for providers the map names. Lets routing (e.g. reviewer
+/// escalation) skip providers a run never budgeted for.
+pub fn provider_is_budgeted(provider: &str) -> bool {
+    provider_is_budgeted_with(std::env::var(PROVIDER_CEILINGS_ENV).ok().as_deref(), provider)
+}
+
+pub fn provider_is_budgeted_with(ceilings_json: Option<&str>, provider: &str) -> bool {
+    let Some(json) = ceilings_json.map(str::trim).filter(|j| !j.is_empty()) else {
+        return true;
+    };
+    let Ok(map) = serde_json::from_str::<BTreeMap<String, f64>>(json) else {
+        return true;
+    };
+    if map.is_empty() {
+        return true;
+    }
+    let Ok(identity) = normalize_provider_identity(provider) else {
+        return false;
+    };
+    map.keys().any(|k| normalize_provider_identity(k).is_ok_and(|n| n == identity))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -612,7 +650,11 @@ impl SpendGovernor {
             let message = format!(
                 "{name} ceiling ${limit:.4} would be exceeded (settled ${spent:.4}, held ${held:.4}, requested ${add:.4})"
             );
-            if !total.is_finite() || spent + own_hold + add > limit + f64::EPSILON {
+            // A fresh request (no hold of its own yet) larger than the whole
+            // ceiling; retry extensions keep their latching semantics.
+            if total.is_finite() && own_hold == 0.0 && add > limit + f64::EPSILON {
+                Err(SpendGovernorError::RequestExceedsCeiling(message))
+            } else if !total.is_finite() || spent + own_hold + add > limit + f64::EPSILON {
                 Err(SpendGovernorError::Stop(message))
             } else {
                 if total > limit + f64::EPSILON && pending.is_none() {
@@ -1202,6 +1244,24 @@ pub fn finalize_from_env(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_is_budgeted_only_for_named_providers_when_a_map_is_set() {
+        let map = Some(r#"{"custom_deepseek": 10.0, "minimax": 2.0}"#);
+        assert!(provider_is_budgeted_with(map, "minimax"));
+        assert!(provider_is_budgeted_with(map, "MiniMax"));
+        assert!(!provider_is_budgeted_with(map, "anthropic"));
+        assert!(provider_is_budgeted_with(None, "anthropic"));
+        assert!(provider_is_budgeted_with(Some("  "), "anthropic"));
+        assert!(provider_is_budgeted_with(Some("{}"), "anthropic"));
+    }
+
+    #[test]
+    fn oversized_request_is_a_request_only_refusal() {
+        assert!(SpendGovernorError::RequestExceedsCeiling("x".into()).is_request_only_refusal());
+        assert!(SpendGovernorError::HoldsPending("x".into()).is_request_only_refusal());
+        assert!(!SpendGovernorError::Stop("x".into()).is_request_only_refusal());
+    }
     use std::path::Path;
     use std::process::{Child, Command, ExitStatus};
     use std::sync::{Arc, Barrier};
@@ -1740,6 +1800,21 @@ mod tests {
             wrong_run.finalize("uncertain-call", GovernorState::Settled, Some(0.35)),
             Err(SpendGovernorError::Stop(_))
         ));
+    }
+
+    #[test]
+    fn a_fresh_request_larger_than_the_run_ceiling_is_refused_without_stopping_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("governor.sqlite3");
+        let governor = SpendGovernor::new(config(&path, "run-big", 0.7, 1.0)).unwrap();
+        assert!(matches!(
+            governor.reserve("big", "anthropic", "claude-test", 0.9, 1),
+            Err(SpendGovernorError::RequestExceedsCeiling(_))
+        ));
+        governor.ensure_run_active().unwrap();
+        governor
+            .reserve("small", "openai", "gpt-test", 0.2, 1)
+            .unwrap();
     }
 
     #[test]

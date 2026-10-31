@@ -3179,10 +3179,7 @@ impl ProviderAuthorizationFailure {
                     "shared spend governor storage unavailable; request not sent: {error}"
                 ),
             }
-        } else if matches!(
-            error,
-            crate::cost_router::spend_governor::SpendGovernorError::HoldsPending(_)
-        ) {
+        } else if error.is_request_only_refusal() {
             // Settled spend still fits the ceiling; only outstanding worst-case
             // holds of in-flight calls block this request (already waited for
             // inside the governor). Refuse just this request, never latch.

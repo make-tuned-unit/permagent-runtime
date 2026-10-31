@@ -1209,11 +1209,7 @@ fn is_retry_extension_transient_error(error: &anyhow::Error) -> bool {
     if let Some(error) =
         error.downcast_ref::<crate::cost_router::spend_governor::SpendGovernorError>()
     {
-        return error.is_storage()
-            || matches!(
-                error,
-                crate::cost_router::spend_governor::SpendGovernorError::HoldsPending(_)
-            );
+        return error.is_storage() || error.is_request_only_refusal();
     }
     // `SessionManager::extend_reservation` reaches its durable reservation
     // store before the shared governor. SQLx errors there are persistence
