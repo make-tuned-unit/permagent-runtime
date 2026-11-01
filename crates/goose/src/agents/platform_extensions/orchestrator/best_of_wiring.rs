@@ -98,6 +98,18 @@ async fn run_partner(
         bo::finish_partner(&card_id);
         return;
     }
+    // `PERMAGENT_BEST_OF_SEQUENTIAL=1`: start only after the primary attempt
+    // has ended, so the two attempts never compete for the machine (bo2-a,
+    // 2026-10-31: concurrent attempts ran much longer and their union solved
+    // fewer tasks than one single attempt).
+    if sequential_partners() {
+        wait_for_primary_end(&pool, &card_id, &primary_session, task.timeout).await;
+        if goal_cancelled_by_user(&card_id) {
+            refund_allowance(&pool, &card_id, &budget).await;
+            bo::finish_partner(&card_id);
+            return;
+        }
+    }
     let work = match engine.spawn(task).await {
         Ok(work) => work,
         Err(why) => {
@@ -457,5 +469,44 @@ async fn accept_partner(
             goal_id = %card_id,
             "best-of: could not settle the goal on the partner's work: {e}"
         );
+    }
+}
+
+
+/// `PERMAGENT_BEST_OF_SEQUENTIAL=1` (default off): the partner attempt waits for
+/// the primary attempt to end before it starts.
+pub(super) const BEST_OF_SEQUENTIAL_ENV: &str = "PERMAGENT_BEST_OF_SEQUENTIAL";
+
+fn sequential_partners() -> bool {
+    std::env::var(BEST_OF_SEQUENTIAL_ENV).ok().as_deref().map(str::trim) == Some("1")
+}
+
+/// Poll the goal card until its `attempt_ends` names `primary_session`, or
+/// `max_wait` passes (then the partner starts anyway).
+async fn wait_for_primary_end(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card_id: &str,
+    primary_session: &str,
+    max_wait: std::time::Duration,
+) {
+    let deadline = std::time::Instant::now() + max_wait;
+    loop {
+        let ended = match cards::get_card(pool, card_id).await {
+            Ok(Some(card)) => card
+                .metadata_json
+                .get("attempt_ends")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|ends| {
+                    ends.iter().any(|e| {
+                        e.get("session_id").and_then(serde_json::Value::as_str)
+                            == Some(primary_session)
+                    })
+                }),
+            _ => false,
+        };
+        if ended || goal_cancelled_by_user(card_id) || std::time::Instant::now() >= deadline {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     }
 }
