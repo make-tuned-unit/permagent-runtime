@@ -339,12 +339,19 @@ pub struct PairwiseReply {
 /// `None` when it is not a reply (no object, no readable winner): an unreadable
 /// reply is no verdict, never a tie.
 pub fn parse_pairwise_reply(text: &str) -> Option<PairwiseReply> {
-    let start = text.find('{')?;
+    // The verdict is the LAST JSON object carrying a "winner" (reasoning,
+    // possibly with braces from code, may come before it).
     let end = text.rfind('}')?;
-    if end < start {
-        return None;
-    }
-    let value: Value = serde_json::from_str(&text[start..=end]).ok()?;
+    let value: Value = text[..=end]
+        .char_indices()
+        .filter(|&(_, c)| c == '{')
+        .map(|(i, _)| i)
+        .rev()
+        .find_map(|start| {
+            serde_json::from_str::<Value>(&text[start..=end])
+                .ok()
+                .filter(|v| v.get("winner").is_some())
+        })?;
     let winner = Side::parse(value.get("winner")?.as_str()?)?;
     let confidence = value
         .get("confidence")
@@ -705,6 +712,16 @@ pub fn agreement_score(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn pairwise_reply_after_reasoning_with_braces_is_parsed() {
+        let text = "The issue wants `{x}` handled. Candidate A edits `fn f() { a }`.\n\
+                    {\"winner\": \"B\", \"confidence\": 0.7, \"reason\": \"B fixes it\"}";
+        let reply = parse_pairwise_reply(text).expect("parsed");
+        assert_eq!(reply.winner, Side::B);
+        assert!((reply.confidence - 0.7).abs() < 1e-9);
+        assert!(parse_pairwise_reply("no verdict {x: 1}").is_none());
+    }
     use super::*;
 
     fn cand(attempt: u32, tier: LandingTier) -> LandingCandidate {

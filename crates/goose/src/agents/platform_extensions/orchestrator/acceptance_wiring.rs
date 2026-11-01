@@ -967,12 +967,49 @@ const PAIRWISE_ISSUE_PROMPT_MAX_CHARS: usize = 200_000;
 const PAIRWISE_DIFF_MAX_CHARS: usize = 14_000;
 
 const PAIRWISE_SYSTEM_PROMPT: &str = "You compare two candidate changes that each claim to fix \
-the same reported software issue. Decide which change better fixes the issue as reported: the \
-reported behaviour is corrected first, then neighbouring behaviour is not broken, then the \
-change is the smaller and clearer one. Do not prefer a change for being longer, for adding \
-tests, or for appearing first or second. If you cannot tell them apart, answer tie. Reply with \
-strict JSON only, no other text: {\"winner\": \"A\" or \"B\" or \"tie\", \"confidence\": a \
-number from 0 to 1, \"reason\": \"one or two sentences\"}.";
+the same reported software issue. At most one of them may be right. First reason step by step, \
+briefly: what exactly the issue requires (the expected behaviour, its edge cases, and how the \
+project's maintainers would most likely test the fix), then check each candidate against that, \
+including where in the code it makes the change. Prefer the change that produces the expected \
+behaviour where the maintainers would test it; then the one that does not break neighbouring \
+behaviour; then the smaller and clearer one. Do not prefer a change for being longer or for \
+appearing first or second. End your reply with one final line of strict JSON and nothing after \
+it: {\"winner\": \"A\" or \"B\" or \"tie\", \"confidence\": a number from 0 to 1, \
+\"reason\": \"one or two sentences\"}.";
+
+/// Pure: only the source hunks of a unified diff (test, doc and changelog
+/// files dropped), so the comparison is about the fix itself.
+fn source_hunks_only(diff: &str) -> String {
+    let is_noise = |path: &str| {
+        let lower = path.to_ascii_lowercase();
+        lower.starts_with("tests/")
+            || lower.starts_with("testing/")
+            || lower.contains("/tests/")
+            || lower.starts_with("doc/")
+            || lower.starts_with("docs/")
+            || lower.ends_with(".rst")
+            || lower.ends_with(".md")
+            || lower.contains("changelog")
+            || lower.starts_with("changes")
+            || lower.rsplit('/').next().is_some_and(|f| f.starts_with("test_"))
+    };
+    let mut out = String::new();
+    let mut keep = true;
+    for line in diff.split_inclusive('\n') {
+        if let Some(rest) = line.strip_prefix("diff --git a/") {
+            let path = rest.split_whitespace().next().unwrap_or("");
+            keep = !is_noise(path);
+        }
+        if keep {
+            out.push_str(line);
+        }
+    }
+    if out.trim().is_empty() {
+        diff.to_string()
+    } else {
+        out
+    }
+}
 
 fn clip_for_prompt(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
@@ -1006,8 +1043,8 @@ fn pairwise_prompt(issue: &str, diff_a: &str, diff_b: &str) -> String {
     format!(
         "ISSUE:\n{}\n\nCANDIDATE A (diff):\n{}\n\nCANDIDATE B (diff):\n{}\n",
         issue,
-        clip_for_prompt(diff_a, PAIRWISE_DIFF_MAX_CHARS),
-        clip_for_prompt(diff_b, PAIRWISE_DIFF_MAX_CHARS),
+        clip_for_prompt(&source_hunks_only(diff_a), PAIRWISE_DIFF_MAX_CHARS),
+        clip_for_prompt(&source_hunks_only(diff_b), PAIRWISE_DIFF_MAX_CHARS),
     )
 }
 
@@ -3180,6 +3217,17 @@ pub(super) async fn filter_best_tip_first(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn pairwise_diffs_keep_only_source_hunks() {
+        let diff = "diff --git a/src/x.py b/src/x.py\n+fix\ndiff --git a/tests/test_x.py b/tests/test_x.py\n+test\ndiff --git a/CHANGES b/CHANGES\n+note\n";
+        let kept = source_hunks_only(diff);
+        assert!(kept.contains("+fix"));
+        assert!(!kept.contains("+test"));
+        assert!(!kept.contains("+note"));
+        let only_tests = "diff --git a/tests/t.py b/tests/t.py\n+t\n";
+        assert_eq!(source_hunks_only(only_tests), only_tests);
+    }
     use super::*;
 
     /// Jesse 2026-10-22: the unattended best-effort landing is on only for a
