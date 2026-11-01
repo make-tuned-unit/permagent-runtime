@@ -11659,7 +11659,22 @@ pub(crate) async fn dispatch_goal_fn(
                 .get(super::best_of_attempts::BEST_OF_PARTNER_METADATA_KEY)
                 .is_some_and(|v| !v.is_null()),
         })
-        .then(|| task.independent_copy());
+        .then(|| {
+            let mut partner = task.independent_copy();
+            // `PERMAGENT_BEST_OF_PARTNER_PROVIDER` / `_MODEL` (opt-in): the
+            // partner attempt runs on a different model, so the two candidates
+            // differ more than two samples of one model do.
+            if let (Ok(provider), Ok(model)) = (
+                std::env::var("PERMAGENT_BEST_OF_PARTNER_PROVIDER"),
+                std::env::var("PERMAGENT_BEST_OF_PARTNER_MODEL"),
+            ) {
+                if !provider.trim().is_empty() && !model.trim().is_empty() {
+                    partner.provider = Some(provider.trim().to_string());
+                    partner.model = Some(model.trim().to_string());
+                }
+            }
+            partner
+        });
 
     let goal_engine::DispatchedWork {
         run_id: session_id,

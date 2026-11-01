@@ -1099,7 +1099,21 @@ impl GoalEngine for InternalSubagentEngine {
         // Route this goal to its workflow role's model (#730 wiring — configured,
         // else derived) when the orchestrator resolved one; otherwise clone the parent session's
         // provider+model — the single-model fallback, never a baked-in default.
-        let (provider_name, model_config) = match &self.model_override {
+        // Best-of partner on a different model (`PERMAGENT_BEST_OF_PARTNER_MODEL`):
+        // the partner task names that model; use it instead of the engine's.
+        let partner_model = std::env::var("PERMAGENT_BEST_OF_PARTNER_MODEL").ok();
+        let model_override: Option<crate::cost_router::RoleModel> = match (&task.provider, &task.model) {
+            (Some(provider), Some(model))
+                if partner_model.as_deref().map(str::trim) == Some(model.as_str()) =>
+            {
+                Some(crate::cost_router::RoleModel {
+                    provider: provider.clone(),
+                    model: model.clone(),
+                })
+            }
+            _ => self.model_override.clone(),
+        };
+        let (provider_name, model_config) = match &model_override {
             Some(rm) => {
                 let mc = crate::model::ModelConfig::new(&rm.model)
                     .map(|c| c.with_canonical_limits(&rm.provider))
@@ -1134,7 +1148,7 @@ impl GoalEngine for InternalSubagentEngine {
         // passing dispatch into "Unknown provider: <session's own provider>":
         // the old default happened to resolve to a registry-creatable model,
         // and nothing else was holding this path up.
-        let task_provider = match &self.model_override {
+        let task_provider = match &model_override {
             // A role temperature on the session's own model needs a provider
             // built with it; keep the live provider if that cannot be built.
             None if self.temperature.is_some() => {
@@ -1173,7 +1187,7 @@ impl GoalEngine for InternalSubagentEngine {
                 || !crate::cost_router::routing_receipt::cache_absence_measured(&provider_name);
             if crate::cost_router::cache_guard_should_warn(
                 role,
-                self.model_override.is_some(),
+                model_override.is_some(),
                 supports_cache,
             ) {
                 tracing::warn!(
