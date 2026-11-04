@@ -1154,22 +1154,15 @@ mod tests {
             "4. Rerun your reproduction script",
             "5. Run the nearest existing tests with the `verify` tool",
             "think about edge cases",
-            "6. Commit only the files you intended to change",
+            "6. Finish (see Finishing below)",
             "Never push",
             "install anything missing only into that environment",
         ] {
             assert!(prompt.contains(step), "lean prompt lacks {step:?}: {prompt}");
         }
-        let default_template = include_str!("../prompts/subagent_system.md");
-        let committing = default_template
-            .split("# Committing\n")
-            .nth(1)
-            .and_then(|rest| rest.split("\n\n#").next())
-            .expect("the default template has a Committing section");
-        assert!(
-            prompt.contains(&format!("# Committing\n{committing}")),
-            "the lean prompt must carry the Committing section verbatim: {prompt}"
-        );
+        // Lean workers do not commit; the engine checkpoints the worktree.
+        assert!(prompt.contains("# Finishing\nDo not commit"), "{prompt}");
+        assert!(prompt.contains("Never delete untracked files you did not create"));
         assert!(prompt.contains("**Subagent ID**: 20261030_1"));
     }
 

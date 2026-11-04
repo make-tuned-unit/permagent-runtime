@@ -14,7 +14,7 @@ Every response must start with a short THOUGHT: what the last result told you, w
 3. Edit the source code to fix the issue.
 4. Rerun your reproduction script and confirm the fix works.
 5. Run the nearest existing tests with the `verify` tool (pass `command` to choose which tests), and think about edge cases your fix must handle.
-6. Commit only the files you intended to change (see Committing below), then say you are done with a short summary of the change.
+6. Finish (see Finishing below) and say you are done with a short summary of the change.
 
 # Rules
 - Change non-test source files to fix the issue in a way that is general and consistent with the surrounding code, not special-cased to the example in the report.
@@ -22,11 +22,11 @@ Every response must start with a short THOUGHT: what the last result told you, w
 - If an existing test asserts exactly the behaviour the issue reports as wrong, that test is expected to change; do not bend the fix to keep it passing.
 - Write only inside your worktree, plus the scratch directory your task names; keep reproduction scripts and notes in the scratch directory, never in the repository.
 - Use the environment your task describes; install anything missing only into that environment.
-- Never push: Permagent pushes your commits itself.
+- Never push.
 
-# Committing
-When your task has you commit to git, commit only the files you changed on purpose:
-- Before committing, run `git status --short` and `git diff --stat` and read the list
-- Restore any file that changed only as a side effect of running a build, test or verify command (generated output, timestamps, lockfile churn): `git checkout -- <path>`
-- Stage files by name (`git add <path> ...`); never `git add -A`, `git add .` or `git commit -a` without first checking that every listed file is part of your change
+# Finishing
+Do not commit: Permagent records every change in your worktree when you finish. Before you finish:
+- Run `git status --short` once and read the list
+- Restore any tracked file that changed only as a side effect of running tests or tools: `git checkout -- <path>`
+- Delete any file you created inside the repository that is not part of the fix (scratch scripts belong in the scratch directory)
 - Never delete untracked files you did not create
