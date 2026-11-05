@@ -33,6 +33,15 @@ pub struct SubagentPromptContext {
     pub task_instructions: String,
     pub tool_count: usize,
     pub available_tools: String,
+    /// `PERMAGENT_LEAN_BATCH_CALLS=1`: the lean template asks for independent
+    /// commands as several tool calls in one response (mini-swe-agent's
+    /// current config does this). Opt-in so it can be A/B'd.
+    pub batch_calls: bool,
+}
+
+/// Whether the lean worker is asked to batch independent tool calls.
+pub(crate) fn lean_batch_calls_enabled() -> bool {
+    std::env::var("PERMAGENT_LEAN_BATCH_CALLS").is_ok_and(|v| v.trim() == "1")
 }
 
 type AgentMessagesFuture =
@@ -452,6 +461,7 @@ async fn build_subagent_prompt(
                 .map(|t| t.name.to_string())
                 .collect::<Vec<_>>()
                 .join(", "),
+            batch_calls: lean_batch_calls_enabled(),
         },
     )
     .map_err(|e| anyhow!("Failed to render subagent system prompt: {}", e))
@@ -627,8 +637,7 @@ pub fn create_tool_notification(
 mod tests {
     use super::{
         build_subagent_agent, build_subagent_prompt, create_tool_notification,
-        preflight_first_request,
-        runtime_outcome_error, SUBAGENT_TOOL_REQUEST_TYPE,
+        preflight_first_request, runtime_outcome_error, SUBAGENT_TOOL_REQUEST_TYPE,
     };
     use crate::agents::{AgentRunnerConfig, AgentRuntimeOutcome, GoosePlatform};
     use crate::config::permission::PermissionManager;
@@ -1145,7 +1154,10 @@ mod tests {
             "orient from",
             "public_api_call",
         ] {
-            assert!(!lower.contains(banned), "lean prompt says {banned:?}: {prompt}");
+            assert!(
+                !lower.contains(banned),
+                "lean prompt says {banned:?}: {prompt}"
+            );
         }
         for step in [
             "1. Find and read the code relevant to the task.",
@@ -1158,7 +1170,10 @@ mod tests {
             "Never push",
             "install anything missing only into that environment",
         ] {
-            assert!(prompt.contains(step), "lean prompt lacks {step:?}: {prompt}");
+            assert!(
+                prompt.contains(step),
+                "lean prompt lacks {step:?}: {prompt}"
+            );
         }
         let default_template = include_str!("../prompts/subagent_system.md");
         let committing = default_template

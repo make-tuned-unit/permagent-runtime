@@ -328,10 +328,32 @@ pub fn shell_activation_in(layout: &EnvLayout, working_dir: &Path) -> Option<Act
     let persisted = fs::read_to_string(layout.activation_path(&run_id))
         .ok()
         .and_then(|text| serde_json::from_str::<Activation>(&text).ok());
-    Some(persisted.unwrap_or_else(|| Activation {
+    let mut activation = persisted.unwrap_or_else(|| Activation {
         path_prepend: Vec::new(),
         env: hardening_env(layout),
-    }))
+    });
+    with_scratch_env(&mut activation, layout, &run_id);
+    Some(activation)
+}
+
+/// The variable naming the worker's scratch directory in every shell/verify
+/// child. The bootstrap creates the directory before the worker starts, so a
+/// worker can write `$PERMAGENT_SCRATCH/repro.py` directly instead of spending
+/// calls finding or creating a place for it (2026-11-05: ~3-5 setup calls per
+/// SWE task on deepseek-reasoner before this).
+pub const SCRATCH_ENV: &str = "PERMAGENT_SCRATCH";
+
+fn with_scratch_env(activation: &mut Activation, layout: &EnvLayout, run_id: &str) {
+    if activation.env.iter().any(|(k, _)| k == SCRATCH_ENV) {
+        return;
+    }
+    let dir = layout.scratch_dir(run_id);
+    // Recreate it if something removed it: a missing directory would turn the
+    // first `> $PERMAGENT_SCRATCH/x.py` into a failed call.
+    let _ = fs::create_dir_all(&dir);
+    activation
+        .env
+        .push((SCRATCH_ENV.to_string(), dir.display().to_string()));
 }
 
 /// The environment for a process spawned ONCE in a goal worktree (an external
@@ -6237,10 +6259,13 @@ impl EnvironmentReport {
              Python site-packages are hidden on purpose (PYTHONNOUSERSITE=1).",
         );
         out.push_str(&format!(
-            "\n- Scratch directory, outside the worktree: {} — the one place besides the \
-             worktree you may write. Put reproduction scripts, throwaway tests and notes here, \
-             never in the repository.",
-            self.scratch_dir.display()
+            "\n- Scratch directory, outside the worktree: {} — already created, and set as \
+             ${} in every shell command. It is the one place besides the worktree you may \
+             write. Put reproduction scripts, throwaway tests and notes here (for example \
+             `${}/repro.py`), never in the repository.",
+            self.scratch_dir.display(),
+            SCRATCH_ENV,
+            SCRATCH_ENV
         ));
         if self.state == ReportState::Ran {
             out.push_str(&format!(
@@ -7915,6 +7940,50 @@ mod tests {
             .contains(&("PYTHONNOUSERSITE".into(), "1".into())));
         // Ordinary directories are untouched.
         assert!(shell_activation_in(&layout, Path::new("/some/project")).is_none());
+    }
+
+    #[test]
+    fn every_goal_worktree_shell_gets_an_existing_scratch_dir_variable() {
+        let state = tempfile::tempdir().unwrap();
+        let layout = EnvLayout::at(state.path());
+        let parent = tempfile::tempdir().unwrap();
+        let worktree = parent
+            .path()
+            .join(super::super::goal_engine::GOAL_WORKTREES_DIR)
+            .join("scr-1");
+        fs::create_dir_all(&worktree).unwrap();
+        let activation = shell_activation_in(&layout, &worktree).unwrap();
+        let scratch = activation
+            .env
+            .iter()
+            .find(|(k, _)| k == SCRATCH_ENV)
+            .map(|(_, v)| v.clone())
+            .expect("PERMAGENT_SCRATCH is set");
+        assert_eq!(scratch, layout.scratch_dir("scr-1").display().to_string());
+        assert!(
+            Path::new(&scratch).is_dir(),
+            "the directory exists before first use"
+        );
+        // Set once, even when the activation already carries it.
+        let mut again = activation.clone();
+        with_scratch_env(&mut again, &layout, "scr-1");
+        assert_eq!(
+            again.env.iter().filter(|(k, _)| k == SCRATCH_ENV).count(),
+            1
+        );
+        // The env brief names the variable.
+        let report = EnvironmentReport {
+            state: ReportState::Ran,
+            projects: Vec::new(),
+            toolchain_only: Vec::new(),
+            scratch_dir: layout.scratch_dir("scr-1"),
+            log_path: layout.log_path("scr-1"),
+            ready_marker: layout.ready_marker("scr-1"),
+            timeout: Duration::from_secs(1),
+        };
+        assert!(report
+            .brief_section_for(None)
+            .contains("$PERMAGENT_SCRATCH"));
     }
 
     #[test]
