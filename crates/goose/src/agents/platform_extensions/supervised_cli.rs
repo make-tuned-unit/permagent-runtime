@@ -410,6 +410,7 @@ impl GoalEngine for SupervisedCliEngine {
             kill: GoalKill::None,
             // Supervised sessions are steered by the human IN the terminal.
             steer: None,
+            served_model: None,
         })
     }
 }

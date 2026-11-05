@@ -127,8 +127,10 @@ async fn run_partner(
         run_id: session_id,
         join,
         kill,
+        served_model,
         ..
     } = work;
+    record_served_model(&pool, &card_id, &session_id, served_model.as_ref(), "partner").await;
     bo::attach_partner(&card_id, &session_id, kill);
     bo::note_attempt();
     // A cancel that arrived while the worker was starting.

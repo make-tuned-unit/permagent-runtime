@@ -107,11 +107,24 @@ pub(crate) fn record_from_meta(
                 .collect()
         })
         .unwrap_or_default();
-    let worker_provider_model = escalation.or(meta.get("model_routing")).and_then(|r| {
-        let model = r.get("model").and_then(Value::as_str)?;
-        Some(match r.get("provider").and_then(Value::as_str) {
-            Some(p) => format!("{p}/{model}"),
-            None => model.to_string(),
+    // Prefer the model the engine actually served (first attempt), which is
+    // set even when packs pin the route; fall back to the routing record.
+    let served_first = meta
+        .get("served_models")
+        .and_then(Value::as_array)
+        .and_then(|list| list.first())
+        .and_then(|e| {
+            let model = e.get("model").and_then(Value::as_str)?;
+            let provider = e.get("provider").and_then(Value::as_str)?;
+            Some(format!("{provider}/{model}"))
+        });
+    let worker_provider_model = served_first.or_else(|| {
+        escalation.or(meta.get("model_routing")).and_then(|r| {
+            let model = r.get("model").and_then(Value::as_str)?;
+            Some(match r.get("provider").and_then(Value::as_str) {
+                Some(p) => format!("{p}/{model}"),
+                None => model.to_string(),
+            })
         })
     });
     let attempts = meta
@@ -218,6 +231,25 @@ pub(crate) fn record_goal(record: ShadowRecord) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn served_model_wins_over_routing_records_and_fills_pinned_runs() {
+        let pinned = json!({
+            "original_task_contract": {"text": "Fix it."},
+            "served_models": [
+                {"session_id": "s", "attempt": "primary", "provider": "custom_deepseek", "model": "deepseek-reasoner"},
+                {"session_id": "s2", "attempt": "partner", "provider": "minimax", "model": "MiniMax-M2.5"}
+            ],
+        });
+        let rec = record_from_meta("g", &pinned, false, None, "t".into());
+        assert_eq!(rec.features.worker_provider_model.as_deref(), Some("custom_deepseek/deepseek-reasoner"));
+        let routed = json!({
+            "original_task_contract": {"text": "Fix it."},
+            "model_routing": {"provider": "p", "model": "m"},
+        });
+        let rec = record_from_meta("g", &routed, false, None, "t".into());
+        assert_eq!(rec.features.worker_provider_model.as_deref(), Some("p/m"));
+    }
 
     #[test]
     fn x7b_record_round_trips_and_renders_one_line() {

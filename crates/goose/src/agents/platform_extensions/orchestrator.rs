@@ -11682,6 +11682,7 @@ pub(crate) async fn dispatch_goal_fn(
         join,
         kill,
         steer,
+        served_model,
     } = match engine.spawn(task).await {
         Ok(work) => work,
         Err(error) => {
@@ -11699,6 +11700,7 @@ pub(crate) async fn dispatch_goal_fn(
             return Err(error);
         }
     };
+    record_served_model(&pool, card_id, &session_id, served_model.as_ref(), "primary").await;
 
     // If this dispatch future is dropped while persisting its claim, the
     // newly gated internal worker must not remain parked forever. Disarm only
@@ -33547,6 +33549,45 @@ async fn journal_edit_attempt(
 /// N5: card metadata key holding every attempt's end,
 /// `[{session_id, reason, recorded_at}]`, oldest first.
 pub(crate) const ATTEMPT_ENDS_METADATA_KEY: &str = "attempt_ends";
+
+/// Card metadata key: the `(provider, model)` each attempt was actually served
+/// by, as the engine built it — the attribution routing evaluation joins on
+/// (routing_shadow's `worker_provider_model` is null under pinned packs).
+pub(crate) const SERVED_MODELS_METADATA_KEY: &str = "served_models";
+
+/// Append `{session, attempt, provider, model}` for an attempt the engine
+/// served itself. Best-effort: a failure only warns.
+pub(crate) async fn record_served_model(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card_id: &str,
+    session_id: &str,
+    served: Option<&(String, String)>,
+    attempt: &str,
+) {
+    let Some((provider, model)) = served else {
+        return;
+    };
+    let entry = serde_json::json!({
+        "session_id": session_id,
+        "attempt": attempt,
+        "provider": provider,
+        "model": model,
+        "recorded_at": chrono::Utc::now().to_rfc3339(),
+    });
+    if let Err(e) = persist_card_meta(pool, card_id, |meta| {
+        let mut list = meta
+            .get(SERVED_MODELS_METADATA_KEY)
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        list.push(entry.clone());
+        meta.insert(SERVED_MODELS_METADATA_KEY.to_string(), serde_json::Value::Array(list));
+    })
+    .await
+    {
+        tracing::warn!(target: "permagentd::brain", goal_id = %card_id, "could not record the served model: {e}");
+    }
+}
 /// Bound on [`ATTEMPT_ENDS_METADATA_KEY`]'s length.
 const MAX_RECORDED_ATTEMPT_ENDS: usize = 20;
 

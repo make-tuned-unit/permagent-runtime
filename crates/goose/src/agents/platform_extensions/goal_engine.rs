@@ -814,6 +814,10 @@ pub struct DispatchedWork {
     /// bidirectional stdin protocol today). `None` = not steerable; the steer
     /// tool reports that honestly instead of pretending.
     pub steer: Option<std::sync::Arc<SteerHandle>>,
+    /// `(provider, model)` the engine actually built for this attempt, when it
+    /// chose one itself (the internal engine). `None` for external workers,
+    /// which own their model flag. Recorded on the card as `served_models`.
+    pub served_model: Option<(String, String)>,
 }
 
 /// Mid-run steering for a claude external-CLI worker (hardening pass,
@@ -1141,6 +1145,7 @@ impl GoalEngine for InternalSubagentEngine {
                 self.provider.get_model_config(),
             ),
         };
+        let served_model = Some((provider_name.clone(), model_config.model_name.clone()));
         // Session/worktree setup above awaits filesystem and database work.
         // Recheck immediately before the selected adapter is constructed.
         if let Some(reason) = self.applied_route_stale_reason() {
@@ -1363,6 +1368,7 @@ impl GoalEngine for InternalSubagentEngine {
             // In-process subagents have no stdin protocol; steering them is a
             // different seam (session message), not built yet.
             steer: None,
+            served_model,
         })
     }
 }
@@ -1830,6 +1836,7 @@ impl GoalEngine for ExternalCliEngine {
             join,
             kill,
             steer,
+            served_model: None,
         })
     }
 }
