@@ -74,13 +74,6 @@ pub const PUSH_BLOCK_SENTINEL: &str = "permagent-credential-guard://push-disable
 /// Standing constraint appended to every external-CLI worker prompt (#522).
 /// The pushurl override above is the enforcement; this line keeps the worker
 /// from burning its run retrying a push that can never succeed.
-/// Lean profile: the worker does not commit (the engine checkpoints the
-/// worktree at attempt end, staging with generated-artefact excludes), which
-/// saves the git status/diff/add/commit turns (~4 per task on r45-heldout-dsr).
-pub(crate) const LEAN_FINISH_BRIEF: &str = "\n\nIMPORTANT: Do not commit and do not push. \
-Permagent records every change in your worktree when you finish, so leave only the changes that \
-belong to the fix.";
-
 pub(crate) const COMMIT_ONLY_BRIEF: &str =
     "\n\nIMPORTANT: Commit your work in this worktree, but do NOT push. \
 Pushing from this worktree is disabled — Permagent scans your commits for \
@@ -161,7 +154,7 @@ issue's example goes through.\n\
 /// brief (and the task text it carries) is passed through unchanged either way.
 pub(crate) fn worker_task_body(instructions: &str, code_map: &str, lean: bool) -> String {
     if lean {
-        format!("{instructions}{LEAN_FINISH_BRIEF}{LEAN_RESPOND_BRIEF}")
+        format!("{instructions}{COMMIT_ONLY_BRIEF}{LEAN_RESPOND_BRIEF}")
     } else {
         format!("{}{}{}", instructions, code_map, COMMIT_ONLY_BRIEF)
     }
@@ -4709,11 +4702,11 @@ mod tests {
                    from it instead of exploring.\nStart here:\n- examples/pyproject.toml";
         let body = worker_task_body(task, map, true);
         assert!(body.starts_with(task), "{body}");
-        assert_eq!(body, format!("{task}{LEAN_FINISH_BRIEF}{LEAN_RESPOND_BRIEF}"));
+        assert_eq!(body, format!("{task}{COMMIT_ONLY_BRIEF}{LEAN_RESPOND_BRIEF}"));
         assert!(body.contains("Every response MUST contain"));
         assert!(!body.contains("Codebase map"));
         assert!(!body.contains("Orient from it"));
-        assert!(body.contains("do not push"));
+        assert!(body.contains("do NOT push"));
         let scoped = scoped_worker_prompt(&body, Path::new("/w/t"), "\n\nENVIRONMENT: x");
         assert!(scoped.contains("EXECUTION DIRECTORY / WRITABLE ROOT: /w/t"));
         assert!(scoped.contains("ENVIRONMENT: x"));
