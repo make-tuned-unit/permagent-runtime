@@ -1355,6 +1355,16 @@ pub fn create_request(
 /// The suffix is never persisted into the conversation, so next turn's history
 /// is byte-identical to this turn's — the divergence point stays pinned to the
 /// very end of the request, which is the best any prefix cache can do.
+/// An operator-chosen `reasoning_effort` for a model the OpenAI name rules do
+/// not cover: the model's `reasoning_effort` request param, else the
+/// `PERMAGENT_REASONING_EFFORT` config/env value. Blank means unset.
+fn explicit_reasoning_effort(model_config: &ModelConfig) -> Option<String> {
+    model_config
+        .get_config_param::<String>("reasoning_effort", "PERMAGENT_REASONING_EFFORT")
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
 pub fn create_request_split(
     model_config: &ModelConfig,
     system: &SystemPromptParts,
@@ -1432,6 +1442,12 @@ pub fn create_request_split(
         } else {
             effort
         };
+        payload["reasoning_effort"] = json!(effort);
+    } else if let Some(effort) = explicit_reasoning_effort(model_config) {
+        // Other OpenAI-compatible reasoning APIs (DeepSeek's `low`/`high`/
+        // `max`, for one) take the same field. Sent only when the operator
+        // set it, since a provider that does not know the field may reject
+        // the request.
         payload["reasoning_effort"] = json!(effort);
     }
 
@@ -2226,6 +2242,48 @@ mod tests {
     }
 
     #[test]
+    fn non_openai_reasoning_model_sends_effort_only_when_set() -> anyhow::Result<()> {
+        let mut model_config = ModelConfig {
+            model_name: "deepseek-reasoner".to_string(),
+            context_limit: Some(4096),
+            temperature: None,
+            max_tokens: Some(1024),
+            toolshim: false,
+            toolshim_model: None,
+            fast_model_config: None,
+            request_params: None,
+            reasoning: None,
+        };
+        let unset = create_request(
+            &model_config,
+            "system",
+            &[],
+            &[],
+            &ImageFormat::OpenAi,
+            false,
+        )?;
+        if std::env::var("PERMAGENT_REASONING_EFFORT").is_err() {
+            assert!(unset.get("reasoning_effort").is_none());
+        }
+        model_config.request_params = Some(
+            [("reasoning_effort".to_string(), json!("low"))]
+                .into_iter()
+                .collect(),
+        );
+        let set = create_request(
+            &model_config,
+            "system",
+            &[],
+            &[],
+            &ImageFormat::OpenAi,
+            false,
+        )?;
+        assert_eq!(set.get("reasoning_effort").unwrap(), "low");
+        assert_eq!(set.get("model").unwrap(), "deepseek-reasoner");
+        Ok(())
+    }
+
+    #[test]
     fn test_create_request_gpt_5_6_with_tools_downgrades_reasoning_effort() -> anyhow::Result<()> {
         // gpt-5.6 family + function tools on chat/completions: any effort other
         // than "none" is rejected by the API, so create_request must downgrade.
@@ -2479,7 +2537,8 @@ data: [DONE]
     }
 
     #[tokio::test]
-    async fn streamed_usage_inherits_only_a_consistent_model_observed_in_same_response() -> anyhow::Result<()> {
+    async fn streamed_usage_inherits_only_a_consistent_model_observed_in_same_response(
+    ) -> anyhow::Result<()> {
         let response_lines = r#"
 data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"served-model-v2","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}
 data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}
@@ -2488,7 +2547,12 @@ data: [DONE]
         let result = run_streaming_test(response_lines).await?;
         assert_usage_yielded_once(&result, 10, 2, 12);
         assert_eq!(
-            result.usage.as_ref().unwrap().served_model_observed.as_deref(),
+            result
+                .usage
+                .as_ref()
+                .unwrap()
+                .served_model_observed
+                .as_deref(),
             Some("served-model-v2")
         );
 
