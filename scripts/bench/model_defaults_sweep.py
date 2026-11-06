@@ -130,6 +130,12 @@ def run_one(task, label, provider, model, keep=False):
     env.pop("CARGO_TARGET_DIR", None)
     env["PERMAGENT_PATH_ROOT"] = data
     env["GOOSE_MODE"] = "auto"
+    # 2026-11-06 (H1 repair): the CLI's unset-variable drain default rose from
+    # 240 s to 3600 s, which outlasts this script's subprocess timeout — the
+    # SIGKILL below cannot be caught, so nothing would park or salvage. Set the
+    # drain explicitly, the way crates/permagent-eval's headless_drain_secs
+    # does (timeout minus a minute of margin), so the drain ends first.
+    env["PERMAGENT_HEADLESS_DRAIN_SECS"] = str(max(task["harness_timeout"] - 60, 0))
     for role in PACK_ROLES:
         env[f"PERMAGENT_PACK_{role}_PROVIDER"] = provider
         env[f"PERMAGENT_PACK_{role}_MODEL"] = model

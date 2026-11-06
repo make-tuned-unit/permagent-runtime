@@ -112,13 +112,25 @@ mod worker_session_tests {
     }
 
     /// 2026-11-06 (H1): the eval always passes the variable to its child, so
-    /// the new default can never reach a benchmark run.
+    /// the new default can never reach a benchmark run. The in-repo bench
+    /// scripts that drive `permagent run` under an external subprocess
+    /// timeout (an uncatchable SIGKILL) must set it too, or the 3600 s default
+    /// outlasts that timeout and nothing parks or salvages (H1 repair round).
     #[test]
     fn the_eval_always_sets_the_headless_drain_variable() {
         let runner = include_str!("../../permagent-eval/src/runner.rs");
         assert!(runner.contains("\"PERMAGENT_HEADLESS_DRAIN_SECS\".to_string(),"));
         let swe = include_str!("../../permagent-eval/src/swe_branch.rs");
         assert!(swe.contains("\"PERMAGENT_HEADLESS_DRAIN_SECS\","));
+        let sweep = include_str!("../../../scripts/bench/model_defaults_sweep.py");
+        assert!(sweep.contains(
+            "env[\"PERMAGENT_HEADLESS_DRAIN_SECS\"] = str(max(task[\"harness_timeout\"] - 60, 0))"
+        ));
+        let polyglot = include_str!("../../../scripts/bench/polyglot_bench.py");
+        assert!(polyglot.contains(
+            "run_env[\"PERMAGENT_HEADLESS_DRAIN_SECS\"] = str(max(args.timeout - 60, 0))"
+        ));
+        assert!(polyglot.contains("env=run_env"));
     }
 
     #[tokio::test]

@@ -271,7 +271,14 @@ def cmd_run(args):
         print(f"[{now()}] run {task['name']} ({args.label}) ...", flush=True)
         t0 = time.time()
         try:
-            proc = subprocess.run(cmd, cwd=ws_label, capture_output=True,
+            # 2026-11-06 (H1 repair): the CLI's unset-variable drain default
+            # rose from 240 s to 3600 s, which outlasts --timeout; the SIGKILL
+            # that timeout sends cannot be caught, so nothing would park or
+            # salvage. Set the drain explicitly, the way crates/permagent-eval's
+            # headless_drain_secs does (timeout minus a minute of margin).
+            run_env = dict(os.environ)
+            run_env["PERMAGENT_HEADLESS_DRAIN_SECS"] = str(max(args.timeout - 60, 0))
+            proc = subprocess.run(cmd, cwd=ws_label, capture_output=True, env=run_env,
                                   text=True, timeout=args.timeout, stdin=subprocess.DEVNULL)
             rc, out, err, timed_out = proc.returncode, proc.stdout, proc.stderr, False
         except subprocess.TimeoutExpired as e:
