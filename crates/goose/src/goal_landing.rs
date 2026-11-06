@@ -358,6 +358,127 @@ pub(crate) fn paths_match(a: &str, b: &str) -> bool {
     }
 }
 
+/// 2026-11-06 (B3, area-3-build-harness.md B8): `git` without the output trim
+/// `git` applies — porcelain status lines start with a meaningful space.
+async fn git_raw(root: &str, args: &[&str]) -> Option<(bool, String)> {
+    let out = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    Some((
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    ))
+}
+
+/// One `git status --porcelain=v1 -z` entry: the two-letter code and the path
+/// (the destination path for a rename or copy).
+fn parse_porcelain_z(raw: &str) -> Vec<(String, String)> {
+    let mut entries = Vec::new();
+    let mut fields = raw.split('\0').filter(|f| !f.is_empty());
+    while let Some(field) = fields.next() {
+        if field.len() < 4 {
+            continue;
+        }
+        let (code, path) = (field[..2].to_string(), field[3..].to_string());
+        // A rename/copy entry is followed by its source path as its own field.
+        if code.starts_with('R') || code.starts_with('C') {
+            let _ = fields.next();
+        }
+        entries.push((code, path));
+    }
+    entries
+}
+
+/// 2026-11-06 (B3, area-3-build-harness.md B8): the porcelain entries that
+/// make landing unsafe, given the files the incoming change touches. A
+/// tracked modification blocks (the user's in-progress edits), except a
+/// regenerated artefact the harness already classifies
+/// (`goal_engine::is_generated_artefact_path`: `__pycache__/`, `*.pyc`, …).
+/// An untracked file blocks only when the incoming change would write it
+/// (or a path that contains it, or one inside it). Returns the blocking
+/// paths, in status order.
+fn blocking_status_paths(entries: &[(String, String)], incoming: &[String]) -> Vec<String> {
+    let collides = |path: &str| {
+        let path = path.trim_end_matches('/');
+        incoming.iter().any(|p| {
+            p == path || p.starts_with(&format!("{path}/")) || path.starts_with(&format!("{p}/"))
+        })
+    };
+    entries
+        .iter()
+        .filter(|(code, path)| {
+            if code == "!!" {
+                return false;
+            }
+            let untracked = code == "??";
+            let generated =
+                crate::agents::platform_extensions::goal_engine::is_generated_artefact_path(path);
+            if !untracked && !generated {
+                return true;
+            }
+            collides(path)
+        })
+        .map(|(_, path)| path.clone())
+        .collect()
+}
+
+/// 2026-11-06 (B3): why `root` cannot be fast-forwarded onto `head_commit`
+/// without touching the user's own work, or `None` when it can. Product runs
+/// only — the benchmark protocol keeps the strict any-output check in
+/// [`land`].
+async fn landing_blocking_changes(root: &str, head_commit: &str) -> Option<String> {
+    let status = match git_raw(
+        root,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+    )
+    .await
+    {
+        Some((true, raw)) => raw,
+        _ => return Some("could not read git status".to_string()),
+    };
+    let entries = parse_porcelain_z(&status);
+    if entries.is_empty() {
+        return None;
+    }
+    // What the fast-forward would write. Unreadable (e.g. an unknown head) is
+    // an empty set: the merge below then reports its own failure.
+    let incoming: Vec<String> = match git_raw(
+        root,
+        &["diff", "--name-only", "-z", "HEAD", head_commit, "--"],
+    )
+    .await
+    {
+        Some((true, raw)) => raw
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let blocking = blocking_status_paths(&entries, &incoming);
+    if blocking.is_empty() {
+        return None;
+    }
+    const SHOWN: usize = 5;
+    let mut named = blocking
+        .iter()
+        .take(SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if blocking.len() > SHOWN {
+        named.push_str(&format!(", and {} more", blocking.len() - SHOWN));
+    }
+    Some(format!(
+        "the project root has uncommitted changes ({named})"
+    ))
+}
+
 /// Fast-forward the project's trunk onto an approved goal's work.
 pub async fn land(req: &LandRequest) -> LandOutcome {
     let root = req.repo_root.as_str();
@@ -375,16 +496,33 @@ pub async fn land(req: &LandRequest) -> LandOutcome {
     // Never fast-forward over uncommitted work: `merge --ff-only` can overwrite
     // a dirty tree's files, and the user's in-progress edits are not ours to
     // move.
-    match git(root, &["status", "--porcelain"]).await {
-        Some((_, dirty)) if !dirty.is_empty() => {
-            return LandOutcome::Skipped(format!(
-                "the project root has uncommitted changes, so {} was left untouched. \
-                 Commit or stash them, then merge {}.",
-                trunk, req.branch
-            ));
+    //
+    // 2026-11-06 (B3, area-3-build-harness.md B8): this used to refuse on ANY
+    // `git status --porcelain` output, untracked files included, so running a
+    // repo's tests once (an untracked `__pycache__/`) or a stray `.DS_Store`
+    // blocked every landing. A fast-forward never touches an untracked file
+    // the incoming change does not add, so outside the benchmark protocol only
+    // tracked modifications block, plus untracked files the goal's own change
+    // would overwrite (git refuses those itself, and the reason is named here
+    // instead of surfacing as a misleading "needs merge"). Benchmark runs keep
+    // the strict check byte for byte.
+    if crate::security::write_jail::benchmark_protocol_fence_active() {
+        match git(root, &["status", "--porcelain"]).await {
+            Some((_, dirty)) if !dirty.is_empty() => {
+                return LandOutcome::Skipped(format!(
+                    "the project root has uncommitted changes, so {} was left untouched. \
+                     Commit or stash them, then merge {}.",
+                    trunk, req.branch
+                ));
+            }
+            None => return LandOutcome::Skipped("could not read git status".to_string()),
+            _ => {}
         }
-        None => return LandOutcome::Skipped("could not read git status".to_string()),
-        _ => {}
+    } else if let Some(reason) = landing_blocking_changes(root, &req.head_commit).await {
+        return LandOutcome::Skipped(format!(
+            "{reason}, so {} was left untouched. Commit or stash them, then merge {}.",
+            trunk, req.branch
+        ));
     }
 
     // Already contains it? Then approval is idempotent rather than an error.
@@ -715,5 +853,97 @@ mod tests {
         verify_worktree_landing_target(&root, Some(&base), Some(&root))
             .await
             .expect("a matching known working dir plus real ancestry must be accepted");
+    }
+
+    // ── 2026-11-06 (B3, area-3-build-harness.md B8): untracked caches ─────
+
+    fn land_req(repo: &tempfile::TempDir, head: &str) -> LandRequest {
+        LandRequest {
+            repo_root: repo.path().to_string_lossy().into_owned(),
+            branch: "goal/run-1".to_string(),
+            head_commit: head.to_string(),
+        }
+    }
+
+    /// QA: running the tests once left `__pycache__/` untracked in the
+    /// project root, and landing refused with "uncommitted changes". An
+    /// untracked cache or an unrelated untracked file the fast-forward never
+    /// writes must not block it.
+    #[tokio::test]
+    async fn untracked_caches_and_unrelated_files_do_not_block_landing() {
+        let (repo, _base, head) = repo_with_base_and_goal_branch();
+        let root = repo.path();
+        std::fs::create_dir_all(root.join("__pycache__")).unwrap();
+        std::fs::write(root.join("__pycache__/calc.cpython-312.pyc"), "x").unwrap();
+        std::fs::write(root.join(".DS_Store"), "x").unwrap();
+        std::fs::write(root.join("notes-in-progress.md"), "mine").unwrap();
+
+        let outcome = land(&land_req(&repo, &head)).await;
+        assert!(
+            matches!(outcome, LandOutcome::FastForwarded { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(git_in(root, &["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            std::fs::read_to_string(root.join("notes-in-progress.md")).unwrap(),
+            "mine",
+            "the user's untracked file is left exactly as it was"
+        );
+    }
+
+    /// The user's in-progress edit to a TRACKED file still blocks, unchanged.
+    #[tokio::test]
+    async fn a_tracked_modification_still_blocks_landing() {
+        let (repo, base, head) = repo_with_base_and_goal_branch();
+        let root = repo.path();
+        std::fs::write(root.join("README.md"), "edited by the user\n").unwrap();
+
+        match land(&land_req(&repo, &head)).await {
+            LandOutcome::Skipped(reason) => {
+                assert!(reason.contains("uncommitted changes"), "{reason}");
+                assert!(reason.contains("README.md"), "{reason}");
+            }
+            other => panic!("expected Skipped, got {other:?}"),
+        }
+        assert_eq!(git_in(root, &["rev-parse", "HEAD"]), base);
+    }
+
+    /// An untracked file the incoming change would overwrite blocks, and is
+    /// named, rather than surfacing as git's own refusal ("needs merge").
+    #[tokio::test]
+    async fn an_untracked_file_the_change_would_overwrite_blocks_landing() {
+        let (repo, base, head) = repo_with_base_and_goal_branch();
+        let root = repo.path();
+        std::fs::write(root.join("work.txt"), "the user's own\n").unwrap();
+
+        match land(&land_req(&repo, &head)).await {
+            LandOutcome::Skipped(reason) => assert!(reason.contains("work.txt"), "{reason}"),
+            other => panic!("expected Skipped, got {other:?}"),
+        }
+        assert_eq!(git_in(root, &["rev-parse", "HEAD"]), base);
+        assert_eq!(
+            std::fs::read_to_string(root.join("work.txt")).unwrap(),
+            "the user's own\n"
+        );
+    }
+
+    #[test]
+    fn blocking_status_paths_classifies_entries() {
+        let entries = parse_porcelain_z(
+            " M src/app.py\0?? __pycache__/x.pyc\0?? scratch.txt\0R  new.py\0old.py\0 M pkg/__pycache__/y.pyc\0?? out/\0",
+        );
+        assert_eq!(entries.len(), 6, "{entries:?}");
+        assert_eq!(entries[3], ("R ".to_string(), "new.py".to_string()));
+        let incoming = vec!["out/gen.txt".to_string()];
+        assert_eq!(
+            blocking_status_paths(&entries, &incoming),
+            vec![
+                "src/app.py".to_string(),
+                "new.py".to_string(),
+                "out/".to_string()
+            ],
+            "tracked edits block; caches and unrelated untracked files do not; an \
+             untracked path the change writes into does"
+        );
     }
 }

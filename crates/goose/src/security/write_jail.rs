@@ -1375,6 +1375,27 @@ fn read_fence_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// 2026-11-06 (B3, docs/qa/flow-tests-2026-11-06/area-3-build-harness.md
+/// B8/B11): is this run under the benchmark protocol, i.e. is either worker
+/// fence (`PERMAGENT_WORKER_READ_FENCE` or `PERMAGENT_WORKER_NETWORK_FENCE`)
+/// on? Only the eval runner turns these on. Product fixes that relax a check
+/// for real repositories use this to keep benchmark runs exactly as they
+/// were.
+pub fn benchmark_protocol_fence_active() -> bool {
+    if read_fence_enabled() {
+        return true;
+    }
+    let config = Config::global();
+    let key = crate::agents::platform_extensions::developer::shell::WORKER_NETWORK_FENCE_KEY;
+    if let Ok(on) = config.get_param::<bool>(key) {
+        return on;
+    }
+    config
+        .get_param::<i64>(key)
+        .map(|n| n == 1)
+        .unwrap_or(false)
+}
+
 /// A path the fence refused: the word as written and where it resolves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeniedPath {

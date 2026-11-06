@@ -1039,6 +1039,76 @@ fn project_root_contains(project: &crate::projects::Project, dir: &str) -> bool 
     })
 }
 
+/// 2026-11-06 (B3, docs/qa/flow-tests-2026-11-06/area-3-build-harness.md
+/// B11): the coding harness launched in a folder no registered project
+/// contains used to fail LATE and hidden. The coordinator's first
+/// `decompose_roadmap` came back "Project '<cwd>' not found. Available
+/// project slugs: personal", the terminal showed only the model's paraphrase,
+/// and the run burned its turns. Nothing in the product registers a folder
+/// as a project automatically (projects are created from the Projects tab or
+/// `POST /api/projects`), so the launch checks up front and refuses with
+/// this message instead. `None` when an active project's `root_path`
+/// contains `working_dir` (the same containment rule the roadmap tools
+/// resolve with).
+pub async fn harness_launch_project_problem(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    working_dir: &std::path::Path,
+) -> Option<String> {
+    let canonical = working_dir
+        .canonicalize()
+        .unwrap_or_else(|_| working_dir.to_path_buf());
+    let dir = canonical.to_string_lossy().into_owned();
+    // A database we cannot read is not proof the folder is unregistered:
+    // say nothing and let the run report whatever it hits.
+    let projects = crate::projects::list_projects(pool, None).await.ok()?;
+    let mut containing: Vec<&crate::projects::Project> = projects
+        .iter()
+        .filter(|p| project_root_contains(p, &dir))
+        .collect();
+    if containing.iter().any(|p| p.status == "active") {
+        return None;
+    }
+    containing.sort_by_key(|p| std::cmp::Reverse(p.root_path.as_deref().map(str::len)));
+
+    let git_root = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&canonical)
+        .args(["rev-parse", "--show-toplevel"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+    let suggested_root = git_root.clone().unwrap_or_else(|| dir.clone());
+
+    let mut message = if let Some(inactive) = containing.first() {
+        format!(
+            "The coding harness needs an active Permagent project for {dir}. Project '{}' \
+             (slug '{}') contains it but is {}, so goals cannot be created or landed there. \
+             Set it back to active in Permagent → Projects, then rerun.",
+            inactive.name, inactive.slug, inactive.status
+        )
+    } else {
+        format!(
+            "The coding harness needs a registered Permagent project for {dir}, and no project's \
+             root contains it, so it could not create a roadmap or land the result. Register \
+             it first: in Permagent open Projects → New project and set the root path to \
+             {suggested_root} (or POST /api/projects with {{\"name\": \"…\", \"rootPath\": \
+             \"{suggested_root}\"}} on the daemon), then rerun from that folder."
+        )
+    };
+    if git_root.is_none() {
+        message.push_str(&format!(
+            " {dir} is also not inside a git repository; goal workers need one with at least \
+             one commit (git init && git add -A && git commit -m init)."
+        ));
+    }
+    message.push_str(" Nothing was sent to a model.");
+    Some(message)
+}
+
 /// J3 (2026-09-29 benchmark forensics: in 3 of 4 runs the coordinator passed
 /// the prompt's `org/repo` as `project_id_or_slug`, got "not found" and spent
 /// a turn retrying). An explicit roadmap-tool project value that matches a
@@ -19169,6 +19239,43 @@ pub async fn nudge_dispatch_ready_goals(
     // called.
     let dispatch_hook = goal_dispatch_hook_snapshot();
     dispatch_ready_goals_with(pool, project_id, dispatch_hook.as_deref(), reason).await
+}
+
+/// 2026-11-06 (B3, docs/qa/flow-tests-2026-11-06/area-3-build-harness.md B7):
+/// a goal inserted through `POST /api/projects/{id}/roadmap/goals` with its
+/// dependencies already satisfied lands straight in Ready
+/// (`goal_transition::insert_roadmap_goal`, whose doc promises "so
+/// auto-dispatch picks them up"), but nothing nudged the dispatcher: the D10
+/// hook fires only on promotion and unpark, so the card sat Ready with
+/// `attempt_count 0` forever and nothing reached the Decision Inbox. This is
+/// that missing trigger: when `inserted` is in the Ready column, nudge the
+/// same arbiter every other trigger uses (pause tag, column gate, budget and
+/// the atomic Ready→InProgress claim all still decide). A Triage insert waits
+/// for its dependencies as before. Returns how many goals started.
+pub async fn dispatch_after_roadmap_insert(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    project_id: &str,
+    inserted: &cards::Card,
+) -> u32 {
+    let dispatch_hook = goal_dispatch_hook_snapshot();
+    dispatch_after_roadmap_insert_with(pool, project_id, inserted, dispatch_hook.as_deref()).await
+}
+
+/// [`dispatch_after_roadmap_insert`] with an injected dispatcher (tests).
+pub(crate) async fn dispatch_after_roadmap_insert_with(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    project_id: &str,
+    inserted: &cards::Card,
+    dispatch: Option<&GoalDispatchHook>,
+) -> u32 {
+    let in_ready = match cards::get_column(pool, &inserted.column_id).await {
+        Ok(Some(column)) => column.state_binding.as_deref() == Some("ready"),
+        _ => false,
+    };
+    if !in_ready {
+        return 0;
+    }
+    dispatch_ready_goals_with(pool, project_id, dispatch, "roadmap goal inserted").await
 }
 
 /// Promote a completed goal's dependents Triage→Ready, then dispatch whatever
@@ -77935,6 +78042,110 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         );
     }
 
+    // ── 2026-11-06 (B3, area-3-build-harness.md B11): launch-time project check ──
+
+    fn b3_git_repo(dir: &std::path::Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["init", "-q"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    }
+
+    #[tokio::test]
+    async fn harness_launch_check_passes_inside_a_registered_project() {
+        let pool = test_pool().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        b3_git_repo(&root);
+        crate::projects::create_project(
+            &pool,
+            crate::projects::CreateProject {
+                name: "Registered".to_string(),
+                root_path: Some(root.to_str().unwrap().to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let sub = root.join("src");
+        std::fs::create_dir_all(&sub).unwrap();
+        assert_eq!(harness_launch_project_problem(&pool, &root).await, None);
+        assert_eq!(harness_launch_project_problem(&pool, &sub).await, None);
+    }
+
+    #[tokio::test]
+    async fn harness_launch_check_refuses_an_unregistered_folder_with_an_actionable_message() {
+        let pool = test_pool().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("unregistered-repo");
+        b3_git_repo(&repo);
+        let message = harness_launch_project_problem(&pool, &repo.join("."))
+            .await
+            .expect("an unregistered git repo must be refused up front");
+        let toplevel = repo.canonicalize().unwrap();
+        assert!(message.contains("Projects → New project"), "{message}");
+        assert!(message.contains(toplevel.to_str().unwrap()), "{message}");
+        assert!(message.contains("Nothing was sent to a model"), "{message}");
+        assert!(
+            !message.contains("not inside a git repository"),
+            "{message}"
+        );
+
+        let plain = tmp.path().join("not-a-repo");
+        std::fs::create_dir_all(&plain).unwrap();
+        // A temp dir can sit under some unrelated repo on a dev machine; only
+        // assert the git hint when git agrees there is none.
+        let in_git = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&plain)
+            .args(["rev-parse", "--show-toplevel"])
+            .output()
+            .unwrap()
+            .status
+            .success();
+        let message = harness_launch_project_problem(&pool, &plain).await.unwrap();
+        assert_eq!(
+            message.contains("not inside a git repository"),
+            !in_git,
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn harness_launch_check_names_an_inactive_project_that_contains_the_folder() {
+        let pool = test_pool().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        b3_git_repo(&root);
+        let project = crate::projects::create_project(
+            &pool,
+            crate::projects::CreateProject {
+                name: "Shelved".to_string(),
+                root_path: Some(root.to_str().unwrap().to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        crate::projects::update_project(
+            &pool,
+            &project.id,
+            crate::projects::UpdateProject {
+                status: Some("archived".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let message = harness_launch_project_problem(&pool, &root).await.unwrap();
+        assert!(message.contains("'Shelved'"), "{message}");
+        assert!(message.contains("archived"), "{message}");
+    }
+
     #[tokio::test]
     async fn decompose_project_resolution_prefers_the_working_directory_project() {
         let pool = test_pool().await;
@@ -78608,6 +78819,114 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             "in_progress",
             "the dispatched dependent must leave Ready"
         );
+    }
+
+    /// 2026-11-06 (B3, area-3-build-harness.md B7): a goal created Ready over
+    /// the roadmap API sat Ready with `attempt_count 0` forever. The insert
+    /// trigger must start it.
+    #[tokio::test]
+    async fn a_goal_inserted_ready_over_the_api_is_dispatched() {
+        use crate::projects::PERSONAL_PROJECT_ID;
+        let pool = test_pool().await;
+        crate::cards::seed_goal_columns(&pool, PERSONAL_PROJECT_ID)
+            .await
+            .unwrap();
+        let card = crate::goal_transition::insert_roadmap_goal(
+            &pool,
+            PERSONAL_PROJECT_ID,
+            crate::goal_transition::NewRoadmapGoal {
+                title: "Root goal created over HTTP".to_string(),
+                ..Default::default()
+            },
+            crate::decisions::ACTOR_JESSE,
+        )
+        .await
+        .unwrap();
+        assert_eq!(state_of(&pool, &card.id).await, "ready");
+
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let dispatcher = recording_dispatcher(std::sync::Arc::clone(&seen), Some(pool.clone()));
+        let started = dispatch_after_roadmap_insert_with(
+            &pool,
+            PERSONAL_PROJECT_ID,
+            &card,
+            Some(&dispatcher),
+        )
+        .await;
+
+        assert_eq!(started, 1);
+        assert!(seen.lock().unwrap().contains(&card.id));
+        assert_eq!(state_of(&pool, &card.id).await, "in_progress");
+    }
+
+    /// The insert trigger adds no eligibility rule: a Triage insert (unmet
+    /// dependency) starts nothing, and a paused roadmap still dispatches
+    /// nothing.
+    #[tokio::test]
+    async fn the_insert_trigger_respects_triage_and_a_paused_roadmap() {
+        use crate::projects::PERSONAL_PROJECT_ID;
+        let pool = test_pool().await;
+        crate::cards::seed_goal_columns(&pool, PERSONAL_PROJECT_ID)
+            .await
+            .unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let dispatcher = recording_dispatcher(std::sync::Arc::clone(&seen), Some(pool.clone()));
+
+        let parent = crate::goal_transition::insert_roadmap_goal(
+            &pool,
+            PERSONAL_PROJECT_ID,
+            crate::goal_transition::NewRoadmapGoal {
+                title: "Parent".to_string(),
+                ..Default::default()
+            },
+            crate::decisions::ACTOR_JESSE,
+        )
+        .await
+        .unwrap();
+        crate::projects::add_tag(&pool, PERSONAL_PROJECT_ID, "roadmap_paused")
+            .await
+            .unwrap();
+        assert_eq!(
+            dispatch_after_roadmap_insert_with(
+                &pool,
+                PERSONAL_PROJECT_ID,
+                &parent,
+                Some(&dispatcher)
+            )
+            .await,
+            0,
+            "a paused roadmap dispatches nothing"
+        );
+        assert_eq!(state_of(&pool, &parent.id).await, "ready");
+        crate::projects::remove_tag(&pool, PERSONAL_PROJECT_ID, "roadmap_paused")
+            .await
+            .unwrap();
+
+        let child = crate::goal_transition::insert_roadmap_goal(
+            &pool,
+            PERSONAL_PROJECT_ID,
+            crate::goal_transition::NewRoadmapGoal {
+                title: "Child waiting on parent".to_string(),
+                depends_on: vec![parent.id.clone()],
+                ..Default::default()
+            },
+            crate::decisions::ACTOR_JESSE,
+        )
+        .await
+        .unwrap();
+        assert_eq!(state_of(&pool, &child.id).await, "triage");
+        assert_eq!(
+            dispatch_after_roadmap_insert_with(
+                &pool,
+                PERSONAL_PROJECT_ID,
+                &child,
+                Some(&dispatcher)
+            )
+            .await,
+            0,
+            "a Triage insert waits for its dependencies"
+        );
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
