@@ -108,7 +108,7 @@ async fn desktop_launch() -> Json<serde_json::Value> {
     }))
 }
 
-pub fn routes(_state: Arc<AppState>) -> Router {
+pub fn routes(state: Arc<AppState>) -> Router {
     // LOOPBACK-ONLY. `/api/desktop/launch` spawns a process, and these routes
     // sit on the unauthenticated public rail alongside the browser bridges —
     // which each carry this same guard for the same reason. Without it, any
@@ -118,7 +118,8 @@ pub fn routes(_state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/desktop/status", get(desktop_status))
         .route("/api/desktop/launch", post(desktop_launch))
-        .layer(axum::middleware::from_fn(
+        .layer(axum::middleware::from_fn_with_state(
+            crate::middleware::loopback::BridgeAuth::from_app(&state),
             crate::middleware::loopback::require_loopback,
         ))
 }

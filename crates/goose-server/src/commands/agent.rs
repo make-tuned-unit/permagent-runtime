@@ -174,6 +174,11 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
             axum::http::HeaderName::from_static("last-event-id"),
         ]);
 
+    // 2026-11-06 (QA Area 6 S1): mint the local bridge credential BEFORE the
+    // router snapshots it. Loopback alone can't gate the bridge routes behind
+    // `tailscale serve`; this per-start token (0600 file + in-process copy) can.
+    // Deliberately NOT in CORS allow_headers: no web page may send it.
+    permagent::security::bridge_credential::install_for_daemon();
     let app = crate::routes::configure(app_state.clone()).layer(cors);
 
     let addr = settings.socket_addr();
