@@ -20,8 +20,20 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
     @Published var ambiguousProjects: [WatchProject] = []
     @Published var resolvedProject: WatchProject?
     @Published var projects: [WatchProject] = []
+    /// The shown transcript came from a late retry, not the note in hand:
+    /// it is never auto-saved, the user picks its project.
+    @Published var noteIsRecovered = false
 
     private var pendingNoteId: String?
+    // 2026-11-06 (QA flow-tests Area 6, S2 repair): the iPhone now keeps a
+    // failed recording and retries it later (next launch / next delivery).
+    // Such a late transcript must not overwrite the draft in hand or be
+    // auto-saved into whatever project is selected *now* — and the phone
+    // deletes its audio once it has sent the text — so unmatched transcripts
+    // are queued here (persisted) and offered one at a time for an explicit
+    // project choice.
+    private static let recoveredTranscriptsKey = "watchRelay.recoveredTranscripts.v1"
+    private var recoveredTranscripts: [String] = []
     private struct QueuedRecording: Codable, Equatable {
         let path: String
         let id: String
@@ -42,7 +54,9 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
         session.delegate = self
         session.activate()
         loadPendingRecordings()
+        loadRecoveredTranscripts()
         flushQueue()
+        offerRecoveredNote()
     }
 
     func ping() {
@@ -69,6 +83,12 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
             chatThinking = true
             chatText = ""
         } else {
+            if noteIsRecovered, noteSaved == nil, !noteTranscript.isEmpty {
+                // A recovered note was on screen but not saved yet: keep it.
+                recoveredTranscripts.insert(noteTranscript, at: 0)
+                persistRecoveredTranscripts()
+            }
+            noteIsRecovered = false
             noteBusy = true
             noteTranscript = ""
             noteSaved = nil
@@ -92,7 +112,9 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
     func prepareNextNote() {
         noteTranscript = ""
         noteSaved = nil
+        noteIsRecovered = false
         notice = nil
+        offerRecoveredNote()
     }
 
     func listProjects() {
@@ -221,6 +243,18 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
                 if let err = reply.error { notice = err }
             }
         case "transcript":
+            guard reply.id == pendingNoteId else {
+                // A late retry of an earlier recording (see recoveredTranscripts).
+                let text = reply.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if reply.error == nil, !text.isEmpty {
+                    recoveredTranscripts.append(text)
+                    persistRecoveredTranscripts()
+                    offerRecoveredNote()
+                }
+                return
+            }
+            // Any later reply for this id is a retry, handled as recovered.
+            pendingNoteId = nil
             responseWatchdog?.cancel()
             noteBusy = false
             if let err = reply.error {
@@ -257,6 +291,7 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
             noteBusy = false
             if reply.ok {
                 noteSaved = reply.text ?? "Saved."
+                noteIsRecovered = false
                 notice = nil
             } else {
                 notice = reply.error
@@ -319,6 +354,33 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
         }
     }
 
+    /// Put the oldest recovered transcript on screen when no note is in hand.
+    private func offerRecoveredNote() {
+        guard !noteBusy, noteTranscript.isEmpty, noteSaved == nil,
+              !recoveredTranscripts.isEmpty else { return }
+        noteTranscript = recoveredTranscripts.removeFirst()
+        persistRecoveredTranscripts()
+        noteIsRecovered = true
+        notice = "Recovered an earlier note — choose a project to save it."
+        if projects.isEmpty { listProjects() }
+    }
+
+    private func loadRecoveredTranscripts() {
+        guard recoveredTranscripts.isEmpty,
+              let stored = UserDefaults.standard.stringArray(forKey: Self.recoveredTranscriptsKey) else {
+            return
+        }
+        recoveredTranscripts = stored
+    }
+
+    private func persistRecoveredTranscripts() {
+        if recoveredTranscripts.isEmpty {
+            UserDefaults.standard.removeObject(forKey: Self.recoveredTranscriptsKey)
+        } else {
+            UserDefaults.standard.set(recoveredTranscripts, forKey: Self.recoveredTranscriptsKey)
+        }
+    }
+
     private func armResponseWatchdog(kind: String) {
         responseWatchdog?.cancel()
         responseWatchdog = Task { @MainActor [weak self] in
@@ -330,6 +392,8 @@ final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
                 self.notice = "The iPhone did not finish this turn. Your recording is saved; try again when it reconnects."
             } else if kind != "chat", self.noteBusy {
                 self.noteBusy = false
+                // Its transcript may still arrive later; treat it as recovered.
+                self.pendingNoteId = nil
                 self.notice = "The iPhone did not finish transcribing. Your recording is saved for retry."
             }
         }

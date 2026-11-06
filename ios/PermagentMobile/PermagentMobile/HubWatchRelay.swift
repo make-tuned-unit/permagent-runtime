@@ -246,6 +246,13 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
                 }
                 return await streamChat(id: requestId, text: clipped)
             }
+            // 2026-11-06 (QA Area 6 S2 repair): the WAV is deleted once this
+            // returns true, so only claim delivery when the transcript is
+            // durably on its way (`send` falls back to transferUserInfo); with
+            // no active session it would be dropped silently. The Watch queues
+            // a late (retried) transcript for an explicit project choice
+            // instead of auto-saving it — see WatchRelay.recoveredTranscripts.
+            guard WCSession.default.activationState == .activated else { return false }
             var payload = WatchResponse.ack(requestId, op: "transcript")
             payload.text = text
             payload.done = true
