@@ -1615,7 +1615,17 @@ const PYTHON_CANDIDATES: &[&str] = &[
 /// The macOS system interpreter, probed directly (it is often not the
 /// `python3` a login PATH finds first).
 const SYSTEM_PYTHON: &str = "/usr/bin/python3";
-const PY_VERSION_SCRIPT: &str = "import sys;print('%d.%d.%d' % sys.version_info[:3])";
+/// Prints the version only from a usable interpreter. It must load `pyexpat`,
+/// and on macOS `platform.mac_ver()` must not be empty. 2026-11-06: Homebrew
+/// python@3.12 3.12.14 on macOS 26.2 has a `pyexpat` linked against a newer
+/// libexpat than the system's, so plistlib fails, `mac_ver()` is empty and uv
+/// refuses it ("Broken Python installation"). It was still picked, the
+/// virtualenv was never created in 7 of 51 SWE runs, and the worker spent its
+/// turns downloading the project's own dependencies. A failed probe drops the
+/// candidate, so a healthy interpreter of the same version (uv's, say) is used.
+const PY_VERSION_SCRIPT: &str = "import sys,platform,pyexpat;\
+assert sys.platform!='darwin' or platform.mac_ver()[0];\
+print('%d.%d.%d' % sys.version_info[:3])";
 
 /// Every interpreter this machine has: `python3.X` on the login PATH, the
 /// macOS system one, and uv's installed interpreters when uv is present. The
