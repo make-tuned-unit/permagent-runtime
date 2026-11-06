@@ -1111,8 +1111,10 @@ enum Command {
     #[command(about = "Open Permagent Command Center in default browser")]
     Open {},
 
-    /// Update the goose CLI version
-    #[command(about = "Update the Permagent CLI version")]
+    /// Update the Permagent CLI (not available yet: the desktop app installs and updates it)
+    #[command(
+        about = "Update the Permagent CLI (not available yet; the desktop app installs and updates it)"
+    )]
     Update {
         /// Update to canary version
         #[arg(
