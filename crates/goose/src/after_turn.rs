@@ -3823,6 +3823,11 @@ pub struct TurnProgress {
     /// (`worktree_env::has_legacy_env_signature`) and the turn changed no
     /// file and passed no check: a turn spent on the environment.
     pub env_repair: bool,
+    /// H4 (2026-11-06, GetLadle GL-1): a `shell` `git commit` recorded a new
+    /// commit this turn ([`shell_commit_succeeded`]). Only set for real
+    /// (unfenced) work ([`turn_progress_for_worker`]); a benchmark run never
+    /// sets it.
+    pub committed: bool,
 }
 
 /// Classify one turn's messages. Reuses [`scan_verify_positions`] (the same
@@ -3843,6 +3848,25 @@ pub fn turn_progress_with_shell_runs(
     dir: Option<&std::path::Path>,
     seen: &mut std::collections::HashSet<String>,
 ) -> TurnProgress {
+    turn_progress_for_worker(messages, dir, seen, false)
+}
+
+/// [`turn_progress_with_shell_runs`] for a goal worker. H4 (2026-11-06,
+/// GetLadle GL-1: an attempt ended "stalled: stopped at a progress check"
+/// after a complete, committed 25-file change): with `real_work`
+/// ([`real_work_progress_rules`], i.e. outside benchmark protocol) two more
+/// things count as progress — a recognised check run through the shell that
+/// exited 0 with nothing failed even when its output has no parsable test
+/// summary (a project check script printing `ALL PASS`), and a `git commit`
+/// that recorded a new commit. Both count once per command and result
+/// (`seen`), so re-running the same check is not paid for again. With
+/// `real_work` false this is exactly the previous rule.
+pub fn turn_progress_for_worker(
+    messages: &[Message],
+    dir: Option<&std::path::Path>,
+    seen: &mut std::collections::HashSet<String>,
+    real_work: bool,
+) -> TurnProgress {
     let positions = scan_verify_positions(messages);
     // A file-writing call counts only when the file's bytes actually changed:
     // `scan_verify_positions` already drops a successful "no change" result
@@ -3852,14 +3876,243 @@ pub fn turn_progress_with_shell_runs(
     // pass, or (2026-09-29, M3) a recognised test run through the shell that
     // passed and has not been counted before.
     let verify_passed = positions.last_verify.is_some() && !positions.vacuous_pass;
-    let shell_verified = shell_runs_count_as_progress(messages, dir, seen);
+    let shell_verified = shell_runs_count_as_progress(messages, dir, seen, real_work);
     let verified = verify_passed || shell_verified;
+    let committed = real_work && shell_commits_count_as_progress(messages, seen);
     TurnProgress {
         mutated,
         verified,
         guard_blocked: crate::tool_monitor::messages_contain_guard_block(messages),
-        env_repair: !mutated && !verified && messages_show_legacy_env_error(messages),
+        env_repair: !mutated && !verified && !committed && messages_show_legacy_env_error(messages),
+        committed,
     }
+}
+
+/// H4 (2026-11-06): whether the real-work progress rules apply — off under
+/// benchmark protocol (`PERMAGENT_WORKER_READ_FENCE` or
+/// `PERMAGENT_WORKER_NETWORK_FENCE` on), so a fenced run's progress check
+/// and its stop are exactly what they were.
+pub fn real_work_progress_rules() -> bool {
+    !(crate::security::write_jail::read_fence_enabled()
+        || crate::agents::platform_extensions::developer::shell::network_fence_enabled())
+}
+
+/// A `git commit` summary line: `[branch abc1234] subject`.
+static GIT_COMMIT_SUMMARY_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?m)^\[[^\]\n]+ [0-9a-f]{7,40}\] ").expect("valid regex")
+});
+
+/// H4 (2026-11-06): whether a shell call recorded a commit: its command runs
+/// `git commit` (not `--dry-run`), it exited 0, and git printed the new
+/// commit's summary line. "Nothing to commit" exits 1 and prints none, so a
+/// commit that recorded nothing never counts.
+pub fn shell_commit_succeeded(command: &str, exit_code: Option<i32>, output: &str) -> bool {
+    if exit_code != Some(0) || !GIT_COMMIT_SUMMARY_RE.is_match(output) {
+        return false;
+    }
+    let (segments, _) = split_shell_segments(command, None);
+    segments.iter().any(|words| {
+        let mut it = words
+            .iter()
+            .skip_while(|w| w.rsplit('/').next() != Some("git"))
+            .skip(1);
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "-C" | "-c" | "--git-dir" | "--work-tree" => {
+                    it.next();
+                }
+                a if a.starts_with('-') => {}
+                sub => return sub == "commit" && !it.any(|a| a == "--dry-run"),
+            }
+        }
+        false
+    })
+}
+
+/// One `shell` call's command, exit status and combined output, read from
+/// its request and result; `None` for any other tool or a call without a
+/// command.
+fn shell_call_parts(
+    call: &rmcp::model::CallToolRequestParams,
+    result: &rmcp::model::CallToolResult,
+) -> Option<(String, Option<i32>, String)> {
+    let base = call.name.rsplit("__").next().unwrap_or(call.name.as_ref());
+    if base != "shell" {
+        return None;
+    }
+    let command = call
+        .arguments
+        .as_ref()
+        .and_then(|args| args.get("command"))
+        .and_then(|v| v.as_str())?;
+    let structured = result.structured_content.as_ref();
+    let exit_code = structured
+        .and_then(|s| s.get("exit_code"))
+        .and_then(|c| c.as_i64())
+        .map(|c| c as i32);
+    let output = match structured {
+        Some(s) => format!(
+            "{}\n{}",
+            s.get("stdout").and_then(|v| v.as_str()).unwrap_or(""),
+            s.get("stderr").and_then(|v| v.as_str()).unwrap_or("")
+        ),
+        None => result
+            .content
+            .iter()
+            .filter_map(|c| c.as_text().map(|t| t.text.clone()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    Some((command.to_string(), exit_code, output))
+}
+
+/// H4: whether a shell commit in `messages` is new to `seen` (keyed on the
+/// commit's summary line, so the same commit shown again counts once).
+fn shell_commits_count_as_progress(
+    messages: &[Message],
+    seen: &mut std::collections::HashSet<String>,
+) -> bool {
+    use crate::conversation::message::{tool_requests_by_id, MessageContent};
+    let requests = tool_requests_by_id(messages.iter().flat_map(|msg| &msg.content));
+    let mut counted = false;
+    for content in messages.iter().flat_map(|msg| &msg.content) {
+        let MessageContent::ToolResponse(resp) = content else {
+            continue;
+        };
+        let Some(call) = requests
+            .get(resp.id.as_str())
+            .and_then(|req| req.tool_call.as_ref().ok())
+        else {
+            continue;
+        };
+        let Ok(result) = resp.tool_result.as_ref() else {
+            continue;
+        };
+        let Some((command, exit_code, output)) = shell_call_parts(call, result) else {
+            continue;
+        };
+        if !shell_commit_succeeded(&command, exit_code, &output) {
+            continue;
+        }
+        let summary = GIT_COMMIT_SUMMARY_RE
+            .find(&output)
+            .and_then(|m| output[m.start()..].lines().next())
+            .unwrap_or_default()
+            .to_string();
+        if seen.insert(format!("commit\n{summary}")) {
+            counted = true;
+        }
+    }
+    counted
+}
+
+/// H4 (2026-11-06): a shell-observed check run that passed, for real work:
+/// it exited 0, nothing failed, and a parsed summary (when there is one)
+/// shows passing tests — a parsed summary with nothing passed is vacuous.
+fn shell_check_passed(
+    evidence: &crate::agents::platform_extensions::developer::verify::ShellObservedEvidence,
+) -> bool {
+    use crate::agents::platform_extensions::developer::verify::FailureAttribution;
+    evidence.exit_code == Some(0)
+        && evidence.attribution == FailureAttribution::None
+        && evidence
+            .counts
+            .as_ref()
+            .is_none_or(|c| c.passed > 0 && c.failed == 0 && c.errors == 0)
+}
+
+/// H4 (2026-11-06, GetLadle GL-1): whether the transcript shows a finished,
+/// checked change — a shell `git commit` after the last file change, and the
+/// latest check since that change (a genuine `verify` pass, or a passing
+/// shell-observed check run, [`shell_check_passed`]) passed. Any later edit
+/// or failing check clears it. The caller also confirms the worktree has
+/// nothing uncommitted ([`worktree_is_clean`]).
+pub fn finished_candidate(messages: &[Message], dir: Option<&std::path::Path>) -> bool {
+    use crate::agents::platform_extensions::developer::verify;
+    use crate::conversation::message::{tool_requests_by_id, MessageContent};
+    let requests = tool_requests_by_id(messages.iter().flat_map(|msg| &msg.content));
+    let mut last_edit: Option<usize> = None;
+    let mut last_commit: Option<usize> = None;
+    // The latest check since the last edit; `Some(true)`: it passed.
+    let mut latest_check: Option<bool> = None;
+    let mut index = 0usize;
+    for content in messages.iter().flat_map(|msg| &msg.content) {
+        index += 1;
+        if crate::agents::nested_tool_evidence::contains_uncertain_marker(std::slice::from_ref(
+            content,
+        )) {
+            // Same reading as `scan_verify_positions`: an uncertain nested
+            // change is a change.
+            last_edit = Some(index);
+            latest_check = None;
+            continue;
+        }
+        let MessageContent::ToolResponse(resp) = content else {
+            continue;
+        };
+        let Some(request) = requests.get(resp.id.as_str()) else {
+            continue;
+        };
+        let Ok(call) = request.tool_call.as_ref() else {
+            continue;
+        };
+        let Ok(result) = resp.tool_result.as_ref() else {
+            continue;
+        };
+        let name = call.name.as_ref();
+        if crate::agents::platform_extensions::orchestrator::is_verify_tool_name(name) {
+            let verdict = result
+                .structured_content
+                .as_ref()
+                .and_then(|v| v.get("verdict"))
+                .and_then(|v| v.as_str());
+            if verify::is_genuine_pass(result) {
+                latest_check = Some(true);
+            } else if verdict == Some("fail") {
+                latest_check = Some(false);
+            }
+        } else if let Some((command, exit_code, output)) = shell_call_parts(call, result) {
+            // Within one command: its edits, then its checks, then its commit
+            // (`sed -i … && npm test && git commit -am …`).
+            if exit_code == Some(0) && shell_command_mutates_tree_in(&command, dir) {
+                last_edit = Some(index);
+                latest_check = None;
+            }
+            if let Some(evidence) = verify::observe_shell_run(&command, exit_code, &output, dir) {
+                if shell_check_passed(&evidence) {
+                    latest_check = Some(true);
+                } else if evidence.attribution != verify::FailureAttribution::Environment {
+                    latest_check = Some(false);
+                }
+            }
+            if shell_commit_succeeded(&command, exit_code, &output) {
+                last_commit = Some(index);
+            }
+        } else if (crate::agents::nested_tool_evidence::is_host_nested_mutation(request)
+            || is_mutating_tool_name(name))
+            && result.is_error != Some(true)
+            && !crate::agents::platform_extensions::developer::edit::is_no_change_result(result)
+        {
+            last_edit = Some(index);
+            latest_check = None;
+        }
+    }
+    // `>=`: a `git commit --amend` is itself a tree change and a commit.
+    last_edit.is_some_and(|edit| last_commit.is_some_and(|commit| commit >= edit))
+        && latest_check == Some(true)
+}
+
+/// H4 (2026-11-06): whether `dir`'s worktree has nothing uncommitted
+/// (`git status --porcelain` prints nothing). `false` when git fails.
+pub async fn worktree_is_clean(dir: &std::path::Path) -> bool {
+    tokio::process::Command::new("git")
+        .arg("--no-optional-locks")
+        .arg("-C")
+        .arg(dir)
+        .args(["status", "--porcelain"])
+        .output()
+        .await
+        .is_ok_and(|out| out.status.success() && out.stdout.iter().all(u8::is_ascii_whitespace))
 }
 
 /// Lane E2b: whether any tool result in `messages` carries one of the
@@ -3936,11 +4189,14 @@ pub fn land_before_wall_stop(
 
 /// Whether any `shell` result in `messages` is a recognised test run that
 /// counts as verification progress and whose progress key is new to `seen`
-/// (every new key is recorded).
+/// (every new key is recorded). H4 (2026-11-06): with `real_work`, a
+/// recognised check that passed without a parsable summary
+/// ([`shell_check_passed`]) counts too.
 fn shell_runs_count_as_progress(
     messages: &[Message],
     dir: Option<&std::path::Path>,
     seen: &mut std::collections::HashSet<String>,
+    real_work: bool,
 ) -> bool {
     use crate::agents::platform_extensions::developer::verify;
     use crate::conversation::message::{tool_requests_by_id, MessageContent};
@@ -3957,46 +4213,20 @@ fn shell_runs_count_as_progress(
             let Ok(call) = request.tool_call.as_ref() else {
                 continue;
             };
-            let base = call.name.rsplit("__").next().unwrap_or(call.name.as_ref());
-            if base != "shell" {
-                continue;
-            }
-            let Some(command) = call
-                .arguments
-                .as_ref()
-                .and_then(|args| args.get("command"))
-                .and_then(|v| v.as_str())
-            else {
-                continue;
-            };
             let Ok(result) = resp.tool_result.as_ref() else {
                 continue;
             };
-            let structured = result.structured_content.as_ref();
-            let exit_code = structured
-                .and_then(|s| s.get("exit_code"))
-                .and_then(|c| c.as_i64())
-                .map(|c| c as i32);
-            let output = match structured {
-                Some(s) => format!(
-                    "{}\n{}",
-                    s.get("stdout").and_then(|v| v.as_str()).unwrap_or(""),
-                    s.get("stderr").and_then(|v| v.as_str()).unwrap_or("")
-                ),
-                None => result
-                    .content
-                    .iter()
-                    .filter_map(|c| c.as_text().map(|t| t.text.clone()))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
+            let Some((command, exit_code, output)) = shell_call_parts(call, result) else {
+                continue;
             };
-            if !verify::shell_run_counts_as_verification_progress(command, exit_code, &output, dir)
+            let Some(evidence) = verify::observe_shell_run(&command, exit_code, &output, dir) else {
+                continue;
+            };
+            if !(verify::shell_observed_counts_as_progress(&evidence)
+                || (real_work && shell_check_passed(&evidence)))
             {
                 continue;
             }
-            let Some(evidence) = verify::observe_shell_run(command, exit_code, &output, dir) else {
-                continue;
-            };
             if seen.insert(evidence.progress_key()) {
                 counted = true;
             }
@@ -4006,10 +4236,10 @@ fn shell_runs_count_as_progress(
 }
 
 impl TurnProgress {
-    /// Whether this turn moved the work forward: a real file change or a
-    /// genuine passing check.
+    /// Whether this turn moved the work forward: a real file change, a
+    /// genuine passing check, or (H4, real work only) a new commit.
     pub fn is_progress(&self) -> bool {
-        self.mutated || self.verified
+        self.mutated || self.verified || self.committed
     }
 }
 
@@ -4021,6 +4251,13 @@ pub enum TurnStop {
     Cap,
     /// The worker reached a progress check without recent progress.
     Stalled,
+    /// H4 (2026-11-06, GetLadle GL-1): the worker reached a check without
+    /// recent progress, or the backstop, holding a finished change — committed
+    /// after its last edit, the latest check since then passed, nothing left
+    /// uncommitted ([`WorkerTurnBudget::note_finished_candidate`]). Not a
+    /// failure: the run ends normally and the change goes to review and
+    /// landing as it stands.
+    Finished,
 }
 
 /// The decision taken when a run reaches its current turn limit.
@@ -4055,6 +4292,9 @@ pub struct WorkerTurnBudget {
     /// E2b: turns exempted from the limit so far (at most
     /// [`ENV_REPAIR_EXEMPT_TURNS`]).
     env_repair_exempt: u32,
+    /// H4: the loop's latest reading of whether the worker holds a finished
+    /// change ([`finished_candidate`] and a clean worktree).
+    finished_candidate: bool,
 }
 
 impl WorkerTurnBudget {
@@ -4076,7 +4316,14 @@ impl WorkerTurnBudget {
             decided_limit: None,
             stop: None,
             env_repair_exempt: 0,
+            finished_candidate: false,
         }
+    }
+
+    /// H4 (2026-11-06): record, before a decision, whether the worker holds a
+    /// finished change. The loop only ever sets it for real (unfenced) work.
+    pub fn note_finished_candidate(&mut self, finished: bool) {
+        self.finished_candidate = finished;
     }
 
     /// E2b: how many environment-repair turns were exempted from the limit;
@@ -4169,7 +4416,13 @@ impl WorkerTurnBudget {
             None => TurnLimitVerdict::Stop(TurnStop::Cap),
             Some(backstop) => {
                 let progressing = self.progressing(completed, worktree_changed);
-                if completed >= backstop {
+                if self.finished_candidate && (completed >= backstop || !progressing) {
+                    // H4 (2026-11-06, GetLadle GL-1): a committed, checked
+                    // change is a finished result, not a stall and not an
+                    // unfinished cap. A worker still looping without one keeps
+                    // every stop below.
+                    TurnLimitVerdict::Stop(TurnStop::Finished)
+                } else if completed >= backstop {
                     TurnLimitVerdict::Stop(if progressing {
                         TurnStop::Cap
                     } else {
@@ -4316,12 +4569,14 @@ mod worker_turn_budget_tests {
         verified: false,
         guard_blocked: false,
         env_repair: false,
+        committed: false,
     };
     const READ: TurnProgress = TurnProgress {
         mutated: false,
         verified: false,
         guard_blocked: false,
         env_repair: false,
+        committed: false,
     };
 
     fn run(budget: &mut WorkerTurnBudget, turns: std::ops::RangeInclusive<u32>, p: TurnProgress) {
@@ -4378,6 +4633,7 @@ mod worker_turn_budget_tests {
     // Lane E2b: environment-repair turns are exempt, up to a ceiling.
     const ENV: TurnProgress = TurnProgress {
         env_repair: true,
+        committed: false,
         ..READ
     };
 
@@ -9270,5 +9526,282 @@ mod tests {
             "git -C d checkout -- tests/"
         ));
         assert!(!shell_command_may_restore_tree("sed -i s/a/b/ f"));
+    }
+}
+/// H4 (2026-11-06, GetLadle GL-1): a finished, tested change is not judged
+/// stalled; a worker without one still is.
+#[cfg(test)]
+mod h4_finished_candidate_tests {
+    use super::*;
+    use crate::conversation::message::MessageContent;
+    use rmcp::model::{CallToolRequestParams, CallToolResult, Content, Role};
+
+    const READ: TurnProgress = TurnProgress {
+        mutated: false,
+        verified: false,
+        guard_blocked: false,
+        env_repair: false,
+        committed: false,
+    };
+
+    fn call(id: &str, name: &str, args: serde_json::Value, result: CallToolResult) -> Message {
+        let serde_json::Value::Object(args) = args else {
+            panic!("object args");
+        };
+        Message::new(
+            Role::Assistant,
+            0,
+            vec![
+                MessageContent::tool_request(
+                    id,
+                    Ok(CallToolRequestParams::new(name.to_string()).with_arguments(args)),
+                ),
+                MessageContent::tool_response(id, Ok(result)),
+            ],
+        )
+    }
+
+    fn shell(id: &str, command: &str, stdout: &str, exit_code: i32) -> Message {
+        let mut result = CallToolResult::success(vec![Content::text(stdout.to_string())]);
+        result.structured_content = Some(serde_json::json!({
+            "stdout": stdout,
+            "stderr": "",
+            "exit_code": exit_code,
+        }));
+        call(
+            id,
+            "developer__shell",
+            serde_json::json!({ "command": command }),
+            result,
+        )
+    }
+
+    fn edit(id: &str) -> Message {
+        call(
+            id,
+            "developer__edit",
+            serde_json::json!({ "path": "src/App.jsx" }),
+            CallToolResult::success(vec![Content::text(
+                "Edited src/App.jsx (2 lines -> 3 lines)",
+            )]),
+        )
+    }
+
+    const CHECK: &str = "node scripts/check-route-casing.mjs";
+    const CHECK_OUT: &str = "PASS /MyRecipes -> /myrecipes\nPASS null -> null\n\nALL PASS\n";
+    const VITEST_OUT: &str = " Test Files  11 passed (11)\n      Tests  200 passed (200)\n";
+    const COMMIT: &str = "git add -A && git commit -m 'Make /myrecipes canonical'";
+    const COMMIT_OUT: &str = "[goal/20261106_2 e23e6e11] Make /myrecipes canonical\n 25 files changed, 168 insertions(+), 46 deletions(-)\n";
+
+    #[test]
+    fn a_commit_needs_a_new_commit_line_and_exit_zero() {
+        assert!(shell_commit_succeeded(COMMIT, Some(0), COMMIT_OUT));
+        assert!(shell_commit_succeeded(
+            "git -C /w commit -am x && git log --oneline -2",
+            Some(0),
+            COMMIT_OUT
+        ));
+        assert!(!shell_commit_succeeded(
+            COMMIT,
+            Some(1),
+            "nothing to commit, working tree clean\n"
+        ));
+        assert!(!shell_commit_succeeded(
+            "git commit --dry-run -am x",
+            Some(0),
+            COMMIT_OUT
+        ));
+        assert!(!shell_commit_succeeded(
+            "git log --oneline",
+            Some(0),
+            COMMIT_OUT
+        ));
+    }
+
+    #[test]
+    fn real_work_counts_a_commit_and_a_summaryless_passing_check_once() {
+        let mut seen = std::collections::HashSet::new();
+        let check = shell("c1", CHECK, CHECK_OUT, 0);
+        let commit = shell("c2", COMMIT, COMMIT_OUT, 0);
+        // Benchmark protocol (real_work false): exactly the previous rule.
+        let both = [check.clone(), commit.clone()];
+        let fenced =
+            turn_progress_for_worker(&both, None, &mut std::collections::HashSet::new(), false);
+        assert!(!fenced.is_progress(), "{fenced:?}");
+        assert_eq!(
+            fenced,
+            turn_progress_with_shell_runs(&both, None, &mut std::collections::HashSet::new())
+        );
+        // Real work: the passing check and the commit are progress…
+        let p = turn_progress_for_worker(std::slice::from_ref(&check), None, &mut seen, true);
+        assert!(p.verified && p.is_progress(), "{p:?}");
+        let p = turn_progress_for_worker(std::slice::from_ref(&commit), None, &mut seen, true);
+        assert!(p.committed && p.is_progress(), "{p:?}");
+        // …once: re-running the same check or re-showing the same commit is
+        // not new progress, so a looping worker is still caught.
+        let again = shell("c3", CHECK, CHECK_OUT, 0);
+        let p = turn_progress_for_worker(&[again], None, &mut seen, true);
+        assert!(!p.is_progress(), "{p:?}");
+        let again = shell("c4", "git commit --amend --no-edit", COMMIT_OUT, 0);
+        let p = turn_progress_for_worker(&[again], None, &mut seen, true);
+        assert!(!p.committed, "{p:?}");
+        // A failing check and a non-check command never count.
+        let failing = shell("c5", CHECK, "FAIL /MyRecipes -> /MyRecipes\n", 1);
+        assert!(!turn_progress_for_worker(&[failing], None, &mut seen, true).is_progress());
+        let listing = shell("c6", "ls -la", "ok\n", 0);
+        assert!(!turn_progress_for_worker(&[listing], None, &mut seen, true).is_progress());
+    }
+
+    #[test]
+    fn the_getladle_transcript_is_a_finished_candidate() {
+        // Edit, a check passes after it, commit: finished — even though a
+        // done-guard then asked for `verify`.
+        let transcript = vec![
+            edit("e1"),
+            shell("c1", CHECK, CHECK_OUT, 0),
+            shell("c2", "node node_modules/.bin/tsc -p tsconfig.json", "", 0),
+            shell("c3", "git status --short", " M src/App.jsx\n", 0),
+            shell("c4", COMMIT, COMMIT_OUT, 0),
+            Message::user().with_text(
+                "Do not declare this done. Run verify, read the errors, make one focused fix, \
+                 and run verify again.",
+            ),
+        ];
+        assert!(finished_candidate(&transcript, None));
+        // A recognised test runner's passing summary works the same way.
+        let vitest = vec![
+            edit("e1"),
+            shell("c1", "npx vitest run src/lib", VITEST_OUT, 0),
+            shell("c2", COMMIT, COMMIT_OUT, 0),
+        ];
+        assert!(finished_candidate(&vitest, None));
+    }
+
+    #[test]
+    fn an_unchecked_failing_or_uncommitted_change_is_not_finished() {
+        // Committed but never checked.
+        assert!(!finished_candidate(
+            &[edit("e1"), shell("c1", COMMIT, COMMIT_OUT, 0)],
+            None
+        ));
+        // Checked only BEFORE the last edit.
+        assert!(!finished_candidate(
+            &[
+                shell("c0", CHECK, CHECK_OUT, 0),
+                edit("e1"),
+                shell("c1", COMMIT, COMMIT_OUT, 0),
+            ],
+            None
+        ));
+        // The latest check failed.
+        assert!(!finished_candidate(
+            &[
+                edit("e1"),
+                shell("c1", CHECK, CHECK_OUT, 0),
+                shell("c2", CHECK, "FAIL a\n", 1),
+                shell("c3", COMMIT, COMMIT_OUT, 0),
+            ],
+            None
+        ));
+        // Edited again after the commit.
+        assert!(!finished_candidate(
+            &[
+                edit("e1"),
+                shell("c1", CHECK, CHECK_OUT, 0),
+                shell("c2", COMMIT, COMMIT_OUT, 0),
+                edit("e2"),
+            ],
+            None
+        ));
+        // Checked, never committed.
+        assert!(!finished_candidate(
+            &[edit("e1"), shell("c1", CHECK, CHECK_OUT, 0)],
+            None
+        ));
+        // No change at all.
+        assert!(!finished_candidate(
+            &[shell("c1", CHECK, CHECK_OUT, 0)],
+            None
+        ));
+    }
+
+    /// The GL-1 shape: an edit, then reads through the progress check and the
+    /// wrap-up, then a late decision at the loop's entry. With a finished
+    /// change it stops `Finished`; a worker without one still stops `Stalled`.
+    #[test]
+    fn a_finished_change_is_never_stalled_and_a_looping_worker_still_is() {
+        let edited = TurnProgress {
+            mutated: true,
+            ..READ
+        };
+        let shape = |finished: bool| {
+            let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+            budget.record_turn(10, edited);
+            for turn in 11..=25 {
+                budget.record_turn(turn, READ);
+            }
+            // The first stall with edits is the X5c wrap-up.
+            assert!(matches!(
+                budget.decide_at_limit(25, false),
+                TurnLimitVerdict::Extend { new_limit: 28, .. }
+            ));
+            assert!(budget.wrap_up_notice().is_some());
+            for turn in 26..=28 {
+                budget.record_turn(turn, READ);
+            }
+            budget.note_finished_candidate(finished);
+            budget.stop_at_entry(29)
+        };
+        assert_eq!(shape(true), Some(TurnStop::Finished));
+        assert_eq!(shape(false), Some(TurnStop::Stalled));
+
+        // A finished change at the first stall needs no wrap-up.
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        budget.record_turn(10, edited);
+        budget.note_finished_candidate(true);
+        assert_eq!(
+            budget.decide_at_limit(25, false),
+            TurnLimitVerdict::Stop(TurnStop::Finished)
+        );
+        // At the backstop a finished change is not an unfinished cap.
+        let mut budget = WorkerTurnBudget::new(25, Some(25), true);
+        budget.record_turn(25, edited);
+        budget.note_finished_candidate(true);
+        assert_eq!(
+            budget.decide_at_limit(25, false),
+            TurnLimitVerdict::Stop(TurnStop::Finished)
+        );
+        // A worker still progressing below the backstop keeps going even
+        // with a finished change in hand.
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        budget.record_turn(24, edited);
+        budget.note_finished_candidate(true);
+        assert!(matches!(
+            budget.decide_at_limit(25, false),
+            TurnLimitVerdict::Extend { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn worktree_is_clean_reads_git_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        assert!(!worktree_is_clean(dir.path()).await, "not a repository");
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        assert!(!worktree_is_clean(dir.path()).await, "untracked file");
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "a"]);
+        assert!(worktree_is_clean(dir.path()).await);
     }
 }

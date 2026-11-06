@@ -1256,12 +1256,38 @@ pub(crate) const MAX_TURNS_STALLED_TEXT: &str = "I've reached the maximum number
      do without user input. I stopped at a progress check: my recent turns made no file edits \
      and passed no checks.";
 
+/// H4 (2026-11-06, GetLadle GL-1): the closing message when a goal worker
+/// reaches its turn limit holding a finished change
+/// ([`crate::after_turn::TurnStop::Finished`]). Deliberately does NOT start
+/// with the turn-cap sentence: the run ends normally, not as a failure, and
+/// `goal_engine` must not read it as a cap or a stall.
+pub(crate) const TURN_LIMIT_FINISHED_TEXT: &str = "Stopping at the turn limit: this attempt's \
+     change is committed, its latest check passed and nothing is left uncommitted. It goes to \
+     review and landing as it stands.";
+
 /// The last message a turn-limit stop yields.
 fn turn_stop_text(stop: crate::after_turn::TurnStop) -> &'static str {
     match stop {
         crate::after_turn::TurnStop::Cap => MAX_TURNS_REACHED_TEXT,
         crate::after_turn::TurnStop::Stalled => MAX_TURNS_STALLED_TEXT,
+        crate::after_turn::TurnStop::Finished => TURN_LIMIT_FINISHED_TEXT,
     }
+}
+
+/// H4 (2026-11-06): whether a goal worker at a turn-limit decision holds a
+/// finished change — the transcript shows a commit after its last edit with
+/// the latest check passing ([`crate::after_turn::finished_candidate`]) AND
+/// the worktree has nothing uncommitted. Always `false` under benchmark
+/// protocol ([`crate::after_turn::real_work_progress_rules`]), so a fenced
+/// run stops exactly as before.
+async fn worker_holds_finished_change(
+    messages: &[Message],
+    working_dir: &std::path::Path,
+    real_work: bool,
+) -> bool {
+    real_work
+        && crate::after_turn::finished_candidate(messages, Some(working_dir))
+        && crate::after_turn::worktree_is_clean(working_dir).await
 }
 
 /// Untracked files whose size and modification time the fingerprint
@@ -3568,6 +3594,13 @@ impl Agent {
             // Progress keys of shell-observed test runs already counted.
             let mut shell_progress_seen: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
+            // H4 (2026-11-06): a goal worker doing real work (not under
+            // benchmark protocol) also counts a passing shell check and a new
+            // commit as progress, and is never judged stalled while it holds a
+            // finished change.
+            let real_work_progress = turn_budget.is_extendable()
+                && turn_budget_nudge_eligible
+                && crate::after_turn::real_work_progress_rules();
             if turn_budget.wants_worktree_baseline(0, false) {
                 // A soft budget within one window: baseline before turn 1.
                 worktree_baseline = worktree_fingerprint(&working_dir).await;
@@ -3680,7 +3713,34 @@ impl Agent {
                     // normally already decided at the end of its last turn;
                     // `stop_at_entry` is `None` only when that decision is
                     // taken here and extends the run.
+                    //
+                    // H4 (2026-11-06, GetLadle GL-1): a late decision here is
+                    // where a worker that committed its change and was then
+                    // held by a done-guard got "stalled"; read whether it
+                    // holds a finished change first.
+                    if real_work_progress && turn_budget.needs_decision(turns_taken) {
+                        turn_budget.note_finished_candidate(
+                            worker_holds_finished_change(
+                                conversation.messages(),
+                                &working_dir,
+                                real_work_progress,
+                            )
+                            .await,
+                        );
+                    }
                     if let Some(stop) = turn_budget.stop_at_entry(turns_taken) {
+                        if stop == crate::after_turn::TurnStop::Finished {
+                            info!(
+                                session_id = %session_config.id,
+                                turns_taken,
+                                "goal worker reached its turn limit holding a finished change"
+                            );
+                            state_guard.begin_iteration();
+                            yield AgentEvent::Message(
+                                Message::assistant().with_text(turn_stop_text(stop))
+                            );
+                            break;
+                        }
                         state_guard.mark_error();
                         yield AgentEvent::Message(
                             Message::assistant().with_text(turn_stop_text(stop))
@@ -6048,13 +6108,16 @@ impl Agent {
                 if model_replied_this_iteration {
                     // 2026-09-29 (M3/P6): a passing test run through the
                     // shell counts as verification progress, once per
-                    // command and result (`shell_progress_seen`).
+                    // command and result (`shell_progress_seen`). H4: for
+                    // real work also a passing check without a parsable
+                    // summary, and a new commit.
                     turn_budget.record_turn(
                         turns_taken,
-                        crate::after_turn::turn_progress_with_shell_runs(
+                        crate::after_turn::turn_progress_for_worker(
                             messages_to_add.messages(),
                             Some(working_dir.as_path()),
                             &mut shell_progress_seen,
+                            real_work_progress,
                         ),
                     );
                     let mut budget_notices: Vec<String> = Vec::new();
@@ -6068,6 +6131,24 @@ impl Agent {
                                 .is_some_and(|now| now != before),
                             None => false,
                         };
+                        if real_work_progress {
+                            // H4 (2026-11-06): this turn's messages are not in
+                            // `conversation` yet.
+                            let transcript: Vec<Message> = conversation
+                                .messages()
+                                .iter()
+                                .chain(messages_to_add.messages().iter())
+                                .cloned()
+                                .collect();
+                            turn_budget.note_finished_candidate(
+                                worker_holds_finished_change(
+                                    &transcript,
+                                    &working_dir,
+                                    real_work_progress,
+                                )
+                                .await,
+                            );
+                        }
                         let verdict = turn_budget.decide_at_limit(turns_taken, worktree_changed);
                         info!(
                             session_id = %session_config.id,

@@ -850,7 +850,7 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 /// Is the fence on? Accepts a bool and the integer 1 (Config turns
 /// `PERMAGENT_WORKER_NETWORK_FENCE=1` into a JSON number).
-fn network_fence_enabled() -> bool {
+pub(crate) fn network_fence_enabled() -> bool {
     let config = crate::config::Config::global();
     if let Ok(on) = config.get_param::<bool>(WORKER_NETWORK_FENCE_KEY) {
         return on;
