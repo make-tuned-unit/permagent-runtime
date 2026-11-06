@@ -17,7 +17,9 @@ pub use diagnostics::{
     config_path, generate_diagnostics, get_system_info, latest_llm_log_path,
     latest_server_log_path, read_capped, read_tail, SystemInfo,
 };
-pub use extension_data::{EnabledExtensionsState, ExtensionData, ExtensionState, TodoState};
+pub use extension_data::{
+    EnabledExtensionsState, ExtensionData, ExtensionScopeState, ExtensionState, TodoState,
+};
 pub use session_manager::{
     budget_task_id, goal_id, reviewer_mutation_receipts, ChildSessionCost, CostLedgerRow,
     CostReservationOutcome, CostTier, LastCall, ParentSessionCost, ReviewerMutationReceipt,

@@ -3343,6 +3343,38 @@ async fn escalate_persistent_failure(
     }
 }
 
+/// Pin a scheduled session to the extensions it was started with.
+///
+/// 2026-11-06 (QA flow-tests Area 5, S1/S2): without the scope marker, the
+/// session's stored set was a snapshot that `extensions_or_default` and
+/// `Agent::sync_extensions_with_config` widen to every enabled extension on
+/// resume or restart (and `extensions: []` stored nothing, which read back as
+/// "everything"). Written even when `extensions` is empty, so "none" survives.
+async fn persist_scheduled_extension_scope(
+    session_manager: &crate::session::SessionManager,
+    session_id: &str,
+    extensions: &[crate::config::ExtensionConfig],
+) -> Result<()> {
+    // Re-read: `add_extension` and `begin_budget_task` both write
+    // extension_data, and this must not clobber them.
+    let mut data = session_manager
+        .get_session(session_id, false)
+        .await?
+        .extension_data;
+    // Keep the set `add_extension` already persisted (the manager's own view
+    // of what loaded); only an empty scope has nothing stored yet.
+    let stored = crate::session::EnabledExtensionsState::from_extension_data(&data)
+        .map(|s| s.extensions)
+        .unwrap_or_else(|| extensions.to_vec());
+    crate::session::ExtensionScopeState::write_scope(&mut data, stored, "scheduled_recipe")?;
+    session_manager
+        .update(session_id)
+        .extension_data(data)
+        .apply()
+        .await?;
+    Ok(())
+}
+
 /// Build the agent for a headless scheduled-recipe run.
 ///
 /// Scheduled jobs have NO approver: no terminal prompt exists and nobody is
@@ -3671,6 +3703,8 @@ async fn execute_job_inner(
     for ext in &extensions {
         agent.add_extension(ext.clone(), &session.id).await?;
     }
+    persist_scheduled_extension_scope(&agent.config.session_manager, &session.id, &extensions)
+        .await?;
 
     let agent_provider = create(&provider_name, model_config, extensions).await?;
     agent.update_provider(agent_provider, &session.id).await?;
@@ -4111,20 +4145,73 @@ async fn execute_job_inner(
     if agent_turn_failed {
         return Err(anyhow::Error::new(AgentTurnFailed {
             session_id: session.id.clone(),
+            budget_cause: budget_refusal_cause(&conversation),
         }));
     }
 
     Ok(session.id)
 }
 
-fn failed_outcome_message(session_id: &str) -> String {
-    format!("agent turn reported a failed outcome; open session {session_id} for the agent's explanation")
+fn failed_outcome_message(session_id: &str, budget_cause: Option<&str>) -> String {
+    match budget_cause {
+        Some(cause) => format!("{cause} (session {session_id})"),
+        None => format!(
+            "agent turn reported a failed outcome; open session {session_id} for the agent's explanation"
+        ),
+    }
+}
+
+/// Turn the budget-gate refusal the agent ends its turn with into a failure
+/// line that names the cap and the setting to change.
+///
+/// 2026-11-06 (QA flow-tests Area 5, S1): four live automations failed every
+/// run with "open session … for the agent's explanation", and the session held
+/// only "task budget gate required before provider call (spent $0.00,
+/// authorization holds $0.00, requested bound $5.65, ceiling $3.00)". Nothing
+/// said which knob to turn. The privacy rule above still holds: the result is
+/// built only from the parsed scope word and dollar figures of the fixed
+/// `ProviderAuthorizationFailure` text, never from free assistant prose.
+fn budget_refusal_cause(conversation: &Conversation) -> Option<String> {
+    use crate::cost_router::budget::{
+        KEY_SESSION_GATE, KEY_SESSION_HARD, KEY_TASK_GATE, KEY_TASK_HARD,
+    };
+    static PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"\b(task|session) budget (gate required before|refused) provider call \(spent \$([0-9]+(?:\.[0-9]+)?), authorization holds \$([0-9]+(?:\.[0-9]+)?), requested bound \$([0-9]+(?:\.[0-9]+)?), ceiling \$([0-9]+(?:\.[0-9]+)?)\)",
+        )
+        .expect("budget refusal pattern compiles")
+    });
+    let text = conversation
+        .messages()
+        .iter()
+        .rev()
+        .find(|m| m.role == rmcp::model::Role::Assistant)?
+        .as_concat_text();
+    let caps = PATTERN.captures(&text)?;
+    let scope = caps.get(1)?.as_str();
+    let hard = caps.get(2)?.as_str() == "refused";
+    let num = |i: usize| caps.get(i)?.as_str().parse::<f64>().ok();
+    let (spent, held, bound, ceiling) = (num(3)?, num(4)?, num(5)?, num(6)?);
+    let (band, key) = match (scope, hard) {
+        ("task", false) => ("gate", KEY_TASK_GATE),
+        ("task", true) => ("hard", KEY_TASK_HARD),
+        ("session", false) => ("gate", KEY_SESSION_GATE),
+        _ => ("hard", KEY_SESSION_HARD),
+    };
+    let needed = spent + held + bound;
+    Some(format!(
+        "budget {band} ceiling blocked this run before any model call: the per-{scope} {band} \
+         ceiling is ${ceiling:.2}, but this run needs ${needed:.2} (requested bound ${bound:.2}, \
+         spent ${spent:.2}, held ${held:.2}). Raise the per-{scope} {band} ceiling above \
+         ${needed:.2} in History → Spend ({key}), or point this schedule at a cheaper model"
+    ))
 }
 
 #[derive(Debug, Error)]
-#[error("{}", failed_outcome_message(session_id))]
+#[error("{}", failed_outcome_message(session_id, budget_cause.as_deref()))]
 struct AgentTurnFailed {
     session_id: String,
+    budget_cause: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -4438,6 +4525,7 @@ mod tests {
     fn retryability_predicate_treats_typed_failed_outcome_as_non_retryable() {
         let wrapped = anyhow::Error::new(AgentTurnFailed {
             session_id: "sess-123".to_string(),
+            budget_cause: None,
         })
         .context("wrapped");
         // anyhow's `Display` of a contexted error is the context alone; the
@@ -4445,7 +4533,7 @@ mod tests {
         // the retry loop downcasts — both must survive `.context()`.
         assert_eq!(
             wrapped.root_cause().to_string(),
-            failed_outcome_message("sess-123"),
+            failed_outcome_message("sess-123", None),
             "typed failed outcome text must remain the fixed session pointer"
         );
         assert!(
@@ -4457,6 +4545,193 @@ mod tests {
         assert!(
             is_retryable_failure(&plain),
             "plain stream errors remain retryable"
+        );
+    }
+
+    /// QA flow-tests 2026-11-06, Area 5 S1: a budget-gate refusal must say
+    /// which cap blocked the run, the bound vs the ceiling, and the setting to
+    /// change — not "open session … for the agent's explanation". Built from
+    /// the real `ProviderAuthorizationFailure` text so the parser cannot drift.
+    #[test]
+    fn budget_refusal_failure_names_the_cap_the_bound_and_the_setting() {
+        use crate::agents::reply_parts::ProviderAuthorizationFailure;
+        use crate::cost_router::budget::BudgetScope;
+        let turn = |failure: ProviderAuthorizationFailure| {
+            Conversation::new_unvalidated(vec![
+                Message::user().with_text("Run the health review."),
+                Message::assistant().with_text(format!(
+                    "I did not send this request because provider spend could not be \
+                     authorized: {failure}."
+                )),
+            ])
+        };
+
+        let gate = turn(ProviderAuthorizationFailure::NeedsGate {
+            scope: BudgetScope::Task,
+            spent_usd: 0.0,
+            held_usd: 0.0,
+            requested_usd: 5.65,
+            ceiling_usd: 3.0,
+        });
+        let err = AgentTurnFailed {
+            session_id: "20261106_2".to_string(),
+            budget_cause: budget_refusal_cause(&gate),
+        }
+        .to_string();
+        for needle in [
+            "per-task gate ceiling",
+            "$3.00",
+            "$5.65",
+            "History → Spend",
+            "PERMAGENT_BUDGET_TASK_GATE_USD",
+            "20261106_2",
+        ] {
+            assert!(err.contains(needle), "missing {needle:?} in {err:?}");
+        }
+        assert!(!err.contains("agent's explanation"), "{err}");
+
+        let hard = turn(ProviderAuthorizationFailure::Refused {
+            scope: BudgetScope::Session,
+            spent_usd: 20.0,
+            held_usd: 1.0,
+            requested_usd: 5.0,
+            ceiling_usd: 25.0,
+        });
+        let cause = budget_refusal_cause(&hard).expect("hard refusal is recognised");
+        assert!(cause.contains("per-session hard ceiling"), "{cause}");
+        assert!(
+            cause.contains("PERMAGENT_BUDGET_SESSION_HARD_USD"),
+            "{cause}"
+        );
+        assert!(cause.contains("$26.00"), "spent + held + bound: {cause}");
+
+        // Anything else keeps the fixed pointer — no assistant prose is copied.
+        let other = Conversation::new_unvalidated(vec![
+            Message::assistant().with_text("I could not finish: the repo was locked.")
+        ]);
+        assert_eq!(budget_refusal_cause(&other), None);
+    }
+
+    /// QA flow-tests 2026-11-06, Area 5 S1/S2: a scheduled session's extension
+    /// set is exactly what its recipe declared — an explicit empty list stays
+    /// empty, a declared list stays that list — and reloading it (resume,
+    /// eviction, daemon restart all go through `extensions_or_default`) or
+    /// re-persisting the enabled set must not merge in undeclared extensions.
+    #[tokio::test]
+    async fn scheduled_session_scope_is_exactly_the_recipe_declaration() {
+        use crate::config::extensions::ExtensionEntry;
+        use crate::config::{ExtensionConfig, GooseMode};
+        use crate::session::{EnabledExtensionsState, ExtensionState};
+
+        let temp = tempdir().unwrap();
+        let _guard = isolated_env(temp.path(), &[("PERMAGENT_DISABLE_KEYRING", Some("1"))]);
+        let sm = SessionManager::new(temp.path().join("data"));
+        let config = Config::new_with_file_secrets(
+            temp.path().join("config.yaml"),
+            temp.path().join("secrets.yaml"),
+        )
+        .unwrap();
+        // The user has an extension enabled that no recipe declares.
+        let undeclared = ExtensionConfig::Stdio {
+            name: "Brave Search".into(),
+            description: "Web search".into(),
+            cmd: "/usr/bin/true".into(),
+            args: vec![],
+            envs: Default::default(),
+            env_keys: vec![],
+            timeout: None,
+            bundled: None,
+            available_tools: vec![],
+        };
+        let mut map = serde_json::Map::new();
+        map.insert(
+            "bravesearch".to_string(),
+            serde_json::to_value(ExtensionEntry {
+                enabled: true,
+                config: undeclared.clone(),
+            })
+            .unwrap(),
+        );
+        config
+            .set_param("extensions", serde_json::Value::Object(map))
+            .unwrap();
+        // Baseline: an unscoped session would pick it up.
+        assert!(
+            EnabledExtensionsState::extensions_or_default(None, &config)
+                .iter()
+                .any(|e| e.name() == undeclared.name()),
+            "fixture: the undeclared extension is enabled in config"
+        );
+        let names = |exts: Vec<ExtensionConfig>| -> Vec<String> {
+            exts.iter().map(|e| e.name().to_string()).collect()
+        };
+        let new_session = |label: &'static str| {
+            sm.create_session(
+                temp.path().to_path_buf(),
+                label.to_string(),
+                SessionType::Scheduled,
+                GooseMode::Auto,
+            )
+        };
+
+        // `extensions: []` — no `add_extension` ran, so nothing was stored.
+        let empty = new_session("empty").await.unwrap();
+        persist_scheduled_extension_scope(&sm, &empty.id, &[])
+            .await
+            .unwrap();
+        let reloaded = sm.get_session(&empty.id, false).await.unwrap();
+        assert!(
+            EnabledExtensionsState::extensions_or_default(Some(&reloaded.extension_data), &config)
+                .is_empty(),
+            "a recipe declaring no extensions gets none on reload"
+        );
+
+        // Declared `developer` only — `add_extension` persisted it first.
+        let developer = ExtensionConfig::Builtin {
+            name: "developer".into(),
+            description: "dev".into(),
+            display_name: None,
+            timeout: None,
+            bundled: None,
+            available_tools: vec![],
+        };
+        let declared = new_session("declared").await.unwrap();
+        let mut data = declared.extension_data.clone();
+        EnabledExtensionsState::new(vec![developer.clone()])
+            .to_extension_data(&mut data)
+            .unwrap();
+        sm.update(&declared.id)
+            .extension_data(data)
+            .apply()
+            .await
+            .unwrap();
+        persist_scheduled_extension_scope(&sm, &declared.id, std::slice::from_ref(&developer))
+            .await
+            .unwrap();
+        let reloaded = sm.get_session(&declared.id, false).await.unwrap();
+        assert_eq!(
+            names(EnabledExtensionsState::extensions_or_default(
+                Some(&reloaded.extension_data),
+                &config
+            )),
+            vec!["developer".to_string()],
+            "declared extensions only"
+        );
+
+        // A later `persist_extension_state` rewrites the enabled set with a
+        // fresh state; the scope marker must survive it.
+        let mut data = reloaded.extension_data.clone();
+        EnabledExtensionsState::new(vec![developer.clone()])
+            .to_extension_data(&mut data)
+            .unwrap();
+        assert!(crate::session::ExtensionScopeState::is_scoped(&data));
+        assert_eq!(
+            names(EnabledExtensionsState::extensions_or_default(
+                Some(&data),
+                &config
+            )),
+            vec!["developer".to_string()],
+            "resume after a re-persist still gains no undeclared tools"
         );
     }
 
