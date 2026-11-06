@@ -299,6 +299,11 @@ pub struct CliSession {
     /// session only. Lets other processes (the daemon's chat, a second
     /// terminal) see this run as live, and tell it apart from a dead one.
     harness_lease: Option<harness_lease::HarnessLease>,
+    /// 2026-11-06 (H1): the cap, in seconds, when the post-run drain ran it
+    /// out and stopped goals still running (`run_outcome::drain_gave_up`), so
+    /// the run's final message leads with that instead of a stopped goal's
+    /// "no candidate diff".
+    drain_gave_up_after_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -485,6 +490,7 @@ impl CliSession {
             recall_installed: false,
             memory_scope,
             harness_lease: None,
+            drain_gave_up_after_secs: None,
         }
     }
 
@@ -1720,7 +1726,8 @@ impl CliSession {
         // for this process; it is honoured only by the single-owner pipeline.
         let resume = permagent::agents::platform_extensions::checkpoint::resume_request();
         if resume.is_some()
-            && mode != permagent::agents::platform_extensions::orchestrator::PipelineMode::SingleOwner
+            && mode
+                != permagent::agents::platform_extensions::orchestrator::PipelineMode::SingleOwner
         {
             return Err(anyhow::anyhow!(
                 "--resume-checkpoint requires the single_owner pipeline"
@@ -1945,10 +1952,11 @@ impl CliSession {
     /// remaining poll wait) through the same `handle_goal_timeout` path a
     /// cap expiry would have used, so a kill mid-drain still cannot leave a
     /// goal silently `InProgress`.
-    pub async fn drain_dispatched_goals(&self, cap: std::time::Duration) -> Result<()> {
+    pub async fn drain_dispatched_goals(&mut self, cap: std::time::Duration) -> Result<()> {
         if !wants_headless_goal_drain(self.coding_harness, cap) {
             return Ok(());
         }
+        let drain_started = std::time::Instant::now();
         if let Some(lease) = self.harness_lease.as_ref() {
             lease
                 .set_phase(permagent::harness_lease::LeasePhase::Draining)
@@ -2012,6 +2020,16 @@ impl CliSession {
                 .await
             }
         };
+        // 2026-11-06 (H1, growth-actions-review-2026-11-06 GL-1 attempt 2):
+        // a cap that ran out with goals still running is the run giving up,
+        // not the worker failing — say so now, and keep it for the final
+        // message (`headless_goal_result`).
+        if let Ok(summary) = result.as_ref() {
+            if run_outcome::drain_gave_up(drain_started.elapsed(), cap, summary.timed_out) {
+                output::render_notice(&run_outcome::drain_gave_up_message(cap.as_secs()));
+                self.drain_gave_up_after_secs = Some(cap.as_secs());
+            }
+        }
         let mut drain_error = None;
         match result {
             Ok(summary) if summary.dispatched_anything() => {
@@ -2185,8 +2203,12 @@ impl CliSession {
                     summary: run_outcome::tally(&outcomes),
                 }))
             }
+            // 2026-11-06 (H1): led by the drain giving up when it did.
             run_outcome::RunVerdict::Failed => {
-                Err(anyhow::anyhow!(run_outcome::failure_message(&outcomes)))
+                Err(anyhow::anyhow!(run_outcome::with_drain_gave_up(
+                    run_outcome::failure_message(&outcomes),
+                    self.drain_gave_up_after_secs,
+                )))
             }
         }
     }

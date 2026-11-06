@@ -608,9 +608,98 @@ pub fn background_workers_line(running: usize) -> Option<String> {
     })
 }
 
+// ── 2026-11-06 (H1): say so when the post-run drain gave up ─────────────────
+//
+// docs/qa/growth-actions-review-2026-11-06.md "Run log", GL-1 attempt 2: the
+// drain's cap (then 240 s) expired with the worker still working, the run
+// stopped it, and the goal was reported only as "The completed attempt
+// produced no candidate diff" — which reads as the worker having failed the
+// task, not as the run having stopped waiting. These say which it was.
+
+/// Whether the post-run drain ran out its cap and parked goals still running
+/// (rather than every goal settling, or a shutdown signal ending the wait
+/// early). Pure. `parked` is `DrainSummary::timed_out`.
+pub fn drain_gave_up(
+    elapsed: std::time::Duration,
+    cap: std::time::Duration,
+    parked: usize,
+) -> bool {
+    parked > 0 && !cap.is_zero() && elapsed >= cap
+}
+
+/// The notice for a drain that gave up after `cap_secs`. Pure. Names the
+/// variable, and warns that a stopped goal's own reason (e.g. "no candidate
+/// diff") is where its worker was when it was stopped, not the task's result.
+pub fn drain_gave_up_message(cap_secs: u64) -> String {
+    format!(
+        "stopped waiting after {cap_secs} s with goal(s) still running; set \
+         PERMAGENT_HEADLESS_DRAIN_SECS to wait longer. A goal stopped here may report \
+         \"no candidate diff\" — that is where its worker was when the run stopped it, \
+         not the task's result"
+    )
+}
+
+/// The run's failure message, led by the drain giving up when it did, so the
+/// headline is the timeout and not a stopped goal's reason. Pure.
+pub fn with_drain_gave_up(message: String, gave_up_after_secs: Option<u64>) -> String {
+    match gave_up_after_secs {
+        Some(secs) => format!(
+            "stopped waiting after {secs} s (set PERMAGENT_HEADLESS_DRAIN_SECS to wait \
+             longer): {message}"
+        ),
+        None => message,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-11-06 (H1): only a drain that hit its cap with goals still
+    /// running gave up — not one where everything settled early, not one a
+    /// signal cut short, never a disabled (`0`) drain.
+    #[test]
+    fn drain_gave_up_only_when_the_cap_ran_out_with_goals_parked() {
+        use std::time::Duration;
+        let cap = Duration::from_secs(240);
+        assert!(drain_gave_up(Duration::from_millis(240_700), cap, 1));
+        assert!(drain_gave_up(cap, cap, 2));
+        assert!(
+            !drain_gave_up(Duration::from_secs(120), cap, 1),
+            "signal/early"
+        );
+        assert!(
+            !drain_gave_up(Duration::from_secs(300), cap, 0),
+            "all settled"
+        );
+        assert!(!drain_gave_up(Duration::from_secs(5), Duration::ZERO, 1));
+    }
+
+    /// 2026-11-06 (H1): the honest message names the wait and the variable,
+    /// and the run's failure headline leads with it instead of a goal's
+    /// "no candidate diff".
+    #[test]
+    fn a_drain_that_gave_up_says_so_instead_of_no_candidate_diff() {
+        let notice = drain_gave_up_message(240);
+        assert!(
+            notice.starts_with("stopped waiting after 240 s"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("set PERMAGENT_HEADLESS_DRAIN_SECS"),
+            "{notice}"
+        );
+        assert!(notice.contains("not the task's result"), "{notice}");
+
+        let base = "headless run has unfinished goals: g1=failed".to_string();
+        let message = with_drain_gave_up(base.clone(), Some(240));
+        assert!(
+            message.starts_with("stopped waiting after 240 s (set PERMAGENT_HEADLESS_DRAIN_SECS"),
+            "{message}"
+        );
+        assert!(message.ends_with(&base), "{message}");
+        assert_eq!(with_drain_gave_up(base.clone(), None), base);
+    }
 
     fn fact(id: &str, state: GoalState) -> RunEndGoalFacts {
         RunEndGoalFacts {
