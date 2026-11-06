@@ -373,25 +373,31 @@ impl ShellTool {
         {
             Ok(execution) => execution,
             Err(error) => {
-                shell_call_log::end(call_id, ShellCallRecord {
-                    elapsed_ms: started.elapsed().as_millis() as u64,
-                    timed_out: false,
-                    timeout_source,
-                    timeout_secs,
-                    exit_code: None,
-                    command_prefix: shell_call_log::command_prefix(&params.command),
-                });
+                shell_call_log::end(
+                    call_id,
+                    ShellCallRecord {
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        timed_out: false,
+                        timeout_source,
+                        timeout_secs,
+                        exit_code: None,
+                        command_prefix: shell_call_log::command_prefix(&params.command),
+                    },
+                );
                 return Self::error_result(&error, None);
             }
         };
-        shell_call_log::end(call_id, ShellCallRecord {
-            elapsed_ms: started.elapsed().as_millis() as u64,
-            timed_out: execution.timed_out,
-            timeout_source,
-            timeout_secs,
-            exit_code: execution.exit_code,
-            command_prefix: shell_call_log::command_prefix(&params.command),
-        });
+        shell_call_log::end(
+            call_id,
+            ShellCallRecord {
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                timed_out: execution.timed_out,
+                timeout_source,
+                timeout_secs,
+                exit_code: execution.exit_code,
+                command_prefix: shell_call_log::command_prefix(&params.command),
+            },
+        );
 
         // Derive stdout, stderr, and interleaved display from the single tagged-line buffer
         let (raw_stdout, raw_stderr, interleaved) = split_lines(&execution.lines);
@@ -783,8 +789,22 @@ pub(crate) fn build_shell_command(
             command.arg(&shell).arg("-c").arg(command_line);
             command
         } else {
-            let mut command = tokio::process::Command::new(shell);
-            command.arg("-c").arg(command_line);
+            let mut command = match network_fence_wrapper(working_dir) {
+                Some(sandbox) => {
+                    let mut command = tokio::process::Command::new(sandbox);
+                    command
+                        .args(["-p", NETWORK_FENCE_PROFILE])
+                        .arg(&shell)
+                        .arg("-c")
+                        .arg(command_line);
+                    command
+                }
+                None => {
+                    let mut command = tokio::process::Command::new(shell);
+                    command.arg("-c").arg(command_line);
+                    command
+                }
+            };
             if let Some(path) = working_dir {
                 command.current_dir(path);
             }
@@ -795,6 +815,76 @@ pub(crate) fn build_shell_command(
 
     command.set_no_window();
     command
+}
+
+// ── Benchmark network fence ───────────────────────────────────────────────
+//
+// 2026-11-06 failure analysis: on SWE-bench tasks, goal workers with network
+// access fetched the answer key — `pip download django==3.1` (the release that
+// ships the fix), `sympy==1.13.3`, GitHub API searches for the issue's pull
+// request — in 11 runs across three deepseek-reasoner arms, 10 of them graded
+// solved. The acceptance filter's `answer_key_search` rule caught only one
+// (django-14155, by then a lost candidate). The reference baseline
+// (mini-swe-agent) ran with `docker --network none`, so the comparison was not
+// like for like.
+//
+// With `PERMAGENT_WORKER_NETWORK_FENCE` on, every shell/verify child a goal
+// worker runs in its worktree is started under macOS `sandbox-exec` with a
+// profile that denies outbound IP traffic except to localhost (test suites
+// start local servers). It is enforced by the kernel, so an interpreter
+// one-liner cannot get round it the way it can a command-text check. The
+// worktree environment is prepared by the host bootstrap before the worker
+// starts, outside this fence. Default OFF: a product goal worker installing a
+// package or reading docs online is a feature; the eval runner turns this on.
+// Other platforms run unfenced for now (warned once).
+
+/// Config key (and env var — Config reads both) for the network fence.
+pub const WORKER_NETWORK_FENCE_KEY: &str = "PERMAGENT_WORKER_NETWORK_FENCE";
+
+/// Deny all outbound IP traffic except to localhost; everything else allowed.
+pub const NETWORK_FENCE_PROFILE: &str = "(version 1)(allow default)\
+(deny network-outbound (remote ip))\
+(allow network-outbound (remote ip \"localhost:*\"))";
+
+const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+
+/// Is the fence on? Accepts a bool and the integer 1 (Config turns
+/// `PERMAGENT_WORKER_NETWORK_FENCE=1` into a JSON number).
+fn network_fence_enabled() -> bool {
+    let config = crate::config::Config::global();
+    if let Ok(on) = config.get_param::<bool>(WORKER_NETWORK_FENCE_KEY) {
+        return on;
+    }
+    config
+        .get_param::<i64>(WORKER_NETWORK_FENCE_KEY)
+        .map(|n| n == 1)
+        .unwrap_or(false)
+}
+
+/// The sandbox launcher to wrap a child in, when the fence applies: the fence
+/// is on, the child runs inside a goal worktree, and the platform has one.
+fn network_fence_wrapper(working_dir: Option<&std::path::Path>) -> Option<&'static str> {
+    let in_goal_worktree = working_dir
+        .and_then(worktree_env::goal_worktree_run_id)
+        .is_some();
+    network_fence_wrapper_for(in_goal_worktree, network_fence_enabled())
+}
+
+fn network_fence_wrapper_for(in_goal_worktree: bool, enabled: bool) -> Option<&'static str> {
+    if !(enabled && in_goal_worktree) {
+        return None;
+    }
+    if cfg!(target_os = "macos") && std::path::Path::new(SANDBOX_EXEC).exists() {
+        return Some(SANDBOX_EXEC);
+    }
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        tracing::warn!(
+            "{WORKER_NETWORK_FENCE_KEY} is on but this platform has no sandbox launcher; \
+             goal worker commands run with network access"
+        );
+    });
+    None
 }
 
 /// Split tagged lines into (stdout, stderr, interleaved) strings.
@@ -941,6 +1031,36 @@ fn save_full_output(
 mod tests {
     use super::*;
     use rmcp::model::RawContent;
+
+    #[test]
+    fn network_fence_wraps_only_goal_worktree_children_when_enabled() {
+        assert_eq!(network_fence_wrapper_for(false, true), None);
+        assert_eq!(network_fence_wrapper_for(true, false), None);
+        assert_eq!(network_fence_wrapper_for(false, false), None);
+        if cfg!(target_os = "macos") && std::path::Path::new(SANDBOX_EXEC).exists() {
+            assert_eq!(network_fence_wrapper_for(true, true), Some(SANDBOX_EXEC));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn network_fence_profile_still_runs_ordinary_commands() {
+        if !std::path::Path::new(SANDBOX_EXEC).exists() {
+            return;
+        }
+        let out = std::process::Command::new(SANDBOX_EXEC)
+            .args([
+                "-p",
+                NETWORK_FENCE_PROFILE,
+                "/bin/sh",
+                "-c",
+                "echo fenced-ok",
+            ])
+            .output()
+            .expect("sandbox-exec runs");
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "fenced-ok");
+    }
 
     #[test]
     fn goal_worktree_git_env_blocks_push_only_in_goal_worktrees() {
