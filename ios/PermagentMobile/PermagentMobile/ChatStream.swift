@@ -80,9 +80,28 @@ struct ReplyMessage: Codable {
     let metadata: ReplyMeta?
 }
 
-struct ReplyRequest: Encodable {
+/// Body of `POST /sessions/{id}/reply`. 2026-11-06 (QA flow-tests Area 6,
+/// Flow 3, F7): the phone used legacy `POST /reply`, which ties the agent to
+/// the HTTP stream and cancels the turn when the phone locks or loses signal.
+/// The session-reply path returns at once and runs the turn on the hub; its
+/// frames arrive on `/sessions/{id}/events` tagged with this `request_id`.
+struct SessionReplyRequest: Encodable {
+    let request_id: String
     let user_message: ReplyMessage
-    let session_id: String
+}
+
+/// Session-event frames span every turn of the session (and replay earlier
+/// ones on connect), each tagged with the `chat_request_id` of the turn that
+/// produced it. `nil` for untagged frames (ActiveRequests, pings, junk).
+enum SessionFrame {
+    static func chatRequestId(of line: String) -> String? {
+        struct Tag: Decodable { let chat_request_id: String? }
+        guard line.hasPrefix("data: "),
+              let data = String(line.dropFirst(6)).data(using: .utf8),
+              let tag = try? JSONDecoder().decode(Tag.self, from: data)
+        else { return nil }
+        return tag.chat_request_id
+    }
 }
 
 struct ReplyEvent: Decodable {
@@ -93,7 +112,8 @@ struct ReplyEvent: Decodable {
 
 // ── The SSE reply parser ─────────────────────────────────────────────────────
 
-/// Consumes raw SSE lines from POST /reply and produces deltas, arming a
+/// Consumes raw SSE lines of one turn (from `/sessions/{id}/events`, already
+/// filtered to that turn's `chat_request_id`) and produces deltas, arming a
 /// segment break whenever tool activity separates one text segment from the
 /// next. Tool REQUESTS ride assistant frames; tool RESULTS come back as
 /// user-role frames — both end a segment.

@@ -96,6 +96,35 @@ final class ReplyStreamParserTests: XCTestCase {
     }
 }
 
+/// 2026-11-06 (F7): replies now stream from the session bus, which carries
+/// every turn's frames (and replays earlier ones). Only this turn's tagged
+/// frames may reach the parser.
+final class SessionFrameTests: XCTestCase {
+    func testOnlyTaggedFramesCarryARequestId() {
+        XCTAssertEqual(
+            SessionFrame.chatRequestId(of: #"data: {"type":"Finish","reason":"stop","chat_request_id":"r1"}"#),
+            "r1"
+        )
+        XCTAssertNil(SessionFrame.chatRequestId(of: #"data: {"type":"ActiveRequests","request_ids":["r1"]}"#))
+        XCTAssertNil(SessionFrame.chatRequestId(of: ": ping 3"))
+        XCTAssertNil(SessionFrame.chatRequestId(of: "id: 7"))
+        XCTAssertNil(SessionFrame.chatRequestId(of: "data: not json"))
+    }
+
+    func testRequestBodyMatchesTheDaemonsSessionReplyShape() throws {
+        let msg = ReplyMessage(
+            role: "user", created: 0,
+            content: [ReplyContent(type: "text", text: "hi")],
+            metadata: ReplyMeta(userVisible: true, agentVisible: true)
+        )
+        let data = try JSONEncoder().encode(SessionReplyRequest(request_id: "r1", user_message: msg))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["request_id"] as? String, "r1")
+        XCTAssertNotNil(json["user_message"])
+        XCTAssertNil(json["session_id"], "the session is in the path, not the body")
+    }
+}
+
 final class AssistantAccumulatorTests: XCTestCase {
     private func d(text: String = "", thinking: String = "", brk: Bool = false) -> ReplyDelta {
         ReplyDelta(text: text, thinking: thinking, awaitingApproval: nil, segmentBreak: brk)

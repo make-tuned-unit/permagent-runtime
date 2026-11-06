@@ -1103,3 +1103,115 @@ pub fn control_routes(state: Arc<AppState>) -> Router {
         .route("/sessions/{id}/cancel", post(session_cancel))
         .with_state(state)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use permagent::config::GooseMode;
+    use permagent::session::session_manager::SessionType;
+    use serial_test::serial;
+
+    /// Read frames until one carries `data: {json}` and return the JSON.
+    async fn next_data_frame(stream: &mut SseEventStream) -> serde_json::Value {
+        loop {
+            let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next())
+                .await
+                .expect("frame within 5s")
+                .expect("stream still open")
+                .unwrap();
+            let text = String::from_utf8(chunk.to_vec()).unwrap();
+            if let Some(line) = text.lines().find(|l| l.starts_with("data: ")) {
+                return serde_json::from_str(&line["data: ".len()..]).unwrap();
+            }
+        }
+    }
+
+    async fn open_events(state: &Arc<AppState>, sid: &str) -> SseEventStream {
+        match session_events(
+            State(state.clone()),
+            Path(sid.to_string()),
+            Query(SessionEventsQuery {
+                last_event_id: None,
+            }),
+            HeaderMap::new(),
+        )
+        .await
+        {
+            Ok(stream) => stream,
+            Err(status) => panic!("session events should open, got {status}"),
+        }
+    }
+
+    /// 2026-11-06 QA flow-tests Area 6 Flow 3 (F7): the phone moved off legacy
+    /// `POST /reply` — which cancels the agent the moment its SSE client hangs
+    /// up — onto `POST /sessions/{id}/reply` + `GET /sessions/{id}/events`.
+    /// That is only durable if dropping the events stream (phone locked,
+    /// signal lost) leaves the turn running, and a reconnecting client is told
+    /// the turn is still active and gets the frames it missed. Pin both.
+    ///
+    /// The live turn is modelled exactly as `session_reply` registers it: a
+    /// cancel token in the session bus's request slot (driving a real agent
+    /// turn would need a model provider, which unit tests must not call).
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn dropping_the_events_stream_leaves_the_turn_running_and_visible_on_reconnect() {
+        crate::test_support::test_root();
+        let state = AppState::new(true).await.unwrap();
+        let session = state
+            .session_manager()
+            .create_session(
+                std::path::PathBuf::from("/tmp"),
+                "F7 phone durability".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        let sid = session.id.clone();
+        let rid = uuid::Uuid::new_v4().to_string();
+
+        let bus = state.get_or_create_event_bus(&sid).await;
+        let turn = bus.try_register_request(rid.clone()).await.unwrap();
+
+        // The phone opens the session stream and sees its own turn listed.
+        let mut stream = open_events(&state, &sid).await;
+        let first = next_data_frame(&mut stream).await;
+        assert_eq!(first["type"], "ActiveRequests");
+        assert_eq!(first["request_ids"], serde_json::json!([rid.clone()]));
+
+        // The phone locks: the client goes away. Give the forwarding task a
+        // few heartbeat ticks (500 ms) to notice the closed channel and exit.
+        drop(stream);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+
+        assert!(
+            !turn.is_cancelled(),
+            "a dropped session-events client must not cancel the running turn"
+        );
+        assert_eq!(bus.active_request_ids().await, vec![rid.clone()]);
+
+        // The turn finishes while nobody is watching.
+        bus.publish(
+            Some(rid.clone()),
+            MessageEvent::Finish {
+                reason: "stop".to_string(),
+                token_state: get_token_state(state.session_manager(), &sid).await,
+            },
+        )
+        .await;
+
+        // Reconnect: the turn is still reported active (cleanup has not run
+        // yet), and the missed terminal frame is replayed, tagged with the
+        // request id the phone filters on.
+        let mut again = open_events(&state, &sid).await;
+        let reopened = next_data_frame(&mut again).await;
+        assert_eq!(reopened["type"], "ActiveRequests");
+        assert_eq!(reopened["request_ids"], serde_json::json!([rid.clone()]));
+        let replayed = next_data_frame(&mut again).await;
+        assert_eq!(replayed["type"], "Finish");
+        assert_eq!(replayed["chat_request_id"], serde_json::json!(rid.clone()));
+
+        bus.cleanup_request(&rid).await;
+        assert!(bus.active_request_ids().await.is_empty());
+    }
+}
