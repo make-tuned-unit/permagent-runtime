@@ -456,21 +456,6 @@ fn alias_pairs(duplicate: &Person) -> Vec<(&'static str, String)> {
     out
 }
 
-/// Same identifier set as [`alias_pairs`], from the snapshot's copy of the row.
-fn alias_pairs_from_snapshot(row: &PersonRowSnapshot) -> Vec<(&'static str, String)> {
-    let mut out = vec![
-        ("entity_uuid", row.entity_uuid.clone()),
-        ("canonical_id", row.canonical_id.clone()),
-    ];
-    if let Some(g) = row.graph_entity_id.as_deref() {
-        out.push(("graph_entity_id", g.to_string()));
-    }
-    if !row.display_name.trim().is_empty() {
-        out.push(("display_name", row.display_name.trim().to_string()));
-    }
-    out
-}
-
 fn alias_values(duplicate: &Person) -> Vec<String> {
     alias_pairs(duplicate)
         .into_iter()
@@ -846,19 +831,64 @@ pub async fn undo_merge(
         .map_err(|e| format!("merge snapshot unreadable: {e}"))?;
     let dup = &snapshot.duplicate_row;
 
-    // 1. Aliases first — the duplicate's uuid/canonical_id must stop being an
-    //    alias before the row that owns them comes back.
-    let aliases_removed = sqlx::query("DELETE FROM person_aliases WHERE merge_id = ?")
+    // 2026-11-06 (QA flow-tests Area 7, Pe2): every check runs BEFORE any write.
+    // In a chain B→A then A→D, undoing B→A used to delete the aliases, re-insert
+    // B and then move nothing (B's meetings now sit on D, not A), report 200 with
+    // `not_reverted: []`, and leave B's meeting stuck on A once A→D was undone.
+    // An undo whose survivor has since been merged away or deleted is refused
+    // and names the later entry to undo first.
+    let survivor_live: bool =
+        sqlx::query_scalar("SELECT COUNT(*) > 0 FROM people WHERE entity_uuid = ?")
+            .bind(&survivor_uuid)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    if !survivor_live {
+        let later: Option<(String, String)> = sqlx::query_as(
+            "SELECT id, kind FROM person_merge_log \
+             WHERE duplicate_uuid = ? AND undone_at IS NULL AND id != ? \
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(&survivor_uuid)
         .bind(merge_id)
-        .execute(pool)
+        .fetch_optional(pool)
         .await
-        .map_err(|e| e.to_string())?
-        .rows_affected() as usize;
-
-    // 2. The row itself, verbatim. `canonical_id` is UNIQUE, and `INSERT OR
-    //    REPLACE` resolves a UNIQUE conflict by DELETING the conflicting row —
-    //    so a person created under that slug since the merge would be silently
-    //    destroyed by the undo. Refuse instead, and say what is in the way.
+        .map_err(|e| e.to_string())?;
+        return Err(match later {
+            Some((later_id, kind)) if kind == "merge" => format!(
+                "Cannot undo yet: the person \"{}\" was merged into has since been merged \
+                 into someone else. Undo that later merge ({later_id}) first.",
+                dup.display_name
+            ),
+            Some((later_id, _)) => format!(
+                "Cannot undo yet: the person \"{}\" was merged into has since been deleted. \
+                 Undo that delete ({later_id}) first.",
+                dup.display_name
+            ),
+            None => format!(
+                "Cannot undo: the person \"{}\" was merged into no longer exists.",
+                dup.display_name
+            ),
+        });
+    }
+    // The duplicate's own uuid must not be live again (a blind re-insert would
+    // collide with, or overwrite, whatever row now holds it).
+    let dup_live: bool =
+        sqlx::query_scalar("SELECT COUNT(*) > 0 FROM people WHERE entity_uuid = ?")
+            .bind(&dup.entity_uuid)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    if dup_live {
+        return Err(format!(
+            "Cannot undo: \"{}\" ({}) already exists again.",
+            dup.display_name, dup.entity_uuid
+        ));
+    }
+    // `canonical_id` is UNIQUE, and `INSERT OR REPLACE` resolves a UNIQUE
+    // conflict by DELETING the conflicting row — so a person created under that
+    // slug since the merge would be silently destroyed by the undo. Refuse
+    // instead, and say what is in the way.
     let squatter: Option<String> = sqlx::query_scalar(
         "SELECT entity_uuid FROM people WHERE canonical_id = ? AND entity_uuid != ?",
     )
@@ -868,28 +898,29 @@ pub async fn undo_merge(
     .await
     .map_err(|e| e.to_string())?;
     if let Some(other) = squatter {
-        // Put the aliases back — this undo is not happening.
-        for (kind, value) in alias_pairs_from_snapshot(dup) {
-            let _ = sqlx::query(
-                "INSERT OR IGNORE INTO person_aliases \
-                   (id, entity_uuid, alias_kind, alias_value, merge_id) VALUES (?, ?, ?, ?, ?)",
-            )
-            .bind(Uuid::new_v4().to_string())
-            .bind(&survivor_uuid)
-            .bind(kind)
-            .bind(&value)
-            .bind(merge_id)
-            .execute(pool)
-            .await;
-        }
         return Err(format!(
             "Cannot undo: \"{}\" was created under the slug {} since the merge (id {other}). \
              Rename that person first.",
             dup.display_name, dup.canonical_id
         ));
     }
+
+    // All SQL writes below commit together or not at all.
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+
+    // 1. Aliases first — the duplicate's uuid/canonical_id must stop being an
+    //    alias before the row that owns them comes back.
+    let aliases_removed = sqlx::query("DELETE FROM person_aliases WHERE merge_id = ?")
+        .bind(merge_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected() as usize;
+
+    // 2. The row itself, verbatim (conflicts were refused above, so a plain
+    //    INSERT fails loudly rather than replacing anything).
     sqlx::query(
-        "INSERT OR REPLACE INTO people \
+        "INSERT INTO people \
            (entity_uuid, canonical_id, display_name, role, company, email, phone, notes, \
             last_contact_at, graph_entity_id, created_at, updated_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -906,7 +937,7 @@ pub async fn undo_merge(
     .bind(dup.graph_entity_id.as_deref())
     .bind(&dup.created_at)
     .bind(&dup.updated_at)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -920,7 +951,7 @@ pub async fn undo_merge(
         .bind(&dup.entity_uuid)
         .bind(id)
         .bind(&survivor_uuid)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?
         .rows_affected() as usize;
@@ -934,7 +965,7 @@ pub async fn undo_merge(
         .bind(&link.project_id)
         .bind(&dup.entity_uuid)
         .bind(link.role.as_deref())
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
         links_restored += 1;
@@ -942,14 +973,26 @@ pub async fn undo_merge(
             sqlx::query("DELETE FROM project_people WHERE project_id = ? AND entity_uuid = ?")
                 .bind(&link.project_id)
                 .bind(&survivor_uuid)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(|e| e.to_string())?;
         }
     }
 
+    sqlx::query(
+        "UPDATE person_merge_log SET undone_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?",
+    )
+    .bind(merge_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    tx.commit().await.map_err(|e| e.to_string())?;
+
     // 4. Graph edges: put the originals back, and remove the survivor-side
-    //    copies the merge created (never one the survivor already had).
+    //    copies the merge created (never one the survivor already had). The
+    //    graph is a separate store, so this runs after the SQL commit and its
+    //    misses are reported below rather than rolled back.
     let mut edges_restored = 0usize;
     if let (Some(brain), Some(dup_hex), Some(surv_hex)) = (
         brain,
@@ -982,13 +1025,31 @@ pub async fn undo_merge(
         }
     }
 
-    sqlx::query(
-        "UPDATE person_merge_log SET undone_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?",
-    )
-    .bind(merge_id)
-    .execute(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+    // Say plainly what did not come back, instead of an empty list.
+    let mut not_reverted = Vec::new();
+    let meetings_missed = snapshot
+        .moved_meeting_ids
+        .len()
+        .saturating_sub(meetings_restored);
+    if meetings_missed > 0 {
+        not_reverted.push(format!(
+            "{meetings_missed} meeting(s) were no longer on the survivor (deleted or moved \
+             since the merge) and stayed where they are."
+        ));
+    }
+    let edges_missed = snapshot.moved_edges.len().saturating_sub(edges_restored);
+    if edges_missed > 0 {
+        not_reverted.push(format!(
+            "{edges_missed} graph edge(s) could not be restored."
+        ));
+    }
+    if !snapshot.copied_fields.is_empty() {
+        not_reverted.push(format!(
+            "{} graph field(s) copied onto the survivor stay there — Spectral has no \
+             field-delete API. They only filled slots the survivor had left empty.",
+            snapshot.copied_fields.len()
+        ));
+    }
 
     crate::events::emit(crate::events::person_changed(
         "",
@@ -1005,15 +1066,7 @@ pub async fn undo_merge(
         project_links_restored: links_restored,
         graph_edges_restored: edges_restored,
         aliases_removed,
-        not_reverted: if snapshot.copied_fields.is_empty() {
-            Vec::new()
-        } else {
-            vec![format!(
-                "{} graph field(s) copied onto the survivor stay there — Spectral has no \
-                 field-delete API. They only filled slots the survivor had left empty.",
-                snapshot.copied_fields.len()
-            )]
-        },
+        not_reverted,
     })
 }
 
@@ -1665,6 +1718,102 @@ mod tests {
         // A second undo is refused rather than replayed.
         let err = undo_merge(&pool, None, &report.merge_id).await.unwrap_err();
         assert!(err.contains("already been undone"), "{err}");
+    }
+
+    /// Everything an undo could touch, so a refused undo can prove it wrote nothing.
+    async fn directory_state(pool: &Pool<Sqlite>) -> Vec<String> {
+        let mut out: Vec<String> = sqlx::query_scalar(
+            "SELECT 'p:' || entity_uuid FROM people \
+             UNION ALL SELECT 'm:' || id || '=' || entity_uuid FROM person_meetings \
+             UNION ALL SELECT 'a:' || alias_kind || ':' || alias_value || '=' || entity_uuid \
+                       FROM person_aliases \
+             UNION ALL SELECT 'l:' || id || '=' || COALESCE(undone_at, 'live') \
+                       FROM person_merge_log",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        out.sort();
+        out
+    }
+
+    // 2026-11-06 (QA Area 7, Pe2): B→A then A→D. Undoing B→A first used to
+    // return 200 restoring nothing and strand B's meeting on A for good.
+    #[tokio::test]
+    async fn out_of_order_undo_is_refused_before_any_write_and_reverse_order_restores() {
+        let pool = test_pool().await;
+        let a = a_person(&pool, "alpha", "Alpha Person", PersonAttrs::default()).await;
+        let b = a_person(&pool, "bravo", "Bravo Person", PersonAttrs::default()).await;
+        let d = a_person(&pool, "delta", "Delta Person", PersonAttrs::default()).await;
+        a_meeting(&pool, &b.entity_uuid, "mb", None).await;
+        a_meeting(&pool, &a.entity_uuid, "ma", None).await;
+
+        let b_into_a = merge_people(&pool, None, &a.entity_uuid, &b.entity_uuid)
+            .await
+            .unwrap();
+        let a_into_d = merge_people(&pool, None, &d.entity_uuid, &a.entity_uuid)
+            .await
+            .unwrap();
+        assert_eq!(
+            meeting_owner(&pool, "mb").await.as_deref(),
+            Some(d.entity_uuid.as_str())
+        );
+
+        // Early undo: refused, names the blocking merge, and changes nothing.
+        let before = directory_state(&pool).await;
+        let err = undo_merge(&pool, None, &b_into_a.merge_id)
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("Cannot undo yet"), "{err}");
+        assert!(err.contains(&a_into_d.merge_id), "{err}");
+        assert_eq!(directory_state(&pool).await, before, "a refused undo wrote");
+
+        // Reverse order: A→D first, then B→A — each meeting goes home.
+        let u1 = undo_merge(&pool, None, &a_into_d.merge_id).await.unwrap();
+        assert_eq!(u1.meetings_restored, 2);
+        assert!(u1.not_reverted.is_empty(), "{:?}", u1.not_reverted);
+        let u2 = undo_merge(&pool, None, &b_into_a.merge_id).await.unwrap();
+        assert_eq!(u2.meetings_restored, 1);
+        assert!(u2.not_reverted.is_empty(), "{:?}", u2.not_reverted);
+
+        assert_eq!(
+            meeting_owner(&pool, "mb").await.as_deref(),
+            Some(b.entity_uuid.as_str())
+        );
+        assert_eq!(
+            meeting_owner(&pool, "ma").await.as_deref(),
+            Some(a.entity_uuid.as_str())
+        );
+        for p in [&a, &b, &d] {
+            assert!(people::get_by_uuid(&pool, &p.entity_uuid)
+                .await
+                .unwrap()
+                .is_some());
+            assert_eq!(resolve_alias(&pool, &p.entity_uuid).await.unwrap(), None);
+        }
+    }
+
+    // A meeting removed after the merge is reported, not silently dropped.
+    #[tokio::test]
+    async fn undo_reports_meetings_it_could_not_put_back() {
+        let pool = test_pool().await;
+        let keep = a_person(&pool, "keep", "Keep Person", PersonAttrs::default()).await;
+        let dup = a_person(&pool, "dupe", "Dupe Person", PersonAttrs::default()).await;
+        a_meeting(&pool, &dup.entity_uuid, "gone", None).await;
+        let report = merge_people(&pool, None, &keep.entity_uuid, &dup.entity_uuid)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM person_meetings WHERE id = 'gone'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let undo = undo_merge(&pool, None, &report.merge_id).await.unwrap();
+        assert_eq!(undo.meetings_restored, 0);
+        assert!(
+            undo.not_reverted.iter().any(|s| s.contains("1 meeting(s)")),
+            "{:?}",
+            undo.not_reverted
+        );
     }
 
     // ── Delete ────────────────────────────────────────────────────────────
