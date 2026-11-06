@@ -130,6 +130,63 @@ pub fn status() -> PolybotStatus {
     status_from_root(&root)
 }
 
+/// What the Finance board shows for Polybot, without ever blocking the request.
+///
+/// 2026-11-06 flow stress test (Area 7): `GET /api/finance` hung for over 60 s.
+/// `status()` reads `logs/bankroll.json`, which here was an iCloud placeholder
+/// whose contents weren't downloaded; the synchronous read blocked a runtime
+/// worker, and it ran even with the desk switched off.
+///
+/// Now, a disabled desk reads nothing from the checkout (it only reports
+/// whether one exists). An enabled desk reads on a blocking thread with a
+/// deadline. At most one read is in flight, so a stuck file cannot pile up
+/// threads; while one is stuck, the board says the status is unavailable. A
+/// timeout cannot cancel blocked file I/O, so the stuck read is left to finish
+/// on its own.
+pub async fn board_status(enabled: bool, deadline: Duration) -> PolybotStatus {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+    if !enabled {
+        let root = polybot_root();
+        return PolybotStatus {
+            found: root.is_some(),
+            root: root.map(|r| r.display().to_string()),
+            detail: Some("Polybot desk is off; its files were not read".into()),
+            ..Default::default()
+        };
+    }
+    let unavailable = |why: &str| PolybotStatus {
+        detail: Some(format!(
+            "Polybot status unavailable: {why} (a file in the Polybot checkout may not be \
+             downloaded from iCloud yet)"
+        )),
+        ..Default::default()
+    };
+    if IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return unavailable("an earlier read has not finished");
+    }
+    let task = tokio::task::spawn_blocking(|| {
+        let s = status();
+        IN_FLIGHT.store(false, Ordering::Release);
+        s
+    });
+    match tokio::time::timeout(deadline, task).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(_)) => {
+            IN_FLIGHT.store(false, Ordering::Release);
+            unavailable("the read failed")
+        }
+        Err(_) => unavailable(&format!(
+            "reading it took longer than {}s",
+            deadline.as_secs()
+        )),
+    }
+}
+
 fn status_from_root(root: &Path) -> PolybotStatus {
     let creds = credentials_at(root);
     let pid = live_pid(root);
@@ -821,6 +878,18 @@ mod tests {
         fs::write(dir.join("main.py"), "print('polybot')\n").unwrap();
         fs::write(dir.join("config.py"), "PAUSED_FILE = 'PAUSED'\n").unwrap();
         fs::create_dir(dir.join("logs")).unwrap();
+    }
+
+    /// A disabled desk answers at once and reads nothing from the checkout.
+    #[tokio::test]
+    async fn disabled_desk_board_status_reads_no_checkout_files() {
+        let s = board_status(false, Duration::from_millis(1)).await;
+        assert!(
+            s.detail.as_deref().unwrap_or("").contains("desk is off"),
+            "{s:?}"
+        );
+        assert_eq!(s.current_balance, None);
+        assert!(!s.running);
     }
 
     #[test]

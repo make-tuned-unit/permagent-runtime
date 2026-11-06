@@ -26,6 +26,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+/// How long the board waits for an enabled Polybot desk's on-disk status
+/// before answering without it (see `polybot::board_status`).
+const POLYBOT_STATUS_DEADLINE_SECS: u64 = 3;
+
 /// Plain-text `(StatusCode, String)` became "Unknown error" in the tab —
 /// `apiFetch` only reads JSON `{ message }`. Same shape as growth_actions.
 struct ApiError(StatusCode, String);
@@ -335,7 +339,11 @@ async fn get_board(State(state): State<Arc<AppState>>) -> Result<Json<FinanceBoa
     let picker_universe_count = picker::checkout_ticker_count().map(|(n, _)| n);
     let picker = PickerView::from(picker::status().await);
     let polybot_enabled = permagent::polybot::is_enabled();
-    let polybot = permagent::polybot::status();
+    let polybot = permagent::polybot::board_status(
+        polybot_enabled,
+        std::time::Duration::from_secs(POLYBOT_STATUS_DEADLINE_SECS),
+    )
+    .await;
 
     let (holdings, sell_signals) = assemble_holdings(&positions, rsi_threshold()).await;
     let picks = if picker_enabled {
