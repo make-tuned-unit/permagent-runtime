@@ -837,10 +837,16 @@ pub async fn session_reply(
             }
         };
 
+        // 2026-11-06 (QA Area 2 B5/B6): memory capture reads only what THIS
+        // turn streamed, plus how the stream ended — `all_messages` holds one
+        // message per delta and the previous turns' answers.
+        let mut turn_messages: Vec<permagent::conversation::message::Message> = Vec::new();
+        let mut turn_outcome = crate::brain_ops::TurnOutcome::Completed;
         loop {
             tokio::select! {
                 _ = task_cancel.cancelled() => {
                     tracing::info!("Agent task cancelled for request {}", task_request_id);
+                    turn_outcome = crate::brain_ops::TurnOutcome::Cancelled;
                     break;
                 }
                 response = timeout(Duration::from_millis(500), stream.next()) => {
@@ -865,6 +871,7 @@ pub async fn session_reply(
                                 }
                             }
                             all_messages.push(message.clone());
+                            turn_messages.push(message.clone());
                             let token_state = get_token_state(
                                 task_state.session_manager(),
                                 &task_session_id,
@@ -902,6 +909,7 @@ pub async fn session_reply(
                         Ok(Some(Ok(AgentEvent::RuntimeOutcome(_)))) => {}
                         Ok(Some(Err(e))) => {
                             tracing::error!("Error processing message: {}", e);
+                            turn_outcome = crate::brain_ops::TurnOutcome::Errored;
                             publish(
                                 Some(task_request_id.clone()),
                                 MessageEvent::Error {
@@ -923,30 +931,17 @@ pub async fn session_reply(
             }
         }
 
-        let traced_assistant_reply = all_messages
-            .messages()
-            .iter()
-            .rev()
-            .take_while(|message| message.role != rmcp::model::Role::User)
-            .filter(|message| message.role == rmcp::model::Role::Assistant)
-            .map(|message| message.as_concat_text())
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect::<Vec<_>>()
-            .join("\n");
+        let traced_assistant_reply = crate::brain_ops::assemble_turn_assistant_text(&turn_messages);
         recall_trace.finish(traced_assistant_reply);
 
         // ── Phase 4: Remember turn after response completes ──
         if let Some(brain) = task_state.brain.as_ref() {
             let user_text = user_message.as_concat_text();
-            let assistant_text = all_messages
-                .messages()
-                .iter()
-                .rev()
-                .find(|m| m.role == rmcp::model::Role::Assistant)
-                .map(|m| m.as_concat_text())
-                .unwrap_or_default();
+            // This turn's chunks only; nothing when it produced no answer, and
+            // a cut-off answer is marked incomplete (QA 2026-11-06 B5/B6).
+            let assistant_text =
+                crate::brain_ops::chat_turn_memory_text(&turn_messages, turn_outcome)
+                    .unwrap_or_default();
             let turn_idx = all_messages.len();
 
             if !user_text.is_empty() && !assistant_text.is_empty() {

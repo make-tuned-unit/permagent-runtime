@@ -456,6 +456,84 @@ pub fn chat_turn_opts(
     }
 }
 
+/// How a chat turn's reply stream ended — recorded so memory capture can tell a
+/// finished answer from a cut-off one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnOutcome {
+    /// The agent stream ran to its end.
+    Completed,
+    /// The user cancelled (or the client went away) before the stream ended.
+    Cancelled,
+    /// The stream ended with an error.
+    Errored,
+}
+
+/// Marker appended to a stored answer whose turn did not complete, so recall
+/// never presents a cut-off reply as the agent's finished answer.
+pub const INCOMPLETE_TURN_MARKER: &str = "[incomplete: the turn ended before the answer finished]";
+
+/// Assemble the assistant's answer for ONE turn from the messages streamed
+/// during that turn (2026-11-06, QA flow tests Area 2 B5/B6).
+///
+/// The reply loops push one `Message` per stream delta, so picking "the last
+/// assistant message" stored only the final chunk (`Assistant: .`), and a turn
+/// cancelled before any output picked up the PREVIOUS turn's answer. Callers
+/// pass only this turn's streamed messages. Consecutive text chunks of one
+/// message (same id, or no id) are joined with no separator — they are
+/// fragments of one string; a new message id or an intervening tool call /
+/// tool response starts a new paragraph.
+pub fn assemble_turn_assistant_text(
+    turn_messages: &[permagent::conversation::message::Message],
+) -> String {
+    let mut out = String::new();
+    // Id of the assistant message the last appended chunk belonged to; `None`
+    // after a boundary (tool call/response, or nothing appended yet).
+    let mut current: Option<Option<&str>> = None;
+    for message in turn_messages {
+        if message.role != rmcp::model::Role::Assistant {
+            current = None;
+            continue;
+        }
+        let text = message.as_concat_text();
+        if text.is_empty() {
+            // A tool-call-only assistant message: later prose is a new paragraph.
+            current = None;
+            continue;
+        }
+        let id = message.id.as_deref();
+        let same_message = match current {
+            Some(Some(prev)) => id.is_none_or(|id| id == prev),
+            Some(None) => true,
+            None => false,
+        };
+        if !out.is_empty() && !same_message {
+            out.push('\n');
+        }
+        out.push_str(&text);
+        current = Some(id);
+    }
+    out
+}
+
+/// The assistant text to persist for a turn, or `None` to persist nothing.
+/// A turn that produced no answer stores nothing (never a stale one); a turn
+/// that was cut off stores only its own partial text, marked incomplete.
+pub fn chat_turn_memory_text(
+    turn_messages: &[permagent::conversation::message::Message],
+    outcome: TurnOutcome,
+) -> Option<String> {
+    let text = assemble_turn_assistant_text(turn_messages);
+    if text.trim().is_empty() {
+        return None;
+    }
+    match outcome {
+        TurnOutcome::Completed => Some(text),
+        TurnOutcome::Cancelled | TurnOutcome::Errored => {
+            Some(format!("{text}\n{INCOMPLETE_TURN_MARKER}"))
+        }
+    }
+}
+
 /// This turn's tool-call arguments, as one searchable string.
 ///
 /// Corroboration reads tool calls as well as prose because a turn can work
@@ -800,6 +878,86 @@ pub fn read_only_brain_conn() -> Result<rusqlite::Connection, rusqlite::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod turn_memory {
+        use super::super::*;
+        use permagent::conversation::message::Message;
+
+        fn chunk(id: &str, text: &str) -> Message {
+            Message::assistant().with_id(id).with_text(text)
+        }
+
+        /// QA 2026-11-06 B5: a streamed answer arrives as one message per
+        /// delta; memory must hold the whole answer, not the final ".".
+        #[test]
+        fn fragmented_answer_is_stored_whole() {
+            let turn = vec![
+                chunk("m1", "The capital"),
+                chunk("m1", " of France"),
+                chunk("m1", " is Paris"),
+                chunk("m1", "."),
+            ];
+            assert_eq!(
+                chat_turn_memory_text(&turn, TurnOutcome::Completed).as_deref(),
+                Some("The capital of France is Paris.")
+            );
+
+            // Providers that stream without ids are still one string.
+            let no_ids = vec![
+                Message::assistant().with_text("Hel"),
+                Message::assistant().with_text("lo"),
+            ];
+            assert_eq!(assemble_turn_assistant_text(&no_ids), "Hello");
+        }
+
+        /// Prose either side of a tool call is two paragraphs, and a new
+        /// message id starts a new paragraph.
+        #[test]
+        fn tool_calls_and_new_message_ids_separate_paragraphs() {
+            let turn = vec![
+                chunk("m1", "Let me "),
+                chunk("m1", "check."),
+                Message::assistant().with_id("m1"),
+                Message::user().with_text("tool output"),
+                chunk("m2", "Done"),
+                chunk("m2", "."),
+                chunk("m3", "Anything else?"),
+            ];
+            assert_eq!(
+                assemble_turn_assistant_text(&turn),
+                "Let me check.\nDone.\nAnything else?"
+            );
+        }
+
+        /// QA 2026-11-06 B6: a turn cancelled before any output stores nothing
+        /// — the caller passes only this turn's messages, so the previous
+        /// turn's answer cannot be picked up.
+        #[test]
+        fn cancel_before_output_stores_no_answer() {
+            assert_eq!(chat_turn_memory_text(&[], TurnOutcome::Cancelled), None);
+            assert_eq!(chat_turn_memory_text(&[], TurnOutcome::Completed), None);
+            let whitespace_only = vec![chunk("m1", "  ")];
+            assert_eq!(
+                chat_turn_memory_text(&whitespace_only, TurnOutcome::Errored),
+                None
+            );
+        }
+
+        /// A turn cut off mid-answer stores only its own partial text, marked
+        /// incomplete so recall never treats it as a finished answer.
+        #[test]
+        fn cancel_after_partial_output_stores_partial_marked_incomplete() {
+            let turn = vec![chunk("m1", "Once upon"), chunk("m1", " a time")];
+            let stored = chat_turn_memory_text(&turn, TurnOutcome::Cancelled).unwrap();
+            assert_eq!(
+                stored,
+                format!("Once upon a time\n{INCOMPLETE_TURN_MARKER}")
+            );
+
+            let errored = chat_turn_memory_text(&turn, TurnOutcome::Errored).unwrap();
+            assert!(errored.ends_with(INCOMPLETE_TURN_MARKER));
+        }
+    }
 
     /// R45: a chat turn must name its episode explicitly. The session id is the
     /// episode — stable for every turn of the conversation, and already the

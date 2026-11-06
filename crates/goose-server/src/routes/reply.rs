@@ -461,10 +461,16 @@ pub async fn reply(
         };
 
         let mut heartbeat_interval = tokio::time::interval(Duration::from_millis(500));
+        // 2026-11-06 (QA Area 2 B5/B6): memory capture reads only what THIS
+        // turn streamed, plus how the stream ended — `all_messages` holds one
+        // message per delta and the previous turns' answers.
+        let mut turn_messages: Vec<Message> = Vec::new();
+        let mut turn_outcome = crate::brain_ops::TurnOutcome::Completed;
         loop {
             tokio::select! {
                 _ = task_cancel.cancelled() => {
                     tracing::info!("Agent task cancelled");
+                    turn_outcome = crate::brain_ops::TurnOutcome::Cancelled;
                     break;
                 }
                 _ = heartbeat_interval.tick() => {
@@ -478,6 +484,7 @@ pub async fn reply(
                             }
 
                             all_messages.push(message.clone());
+                            turn_messages.push(message.clone());
 
                             let token_state = get_token_state(state.session_manager(), &session_id).await;
 
@@ -498,6 +505,7 @@ pub async fn reply(
 
                         Ok(Some(Err(e))) => {
                             tracing::error!("Error processing message: {}", e);
+                            turn_outcome = crate::brain_ops::TurnOutcome::Errored;
                             stream_event(
                                 MessageEvent::Error {
                                     error: e.to_string(),
@@ -512,6 +520,9 @@ pub async fn reply(
                         }
                         Err(_) => {
                             if tx.is_closed() {
+                                // The client went away mid-turn: whatever was
+                                // streamed is a partial answer.
+                                turn_outcome = crate::brain_ops::TurnOutcome::Cancelled;
                                 break;
                             }
                             continue;
@@ -521,30 +532,17 @@ pub async fn reply(
             }
         }
 
-        let traced_assistant_reply = all_messages
-            .messages()
-            .iter()
-            .rev()
-            .take_while(|message| message.role != rmcp::model::Role::User)
-            .filter(|message| message.role == rmcp::model::Role::Assistant)
-            .map(|message| message.as_concat_text())
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect::<Vec<_>>()
-            .join("\n");
+        let traced_assistant_reply = crate::brain_ops::assemble_turn_assistant_text(&turn_messages);
         recall_trace.finish(traced_assistant_reply);
 
         // ── Phase 4: Remember turn after response completes ──
         if let Some(brain) = state.brain.as_ref() {
             let user_text = user_message.as_concat_text();
-            let assistant_text = all_messages
-                .messages()
-                .iter()
-                .rev()
-                .find(|m| m.role == rmcp::model::Role::Assistant)
-                .map(|m| m.as_concat_text())
-                .unwrap_or_default();
+            // This turn's chunks only; nothing when it produced no answer, and
+            // a cut-off answer is marked incomplete (QA 2026-11-06 B5/B6).
+            let assistant_text =
+                crate::brain_ops::chat_turn_memory_text(&turn_messages, turn_outcome)
+                    .unwrap_or_default();
             let turn_idx = all_messages.len();
 
             if !user_text.is_empty() && !assistant_text.is_empty() {
