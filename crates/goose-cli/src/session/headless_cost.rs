@@ -133,9 +133,35 @@ pub(crate) struct HeadlessCostReporter {
     poller: Option<tokio::task::JoinHandle<()>>,
 }
 
+/// The state a reporter starts from: past the newest ledger row already
+/// written, so only this run's calls are printed and totalled.
+///
+/// 2026-11-06 (B2 repair, flow-tests area 3 B6): starting at seq 0 made a
+/// resumed run (`permagent run --resume <id>`, or any headless run on an
+/// existing session id) print every row that session tree had ever written as
+/// `cost turn N` lines and add earlier runs' spend into this run's total.
+async fn baseline_state(manager: &SessionManager) -> anyhow::Result<State> {
+    Ok(State {
+        last_seq: manager.cost_ledger_max_seq().await?,
+        totals: CostTotals::default(),
+    })
+}
+
 impl HeadlessCostReporter {
-    pub(crate) fn start(manager: Arc<SessionManager>, root_session_id: String) -> Self {
-        let state = Arc::new(Mutex::new(State::default()));
+    /// `None` when the ledger baseline cannot be read: no cost lines beats a
+    /// total that may include earlier runs' spend, and cost display must never
+    /// fail a run.
+    pub(crate) async fn start(
+        manager: Arc<SessionManager>,
+        root_session_id: String,
+    ) -> Option<Self> {
+        let state = match baseline_state(&manager).await {
+            Ok(state) => Arc::new(Mutex::new(state)),
+            Err(error) => {
+                tracing::debug!(%error, "headless cost reporter: ledger baseline read failed");
+                return None;
+            }
+        };
         let poller = {
             let manager = manager.clone();
             let root = root_session_id.clone();
@@ -149,12 +175,12 @@ impl HeadlessCostReporter {
                 }
             })
         };
-        Self {
+        Some(Self {
             manager,
             root_session_id,
             state,
             poller: Some(poller),
-        }
+        })
     }
 
     /// Stop polling, print any rows not yet shown, then the total line.
@@ -333,7 +359,11 @@ mod tests {
                     .unwrap()
             }
         };
-        let state = Mutex::new(State::default());
+        // 2026-11-06 (B2 repair): a row an earlier run wrote on this tree
+        // (resume) is before the baseline: neither printed nor counted.
+        append("c0", root.id.clone(), 5.0).await;
+        let state = Mutex::new(baseline_state(&manager).await.unwrap());
+        assert!(flush(&manager, &root.id, &state).await.is_empty());
         append("c1", root.id.clone(), 0.01).await;
         let first = flush(&manager, &root.id, &state).await;
         assert_eq!(first.len(), 1);

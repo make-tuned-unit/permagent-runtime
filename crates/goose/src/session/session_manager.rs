@@ -1978,6 +1978,17 @@ impl SessionManager {
             .await
     }
 
+    /// The newest `cost_ledger` rowid (0 for an empty ledger): the baseline a
+    /// headless cost reporter starts after.
+    ///
+    /// 2026-11-06 (B2 repair, flow-tests area 3 B6): a reporter that began at
+    /// seq 0 re-printed and re-counted every row an earlier run wrote on the
+    /// same session tree (`permagent run --resume <id>`), so its "per-run"
+    /// total included past runs' spend.
+    pub async fn cost_ledger_max_seq(&self) -> Result<i64> {
+        self.storage.cost_ledger_max_seq().await
+    }
+
     /// Everything spent since `since` (an RFC3339 UTC instant), USD.
     ///
     /// Summed from `cost_ledger` rather than from the `sessions` rollups: the
@@ -4578,6 +4589,15 @@ impl SessionStorage {
 
         tx.commit().await?;
         Ok(true)
+    }
+
+    /// See [`SessionManager::cost_ledger_max_seq`].
+    async fn cost_ledger_max_seq(&self) -> Result<i64> {
+        let pool = self.pool().await?;
+        let max: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(rowid), 0) FROM cost_ledger")
+            .fetch_one(pool)
+            .await?;
+        Ok(max)
     }
 
     /// See [`SessionManager::run_cost_rows_after`]. `UNION` (not `UNION

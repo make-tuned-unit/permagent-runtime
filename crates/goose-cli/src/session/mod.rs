@@ -1758,18 +1758,20 @@ impl CliSession {
     /// 2026-11-06 (flow-tests area 3, B6): start the headless per-turn cost
     /// lines (see [`headless_cost`]). `None` when `GOOSE_CLI_SHOW_COST=false`
     /// or the output format is structured (`json`/`stream-json`).
-    pub(crate) fn start_headless_cost_reporter(
+    pub(crate) async fn start_headless_cost_reporter(
         &self,
     ) -> Option<headless_cost::HeadlessCostReporter> {
         let explicit = Config::global()
             .get_param::<bool>("GOOSE_CLI_SHOW_COST")
             .ok();
-        headless_cost::headless_cost_enabled(explicit, &self.output_format).then(|| {
-            headless_cost::HeadlessCostReporter::start(
-                self.agent.config.session_manager.clone(),
-                self.session_id.clone(),
-            )
-        })
+        if !headless_cost::headless_cost_enabled(explicit, &self.output_format) {
+            return None;
+        }
+        headless_cost::HeadlessCostReporter::start(
+            self.agent.config.session_manager.clone(),
+            self.session_id.clone(),
+        )
+        .await
     }
 
     /// Print final harness receipts after the headless goal drain completes.

@@ -1841,7 +1841,7 @@ async fn handle_run_command(
         // 2026-11-06 (flow-tests area 3, B6): per-turn cost lines on stderr
         // while the run is live; the total prints after the goal drain below,
         // so worker/reviewer spend is in it.
-        let cost_reporter = session.start_headless_cost_reporter();
+        let cost_reporter = session.start_headless_cost_reporter().await;
         let mut result = session.headless(contents).await;
 
         // Harness loop, Lane R18f (A17 analysis Class 4): `Rule5HonestFailureGuard`
