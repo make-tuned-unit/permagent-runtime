@@ -36,7 +36,7 @@ use crate::agents::platform_extensions::best_of_attempts::{self as bo, Attempt};
 use permagent_eval::selector as sel;
 
 use crate::agents::platform_extensions::acceptance_filter::{
-    self as filter, AcceptanceFilter, AcceptanceInput, AcceptanceVerdict,
+    self as filter, AcceptanceInput, AcceptanceVerdict,
 };
 use crate::agents::platform_extensions::acceptance_landing::{
     self as al, CandidateAcceptance, LandingBasis, LandingDecision, LandingTier, WithholdReason,
@@ -371,7 +371,9 @@ async fn evaluate_candidate(
         transcript_commands: transcript_commands(pool, card, session, tip, git_dir).await,
         own_history: own_history(card, test_dir, tip).await,
     };
-    AcceptanceFilter::default().evaluate(&input)
+    // H2 (2026-11-06): the history-read rule is fatal only under benchmark
+    // protocol; see `acceptance_landing::history_read_mode`.
+    al::harness_acceptance_filter().evaluate(&input)
 }
 
 /// Test seam for production-path fixtures that need an earlier candidate's
