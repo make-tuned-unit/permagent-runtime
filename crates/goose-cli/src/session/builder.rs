@@ -583,6 +583,7 @@ fn enforce_harness_coordinator_route(
     coding_harness: bool,
     configured_fallback: Option<permagent::config::RoleModel>,
     explicit_override: bool,
+    allow_cross_provider_fallback: bool,
     interactive: bool,
 ) -> (ResolvedProviderConfig, Option<String>) {
     if !coding_harness {
@@ -598,6 +599,7 @@ fn enforce_harness_coordinator_route(
         permagent::config::RoleModel::new(&resolved.provider_name, &resolved.model_name),
         configured_fallback,
         explicit_override,
+        allow_cross_provider_fallback,
     );
     let eligibility = decision.eligibility;
     let target = match decision.outcome {
@@ -621,6 +623,25 @@ fn enforce_harness_coordinator_route(
                 resolved.provider_name,
                 resolved.model_name,
                 eligibility.reason(),
+            );
+            return (resolved, deliver_failover_notice(notice, interactive));
+        }
+        // 2026-11-06, flow-tests Area 3 B1: the graduated fallback is another
+        // provider (another bill) and the user has not opted in, so the
+        // user's model runs, and the start note says what was declined and
+        // how to allow it, rather than silently switching vendors.
+        HarnessGateOutcome::KeptFallbackNeedsOptIn => {
+            let declined = decision
+                .declined_fallback
+                .as_ref()
+                .map(|r| format!("{}/{}", r.provider, r.model))
+                .unwrap_or_else(|| "a graduated model".into());
+            let notice = format!(
+                "Coding harness coordinator {}/{} is not graduated ({}). Running on it anyway: the graduated fallback {declined} is a different provider, and Permagent does not switch you to another provider's bill without asking. Set `{}: true` to allow that fallback.",
+                resolved.provider_name,
+                resolved.model_name,
+                eligibility.reason(),
+                permagent::config::HARNESS_PROVIDER_FALLBACK_KEY,
             );
             return (resolved, deliver_failover_notice(notice, interactive));
         }
@@ -1542,6 +1563,7 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
         session_config.provider.is_some()
             || session_config.model.is_some()
             || harness_role_selection_is_explicit(config),
+        permagent::config::harness_provider_fallback_allowed_from_config(),
         session_config.interactive,
     );
     // Resolution answers "what is configured", not "what is up". Settle a dead
@@ -2305,8 +2327,9 @@ mod tests {
             model_name: "qwen25-16k:latest".into(),
             model_config: permagent::model::ModelConfig::new("qwen25-16k:latest").unwrap(),
         };
+        // Opted in to the cross-provider fallback (ollama -> openai).
         let (routed, notice) =
-            enforce_harness_coordinator_route(resolved, true, None, false, false);
+            enforce_harness_coordinator_route(resolved, true, None, false, true, false);
         assert_eq!(routed.provider_name, "openai");
         assert_eq!(routed.model_name, "gpt-5.4-mini");
         assert_eq!(routed.model_config.model_name, "gpt-5.4-mini");
@@ -2325,7 +2348,7 @@ mod tests {
             model_config: permagent::model::ModelConfig::new("gpt-5.4-mini").unwrap(),
         };
         let (routed, notice) =
-            enforce_harness_coordinator_route(resolved, true, None, false, false);
+            enforce_harness_coordinator_route(resolved, true, None, false, false, false);
         assert_eq!(routed.provider_name, "openai");
         assert_eq!(routed.model_name, "gpt-5.4-mini");
         assert!(notice.is_none());
@@ -2339,7 +2362,7 @@ mod tests {
             model_config: permagent::model::ModelConfig::new("MiniMax-M2.5").unwrap(),
         };
         let (routed, notice) =
-            enforce_harness_coordinator_route(resolved, true, None, false, false);
+            enforce_harness_coordinator_route(resolved, true, None, false, true, false);
         assert_eq!(routed.provider_name, "openai");
         assert_eq!(routed.model_name, "gpt-5.4-mini");
         assert!(notice
@@ -2354,7 +2377,8 @@ mod tests {
             model_name: "qwen25-16k:latest".into(),
             model_config: permagent::model::ModelConfig::new("qwen25-16k:latest").unwrap(),
         };
-        let (routed, notice) = enforce_harness_coordinator_route(resolved, true, None, true, false);
+        let (routed, notice) =
+            enforce_harness_coordinator_route(resolved, true, None, true, false, false);
         assert_eq!(routed.provider_name, "ollama");
         assert_eq!(routed.model_name, "qwen25-16k:latest");
         let notice = notice.expect("headless explicit override must retain a receipt");
@@ -2394,6 +2418,7 @@ mod tests {
             harness_role_route(&config),
             harness_role_selection_is_explicit(&config),
             false,
+            false,
         );
         assert_eq!(routed.provider_name, "ollama");
         assert_eq!(routed.model_name, "qwen25-16k:latest");
@@ -2410,10 +2435,33 @@ mod tests {
             model_config: permagent::model::ModelConfig::new("qwen25-16k:latest").unwrap(),
         };
         let (routed, notice) =
-            enforce_harness_coordinator_route(resolved, false, None, false, false);
+            enforce_harness_coordinator_route(resolved, false, None, false, false, false);
         assert_eq!(routed.provider_name, "ollama");
         assert_eq!(routed.model_name, "qwen25-16k:latest");
         assert!(notice.is_none());
+    }
+
+    /// 2026-11-06, flow-tests Area 3 B1: without the opt-in, an ungraduated
+    /// model is NOT silently swapped for another provider's paid model; it
+    /// runs, and the start note names the declined fallback and the flag.
+    #[test]
+    fn cross_provider_fallback_without_opt_in_keeps_the_users_model() {
+        let resolved = ResolvedProviderConfig {
+            provider_name: "anthropic".into(),
+            model_name: "claude-haiku-5-5".into(),
+            model_config: permagent::model::ModelConfig::new("claude-haiku-5-5").unwrap(),
+        };
+        let (routed, notice) =
+            enforce_harness_coordinator_route(resolved, true, None, false, false, false);
+        assert_eq!(routed.provider_name, "anthropic");
+        assert_eq!(routed.model_name, "claude-haiku-5-5");
+        let notice = notice.expect("a declined fallback must leave a receipt");
+        assert!(notice.contains("anthropic/claude-haiku-5-5"), "{notice}");
+        assert!(notice.contains("openai/gpt-5.4-mini"), "{notice}");
+        assert!(
+            notice.contains(permagent::config::HARNESS_PROVIDER_FALLBACK_KEY),
+            "{notice}"
+        );
     }
 
     /// The five sources in `resolve_provider_and_model`'s order:

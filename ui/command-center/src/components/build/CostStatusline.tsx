@@ -14,6 +14,7 @@ import { api } from '../../lib/api';
 import { RoleRoutingPrompt } from '../chat/RoleRoutingPrompt';
 import { ProviderModelPicker } from '../settings/ProviderModelPicker';
 import { CHAT_LAUNCHER_MARGIN } from '../chat/ChatLauncher';
+import { harnessLaunchDetail, harnessLaunchLine, useHarnessLaunchRoute } from './harnessRoute';
 
 import { Tooltip } from '../common/Tooltip';
 /**
@@ -67,6 +68,8 @@ function HarnessModelControl() {
   const [defaultRoute, setDefaultRoute] = useState<{ provider: string | null; model: string | null }>(
     { provider: null, model: null },
   );
+  // What the gate will actually start on; re-read when the saved default changes.
+  const launchRoute = useHarnessLaunchRoute(`${defaultRoute.provider ?? ''}/${defaultRoute.model ?? ''}`);
   useEffect(() => {
     let live = true;
     Promise.all([api.readConfig('harness_provider'), api.readConfig('harness_model')])
@@ -116,13 +119,30 @@ function HarnessModelControl() {
   // ("why can't I switch?") but left the user's actual ask — "I could switch
   // between models" from the cost bar — unserved whenever no session was live.
   if (!sessionId) {
+    // 2026-11-06, flow-tests Area 3 B1: the picker shows the harness KEYS, but
+    // the coordinator gate can run something else. Say what actually starts,
+    // its price per Mtok, and when it is not the user's choice — before launch.
     return (
       <div style={anchored} data-testid="statusline-model-default">
-        <Tooltip content="No harness session is running. This sets the model the NEXT harness run starts on — the same setting as Settings → Models → Harness.">
+        <Tooltip content={`No harness session is running. This sets the model the NEXT harness run starts on — the same setting as Settings → Models → Harness.${launchRoute ? ' ' + harnessLaunchDetail(launchRoute) : ''}`}>
           <span tabIndex={0} style={{ color: colors.textDim, whiteSpace: 'nowrap', outline: 'none' }}>
             next run
           </span>
         </Tooltip>
+        {launchRoute && (
+          <span
+            data-testid="statusline-next-run-route"
+            style={{
+              color: launchRoute.differsFromChosen ? (colors.warning ?? colors.textMuted) : colors.textDim,
+              whiteSpace: 'nowrap',
+              maxWidth: '30vw',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {harnessLaunchLine(launchRoute)}
+          </span>
+        )}
         <div style={{ width: 190, maxWidth: '26vw' }}>
           <ProviderModelPicker
             value={defaultRoute}
