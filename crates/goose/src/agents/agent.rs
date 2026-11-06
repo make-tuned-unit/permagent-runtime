@@ -324,6 +324,88 @@ fn decide_empty_turn(
     EmptyTurnDecision::Continue { prompt }
 }
 
+/// How many times one reply re-sends the SAME request after an empty or
+/// truncated provider response, before the continuation rule above applies.
+const MAX_EMPTY_RESPONSE_RETRIES: u32 = 2;
+
+/// Is a benchmark fence on (`PERMAGENT_WORKER_READ_FENCE` or
+/// `PERMAGENT_WORKER_NETWORK_FENCE`)? Both accept a bool or the integer 1,
+/// as their own readers do (`Config` turns `=1` into a JSON number).
+fn worker_benchmark_fence_on() -> bool {
+    let config = Config::global();
+    [
+        crate::security::write_jail::WORKER_READ_FENCE_KEY,
+        crate::agents::platform_extensions::developer::shell::WORKER_NETWORK_FENCE_KEY,
+    ]
+    .iter()
+    .any(|key| {
+        config
+            .get_param::<bool>(key)
+            .or_else(|_| config.get_param::<i64>(key).map(|n| n == 1))
+            .unwrap_or(false)
+    })
+}
+
+/// Should the loop re-send the identical request instead of judging this
+/// response as a model turn?
+///
+/// 2026-11-06 (docs/qa/growth-actions-review-2026-11-06.md, GL-1 attempt 1;
+/// flow-tests SUMMARY "Real-work findings" #3): on a real GetLadle task the
+/// worker's last response arrived as one reasoning token (`thinking: "The"`,
+/// no text, no tool call) and the attempt ended `worker_failed`. A response
+/// like that is a truncated provider stream, not the model's answer, so the
+/// same request goes out again, at most [`MAX_EMPTY_RESPONSE_RETRIES`] times
+/// in a row. Not retried:
+/// - a response cut off by the output cap (`max_output_tokens`): the same
+///   request hits the same cap, so the continuation rule handles it;
+/// - under a benchmark fence: benchmark runs keep their exact prior
+///   empty-turn behaviour.
+///
+/// Cancellation, refusals and stream errors never reach here (the caller
+/// only asks about a stream that completed normally); `max_turns` is
+/// untouched because a re-send is not a turn.
+fn should_retry_empty_response(
+    produced_text: bool,
+    requested_tool: bool,
+    incomplete_reason: Option<&str>,
+    retries_so_far: u32,
+    benchmark_fenced: bool,
+) -> bool {
+    !produced_text
+        && !requested_tool
+        && !benchmark_fenced
+        && retries_so_far < MAX_EMPTY_RESPONSE_RETRIES
+        && incomplete_reason
+            != Some(crate::providers::formats::openai_responses::INCOMPLETE_MAX_OUTPUT_TOKENS)
+}
+
+/// Backoff before re-send `retry` (1-based): 2 s, then 4 s.
+fn empty_response_retry_backoff(retry: u32) -> std::time::Duration {
+    if cfg!(test) {
+        return std::time::Duration::from_millis(1);
+    }
+    std::time::Duration::from_secs(2u64 << retry.saturating_sub(1).min(4))
+}
+
+/// The stated reason a run ends after the empty-response retries and the
+/// continuations were all spent (2026-11-06, see
+/// [`should_retry_empty_response`]).
+fn empty_response_failure_text(
+    retries: u32,
+    continuations: u32,
+    incomplete_reason: Option<&str>,
+) -> String {
+    format!(
+        "Stopped: the provider returned an empty / truncated response (no text, no tool call) \
+         {} times in a row ({retries} identical re-send(s), {continuations} continuation \
+         prompt(s)){}. The work so far is kept; re-run to continue.",
+        retries + continuations + 1,
+        incomplete_reason
+            .map(|r| format!("; last response incomplete: {r}"))
+            .unwrap_or_default()
+    )
+}
+
 /// Context needed for the reply function
 pub struct ReplyContext {
     pub conversation: Conversation,
@@ -3586,6 +3668,9 @@ impl Agent {
             // Consecutive turns that produced no text and no tool call, each
             // answered with a continuation — see `decide_empty_turn`.
             let mut empty_turn_continuations = 0u32;
+            // 2026-11-06: consecutive identical re-sends after an empty or
+            // truncated response — see `should_retry_empty_response`.
+            let mut empty_response_retries = 0u32;
             // Lean goal workers: text-only replies answered with "include a
             // tool call" before the worker has changed anything.
             let mut lean_text_only_nudges = 0u32;
@@ -4171,6 +4256,14 @@ impl Agent {
                 // transiently before anything reached the user, and the loop
                 // re-sends it to the SAME model after a backoff.
                 let mut did_retry_same_model_this_iteration = false;
+                // 2026-11-06: this call's response was empty or truncated and
+                // the identical request is re-sent (`should_retry_empty_response`).
+                // Unlike the transient-error retry the call completed and is
+                // billed, so its usage still settles the pacer below.
+                let mut did_retry_empty_response_this_iteration = false;
+                // Any `Err` frame on this stream: an errored stream is never
+                // judged as an empty response.
+                let mut stream_error_seen = false;
                 // N3: the provider refused this call (a rate limit the retry
                 // layer could not wait out, or a first-byte stall that
                 // outlasted its retry) and nothing reached the model. It is
@@ -4231,6 +4324,7 @@ impl Agent {
                         );
                     }
                     ok_frame_seen |= next.is_ok();
+                    stream_error_seen |= next.is_err();
                     match next {
                         Ok((response, usage)) => {
                             compaction_attempts = 0;
@@ -5663,6 +5757,62 @@ impl Agent {
                     )
                     .await?;
                 }
+                // 2026-11-06 (growth-actions-review GL-1 attempt 1): a stream
+                // that completed normally with no text and no tool call is a
+                // truncated provider response, not the model's turn. Drop it
+                // from the turn and re-send the identical request (bounded,
+                // with backoff). Its usage was already recorded above, so the
+                // re-sends are counted in the run's cost.
+                if no_tools_called
+                    && !exit_chat
+                    && !stream_error_seen
+                    && !is_token_cancelled(&cancel_token)
+                    && !provider_refused_this_iteration
+                    && !terminal_refusal_this_iteration
+                    && !did_retry_same_model_this_iteration
+                    && !did_switch_provider_this_iteration
+                    && !did_recovery_compact_this_iteration
+                    && should_retry_empty_response(
+                        produced_text_this_turn,
+                        requested_tool_this_turn,
+                        incomplete_reason_this_turn.as_deref(),
+                        empty_response_retries,
+                        worker_benchmark_fence_on(),
+                    )
+                {
+                    empty_response_retries += 1;
+                    let delay = empty_response_retry_backoff(empty_response_retries);
+                    warn!(
+                        session_id = %session_config.id,
+                        provider = %turn_provider.get_name(),
+                        model = %turn_model_name,
+                        attempt = empty_response_retries,
+                        max_retries = MAX_EMPTY_RESPONSE_RETRIES,
+                        delay_ms = delay.as_millis() as u64,
+                        incomplete_reason = ?incomplete_reason_this_turn,
+                        "provider returned an empty / truncated response (no text, no tool \
+                         call); re-sending the same request"
+                    );
+                    // Only the empty assistant response(s) are dropped.
+                    let kept: Vec<Message> = messages_to_add
+                        .messages()
+                        .iter()
+                        .filter(|message| message.role != rmcp::model::Role::Assistant)
+                        .cloned()
+                        .collect();
+                    messages_to_add = Conversation::new_unvalidated(kept);
+                    let pause = tokio::time::sleep(delay);
+                    match &cancel_token {
+                        Some(token) => {
+                            tokio::select! {
+                                _ = token.cancelled() => {}
+                                _ = pause => {}
+                            }
+                        }
+                        None => pause.await,
+                    }
+                    did_retry_empty_response_this_iteration = true;
+                }
                 // N3: a completed call tells the shared pacer what it really
                 // consumed; a failed or refused one keeps its full charge for
                 // the window (dropping the ticket).
@@ -5689,7 +5839,7 @@ impl Agent {
                 // run on it. Worker 3's turn-25 decision was taken on exactly
                 // such an iteration, and the retry's edit was then ignored.
                 let model_replied_this_iteration = model_replied(
-                    did_retry_same_model_this_iteration,
+                    did_retry_same_model_this_iteration || did_retry_empty_response_this_iteration,
                     did_switch_provider_this_iteration,
                     did_recovery_compact_this_iteration,
                     provider_refused_this_iteration,
@@ -5701,7 +5851,10 @@ impl Agent {
                 // The identical call goes out again: not a new turn. (A
                 // failover or a recovery compaction changes the request and
                 // keeps counting, as before; they are bounded per reply.)
-                if did_retry_same_model_this_iteration || provider_refused_this_iteration {
+                if did_retry_same_model_this_iteration
+                    || did_retry_empty_response_this_iteration
+                    || provider_refused_this_iteration
+                {
                     resending_same_call = true;
                 }
                 // v60 (node A4): both flags are set only from provider-error
@@ -5881,6 +6034,7 @@ impl Agent {
                 // something or asked for a tool starts it again.
                 if produced_text_this_turn || requested_tool_this_turn {
                     empty_turn_continuations = 0;
+                    empty_response_retries = 0;
                 }
 
                 // N3: only a turn in which the model actually replied is judged
@@ -6002,6 +6156,25 @@ impl Agent {
                                                 yield AgentEvent::HistoryReplaced(conversation.clone());
                                             } else {
                                                 exit_chat = true;
+                                                // 2026-11-06 (GL-1 attempt 1): say why
+                                                // the run ended, and end it as a
+                                                // failure, instead of a silent stop.
+                                                // Benchmark runs keep their prior
+                                                // behaviour.
+                                                if matches!(decision, EmptyTurnDecision::GiveUp { .. })
+                                                    && !worker_benchmark_fence_on()
+                                                {
+                                                    let message = Message::assistant().with_text(
+                                                        empty_response_failure_text(
+                                                            empty_response_retries,
+                                                            empty_turn_continuations,
+                                                            incomplete_reason_this_turn.as_deref(),
+                                                        ),
+                                                    );
+                                                    messages_to_add.push(message.clone());
+                                                    yield AgentEvent::Message(message);
+                                                    state_guard.mark_error();
+                                                }
                                             }
                                         }
                                         Err(e) => {
@@ -8273,6 +8446,9 @@ mod tests {
         RateLimited,
         /// The provider refuses the call because the account has no credit.
         CreditsExhausted,
+        /// A truncated response: one reasoning token, no text, no tool call
+        /// (2026-11-06, growth-actions-review GL-1 attempt 1).
+        ReasoningOnly,
     }
 
     struct BudgetScriptProvider {
@@ -8324,6 +8500,7 @@ mod tests {
                     )),
                 ),
                 BudgetStep::Text => Message::assistant().with_text("Done."),
+                BudgetStep::ReasoningOnly => Message::assistant().with_thinking("The", ""),
                 BudgetStep::RateLimitedInBand => {
                     return Err(ProviderError::RateLimitExceeded {
                         details: format!(
@@ -8778,6 +8955,124 @@ mod tests {
             "turn 4\n"
         );
         Ok(())
+    }
+
+    /// H3 (2026-11-06, growth-actions-review GL-1 attempt 1): one truncated
+    /// response (`thinking: "The"`, no text, no tool call) is re-sent as the
+    /// same request. It is not a turn, gets no "Continue" nudge, and the run
+    /// carries on and finishes.
+    #[tokio::test]
+    async fn h3_a_truncated_response_is_resent_and_is_not_a_turn() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(
+            |n| match n {
+                1 => BudgetStep::Read,
+                2 => BudgetStep::ReasoningOnly,
+                3 => BudgetStep::Write,
+                _ => BudgetStep::Text,
+            },
+            3,
+            None,
+            work.path(),
+        )
+        .await?;
+        assert!(run.tool_errors.is_empty(), "{run:?}");
+        assert_eq!(run.calls, 4, "3 turns plus one re-send: {run:?}");
+        assert!(
+            run.notices_containing("Continue: take the next concrete step")
+                .is_empty(),
+            "{run:?}"
+        );
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Succeeded), "{run:?}");
+        assert_eq!(run.last_assistant_text, "Done.");
+        assert_eq!(
+            std::fs::read_to_string(work.path().join("progress.txt"))?,
+            "turn 3\n"
+        );
+        Ok(())
+    }
+
+    /// H3: two truncated responses in a row are both re-sent (the bound is
+    /// two), and neither costs a turn against a 2-turn cap.
+    #[tokio::test]
+    async fn h3_two_truncated_responses_are_resent_within_the_bound() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(
+            |n| match n {
+                1 | 2 => BudgetStep::ReasoningOnly,
+                3 => BudgetStep::Write,
+                _ => BudgetStep::Text,
+            },
+            2,
+            None,
+            work.path(),
+        )
+        .await?;
+        assert!(run.tool_errors.is_empty(), "{run:?}");
+        assert_eq!(run.calls, 4, "{run:?}");
+        assert!(run.notices.is_empty(), "no nudge text: {run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Succeeded), "{run:?}");
+        Ok(())
+    }
+
+    /// H3: a provider that only ever returns truncated responses is re-sent
+    /// twice, then gets the two existing continuations, then the run ends
+    /// as a failure that names the cause — bounded, never silent.
+    #[tokio::test]
+    async fn h3_endless_truncated_responses_fail_with_a_stated_cause() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run =
+            run_budget_fixture(|_| BudgetStep::ReasoningOnly, 10, None, work.path()).await?;
+        assert_eq!(
+            run.calls, 5,
+            "2 re-sends + 1 judged turn + 2 continuations: {run:?}"
+        );
+        assert_eq!(
+            run.notices_containing("Continue: take the next concrete step")
+                .len(),
+            2,
+            "{run:?}"
+        );
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed), "{run:?}");
+        assert!(
+            run.last_assistant_text
+                .contains("provider returned an empty / truncated response"),
+            "{run:?}"
+        );
+        assert!(run.last_assistant_text.contains("5 times"), "{run:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn h3_empty_response_retry_rule() {
+        // Empty, uncapped, under the bound: re-send.
+        assert!(should_retry_empty_response(false, false, None, 0, false));
+        assert!(should_retry_empty_response(false, false, None, 1, false));
+        // Bounded.
+        assert!(!should_retry_empty_response(
+            false,
+            false,
+            None,
+            MAX_EMPTY_RESPONSE_RETRIES,
+            false
+        ));
+        // Text or a tool call: a real turn.
+        assert!(!should_retry_empty_response(true, false, None, 0, false));
+        assert!(!should_retry_empty_response(false, true, None, 0, false));
+        // The output cap: re-sending hits the same cap; the continuation
+        // rule (which tells the model to think less) handles it.
+        assert!(!should_retry_empty_response(
+            false,
+            false,
+            Some("max_output_tokens"),
+            0,
+            false
+        ));
+        // Benchmark fences keep the exact prior behaviour.
+        assert!(!should_retry_empty_response(false, false, None, 0, true));
+        let text = empty_response_failure_text(2, 2, Some("max_output_tokens"));
+        assert!(text.contains("5 times"), "{text}");
+        assert!(text.contains("max_output_tokens"), "{text}");
     }
 
     /// W2 (B0 run 2026-09-29): the provider refuses every call for billing
