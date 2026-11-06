@@ -4219,7 +4219,8 @@ fn shell_runs_count_as_progress(
             let Some((command, exit_code, output)) = shell_call_parts(call, result) else {
                 continue;
             };
-            let Some(evidence) = verify::observe_shell_run(&command, exit_code, &output, dir) else {
+            let Some(evidence) = verify::observe_shell_run(&command, exit_code, &output, dir)
+            else {
                 continue;
             };
             if !(verify::shell_observed_counts_as_progress(&evidence)
