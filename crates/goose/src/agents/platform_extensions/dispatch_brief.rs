@@ -2523,7 +2523,7 @@ pub fn render_touched_tests_section(
 /// its symbols). Best-effort: it never costs the dispatch.
 async fn touched_tests_section(card: &Card, project: &Project) -> Option<String> {
     use super::baseline_tests as bt;
-    if !bt::enabled() || !bt::touched_enabled() {
+    if !bt::enabled() || !bt::touched_brief_enabled() {
         return None;
     }
     let root = std::path::PathBuf::from(project.root_path.as_deref()?);

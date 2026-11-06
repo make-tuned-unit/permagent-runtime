@@ -2244,6 +2244,26 @@ pub fn touched_enabled() -> bool {
     )
 }
 
+/// Whether the worker's brief shows the touched tests up front
+/// (`PERMAGENT_TOUCHED_TESTS_BRIEF`, default on; needs [`touched_enabled`]).
+///
+/// 2026-11-06: benchmark arms had set `PERMAGENT_TOUCHED_TESTS=0` because the
+/// brief section ("Existing tests … keep that behaviour", ~1.5k tokens, often
+/// irrelevant) pushed django-11815 off the right fix — which also switched off
+/// the seed-vs-tip run of those tests at the filter. The failure analysis
+/// then found three landed patches that broke existing tests (django-13297,
+/// -11532, -16950). This switch lets a run keep the regression check and drop
+/// only the brief text.
+pub fn touched_brief_enabled() -> bool {
+    touched_enabled()
+        && !matches!(
+            std::env::var("PERMAGENT_TOUCHED_TESTS_BRIEF")
+                .map(|v| v.trim().to_ascii_lowercase())
+                .as_deref(),
+            Ok("0") | Ok("off") | Ok("false") | Ok("no")
+        )
+}
+
 /// Seconds the whole-file run of the touched tests may take, at the seed and at
 /// the tip, separate from the X1 box so a slow file cannot cost the baseline.
 pub const TOUCHED_TIME_BOX_SECS: u64 = 240;
