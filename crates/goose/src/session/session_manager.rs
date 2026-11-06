@@ -860,6 +860,30 @@ impl ParentSessionCost {
     }
 }
 
+/// One `cost_ledger` row as the headless per-turn cost line reads it.
+///
+/// 2026-11-06 (flow-tests area 3, B6): a headless `permagent run` printed no
+/// per-turn cost at all — the `Cost: …` line lived only in the interactive
+/// loop. The headless reporter streams these rows (the coordinator session
+/// plus every descendant: workers, reviewers, retries) straight from the
+/// same ledger the interactive line's rollups are built from. `seq` is the
+/// ledger's SQLite rowid, i.e. append order, so a poller can resume after
+/// the last row it printed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunCostRow {
+    pub seq: i64,
+    pub session_id: String,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub input_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub output_tokens: i64,
+    pub cost_usd: f64,
+    pub is_estimated: bool,
+    /// The row records a retry of an earlier call (`retry_of_call_id` set).
+    pub is_retry: bool,
+}
+
 /// What the most recent provider call on a session says about itself.
 ///
 /// `provider`/`model` are `Option` because the ledger's columns are: a call
@@ -1939,6 +1963,19 @@ impl SessionManager {
     /// whose `parent_session_id` is `parent_id`; `per_child` lists each child.
     pub async fn cost_by_parent_session(&self, parent_id: &str) -> Result<ParentSessionCost> {
         self.storage.cost_by_parent_session(parent_id).await
+    }
+
+    /// Ledger rows appended after `after_seq` for `root_session_id` and every
+    /// session descended from it (via `sessions.parent_session_id`, any
+    /// depth), in append order. See [`RunCostRow`].
+    pub async fn run_cost_rows_after(
+        &self,
+        root_session_id: &str,
+        after_seq: i64,
+    ) -> Result<Vec<RunCostRow>> {
+        self.storage
+            .run_cost_rows_after(root_session_id, after_seq)
+            .await
     }
 
     /// Everything spent since `since` (an RFC3339 UTC instant), USD.
@@ -4541,6 +4578,67 @@ impl SessionStorage {
 
         tx.commit().await?;
         Ok(true)
+    }
+
+    /// See [`SessionManager::run_cost_rows_after`]. `UNION` (not `UNION
+    /// ALL`) in the recursive CTE stops a malformed parent cycle from looping.
+    async fn run_cost_rows_after(
+        &self,
+        root_session_id: &str,
+        after_seq: i64,
+    ) -> Result<Vec<RunCostRow>> {
+        let pool = self.pool().await?;
+        type Raw = (
+            i64,
+            String,
+            Option<String>,
+            Option<String>,
+            i64,
+            i64,
+            i64,
+            f64,
+            i64,
+            i64,
+        );
+        let rows: Vec<Raw> = sqlx::query_as(
+            "WITH RECURSIVE tree(id) AS (
+                 SELECT ?
+                 UNION
+                 SELECT s.id FROM sessions s JOIN tree t ON s.parent_session_id = t.id
+             )
+             SELECT l.rowid, l.session_id, l.provider, l.model,
+                    l.input_tokens, l.cache_read_tokens, l.output_tokens,
+                    l.cost_usd, l.is_estimated,
+                    CASE WHEN l.retry_of_call_id IS NULL THEN 0 ELSE 1 END
+             FROM cost_ledger l
+             WHERE l.rowid > ?
+               AND (l.session_id IN (SELECT id FROM tree)
+                    OR l.parent_session_id IN (SELECT id FROM tree))
+             ORDER BY l.rowid",
+        )
+        .bind(root_session_id)
+        .bind(after_seq)
+        .fetch_all(pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(seq, session_id, provider, model, input, cached, output, cost, est, retry)| {
+                    RunCostRow {
+                        seq,
+                        session_id,
+                        provider,
+                        model,
+                        input_tokens: input,
+                        cache_read_tokens: cached,
+                        output_tokens: output,
+                        cost_usd: cost,
+                        is_estimated: est != 0,
+                        is_retry: retry != 0,
+                    }
+                },
+            )
+            .collect())
     }
 
     async fn cost_by_parent_session(&self, parent_id: &str) -> Result<ParentSessionCost> {
@@ -7253,6 +7351,102 @@ mod tests {
             .collect();
         assert!((by_id[child_a.id.as_str()] - 0.10).abs() < 1e-12);
         assert!((by_id[child_b.id.as_str()] - 0.07).abs() < 1e-12);
+    }
+
+    /// 2026-11-06 (flow-tests area 3, B6): the headless cost reporter reads
+    /// the coordinator's own rows plus every descendant's (a worker's
+    /// reviewer is a grandchild), in append order, resuming after `seq`, and
+    /// never an unrelated session's.
+    #[tokio::test]
+    async fn run_cost_rows_after_walks_descendants_in_append_order() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let dir = temp_dir.path().to_path_buf();
+        let mut ids = Vec::new();
+        for (parent, name) in [
+            (None, "root"),
+            (Some(0), "worker"),
+            (Some(1), "reviewer"),
+            (None, "other"),
+        ] {
+            let parent_id: Option<String> = parent.map(|i: usize| ids[i].clone());
+            let session = sm
+                .create_session_with_parent(
+                    parent_id.as_deref(),
+                    dir.clone(),
+                    name.to_string(),
+                    SessionType::SubAgent,
+                    GooseMode::Auto,
+                )
+                .await
+                .unwrap();
+            ids.push(session.id);
+        }
+        let (root, worker, reviewer, other) = (&ids[0], &ids[1], &ids[2], &ids[3]);
+        let mk = |call_id: &str, session_id: &str, cost: f64, retry: bool| {
+            let mut provenance = CallProvenance::default();
+            if retry {
+                provenance.retry_of_call_id = Some("r1".to_string());
+            }
+            CostLedgerRow {
+                call_id: call_id.to_string(),
+                ts: Utc::now().to_rfc3339(),
+                session_id: session_id.to_string(),
+                parent_session_id: None,
+                task_id: None,
+                goal_id: None,
+                subagent_id: None,
+                provider: Some("deepseek".to_string()),
+                model: Some("deepseek-chat".to_string()),
+                cost_tier: CostTier::PaidApi,
+                is_headless: true,
+                input_tokens: 1000,
+                output_tokens: 50,
+                cache_read_tokens: 800,
+                cache_write_tokens: 0,
+                input_cost: cost,
+                output_cost: 0.0,
+                cache_read_cost: 0.0,
+                cache_write_cost: 0.0,
+                cost_usd: cost,
+                cache_savings_usd: 0.0,
+                is_estimated: false,
+                provenance,
+                outcome: Default::default(),
+            }
+        };
+        sm.append_cost_ledger(&mk("r1", root, 0.01, false))
+            .await
+            .unwrap();
+        sm.append_cost_ledger(&mk("o1", other, 9.0, false))
+            .await
+            .unwrap();
+        sm.append_cost_ledger(&mk("w1", worker, 0.02, false))
+            .await
+            .unwrap();
+        sm.append_cost_ledger(&mk("v1", reviewer, 0.03, true))
+            .await
+            .unwrap();
+
+        let rows = sm.run_cost_rows_after(root, 0).await.unwrap();
+        let sessions: Vec<&str> = rows.iter().map(|r| r.session_id.as_str()).collect();
+        assert_eq!(
+            sessions,
+            vec![root.as_str(), worker.as_str(), reviewer.as_str()]
+        );
+        assert!(rows.windows(2).all(|w| w[0].seq < w[1].seq));
+        assert_eq!(rows[0].cache_read_tokens, 800);
+        assert!(!rows[0].is_retry && rows[2].is_retry);
+        let total: f64 = rows.iter().map(|r| r.cost_usd).sum();
+        assert!((total - 0.06).abs() < 1e-12);
+
+        let rest = sm.run_cost_rows_after(root, rows[0].seq).await.unwrap();
+        assert_eq!(rest.len(), 2);
+        assert!(sm
+            .run_cost_rows_after(root, rows[2].seq)
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
