@@ -856,7 +856,13 @@ impl IssueReproducerRecord {
 /// are absent from that identity and from the committed candidate being judged.
 pub fn reproducer_candidate_hash(dir: &std::path::Path) -> Option<String> {
     let untracked = std::process::Command::new("git")
-        .args(["--no-optional-locks", "ls-files", "--others", "--exclude-standard", "-z"])
+        .args([
+            "--no-optional-locks",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ])
         .current_dir(dir)
         .output()
         .ok()?;
@@ -873,7 +879,9 @@ pub fn reproducer_candidate_hash(dir: &std::path::Path) -> Option<String> {
         .output()
         .ok()?;
     if !tracked.status.success()
-        || tracked.stdout.split(|byte| *byte == 0)
+        || tracked
+            .stdout
+            .split(|byte| *byte == 0)
             .filter(|entry| !entry.is_empty())
             .any(|entry| entry.first() != Some(&b'H'))
     {
@@ -1295,10 +1303,61 @@ pub fn judge_reproducer_runs(
             ),
         );
     }
+    // 2026-11-06 (astropy-14096): an issue about a misleading error message is
+    // fixed by a change that still raises the same exception with the right
+    // message. Same exception type on both sides with a different message
+    // cannot be judged from the outputs, so it is no validated reproducer
+    // (Unverified on this filter, never Fail). A different exception type, the
+    // same message, or an assertion that still fails (its message only shows
+    // the new wrong value) is still `Unchanged` below.
+    if !baseline_ok && !current_ok && !same {
+        if let (Some((seed_type, seed_msg)), Some((tip_type, tip_msg))) = (
+            final_exception(&baseline_clean),
+            final_exception(&current_clean),
+        ) {
+            let assertion = seed_type.rsplit('.').next() == Some("AssertionError");
+            if seed_type == tip_type && seed_msg != tip_msg && !assertion {
+                return record(
+                    IssueReproducerStatus::NotRun,
+                    Some(SAME_EXCEPTION_NEW_MESSAGE_WHY.to_string()),
+                );
+            }
+        }
+    }
     // Failing on both sides with different failure text (the both-fail checks
     // above did not decide): still failing.
     let why = (!same).then(|| STILL_FAILS_DIFFERENTLY_WHY.to_string());
     record(IssueReproducerStatus::Unchanged, why)
+}
+
+/// Why a snippet that raises the same exception type on both sides, with a
+/// different message, is not judged.
+pub const SAME_EXCEPTION_NEW_MESSAGE_WHY: &str =
+    "the issue's snippet raises the same exception type \
+     with and without the change, with a different message; whether the new message is the fix \
+     cannot be judged from the outputs";
+
+/// The last Python exception line of `output`: `(type, message)`, e.g.
+/// `("AttributeError", "'C' object has no attribute 'x'")`. A dotted type keeps
+/// its module path. `None` when no line looks like one.
+static FINAL_EXCEPTION_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^((?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Exit|Interrupt|Warning|Failure|Iteration))(?::\s?(.*))?$",
+    )
+    .unwrap()
+});
+
+fn final_exception(output: &str) -> Option<(String, String)> {
+    output.lines().rev().map(str::trim_end).find_map(|line| {
+        FINAL_EXCEPTION_RE.captures(line).map(|c| {
+            (
+                c[1].to_string(),
+                c.get(2)
+                    .map(|m| m.as_str().trim().to_string())
+                    .unwrap_or_default(),
+            )
+        })
+    })
 }
 
 // The reasons a failing tip is still `Unchanged`: one text each, shared with
@@ -1361,12 +1420,10 @@ pub fn claim_issue_reproducer_run_at_candidate(goal_id: &str, candidate: Option<
         return false;
     }
     let again = state.executed == 0
-        || (state
-            .record
-            .as_ref()
-            .is_some_and(|r| r.status == IssueReproducerStatus::Unchanged
-                || (candidate.is_some() && r.candidate_content_hash.as_deref() != candidate))
-            && state.executed < ISSUE_REPRODUCER_MAX_RUNS_PER_GOAL);
+        || (state.record.as_ref().is_some_and(|r| {
+            r.status == IssueReproducerStatus::Unchanged
+                || (candidate.is_some() && r.candidate_content_hash.as_deref() != candidate)
+        }) && state.executed < ISSUE_REPRODUCER_MAX_RUNS_PER_GOAL);
     if state.attempts >= ISSUE_REPRODUCER_MAX_ATTEMPTS_PER_GOAL || !again {
         return false;
     }
@@ -1440,9 +1497,15 @@ pub fn issue_reproducer_for(goal_id: &str) -> Option<IssueReproducerRecord> {
 /// Prefer a current snippet, then a current generated check. A stale snippet
 /// must not conceal fresh generated evidence. The legacy fallback is diagnostic
 /// only: the acceptance adapter still rejects a mismatched identity.
-pub fn issue_reproducer_for_candidate(goal_id: &str, candidate: Option<&str>) -> Option<IssueReproducerRecord> {
+pub fn issue_reproducer_for_candidate(
+    goal_id: &str,
+    candidate: Option<&str>,
+) -> Option<IssueReproducerRecord> {
     if let Some(candidate) = candidate {
-        for record in [snippet_reproducer_for(goal_id), generated_reproducer_for(goal_id)] {
+        for record in [
+            snippet_reproducer_for(goal_id),
+            generated_reproducer_for(goal_id),
+        ] {
             if let Some(record) = record {
                 if record.candidate_content_hash.as_deref() == Some(candidate)
                     && record.status != IssueReproducerStatus::NotRun
@@ -1461,22 +1524,43 @@ mod tests {
     fn candidate_bound_reproducer_claims_new_tips_without_resetting_run_limits() {
         let goal = format!("candidate-claim-{}", uuid::Uuid::new_v4());
         for candidate in ["first", "second"] {
-            assert!(super::claim_issue_reproducer_run_at_candidate(&goal, Some(candidate)));
+            assert!(super::claim_issue_reproducer_run_at_candidate(
+                &goal,
+                Some(candidate)
+            ));
             let mut record = super::IssueReproducerRecord::not_run("");
             record.status = super::IssueReproducerStatus::Differs;
             record.candidate_content_hash = Some(candidate.into());
             super::note_issue_reproducer_result(&goal, record);
-            assert!(!super::claim_issue_reproducer_run_at_candidate(&goal, Some(candidate)));
+            assert!(!super::claim_issue_reproducer_run_at_candidate(
+                &goal,
+                Some(candidate)
+            ));
         }
-        assert!(!super::claim_issue_reproducer_run_at_candidate(&goal, Some("third")));
+        assert!(!super::claim_issue_reproducer_run_at_candidate(
+            &goal,
+            Some("third")
+        ));
         let unavailable = format!("candidate-unavailable-{}", uuid::Uuid::new_v4());
         for n in 0..super::ISSUE_REPRODUCER_MAX_ATTEMPTS_PER_GOAL {
             let identity = n.to_string();
-            assert!(super::claim_issue_reproducer_run_at_candidate(&unavailable, Some(&identity)));
-            super::note_issue_reproducer_result(&unavailable, super::IssueReproducerRecord::not_run("timeout"));
-            assert!(!super::claim_issue_reproducer_run_at_candidate(&unavailable, Some(&identity)));
+            assert!(super::claim_issue_reproducer_run_at_candidate(
+                &unavailable,
+                Some(&identity)
+            ));
+            super::note_issue_reproducer_result(
+                &unavailable,
+                super::IssueReproducerRecord::not_run("timeout"),
+            );
+            assert!(!super::claim_issue_reproducer_run_at_candidate(
+                &unavailable,
+                Some(&identity)
+            ));
         }
-        assert!(!super::claim_issue_reproducer_run_at_candidate(&unavailable, Some("extra")));
+        assert!(!super::claim_issue_reproducer_run_at_candidate(
+            &unavailable,
+            Some("extra")
+        ));
     }
 
     #[test]
@@ -1490,12 +1574,20 @@ mod tests {
         generated.status = super::IssueReproducerStatus::Differs;
         generated.candidate_content_hash = Some("new".into());
         super::note_generated_reproducer(&goal, generated);
-        assert_eq!(super::issue_reproducer_for_candidate(&goal, Some("new")).unwrap().source,
-            super::ReproducerSource::Generated);
+        assert_eq!(
+            super::issue_reproducer_for_candidate(&goal, Some("new"))
+                .unwrap()
+                .source,
+            super::ReproducerSource::Generated
+        );
         snippet.candidate_content_hash = Some("new".into());
         super::note_issue_reproducer_result(&goal, snippet);
-        assert_eq!(super::issue_reproducer_for_candidate(&goal, Some("new")).unwrap().source,
-            super::ReproducerSource::Snippet);
+        assert_eq!(
+            super::issue_reproducer_for_candidate(&goal, Some("new"))
+                .unwrap()
+                .source,
+            super::ReproducerSource::Snippet
+        );
     }
     #[test]
     fn candidate_bound_reproducer_identity_tracks_bytes_and_refuses_untracked_inputs() {
@@ -1506,14 +1598,27 @@ mod tests {
                 .args(args)
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             out.stdout
         };
         git(&["init", "-q"]);
         std::fs::write(dir.path().join("code.py"), "value = 0\n").unwrap();
         git(&["add", "code.py"]);
-        git(&["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-            "-c", "commit.gpgsign=false", "commit", "-qm", "seed"]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "seed",
+        ]);
         let clean = super::reproducer_candidate_hash(dir.path()).unwrap();
         std::fs::write(dir.path().join("code.py"), "value = 1\n").unwrap();
         let first = super::reproducer_candidate_hash(dir.path()).unwrap();
@@ -1538,7 +1643,9 @@ mod tests {
         assert!(record.current_output.is_empty());
         assert!(record.candidate_content_hash.is_none());
         let mut old = serde_json::to_value(&record).unwrap();
-        old.as_object_mut().unwrap().remove("candidate_content_hash");
+        old.as_object_mut()
+            .unwrap()
+            .remove("candidate_content_hash");
         let restored: super::IssueReproducerRecord = serde_json::from_value(old).unwrap();
         assert!(restored.candidate_content_hash.is_none());
     }
@@ -1548,16 +1655,32 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
             let output = std::process::Command::new("git")
-                .current_dir(dir.path()).args(args).output().unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                .current_dir(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
             output.stdout
         };
         git(&["init", "-q"]);
         let file = dir.path().join("code.py");
         std::fs::write(&file, "value = 0\n").unwrap();
         git(&["add", "code.py"]);
-        git(&["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-            "-c", "commit.gpgsign=false", "commit", "-qm", "seed"]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "seed",
+        ]);
         let clean = super::reproducer_candidate_hash(dir.path()).unwrap();
         for (hide, reveal) in [
             ("--assume-unchanged", "--no-assume-unchanged"),
@@ -1566,7 +1689,10 @@ mod tests {
             git(&["update-index", hide, "code.py"]);
             std::fs::write(&file, "value = 1\n").unwrap();
             assert!(git(&["diff", "HEAD", "--binary"]).is_empty());
-            assert!(super::reproducer_candidate_hash(dir.path()).is_none(), "{hide}");
+            assert!(
+                super::reproducer_candidate_hash(dir.path()).is_none(),
+                "{hide}"
+            );
             // Inspection must not clear the worker's index flag itself.
             assert!(git(&["diff", "HEAD", "--binary"]).is_empty());
             git(&["update-index", reveal, "code.py"]);
@@ -1902,6 +2028,56 @@ mod tests {
     /// (b) A snippet that fails at the seed and still fails with the change
     /// stays `Unchanged` even when its failure text changed, and records why;
     /// (b'), (a) and (c) keep their status. Both outputs are retained.
+    /// astropy-14096: an error-message issue's fix still raises the same
+    /// exception, with the right message. That is not judged (never Fail); a
+    /// still-failing assertion with a new value, or a different exception
+    /// type, stays `Unchanged`.
+    #[test]
+    fn same_exception_with_a_new_message_is_not_judged() {
+        let side = |ok: bool, out: &str| ReproducerSide::Completed {
+            ok,
+            output: out.to_string(),
+        };
+        let judge = |b, c| judge_reproducer_runs(SnippetLang::Python, b, c);
+        let tb = |last: &str| {
+            format!("Traceback (most recent call last):\n  File \"r.py\", line 9, in <module>\n{last}\n")
+        };
+        let renamed = judge(
+            side(
+                false,
+                &tb("AttributeError: 'custom_coord' object has no attribute 'prop'"),
+            ),
+            side(
+                false,
+                &tb("AttributeError: 'custom_coord' object has no attribute 'random_attr'"),
+            ),
+        );
+        assert_eq!(renamed.status, IssueReproducerStatus::NotRun);
+        assert_eq!(renamed.why.as_deref(), Some(SAME_EXCEPTION_NEW_MESSAGE_WHY));
+        assert_eq!(renamed.fails_with_change_reason(), None);
+
+        let assertion = judge(
+            side(false, &tb("AssertionError: got 2")),
+            side(false, &tb("AssertionError: got 3")),
+        );
+        assert_eq!(assertion.status, IssueReproducerStatus::Unchanged);
+
+        let other_type = judge(
+            side(false, &tb("AttributeError: no attribute 'prop'")),
+            side(false, &tb("TypeError: unsupported operand")),
+        );
+        assert_eq!(other_type.status, IssueReproducerStatus::Unchanged);
+        assert_eq!(other_type.why.as_deref(), Some(STILL_FAILS_DIFFERENTLY_WHY));
+
+        assert_eq!(
+            final_exception(&tb("django.core.exceptions.ValidationError: ['bad']")),
+            Some((
+                "django.core.exceptions.ValidationError".into(),
+                "['bad']".into()
+            ))
+        );
+    }
+
     #[test]
     fn failing_on_both_sides_with_different_text_stays_unchanged() {
         let side = |ok: bool, out: &str| ReproducerSide::Completed {
