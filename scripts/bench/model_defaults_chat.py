@@ -90,6 +90,10 @@ def base_env(data_root):
     env.pop("PERMAGENT_DISABLE_KEYRING", None)
     env.pop("CARGO_TARGET_DIR", None)
     env["PERMAGENT_PATH_ROOT"] = data_root
+    # 2026-11-06 (QA P0 #3): a non-default PERMAGENT_PATH_ROOT now gets its own,
+    # empty Keychain service. Opt in explicitly to the live "permagent" blob;
+    # the CLI treats a borrowed blob as read-only (never rewrites live keys).
+    env["PERMAGENT_KEYRING_SERVICE"] = "permagent"
     env["GOOSE_MODE"] = "approve"
     return env
 

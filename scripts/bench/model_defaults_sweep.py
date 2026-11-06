@@ -7,7 +7,9 @@ TASK-MAJOR with a measured-spend stop so an early stop leaves a complete N-way
 comparison on fewer tasks rather than a ragged one on all of them.
 
 Never sets PERMAGENT_DISABLE_KEYRING: the signed bundled CLI reads the keychain
-without prompting, and no secret ever passes through this process.
+without prompting, and no secret ever passes through this process. Sets
+PERMAGENT_KEYRING_SERVICE=permagent so the isolated root reads the live keychain
+blob (read-only) instead of its own empty per-root service (QA 2026-11-06 P0 #3).
 """
 import argparse, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time
 
@@ -129,6 +131,10 @@ def run_one(task, label, provider, model, keep=False):
     env.pop("PERMAGENT_DISABLE_KEYRING", None)
     env.pop("CARGO_TARGET_DIR", None)
     env["PERMAGENT_PATH_ROOT"] = data
+    # 2026-11-06 (QA P0 #3): a non-default PERMAGENT_PATH_ROOT now gets its own,
+    # empty Keychain service. Opt in explicitly to the live "permagent" blob;
+    # the CLI treats a borrowed blob as read-only (never rewrites live keys).
+    env["PERMAGENT_KEYRING_SERVICE"] = "permagent"
     env["GOOSE_MODE"] = "auto"
     for role in PACK_ROLES:
         env[f"PERMAGENT_PACK_{role}_PROVIDER"] = provider
