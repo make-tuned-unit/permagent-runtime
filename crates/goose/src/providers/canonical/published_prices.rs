@@ -116,7 +116,65 @@ const PUBLISHED: &[(&str, &str, Pricing)] = &[
             cache_write: Some(6.25),
         },
     ),
+    // 2026-11-06 (QA flow-tests Area 1, F5): the user's default model.
+    // https://platform.claude.com/docs/en/about-claude/pricing, verified
+    // 2026-10-21 (the rate fix/harness-parity-20261030 already carries). Keyed
+    // under the normalised spelling: `strip_version_suffix` turns the
+    // configured `claude-haiku-5-5` into `claude-haiku-5.5`. The page bills
+    // prompts up to 100K at this rate and prompts above 100K at 5x; `Pricing`
+    // has no tiers, so [`PUBLISHED_LIMITS`] caps the window at 100K to keep
+    // the recorded rate truthful. Unpriced, a one-word "hi" was refused before
+    // sending ("requested bound $8.18, ceiling $6.00").
+    (
+        "anthropic",
+        "claude-haiku-5.5",
+        Pricing {
+            input: Some(0.10),
+            output: Some(0.50),
+            cache_read: Some(0.01),
+            cache_write: Some(0.125),
+        },
+    ),
 ];
+
+/// Limits for [`PUBLISHED`] models the generated registry has NO row for, as
+/// `(provider, model, context, max_output)`.
+///
+/// 2026-11-06 (QA flow-tests Area 1/4, F5): a price alone is not enough. The
+/// paid-call reservation fails closed without `context_limit` and
+/// `max_tokens` (`cost_router::reservation`, "maximum output tokens are
+/// required for a paid reservation"), and `ModelConfig::with_canonical_limits`
+/// and `/config/canonical-model-info` both read them from
+/// [`super::maybe_get_canonical_model`], which returned `None` for a model
+/// with no registry row. So `custom_deepseek` as the chat model failed every
+/// call unless `GOOSE_MAX_TOKENS` was set, and the default
+/// `anthropic/claude-haiku-5-5` could not be reserved at all. A row here lets
+/// that function synthesize a full row (price AND limits) for these names; a
+/// regenerated registry row always wins over it.
+///
+/// The output limit only clamps: the reservation and the request itself are
+/// capped at `RESERVED_OUTPUT_TOKENS` (or the reasoning cap) regardless.
+const PUBLISHED_LIMITS: &[(&str, &str, usize, usize)] = &[
+    // The 128K window the shipped `declarative/deepseek.json` advertises for
+    // these names (the vendor states 1M / 384K for V4; the smaller window is
+    // kept so compaction behaviour does not change with this fix). Output is
+    // bounded below that window so `max_tokens <= context` holds.
+    ("deepseek", "deepseek-v4-flash", 128_000, 64_000),
+    ("deepseek", "deepseek-v4-flash-vision-exp", 128_000, 64_000),
+    ("deepseek", "deepseek-v4-pro", 128_000, 64_000),
+    // Context CAPPED at 100,000 (the API window is 1M, but above 100K the
+    // price is 5x — see the PUBLISHED row); output 64,000 is assumed from
+    // haiku-4.5, as on fix/harness-parity-20261030.
+    ("anthropic", "claude-haiku-5.5", 100_000, 64_000),
+];
+
+/// `(context, max_output)` for a hand-kept row with no registry row, if any.
+pub fn published_limits(provider: &str, model: &str) -> Option<(usize, usize)> {
+    PUBLISHED_LIMITS
+        .iter()
+        .find(|(p, m, _, _)| p.eq_ignore_ascii_case(provider) && m.eq_ignore_ascii_case(model))
+        .map(|(_, _, context, output)| (*context, *output))
+}
 
 /// Prices the generated registry has WRONG, not merely missing.
 ///
@@ -253,6 +311,58 @@ mod tests {
             (Some(2.0), Some(10.0)),
             "the correction must win over the generated row",
         );
+    }
+
+    /// 2026-11-06, QA flow-tests Area 1 (F5): `/config/canonical-model-info`
+    /// (`get_canonical_model_info` → `maybe_get_canonical_model`) reported
+    /// these exact configured pairs with no price, because the registry has
+    /// no row for them and the published table was only consulted to
+    /// backfill an existing row.
+    #[test]
+    fn canonical_model_info_pairs_from_the_qa_run_are_priced() {
+        for (provider, model, input, output, context) in [
+            ("anthropic", "claude-haiku-5-5", 0.10, 0.50, 100_000),
+            (
+                "custom_anthropic_haiku55",
+                "claude-haiku-5-5",
+                0.10,
+                0.50,
+                100_000,
+            ),
+            ("custom_deepseek", "deepseek-v4-flash", 0.44, 1.32, 128_000),
+            ("custom_deepseek", "deepseek-v4-pro", 1.32, 3.96, 128_000),
+        ] {
+            let row = super::super::maybe_get_canonical_model(provider, model)
+                .unwrap_or_else(|| panic!("{provider}/{model} must resolve a canonical row"));
+            assert_eq!(
+                (row.cost.input, row.cost.output),
+                (Some(input), Some(output)),
+                "{provider}/{model}"
+            );
+            assert_eq!(row.limit.context, context, "{provider}/{model}");
+            assert_eq!(row.limit.output, Some(64_000), "{provider}/{model}");
+        }
+        // A model priced here but with no recorded limits still has no
+        // synthesized row (never an unbounded one), and a registry row still
+        // wins over this table.
+        assert!(super::super::maybe_get_canonical_model("anthropic", "claude-fable-5").is_none());
+        assert!(
+            super::super::maybe_get_canonical_model("deepseek", "deepseek-v9-imaginary").is_none()
+        );
+        let chat = super::super::maybe_get_canonical_model("deepseek", "deepseek-chat").unwrap();
+        assert_eq!(chat.limit.context, 131_072, "registry row must win");
+    }
+
+    /// Every limits row must belong to a priced model and fit its window.
+    #[test]
+    fn every_published_limit_has_a_price_and_fits_its_window() {
+        for (provider, model, context, output) in PUBLISHED_LIMITS {
+            assert!(
+                published_pricing(provider, model).is_some(),
+                "{provider}/{model} has limits but no price"
+            );
+            assert!(*output > 0 && output <= context, "{provider}/{model}");
+        }
     }
 
     /// The row the ledger proved was missing on 2026-08-24.
