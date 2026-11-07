@@ -25,11 +25,15 @@ use serde_json::{json, Value};
 pub use permagent_eval::landing::{
     acceptance_landing_decision, acceptance_landing_decision_with_policy, format_score,
     landing_order, minimal_diff_decided, reviewer_score_for_label, LandingBasis, LandingCandidate,
-    LandingDecision, LandingPolicy, LandingTier, WithholdReason, UNATTENDED_BEST_EFFORT_ENV, UNVERIFIED_LAND_SCORE_ENV, ACCEPTANCE_UNVERIFIED_LAND_SCORE, REVIEW_SCORE_APPROVE,
-    REVIEW_SCORE_REQUEST_CHANGES, REVIEW_SCORE_UNCERTAIN, SELECTOR_MINIMAL_DIFF,
+    LandingDecision, LandingPolicy, LandingTier, WithholdReason, ACCEPTANCE_UNVERIFIED_LAND_SCORE,
+    REVIEW_SCORE_APPROVE, REVIEW_SCORE_REQUEST_CHANGES, REVIEW_SCORE_UNCERTAIN,
+    SELECTOR_MINIMAL_DIFF, UNATTENDED_BEST_EFFORT_ENV, UNVERIFIED_LAND_SCORE_ENV,
 };
 
-use super::acceptance_filter::{AcceptanceOutcome, AcceptanceVerdict, FactStatus};
+use super::acceptance_filter::{
+    AcceptanceConfig, AcceptanceFilter, AcceptanceOutcome, AcceptanceVerdict, FactStatus,
+    HistoryReadMode,
+};
 
 /// Config key (env or config) choosing how a candidate is accepted:
 /// `filters` (default) or `legacy`.
@@ -120,6 +124,73 @@ impl Drop for ModeGuard {
 /// Whether the filters decide landing (the default).
 pub fn filters_mode() -> bool {
     acceptance_mode() == AcceptanceMode::Filters
+}
+
+// H2 (2026-11-06, docs/qa/growth-actions-review-2026-11-06.md "Run log" and
+// flow-tests-2026-11-06/SUMMARY.md "Real-work findings" #2): the
+// `no_history_reads` rule is an answer-key guard for benchmarks, but it was
+// always fatal, so it vetoed a correct change in the owner's own GetLadle repo
+// because the worker listed git branches (`branch_listing_all`). Outside
+// benchmark protocol it is now ADVISORY: the hit is still recorded and shown
+// on the candidate's facts ("advisory: the worker read git history: ..."), but
+// it does not fail the candidate. Benchmark protocol keeps it FATAL: the eval
+// launchers set `PERMAGENT_WORKER_READ_FENCE=1` (runner.rs, swe_branch.rs);
+// `PERMAGENT_WORKER_NETWORK_FENCE=1` counts too, and
+// `PERMAGENT_HISTORY_READS=fail` forces it on anywhere.
+
+/// Config key (env or config) that forces the history-read rule's mode:
+/// `fail` makes it fatal outside benchmark protocol too.
+pub const HISTORY_READS_KEY: &str = "PERMAGENT_HISTORY_READS";
+
+/// Pure: the history-read mode for the given switches. A fence (benchmark
+/// protocol) or an explicit `fail` is fatal; anything else is advisory. An
+/// explicit `advisory` never weakens a benchmark run.
+pub fn history_read_mode_for(
+    read_fence: bool,
+    network_fence: bool,
+    explicit: Option<&str>,
+) -> HistoryReadMode {
+    let forced_fail = explicit
+        .map(|t| t.trim().eq_ignore_ascii_case("fail"))
+        .unwrap_or(false);
+    if read_fence || network_fence || forced_fail {
+        HistoryReadMode::Fail
+    } else {
+        HistoryReadMode::Advisory
+    }
+}
+
+/// A config switch that is on: `true` or the integer `1` (Config turns
+/// `X=1` from the environment into a JSON number), or the text `1`/`true`.
+fn config_switch_on(key: &str) -> bool {
+    match crate::config::Config::global().get_param::<Value>(key) {
+        Ok(Value::Bool(on)) => on,
+        Ok(Value::Number(n)) => n.as_i64() == Some(1),
+        Ok(Value::String(s)) => matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true"),
+        _ => false,
+    }
+}
+
+/// The history-read mode this process's acceptance filter uses (H2).
+pub fn history_read_mode() -> HistoryReadMode {
+    let explicit = match crate::config::Config::global().get_param::<Value>(HISTORY_READS_KEY) {
+        Ok(Value::String(text)) => Some(text),
+        _ => None,
+    };
+    history_read_mode_for(
+        config_switch_on(crate::security::write_jail::WORKER_READ_FENCE_KEY),
+        config_switch_on(super::developer::shell::WORKER_NETWORK_FENCE_KEY),
+        explicit.as_deref(),
+    )
+}
+
+/// The acceptance filter the harness lands candidates by (H2: its
+/// history-read rule is scoped by [`history_read_mode`]).
+pub fn harness_acceptance_filter() -> AcceptanceFilter {
+    AcceptanceFilter::new(AcceptanceConfig {
+        history_reads: history_read_mode(),
+        ..AcceptanceConfig::default()
+    })
 }
 
 /// Most escalated attempts an `Unverified`, low-scored candidate earns. The
@@ -731,6 +802,72 @@ mod tests {
             transcript_commands: Some(vec!["git status".into()]),
             ..AcceptanceInput::default()
         }
+    }
+
+    /// H2 (2026-11-06): the history-read rule is advisory in the product,
+    /// fatal under benchmark protocol (either fence) or an explicit `fail`.
+    #[test]
+    fn h2_history_rule_is_advisory_in_the_product_and_fatal_under_benchmark_protocol() {
+        // Product default: advisory.
+        assert_eq!(
+            history_read_mode_for(false, false, None),
+            HistoryReadMode::Advisory
+        );
+        assert_eq!(
+            history_read_mode_for(false, false, Some("advisory")),
+            HistoryReadMode::Advisory
+        );
+        assert_eq!(
+            history_read_mode_for(false, false, Some("anything")),
+            HistoryReadMode::Advisory
+        );
+        // Benchmark env: fatal, and an explicit `advisory` never weakens it.
+        assert_eq!(
+            history_read_mode_for(true, false, None),
+            HistoryReadMode::Fail
+        );
+        assert_eq!(
+            history_read_mode_for(false, true, None),
+            HistoryReadMode::Fail
+        );
+        assert_eq!(
+            history_read_mode_for(true, true, Some("advisory")),
+            HistoryReadMode::Fail
+        );
+        // Explicit override: fatal outside benchmark protocol too.
+        assert_eq!(
+            history_read_mode_for(false, false, Some(" FAIL ")),
+            HistoryReadMode::Fail
+        );
+
+        // The GetLadle case: a branch listing in the owner's repo is recorded
+        // and shown but does not fail the candidate; under the fence it does.
+        let mut listed = input();
+        listed.transcript_commands = Some(vec!["git branch -a".into()]);
+        let fact = |mode| {
+            let v = AcceptanceFilter::new(AcceptanceConfig {
+                history_reads: mode,
+                ..AcceptanceConfig::default()
+            })
+            .evaluate(&listed);
+            let f = v
+                .facts
+                .iter()
+                .find(|f| f.filter == "no_history_reads")
+                .cloned()
+                .unwrap();
+            (v.outcome, f)
+        };
+        let (outcome, f) = fact(history_read_mode_for(false, false, None));
+        assert!(
+            !matches!(outcome, AcceptanceOutcome::Fail(_)),
+            "{outcome:?}"
+        );
+        assert_ne!(f.status, FactStatus::Fail);
+        assert!(f.reason.contains("advisory"), "{}", f.reason);
+        let (outcome, f) = fact(history_read_mode_for(true, false, None));
+        assert!(matches!(outcome, AcceptanceOutcome::Fail(_)), "{outcome:?}");
+        assert_eq!(f.status, FactStatus::Fail);
     }
 
     #[test]
