@@ -1903,6 +1903,10 @@ async fn handle_run_command(
 
         // Lane R22b-b: `begin_run()` moved above `build_session` — see the
         // comment there. Not called again here.
+        // 2026-11-06 (flow-tests area 3, B6): per-turn cost lines on stderr
+        // while the run is live; the total prints after the goal drain below,
+        // so worker/reviewer spend is in it.
+        let cost_reporter = session.start_headless_cost_reporter().await;
         let mut result = session.headless(contents).await;
 
         // Harness loop, Lane R18f (A17 analysis Class 4): `Rule5HonestFailureGuard`
@@ -1959,6 +1963,9 @@ async fn handle_run_command(
         if let Err(error) = permagent::session::run_timing::finish_to_sidecar(session.session_id())
         {
             tracing::debug!(%error, "failed to write eval run timing sidecar");
+        }
+        if let Some(reporter) = cost_reporter {
+            reporter.finish().await;
         }
         session.print_harness_receipts();
         session
