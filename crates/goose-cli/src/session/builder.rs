@@ -1554,6 +1554,30 @@ pub async fn build_session(session_config: SessionBuilderConfig) -> CliSession {
         wants_headless_goal_dispatch(coding_harness, agent.config.goose_mode)
             && !session_config.interactive;
 
+    // 2026-11-06 (B3, docs/qa/flow-tests-2026-11-06/area-3-build-harness.md
+    // B11): a coding-harness run in a folder no registered project contains
+    // failed late and hidden ("Project '<cwd>' not found" in a tool result
+    // the user never saw). Refuse here, before any provider is built, with a
+    // message that says how to register it. Benchmark runs (a worker fence
+    // on) seed their own project state and are left exactly as before, and a
+    // resumed session already passed this when it started.
+    if coding_harness
+        && !session_config.resume
+        && !permagent::security::write_jail::benchmark_protocol_fence_active()
+    {
+        if let (Ok(pool), Ok(cwd)) = (session_manager.pool_clone().await, std::env::current_dir()) {
+            if let Some(problem) =
+                permagent::agents::platform_extensions::orchestrator::harness_launch_project_problem(
+                    &pool, &cwd,
+                )
+                .await
+            {
+                output::render_error(&problem);
+                process::exit(1);
+            }
+        }
+    }
+
     let resolved =
         resolve_provider_and_model(&session_config, config, saved_provider, saved_model_config);
     let (resolved, coordinator_notice) = enforce_harness_coordinator_route(

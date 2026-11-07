@@ -635,6 +635,29 @@ async fn insert_roadmap_goal_handler(
     )
     .await
     .map_err(guard_err)?;
+
+    // 2026-11-06 (B3, docs/qa/flow-tests-2026-11-06/area-3-build-harness.md
+    // B7): a goal created straight into Ready used to sit there forever —
+    // auto-dispatch fired only on promotion/unpark. Start it now through the
+    // same arbiter (pause tag, budget, atomic claim), best-effort: the insert
+    // has already committed. Without an installed dispatcher (tests) this is
+    // a no-op, exactly as before.
+    let started =
+        permagent::agents::platform_extensions::orchestrator::dispatch_after_roadmap_insert(
+            &pool,
+            &project_id,
+            &card,
+        )
+        .await;
+    let card = if started > 0 {
+        cards::get_card(&pool, &card.id)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(card)
+    } else {
+        card
+    };
     Ok((StatusCode::CREATED, Json(CardResponse::from(card))))
 }
 
