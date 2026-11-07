@@ -1924,6 +1924,21 @@ impl Agent {
             return Vec::new();
         }
 
+        // 2026-11-06 (QA flow-tests Area 5): a scoped session — a scheduled
+        // recipe run — holds exactly what its recipe declared. Config changes
+        // must not widen it, or a resident scheduled agent gains every enabled
+        // tool the moment Settings is touched. Read only on this slow path.
+        if let Ok(session) = self
+            .config
+            .session_manager
+            .get_session(session_id, false)
+            .await
+        {
+            if crate::session::ExtensionScopeState::is_scoped(&session.extension_data) {
+                return Vec::new();
+            }
+        }
+
         let mut added = Vec::new();
         for cfg in missing {
             let name = cfg.name().to_string();
