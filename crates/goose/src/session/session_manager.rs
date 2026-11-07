@@ -7382,7 +7382,7 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let sm = SessionManager::new(temp_dir.path().to_path_buf());
         let dir = temp_dir.path().to_path_buf();
-        let mut ids = Vec::new();
+        let mut ids: Vec<String> = Vec::new();
         for (parent, name) in [
             (None, "root"),
             (Some(0), "worker"),
