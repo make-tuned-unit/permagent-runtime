@@ -1364,7 +1364,7 @@ pub const WORKER_READ_FENCE_FINDING_ID: &str = "goal_worker_read_fence";
 /// Is the read fence on? Accepts a bool (`true`) and the integer `1`, because
 /// `Config`'s env parsing turns `PERMAGENT_WORKER_READ_FENCE=1` into a JSON
 /// number, which a bare `get_param::<bool>` would reject.
-fn read_fence_enabled() -> bool {
+pub(crate) fn read_fence_enabled() -> bool {
     let config = Config::global();
     if let Ok(on) = config.get_param::<bool>(WORKER_READ_FENCE_KEY) {
         return on;

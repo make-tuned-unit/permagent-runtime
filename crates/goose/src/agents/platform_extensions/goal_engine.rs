@@ -1106,17 +1106,18 @@ impl GoalEngine for InternalSubagentEngine {
         // Best-of partner on a different model (`PERMAGENT_BEST_OF_PARTNER_MODEL`):
         // the partner task names that model; use it instead of the engine's.
         let partner_model = std::env::var("PERMAGENT_BEST_OF_PARTNER_MODEL").ok();
-        let model_override: Option<crate::cost_router::RoleModel> = match (&task.provider, &task.model) {
-            (Some(provider), Some(model))
-                if partner_model.as_deref().map(str::trim) == Some(model.as_str()) =>
-            {
-                Some(crate::cost_router::RoleModel {
-                    provider: provider.clone(),
-                    model: model.clone(),
-                })
-            }
-            _ => self.model_override.clone(),
-        };
+        let model_override: Option<crate::cost_router::RoleModel> =
+            match (&task.provider, &task.model) {
+                (Some(provider), Some(model))
+                    if partner_model.as_deref().map(str::trim) == Some(model.as_str()) =>
+                {
+                    Some(crate::cost_router::RoleModel {
+                        provider: provider.clone(),
+                        model: model.clone(),
+                    })
+                }
+                _ => self.model_override.clone(),
+            };
         let (provider_name, model_config) = match &model_override {
             Some(rm) => {
                 let mc = crate::model::ModelConfig::new(&rm.model)
@@ -4509,6 +4510,13 @@ mod tests {
         assert_eq!(turn_stop_failure(&cap), Some(TURN_CAP_FAILURE));
         let stalled = Message::assistant().with_text(crate::agents::agent::MAX_TURNS_STALLED_TEXT);
         assert_eq!(turn_stop_failure(&stalled), Some(STALLED_FAILURE));
+        // H4 (2026-11-06): a turn-limit stop holding a finished change is
+        // neither a cap nor a stall.
+        let finished =
+            Message::assistant().with_text(crate::agents::agent::TURN_LIMIT_FINISHED_TEXT);
+        assert_eq!(turn_stop_failure(&finished), None);
+        assert!(!crate::agents::agent::TURN_LIMIT_FINISHED_TEXT
+            .starts_with("I've reached the maximum number of actions"));
         assert_eq!(
             turn_stop_failure(
                 &Message::user().with_text(crate::agents::agent::MAX_TURNS_REACHED_TEXT)
@@ -4702,7 +4710,10 @@ mod tests {
                    from it instead of exploring.\nStart here:\n- examples/pyproject.toml";
         let body = worker_task_body(task, map, true);
         assert!(body.starts_with(task), "{body}");
-        assert_eq!(body, format!("{task}{COMMIT_ONLY_BRIEF}{LEAN_RESPOND_BRIEF}"));
+        assert_eq!(
+            body,
+            format!("{task}{COMMIT_ONLY_BRIEF}{LEAN_RESPOND_BRIEF}")
+        );
         assert!(body.contains("Every response MUST contain"));
         assert!(!body.contains("Codebase map"));
         assert!(!body.contains("Orient from it"));
