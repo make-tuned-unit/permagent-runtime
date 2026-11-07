@@ -25,9 +25,9 @@
 //! `graph.sqlite` does not yet, so all three use SQLite's online backup API
 //! rather than file copies.
 //!
-//! Retention is a ladder of age bands, not a count — one snapshot per band, the
-//! newest that is at least that old. See [`RETENTION_BANDS`] for why span beats
-//! count, and why keeping exactly one snapshot is the worst option available.
+//! Retention is daily/weekly/monthly calendar buckets with a fixed count each,
+//! so the kept set SPANS history and stays bounded. See [`KEEP_DAILY`] for why
+//! span beats count, and why keeping exactly one snapshot is the worst option.
 
 use chrono::{DateTime, Utc};
 use rusqlite::OpenFlags;
@@ -40,25 +40,12 @@ use std::time::Duration;
 /// Which retention band a snapshot occupies. Descriptive, not a property of the
 /// file: tier is recomputed from age on every prune, and every snapshot is
 /// written with the same filename shape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tier {
     Daily,
     Weekly,
     Monthly,
-}
-
-impl Tier {
-    /// Map a [`RETENTION_BANDS`] index to its label. Out-of-range indices
-    /// clamp to Monthly rather than panicking — adding a fourth band should
-    /// widen the ladder, never crash the prune that keeps disk in check.
-    fn from_band(index: usize) -> Self {
-        match index {
-            0 => Tier::Daily,
-            1 => Tier::Weekly,
-            _ => Tier::Monthly,
-        }
-    }
 }
 
 /// A parsed snapshot filename.
@@ -85,10 +72,9 @@ pub struct SnapshotInfo {
 
 const STALENESS_THRESHOLD: Duration = Duration::from_secs(20 * 3600); // 20 hours
 
-/// Retention ladder: minimum age of the snapshot kept in each band, newest
-/// first. One snapshot survives per band — the newest one at least that old.
+/// Retention buckets: how many calendar days, ISO weeks and months keep a copy.
 ///
-/// # Why bands instead of "keep the last N"
+/// # Why buckets instead of "keep the last N"
 ///
 /// A backup is only useful if it predates the damage, so what matters is the
 /// SPAN of history covered, not the count of files. Different failures surface
@@ -98,25 +84,26 @@ const STALENESS_THRESHOLD: Duration = Duration::from_secs(20 * 3600); // 20 hour
 ///   * SQLite or disk corruption — hours to days
 ///   * bad data (a wrong consolidation, garbage memories) — days to weeks
 ///
-/// The previous policy kept 7 dailies + 4 weeklies: eleven files, ~2 GB for
-/// brain/memory.db, most of them clustered in the last week. The opposite
-/// instinct — keep exactly one — is worse than it looks: with a single slot,
-/// tonight's backup faithfully overwrites the last good copy with the corrupted
-/// state, so the system dutifully propagates the damage. One snapshot only
-/// protects against failures you notice within a day.
+/// Keeping exactly one copy is worse than it looks: tonight's backup faithfully
+/// overwrites the last good copy with the corrupted state.
 ///
-/// Three bands cover the three timescales in three files (~534 MB compacted,
-/// less than the 685 MB the eleven-file policy was already using here).
+/// 2026-11-06 (QA flow-tests Area 1, "Backups"): the previous policy kept "the
+/// newest snapshot at least 0/7/30 days old". Run daily, yesterday's file was
+/// never 7 days old at prune time, so it was deleted and the 7- and 30-day
+/// copies could never exist — the live install held exactly one snapshot per
+/// database. Buckets fix that because the weekly and monthly picks are the
+/// OLDEST snapshot in their week/month: that file stays put while newer ones
+/// come and go, so it genuinely ages.
 ///
-/// The deliberate gap: between "newest" and "7 days" there is no intermediate
-/// copy, so damage noticed on day 3 rewinds to day 7 rather than day 2. That is
-/// the price of the size target. If finer recent granularity is wanted later,
-/// add a band — the ladder is data, and `select_retained` needs no change.
-const RETENTION_BANDS: [chrono::TimeDelta; 3] = [
-    chrono::TimeDelta::zero(),
-    chrono::TimeDelta::days(7),
-    chrono::TimeDelta::days(30),
-];
+/// Dense daily history therefore keeps: today and yesterday; the first copy of
+/// this ISO week and of last week (the latter 7–13 days old); the first copy of
+/// this month and of last month (the latter 28–61 days old). At most
+/// `KEEP_DAILY + KEEP_WEEKLY + KEEP_MONTHLY` files, fewer where buckets share one.
+/// Buckets count periods that HAVE a snapshot, so a gap in backups never
+/// prunes the last copies from before the gap.
+const KEEP_DAILY: usize = 2;
+const KEEP_WEEKLY: usize = 2;
+const KEEP_MONTHLY: usize = 2;
 
 // ── Public API ──────────────────────────────────────────────────────────────
 
@@ -237,7 +224,7 @@ pub fn force_snapshot(
 pub fn list_snapshot_info(backup_root: &Path, target: DbTarget) -> Vec<SnapshotInfo> {
     let dest_dir = backup_root.join(target.subdir());
     let entries = list_snapshots_in_dir(&dest_dir, target.prefix());
-    let promoted = select_retained(entries, Utc::now());
+    let promoted = select_retained(entries);
 
     promoted
         .into_iter()
@@ -417,10 +404,7 @@ fn take_snapshot(
         "Backup snapshot created"
     );
 
-    // Rotate: promote weeklies and prune old files.
-    let entries = list_snapshots_in_dir(dest_dir, target.prefix());
-    let keep = select_retained(entries, now);
-    prune_files(dest_dir, target.prefix(), &keep);
+    rotate(dest_dir, target.prefix());
 
     Ok(SnapshotInfo {
         db: target.label().to_string(),
@@ -540,40 +524,84 @@ fn is_stale(snapshots: &[SnapshotEntry], now: DateTime<Utc>) -> bool {
 
 // ── Rotation policy ─────────────────────────────────────────────────────────
 
-/// Pure function: choose which snapshots to retain, one per [`RETENTION_BANDS`]
-/// entry — the newest snapshot at least that old.
+/// Pure function: choose which snapshots to retain — the newest copy of each of
+/// the [`KEEP_DAILY`] most recent days, and the oldest copy of each of the
+/// [`KEEP_WEEKLY`] most recent ISO weeks and [`KEEP_MONTHLY`] most recent
+/// months that have a snapshot. A file claimed by several buckets is kept once,
+/// labelled with the widest tier that holds it.
 ///
-/// `now` is a parameter rather than `Utc::now()` so retention is testable at
-/// specific ages instead of only at whatever time the suite happens to run.
-///
-/// A band with no qualifying snapshot simply contributes nothing; a young
-/// backup directory keeps everything it has. Bands never delete a snapshot they
-/// could not replace.
-pub fn select_retained(mut entries: Vec<SnapshotEntry>, now: DateTime<Utc>) -> Vec<SnapshotEntry> {
+/// The newest snapshot is always kept (it is today's daily), so a non-empty
+/// directory never prunes to nothing.
+pub fn select_retained(mut entries: Vec<SnapshotEntry>) -> Vec<SnapshotEntry> {
+    use chrono::Datelike;
+    // Newest first, so each bucket's entries are contiguous.
     entries.sort_by_key(|e| std::cmp::Reverse(e.timestamp));
 
     let mut keep: Vec<SnapshotEntry> = Vec::new();
-    for (band_index, min_age) in RETENTION_BANDS.iter().enumerate() {
-        // Newest entry old enough for this band, that a nearer band has not
-        // already claimed. Without the `already claimed` check a sparse history
-        // would fill every band with the same file and silently retain one
-        // snapshot while reporting three.
-        let candidate = entries
-            .iter()
-            .find(|e| {
-                now.signed_duration_since(e.timestamp) >= *min_age
-                    && !keep.iter().any(|k| k.filename == e.filename)
-            })
-            .cloned();
-
-        if let Some(mut entry) = candidate {
-            entry.tier = Tier::from_band(band_index);
-            keep.push(entry);
+    let mut claim = |picked: Vec<&SnapshotEntry>, tier: Tier| {
+        for e in picked {
+            match keep.iter_mut().find(|k| k.filename == e.filename) {
+                Some(k) => k.tier = k.tier.max(tier),
+                None => {
+                    let mut e = e.clone();
+                    e.tier = tier;
+                    keep.push(e);
+                }
+            }
         }
-    }
+    };
+    claim(
+        pick_per_bucket(&entries, KEEP_DAILY, false, |e| e.timestamp.date_naive()),
+        Tier::Daily,
+    );
+    claim(
+        pick_per_bucket(&entries, KEEP_WEEKLY, true, |e| e.timestamp.iso_week()),
+        Tier::Weekly,
+    );
+    claim(
+        pick_per_bucket(&entries, KEEP_MONTHLY, true, |e| {
+            (e.timestamp.year(), e.timestamp.month())
+        }),
+        Tier::Monthly,
+    );
 
     keep.sort_by_key(|e| std::cmp::Reverse(e.timestamp));
     keep
+}
+
+/// One entry per bucket for the `n` most recent buckets of `newest_first`:
+/// the newest in the bucket, or the oldest when `oldest` is set.
+fn pick_per_bucket<K: PartialEq>(
+    newest_first: &[SnapshotEntry],
+    n: usize,
+    oldest: bool,
+    key: impl Fn(&SnapshotEntry) -> K,
+) -> Vec<&SnapshotEntry> {
+    let mut out: Vec<(K, &SnapshotEntry)> = Vec::new();
+    for e in newest_first {
+        let k = key(e);
+        match out.last_mut() {
+            Some((last, slot)) if *last == k => {
+                if oldest {
+                    *slot = e;
+                }
+            }
+            _ => {
+                if out.len() == n {
+                    break;
+                }
+                out.push((k, e));
+            }
+        }
+    }
+    out.into_iter().map(|(_, e)| e).collect()
+}
+
+/// Apply the retention policy to one target's snapshot directory.
+fn rotate(dest_dir: &Path, prefix: &str) {
+    let entries = list_snapshots_in_dir(dest_dir, prefix);
+    let keep = select_retained(entries);
+    prune_files(dest_dir, prefix, &keep);
 }
 
 /// Delete snapshot files not in the keep list.
@@ -717,15 +745,14 @@ mod tests {
         assert!(is_stale(&[old], now));
     }
 
-    // ── Retention ladder ────────────────────────────────────────────────
+    // ── Retention buckets ───────────────────────────────────────────────
     //
-    // These replaced the "7 daily + 4 weekly" rotation tests on 2026-08-14.
-    // The policy is now age bands (see RETENTION_BANDS), so the old assertions
-    // (count caps, ISO-week promotion) no longer describe anything real.
+    // 2026-11-06 (QA Area 1): the old age-band tests only used pre-aged
+    // fixtures, which is how they missed that daily pruning stops anything
+    // from ever ageing into the 7- and 30-day bands. The simulation below is
+    // the test that matters; the fixtures pin the edges.
 
-    /// Build an entry `days_ago` before `now`, timestamp and filename agreeing.
-    fn aged(now: DateTime<Utc>, days_ago: i64) -> SnapshotEntry {
-        let ts = now - chrono::Duration::days(days_ago);
+    fn at(ts: DateTime<Utc>) -> SnapshotEntry {
         SnapshotEntry {
             filename: format!("memory-{}-daily.db", ts.format("%Y%m%dT%H%M%SZ")),
             timestamp: ts,
@@ -734,81 +761,109 @@ mod tests {
         }
     }
 
-    /// The point of the ladder: a long dense history collapses to one snapshot
-    /// per band, and the survivors SPAN the history rather than clustering at
-    /// the recent end. Under the old policy these 40 days kept eleven files,
-    /// nine of them from the last two weeks.
-    #[test]
-    fn a_dense_history_collapses_to_one_snapshot_per_band() {
-        let now = Utc::now();
-        let entries: Vec<SnapshotEntry> = (0..40).map(|d| aged(now, d)).collect();
-
-        let kept = select_retained(entries, now);
-
-        assert_eq!(kept.len(), 3, "one per band: {kept:?}");
-        let ages: Vec<i64> = kept
-            .iter()
-            .map(|e| now.signed_duration_since(e.timestamp).num_days())
-            .collect();
-        assert_eq!(ages, vec![0, 7, 30], "bands should land on their minimums");
+    fn utc(y: i32, m: u32, d: u32) -> DateTime<Utc> {
+        chrono::NaiveDate::from_ymd_opt(y, m, d)
+            .unwrap()
+            .and_hms_opt(3, 0, 0)
+            .unwrap()
+            .and_utc()
     }
 
-    /// Bands must never delete something they cannot replace. A directory with
-    /// only recent snapshots keeps its newest rather than dropping to nothing
-    /// because the 7- and 30-day bands are unsatisfiable.
+    /// Run `days` sequential daily create+prune cycles through the real file
+    /// rotation, checking coverage after every cycle.
+    fn simulate_daily_runs(start: DateTime<Utc>, days: i64) -> (tempfile::TempDir, DateTime<Utc>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let max_files = KEEP_DAILY + KEEP_WEEKLY + KEEP_MONTHLY;
+        for day in 0..days {
+            let now = start + chrono::Duration::days(day);
+            std::fs::write(dir.join(at(now).filename), b"").unwrap();
+            rotate(dir, "memory");
+
+            let kept = list_snapshots_in_dir(dir, "memory");
+            assert!(kept.len() <= max_files, "day {day}: unbounded {kept:?}");
+            let oldest_age = kept
+                .iter()
+                .map(|e| now.signed_duration_since(e.timestamp).num_days())
+                .max()
+                .unwrap();
+            if day >= 7 {
+                assert!(oldest_age >= 7, "day {day} ({now}): no 7-day copy {kept:?}");
+            }
+            if day >= 35 {
+                assert!(oldest_age >= 28, "day {day} ({now}): no month-old copy {kept:?}");
+            }
+        }
+        (tmp, start + chrono::Duration::days(days - 1))
+    }
+
+    #[test]
+    fn sixty_daily_cycles_keep_a_weekly_and_a_monthly_copy() {
+        let (tmp, now) = simulate_daily_runs(utc(2026, 9, 1), 60);
+        let kept = select_retained(list_snapshots_in_dir(tmp.path(), "memory"));
+        let aged = |tier: Tier| {
+            kept.iter()
+                .filter(|e| e.tier == tier)
+                .map(|e| now.signed_duration_since(e.timestamp).num_days())
+                .max()
+                .unwrap_or(-1)
+        };
+        assert_eq!(aged(Tier::Daily), 1, "{kept:?}");
+        assert!(aged(Tier::Weekly) >= 7, "{kept:?}");
+        assert!(aged(Tier::Monthly) >= 30, "{kept:?}");
+        assert_eq!(kept.len(), KEEP_DAILY + KEEP_WEEKLY + KEEP_MONTHLY);
+    }
+
+    /// Coverage must not depend on where in the week/month backups started.
+    #[test]
+    fn coverage_holds_from_any_start_date() {
+        for start in [utc(2026, 1, 15), utc(2026, 2, 1), utc(2026, 3, 31), utc(2026, 12, 28)] {
+            simulate_daily_runs(start, 75);
+        }
+    }
+
+    #[test]
+    fn several_snapshots_a_day_do_not_crowd_out_older_buckets() {
+        let start = utc(2026, 9, 1);
+        let entries: Vec<SnapshotEntry> = (0..40 * 6)
+            .map(|i| at(start + chrono::Duration::hours(4 * i)))
+            .collect();
+        let now = entries.last().unwrap().timestamp;
+        let kept = select_retained(entries);
+        assert!(kept.len() <= KEEP_DAILY + KEEP_WEEKLY + KEEP_MONTHLY);
+        assert_eq!(kept[0].timestamp, now, "newest is always kept");
+        let oldest = now.signed_duration_since(kept.last().unwrap().timestamp);
+        assert!(oldest.num_days() >= 30, "{kept:?}");
+    }
+
+    /// A young directory keeps what it has rather than pruning to nothing.
     #[test]
     fn a_young_history_keeps_what_it_has() {
-        let now = Utc::now();
-        let kept = select_retained(vec![aged(now, 0), aged(now, 1)], now);
-
-        assert_eq!(kept.len(), 1, "only the newest band is satisfiable");
-        assert_eq!(now.signed_duration_since(kept[0].timestamp).num_days(), 0);
+        let now = utc(2026, 11, 20);
+        let kept = select_retained(vec![at(now), at(now - chrono::Duration::days(1))]);
+        assert_eq!(kept.len(), 2, "{kept:?}");
     }
 
-    /// One snapshot must not be counted three times. Without the
-    /// already-claimed check every band resolves to the same file and the
-    /// caller is told three are retained while one exists — a retention policy
-    /// that reports coverage it does not have.
+    /// One snapshot must not be counted three times.
     #[test]
-    fn one_old_snapshot_fills_exactly_one_band() {
-        let now = Utc::now();
-        let kept = select_retained(vec![aged(now, 45)], now);
-
-        assert_eq!(
-            kept.len(),
-            1,
-            "one file cannot satisfy three bands: {kept:?}"
-        );
+    fn one_old_snapshot_is_kept_exactly_once() {
+        let kept = select_retained(vec![at(utc(2025, 1, 1))]);
+        assert_eq!(kept.len(), 1, "{kept:?}");
     }
 
-    /// A snapshot older than every band still counts as the oldest band, so
-    /// history beyond 30 days is not silently discarded.
+    /// Buckets count periods that have a snapshot, so a gap in backups does
+    /// not prune the last copy from before the gap.
     #[test]
-    fn snapshots_older_than_the_last_band_are_still_retained() {
-        let now = Utc::now();
-        let kept = select_retained(vec![aged(now, 0), aged(now, 9), aged(now, 400)], now);
-
-        let ages: Vec<i64> = kept
-            .iter()
-            .map(|e| now.signed_duration_since(e.timestamp).num_days())
-            .collect();
-        assert_eq!(ages, vec![0, 9, 400]);
+    fn a_gap_in_backups_keeps_the_copy_from_before_it() {
+        let now = utc(2026, 11, 20);
+        let old = now - chrono::Duration::days(400);
+        let kept = select_retained(vec![at(now), at(now - chrono::Duration::days(9)), at(old)]);
+        assert!(kept.iter().any(|e| e.timestamp == old), "{kept:?}");
     }
 
     #[test]
     fn an_empty_directory_retains_nothing() {
-        assert!(select_retained(vec![], Utc::now()).is_empty());
-    }
-
-    /// Tier is a label derived from the band, not a property of the file — so
-    /// the same snapshot set must report Daily/Weekly/Monthly in age order.
-    #[test]
-    fn tiers_are_labelled_by_band_not_by_filename() {
-        let now = Utc::now();
-        let kept = select_retained(vec![aged(now, 0), aged(now, 8), aged(now, 31)], now);
-
-        let tiers: Vec<Tier> = kept.iter().map(|e| e.tier).collect();
-        assert_eq!(tiers, vec![Tier::Daily, Tier::Weekly, Tier::Monthly]);
+        assert!(select_retained(vec![]).is_empty());
     }
 
     #[test]

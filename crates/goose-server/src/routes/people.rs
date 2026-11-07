@@ -1072,6 +1072,10 @@ async fn merge_preview_handler(
 fn merge_error(e: String) -> (StatusCode, String) {
     let code = if e.contains("not found") || e.starts_with("No such merge") {
         StatusCode::NOT_FOUND
+    } else if e.starts_with("Cannot undo") {
+        // 2026-11-06 (QA Area 7, Pe2): an out-of-order or blocked undo is a
+        // state conflict, not a malformed request.
+        StatusCode::CONFLICT
     } else {
         StatusCode::BAD_REQUEST
     };

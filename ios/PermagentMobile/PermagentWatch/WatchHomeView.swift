@@ -268,7 +268,7 @@ struct WatchNoteView: View {
                             .font(.brandCaption)
                             .foregroundStyle(ChatSurface.text)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        if let project = relay.resolvedProject {
+                        if let project = relay.resolvedProject, !relay.noteIsRecovered {
                             Text("Saving to \(project.name)…")
                                 .font(.brandCaption)
                                 .foregroundStyle(ChatSurface.spark)
@@ -344,10 +344,11 @@ struct WatchNoteView: View {
     }
 
     private func beginListening() {
-        guard !recorder.isRecording, !relay.noteBusy else { return }
+        // A recovered note waits for its project choice before the next listen.
+        guard !recorder.isRecording, !relay.noteBusy, !relay.noteIsRecovered else { return }
         Task {
             guard await recorder.requestPermission() else { denied = true; return }
-            guard !recorder.isRecording, !relay.noteBusy else { return }
+            guard !recorder.isRecording, !relay.noteBusy, !relay.noteIsRecovered else { return }
             denied = false
             listenError = nil
             do {

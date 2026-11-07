@@ -14,6 +14,7 @@ import WatchConnectivity
 final class HubWatchRelay: NSObject, WCSessionDelegate {
     static let shared = HubWatchRelay()
     private var processingFiles: Set<URL> = []
+    private var draining = false
 
     func start() {
         guard WCSession.isSupported() else { return }
@@ -194,7 +195,11 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
         }
     }
 
-    private func streamChat(id: String, text: String) async {
+    /// Returns true once the hub has the turn (finished, or still running
+    /// after the connection dropped) — i.e. nothing is lost if the caller
+    /// throws its input away.
+    @discardableResult
+    private func streamChat(id: String, text: String) async -> Bool {
         do {
             let sid = try await MobileSession.chatSessionId()
             var acc = AssistantAccumulator()
@@ -209,27 +214,33 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
             done.done = true
             done.text = acc.text.isEmpty ? "Done — check your desktop." : acc.text
             send(done)
+            return true
         } catch APIError.daemon(let message) {
             // 2026-11-06 (F7 repair): the hub answered — e.g. "still working
             // on your last message" — so say what it said, not "Couldn't
-            // reach the hub".
+            // reach the hub". The hub refused the turn, so keep the input.
             send(WatchResponse.fail(id, op: "chatDelta", message))
+            return false
         } catch {
+            let hubHasIt = ChatConnection.isLoss(error)
             send(WatchResponse.fail(id, op: "chatDelta",
-                                    ChatConnection.isLoss(error)
+                                    hubHasIt
                                     ? "Connection dropped; the hub is still working."
                                     : "Couldn't reach the hub."))
+            return hubHasIt
         }
     }
 
-    private func transcribeFile(at url: URL, requestId: String, kind: String) async {
+    /// Returns true when the recording no longer needs to be kept: the hub
+    /// transcribed it (and, for chat, took the turn), or the file is gone.
+    private func transcribeFile(at url: URL, requestId: String, kind: String) async -> Bool {
         let data = await Task.detached(priority: .userInitiated) {
             try? Data(contentsOf: url)
         }.value
         guard let data else {
             send(WatchResponse.fail(requestId, op: kind == "chat" ? "chatDelta" : "transcript",
                                     "The recording never arrived."))
-            return
+            return true
         }
         do {
             let text = try await APIClient.shared.transcribe(wav: data)
@@ -237,21 +248,30 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
                 let clipped = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !clipped.isEmpty else {
                     send(WatchResponse.fail(requestId, op: "chatDelta", "I didn't catch that."))
-                    return
+                    return true
                 }
-                await streamChat(id: requestId, text: clipped)
-                return
+                return await streamChat(id: requestId, text: clipped)
             }
+            // 2026-11-06 (QA Area 6 S2 repair): the WAV is deleted once this
+            // returns true, so only claim delivery when the transcript is
+            // durably on its way (`send` falls back to transferUserInfo); with
+            // no active session it would be dropped silently. The Watch queues
+            // a late (retried) transcript for an explicit project choice
+            // instead of auto-saving it — see WatchRelay.recoveredTranscripts.
+            guard WCSession.default.activationState == .activated else { return false }
             var payload = WatchResponse.ack(requestId, op: "transcript")
             payload.text = text
             payload.done = true
             send(payload)
+            return true
         } catch APIError.dictationUnavailable {
             send(WatchResponse.fail(requestId, op: kind == "chat" ? "chatDelta" : "transcript",
-                                    "No local dictation model on the hub."))
+                                    "No local dictation model on the hub. The iPhone kept the recording."))
+            return false
         } catch {
             send(WatchResponse.fail(requestId, op: kind == "chat" ? "chatDelta" : "transcript",
-                                    "Transcription failed."))
+                                    "Transcription failed. The iPhone kept the recording and will retry."))
+            return false
         }
     }
 
@@ -272,18 +292,52 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
         (try? JSONEncoder().encode(payload)) ?? Data()
     }
 
+    // 2026-11-06 (QA flow-tests Area 6, S2): this used to delete the staged
+    // WAV in a `defer` whether or not the hub ever got it. The Watch deletes
+    // its own copy once the transfer to the phone succeeds, so a sleeping or
+    // off-tailnet hub lost the recording on both devices while the Watch said
+    // "saved for retry". Now the WAV is deleted only after durable success;
+    // otherwise it stays in the inbox with a `.retry` marker and is picked up
+    // again by `drainPendingFiles` (on launch, and after the next delivery).
     private func processStagedFile(at url: URL, requestId: String, kind: String) async {
         guard processingFiles.insert(url).inserted else { return }
         let lease = PhoneBackgroundLease(name: "Permagent watch voice \(requestId)")
+        var delivered = false
         defer {
             processingFiles.remove(url)
-            try? FileManager.default.removeItem(at: url)
+            if delivered {
+                try? FileManager.default.removeItem(at: url)
+                try? FileManager.default.removeItem(at: Self.retryMarker(for: url))
+            } else {
+                Self.markForRetry(url)
+            }
             lease.end()
         }
-        await transcribeFile(at: url, requestId: requestId, kind: kind)
+        delivered = await transcribeFile(at: url, requestId: requestId, kind: kind)
+        if delivered && !draining {
+            // The hub is reachable again: retry anything an earlier failure kept.
+            Task { await drainPendingFiles() }
+        }
+    }
+
+    nonisolated private static func retryMarker(for wav: URL) -> URL {
+        wav.deletingPathExtension().appendingPathExtension("retry")
+    }
+
+    /// Record a failed attempt next to the kept WAV (attempt count + time),
+    /// so a kept recording is visibly pending rather than silently orphaned.
+    nonisolated private static func markForRetry(_ wav: URL) {
+        let marker = retryMarker(for: wav)
+        let previous = (try? String(contentsOf: marker, encoding: .utf8))?
+            .split(separator: " ").first.flatMap { Int($0) } ?? 0
+        let line = "\(previous + 1) \(ISO8601DateFormatter().string(from: Date()))\n"
+        try? line.write(to: marker, atomically: true, encoding: .utf8)
     }
 
     private func drainPendingFiles() async {
+        guard !draining else { return }
+        draining = true
+        defer { draining = false }
         let inbox = Self.inboxDirectory()
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: inbox,
