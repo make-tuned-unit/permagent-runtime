@@ -719,7 +719,10 @@ export interface PermagentEvent {
 /** Daemon routes that answer without a credential: the `public` router in
  *  crates/goose-server/src/routes/mod.rs (status, version, the loopback
  *  browser/desktop bridges, pairing). An unpaired browser may still call these;
- *  every other route is certain to 401 without a token. */
+ *  every other route is certain to 401 without a token. Since 2026-11-06 (QA
+ *  Area 6 S1) the bridges also need the master token (this app's fulfil calls)
+ *  or the daemon's local bridge credential (agent tools) — loopback alone no
+ *  longer passes, because `tailscale serve` traffic is loopback too. */
 const PUBLIC_DAEMON_PATHS = [
   '/status',
   '/system_info',

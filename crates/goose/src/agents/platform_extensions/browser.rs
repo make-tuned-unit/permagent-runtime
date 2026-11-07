@@ -487,6 +487,16 @@ fn validate_content_length(content_length: Option<u64>, cap: usize) -> Result<()
     Ok(())
 }
 
+/// 2026-11-06 (QA Area 6 S1): the bridge routes are loopback-only AND require
+/// the daemon's local bridge credential, because `tailscale serve` makes every
+/// tailnet request look like loopback. Missing token → empty header → the
+/// daemon refuses (fail closed) rather than this call skipping the header.
+const BRIDGE_HEADER: &str = crate::security::bridge_credential::HEADER;
+
+fn bridge_credential_value() -> String {
+    crate::security::bridge_credential::for_client().unwrap_or_default()
+}
+
 impl BrowserClient {
     pub fn new(_context: PlatformExtensionContext) -> Result<Self, anyhow::Error> {
         let info = InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
@@ -504,6 +514,7 @@ impl BrowserClient {
         let client = reqwest::Client::new();
         let resp = client
             .post("http://127.0.0.1:3001/api/browser/content/read")
+            .header(BRIDGE_HEADER, bridge_credential_value())
             .timeout(std::time::Duration::from_secs(15))
             .send()
             .await
@@ -561,6 +572,7 @@ impl BrowserClient {
         let client = reqwest::Client::new();
         let resp = client
             .post("http://127.0.0.1:3001/api/browser/navigate")
+            .header(BRIDGE_HEADER, bridge_credential_value())
             .timeout(std::time::Duration::from_secs(5))
             .json(&serde_json::json!({ "url": url }))
             .send()
@@ -599,6 +611,7 @@ impl BrowserClient {
         let client = reqwest::Client::new();
         let resp = client
             .post("http://127.0.0.1:3001/api/desktop/launch")
+            .header(BRIDGE_HEADER, bridge_credential_value())
             .timeout(std::time::Duration::from_secs(15))
             .send()
             .await
@@ -704,6 +717,7 @@ impl BrowserClient {
         let client = reqwest::Client::new();
         let resp = client
             .post("http://127.0.0.1:3001/api/browser/snapshot/read")
+            .header(BRIDGE_HEADER, bridge_credential_value())
             .timeout(std::time::Duration::from_secs(15))
             .send()
             .await
@@ -767,6 +781,7 @@ impl BrowserClient {
         let client = reqwest::Client::new();
         let resp = client
             .post("http://127.0.0.1:3001/api/browser/act")
+            .header(BRIDGE_HEADER, bridge_credential_value())
             .timeout(std::time::Duration::from_secs(20))
             .json(&serde_json::json!({
                 "ref": ref_id,

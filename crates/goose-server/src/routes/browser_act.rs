@@ -200,7 +200,8 @@ pub fn routes(state: Arc<AppState>) -> Router {
         // Loopback-only (#630), same rail as the read path: unauthenticated by
         // design (in-process MCP tool, no token), so never reachable once the
         // daemon binds a routable address for multi-device/tailnet.
-        .layer(axum::middleware::from_fn(
+        .layer(axum::middleware::from_fn_with_state(
+            crate::middleware::loopback::BridgeAuth::from_app(&state),
             crate::middleware::loopback::require_loopback,
         ))
         .with_state(state)
