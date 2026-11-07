@@ -158,7 +158,24 @@ pub enum HarnessGateOutcome {
     KeptNoFallback,
     /// Not graduated: the top-level session is routed to a graduated fallback.
     Rerouted,
+    /// Not graduated, and the only graduated fallback is on a DIFFERENT
+    /// provider than the one the user configured, which needs the explicit
+    /// [`HARNESS_PROVIDER_FALLBACK_KEY`] opt-in: kept, with a notice naming
+    /// the fallback that was declined.
+    ///
+    /// Why (2026-11-06, flow-tests Area 3 B1): a user whose session model was
+    /// `anthropic/claude-haiku-5-5` clicked Build → Permagent and the run went
+    /// to `openai/gpt-5.4-mini` — another vendor and another bill — with the
+    /// Build tab still saying "routed cheap models". Switching vendors is a
+    /// spend decision the user makes, not one the gate makes for them.
+    KeptFallbackNeedsOptIn,
 }
+
+/// Config key (and env var `HARNESS_ALLOW_PROVIDER_FALLBACK`) that opts in to
+/// the coordinator gate rerouting an ungraduated model to a graduated one on a
+/// different provider. Unset/false (the default) keeps the user's provider.
+/// Added 2026-11-06 for flow-tests Area 3 B1.
+pub const HARNESS_PROVIDER_FALLBACK_KEY: &str = "harness_allow_provider_fallback";
 
 /// The coordinator gate's decision for one requested route. The ONE place the
 /// "which model actually coordinates the coding harness" rule lives: the CLI
@@ -173,6 +190,10 @@ pub struct HarnessGateDecision {
     /// The requested route's evidence status.
     pub eligibility: CoordinatorEligibility,
     pub outcome: HarnessGateOutcome,
+    /// The graduated fallback the gate would have used, when it was declined
+    /// because it is on another provider and the opt-in is off
+    /// ([`HarnessGateOutcome::KeptFallbackNeedsOptIn`]).
+    pub declined_fallback: Option<RoleModel>,
 }
 
 impl HarnessGateDecision {
@@ -193,6 +214,16 @@ impl HarnessGateDecision {
             HarnessGateOutcome::KeptNoFallback => Some(format!(
                 "{requested} is not graduated as a coordinator, and no graduated fallback is available; keeping it"
             )),
+            HarnessGateOutcome::KeptFallbackNeedsOptIn => {
+                let declined = self
+                    .declined_fallback
+                    .as_ref()
+                    .map(|r| format!("{}/{}", r.provider, r.model))
+                    .unwrap_or_else(|| "a graduated model".into());
+                Some(format!(
+                    "{requested} is not graduated as a coordinator, but it stays in control: the graduated fallback {declined} is a different provider, and switching needs `{HARNESS_PROVIDER_FALLBACK_KEY}: true`"
+                ))
+            }
         }
     }
 }
@@ -204,10 +235,17 @@ impl HarnessGateDecision {
 /// unexpected spend), otherwise routed to the first graduated candidate of
 /// `configured_fallback` then [`ModelRole::Harness`]'s measured default. If
 /// neither is graduated the requested route is kept and says so.
+///
+/// A graduated candidate on a different provider than `requested` is only
+/// taken when `allow_cross_provider_fallback` (the
+/// [`HARNESS_PROVIDER_FALLBACK_KEY`] opt-in); otherwise the requested route is
+/// kept as [`HarnessGateOutcome::KeptFallbackNeedsOptIn`] (2026-11-06, Area 3
+/// B1: no silent switch to another vendor's bill).
 pub fn gate_harness_coordinator(
     requested: RoleModel,
     configured_fallback: Option<RoleModel>,
     explicit_override: bool,
+    allow_cross_provider_fallback: bool,
 ) -> HarnessGateDecision {
     let eligibility = assess_harness_coordinator(&requested.provider, &requested.model);
     let keep = |outcome| HarnessGateDecision {
@@ -215,6 +253,7 @@ pub fn gate_harness_coordinator(
         requested: requested.clone(),
         eligibility,
         outcome,
+        declined_fallback: None,
     };
     if eligibility.is_eligible() {
         return keep(HarnessGateOutcome::Kept);
@@ -232,11 +271,21 @@ pub fn gate_harness_coordinator(
         assess_harness_coordinator(&candidate.provider, &candidate.model).is_eligible()
     });
     match target {
+        Some(target)
+            if !allow_cross_provider_fallback
+                && !target.provider.eq_ignore_ascii_case(&requested.provider) =>
+        {
+            HarnessGateDecision {
+                declined_fallback: Some(target),
+                ..keep(HarnessGateOutcome::KeptFallbackNeedsOptIn)
+            }
+        }
         Some(target) => HarnessGateDecision {
             requested: requested.clone(),
             route: target,
             eligibility,
             outcome: HarnessGateOutcome::Rerouted,
+            declined_fallback: None,
         },
         None => keep(HarnessGateOutcome::KeptNoFallback),
     }
@@ -464,6 +513,12 @@ pub struct EffectiveHarnessRoute {
     /// A plain-words sentence when the route shown is not simply the one
     /// configured (see [`HarnessGateDecision::plain_notice`]).
     pub notice: Option<String>,
+    /// The route the user's config asked for, before the gate. `None` only in
+    /// the nothing-to-run-on case. Carried so the Build tab can say when what
+    /// runs differs from what the user chose (2026-11-06, Area 3 B1).
+    pub requested: Option<RoleModel>,
+    /// See [`HarnessGateDecision::declined_fallback`].
+    pub declined_fallback: Option<RoleModel>,
 }
 
 /// Pure: resolve the coding harness's effective coordinator from a key reader.
@@ -472,7 +527,14 @@ pub struct EffectiveHarnessRoute {
 /// `--provider/--model`, no resumed session and a recipe that does not pin a
 /// model (the built-in `permagent-coding` recipe pins none). Those per-run
 /// layers cannot be known from config and are not represented here.
-pub fn effective_harness_route(read: impl Fn(&str) -> Option<String>) -> EffectiveHarnessRoute {
+///
+/// `allow_cross_provider_fallback` is the [`HARNESS_PROVIDER_FALLBACK_KEY`]
+/// opt-in, read by the caller (it is a bool key, which a `String` reader
+/// cannot see) — see [`harness_provider_fallback_allowed_from_config`].
+pub fn effective_harness_route(
+    read: impl Fn(&str) -> Option<String>,
+    allow_cross_provider_fallback: bool,
+) -> EffectiveHarnessRoute {
     let value = |key: &str| {
         read(key)
             .map(|value| value.trim().to_string())
@@ -496,16 +558,21 @@ pub fn effective_harness_route(read: impl Fn(&str) -> Option<String>) -> Effecti
             notice: Some(
                 "No session model is set, so the coding harness has no model to run on".into(),
             ),
+            requested: None,
+            declined_fallback: None,
         };
     };
     let decision = gate_harness_coordinator(
         requested,
         resolution.route,
         resolution.source == RoleModelSource::Configured,
+        allow_cross_provider_fallback,
     );
     EffectiveHarnessRoute {
         notice: decision.plain_notice(),
         outcome: Some(decision.outcome),
+        requested: Some(decision.requested.clone()),
+        declined_fallback: decision.declined_fallback.clone(),
         route: decision.route,
         source: resolution.source,
     }
@@ -514,7 +581,47 @@ pub fn effective_harness_route(read: impl Fn(&str) -> Option<String>) -> Effecti
 /// [`effective_harness_route`] read from the process-global config.
 pub fn effective_harness_route_from_config() -> EffectiveHarnessRoute {
     let config = crate::config::Config::global();
-    effective_harness_route(|key| config.get_param::<String>(key).ok())
+    effective_harness_route(
+        |key| config.get_param::<String>(key).ok(),
+        harness_provider_fallback_allowed_from_config(),
+    )
+}
+
+/// Pure: whether the cross-provider coordinator fallback is allowed, given the
+/// three flags read from config. `opt_in` is [`HARNESS_PROVIDER_FALLBACK_KEY`].
+///
+/// A benchmark run (`PERMAGENT_WORKER_READ_FENCE` / `_NETWORK_FENCE` on) keeps
+/// the pre-2026-11-06 behaviour — the gate reroutes across providers — so the
+/// Area 3 B1 change cannot move benchmark semantics. (The evaluator passes
+/// `--provider/--model`, an explicit override that never reroutes anyway; this
+/// covers ad-hoc fenced runs too.)
+pub fn harness_provider_fallback_allowed(
+    opt_in: bool,
+    read_fence: bool,
+    network_fence: bool,
+) -> bool {
+    opt_in || read_fence || network_fence
+}
+
+/// [`harness_provider_fallback_allowed`] read from the process-global config.
+/// Each flag accepts a bool or the integer `1`, because `Config`'s env parsing
+/// turns `X=1` into a JSON number (same rule as the worker fences).
+pub fn harness_provider_fallback_allowed_from_config() -> bool {
+    let config = crate::config::Config::global();
+    let flag = |key: &str| {
+        if let Ok(on) = config.get_param::<bool>(key) {
+            return on;
+        }
+        config
+            .get_param::<i64>(key)
+            .map(|n| n == 1)
+            .unwrap_or(false)
+    };
+    harness_provider_fallback_allowed(
+        flag(HARNESS_PROVIDER_FALLBACK_KEY),
+        flag("PERMAGENT_WORKER_READ_FENCE"),
+        flag("PERMAGENT_WORKER_NETWORK_FENCE"),
+    )
 }
 
 fn is_disable_value(value: &str) -> bool {
@@ -746,12 +853,15 @@ mod tests {
         // A complete harness pair is an operator choice: it wins over the
         // session model, and even ungraduated it is kept (with a notice)
         // rather than replaced by a paid fallback.
-        let effective = effective_harness_route(reader(&[
-            ("harness_provider", "anthropic"),
-            ("harness_model", "claude-haiku-4-5"),
-            (SESSION_PROVIDER_KEY, "zai"),
-            (SESSION_MODEL_KEY, "glm-5.3"),
-        ]));
+        let effective = effective_harness_route(
+            reader(&[
+                ("harness_provider", "anthropic"),
+                ("harness_model", "claude-haiku-4-5"),
+                (SESSION_PROVIDER_KEY, "zai"),
+                (SESSION_MODEL_KEY, "glm-5.3"),
+            ]),
+            false,
+        );
         assert_eq!(effective.source, RoleModelSource::Configured);
         assert_eq!(
             effective.route,
@@ -763,12 +873,15 @@ mod tests {
         assert!(notice.contains("chosen explicitly"), "{notice}");
 
         // A configured pair that IS graduated runs silently.
-        let graduated = effective_harness_route(reader(&[
-            ("harness_provider", DEFAULT_HARNESS_PROVIDER_ID),
-            ("harness_model", DEFAULT_HARNESS_MODEL_ID),
-            (SESSION_PROVIDER_KEY, "zai"),
-            (SESSION_MODEL_KEY, "glm-5.3"),
-        ]));
+        let graduated = effective_harness_route(
+            reader(&[
+                ("harness_provider", DEFAULT_HARNESS_PROVIDER_ID),
+                ("harness_model", DEFAULT_HARNESS_MODEL_ID),
+                (SESSION_PROVIDER_KEY, "zai"),
+                (SESSION_MODEL_KEY, "glm-5.3"),
+            ]),
+            false,
+        );
         assert_eq!(graduated.source, RoleModelSource::Configured);
         assert_eq!(graduated.route, ModelRole::Harness.measured_default());
         assert_eq!(graduated.outcome, Some(HarnessGateOutcome::Kept));
@@ -779,10 +892,13 @@ mod tests {
     fn effective_harness_route_reroutes_an_ungraduated_session_model_with_a_notice() {
         // The Settings bug: GOOSE_MODEL=claude-haiku-4-5 was shown as the
         // harness model, but a launch replaced it with the measured default.
-        let effective = effective_harness_route(reader(&[
-            (SESSION_PROVIDER_KEY, "anthropic"),
-            (SESSION_MODEL_KEY, "claude-haiku-4-5"),
-        ]));
+        let effective = effective_harness_route(
+            reader(&[
+                (SESSION_PROVIDER_KEY, "anthropic"),
+                (SESSION_MODEL_KEY, "claude-haiku-4-5"),
+            ]),
+            true,
+        );
         assert_eq!(effective.source, RoleModelSource::SessionModel);
         assert_eq!(effective.route, ModelRole::Harness.measured_default());
         assert_eq!(effective.outcome, Some(HarnessGateOutcome::Rerouted));
@@ -793,11 +909,14 @@ mod tests {
         assert_eq!(effective.notice.as_deref(), Some(expected.as_str()));
 
         // `session` in a role key means the same session model, and the same gate.
-        let disabled = effective_harness_route(reader(&[
-            ("harness_model", "session"),
-            (SESSION_PROVIDER_KEY, "anthropic"),
-            (SESSION_MODEL_KEY, "claude-haiku-4-5"),
-        ]));
+        let disabled = effective_harness_route(
+            reader(&[
+                ("harness_model", "session"),
+                (SESSION_PROVIDER_KEY, "anthropic"),
+                (SESSION_MODEL_KEY, "claude-haiku-4-5"),
+            ]),
+            true,
+        );
         assert_eq!(disabled.source, RoleModelSource::Disabled);
         assert_eq!(disabled.route, ModelRole::Harness.measured_default());
         assert_eq!(disabled.outcome, Some(HarnessGateOutcome::Rerouted));
@@ -805,16 +924,19 @@ mod tests {
 
     #[test]
     fn effective_harness_route_passes_the_trusted_default_without_a_notice() {
-        let fresh = effective_harness_route(reader(&[]));
+        let fresh = effective_harness_route(reader(&[]), false);
         assert_eq!(fresh.source, RoleModelSource::Default);
         assert_eq!(fresh.route, ModelRole::Harness.measured_default());
         assert_eq!(fresh.outcome, Some(HarnessGateOutcome::Kept));
         assert_eq!(fresh.notice, None);
 
-        let session = effective_harness_route(reader(&[
-            (SESSION_PROVIDER_KEY, DEFAULT_HARNESS_PROVIDER_ID),
-            (SESSION_MODEL_KEY, DEFAULT_HARNESS_MODEL_ID),
-        ]));
+        let session = effective_harness_route(
+            reader(&[
+                (SESSION_PROVIDER_KEY, DEFAULT_HARNESS_PROVIDER_ID),
+                (SESSION_MODEL_KEY, DEFAULT_HARNESS_MODEL_ID),
+            ]),
+            false,
+        );
         assert_eq!(session.source, RoleModelSource::SessionModel);
         assert_eq!(session.route, ModelRole::Harness.measured_default());
         assert_eq!(session.notice, None);
@@ -822,10 +944,91 @@ mod tests {
 
     #[test]
     fn effective_harness_route_with_nothing_to_run_on_says_so() {
-        let effective = effective_harness_route(reader(&[("harness_model", "off")]));
+        let effective = effective_harness_route(reader(&[("harness_model", "off")]), false);
         assert_eq!(effective.source, RoleModelSource::Disabled);
         assert_eq!(effective.outcome, None);
         assert_eq!(effective.route, RoleModel::new("", ""));
         assert!(effective.notice.is_some());
+    }
+
+    // 2026-11-06, flow-tests Area 3 B1: the Build tab's Permagent button ran
+    // `openai/gpt-5.4-mini` for a user whose model was
+    // `anthropic/claude-haiku-5-5`. Without the opt-in, a fallback to a
+    // different provider is declined and the user's model stays in control.
+    #[test]
+    fn a_cross_provider_fallback_needs_the_opt_in() {
+        let effective = effective_harness_route(
+            reader(&[
+                (SESSION_PROVIDER_KEY, "anthropic"),
+                (SESSION_MODEL_KEY, "claude-haiku-5-5"),
+            ]),
+            false,
+        );
+        assert_eq!(effective.source, RoleModelSource::SessionModel);
+        assert_eq!(
+            effective.route,
+            RoleModel::new("anthropic", "claude-haiku-5-5")
+        );
+        assert_eq!(
+            effective.outcome,
+            Some(HarnessGateOutcome::KeptFallbackNeedsOptIn)
+        );
+        assert_eq!(
+            effective.requested,
+            Some(RoleModel::new("anthropic", "claude-haiku-5-5"))
+        );
+        assert_eq!(
+            effective.declined_fallback,
+            Some(ModelRole::Harness.measured_default())
+        );
+        let notice = effective.notice.expect("a declined fallback must say so");
+        assert!(notice.contains("anthropic/claude-haiku-5-5"), "{notice}");
+        assert!(notice.contains("stays in control"), "{notice}");
+        assert!(notice.contains(HARNESS_PROVIDER_FALLBACK_KEY), "{notice}");
+        assert!(
+            notice.contains(&format!(
+                "{DEFAULT_HARNESS_PROVIDER_ID}/{DEFAULT_HARNESS_MODEL_ID}"
+            )),
+            "{notice}"
+        );
+    }
+
+    #[test]
+    fn a_same_provider_fallback_needs_no_opt_in() {
+        // Same vendor, same bill: the gate may still pick the graduated model.
+        let decision = gate_harness_coordinator(
+            RoleModel::new(DEFAULT_HARNESS_PROVIDER_ID, "some-ungraduated-model"),
+            None,
+            false,
+            false,
+        );
+        assert_eq!(decision.outcome, HarnessGateOutcome::Rerouted);
+        assert_eq!(decision.route, ModelRole::Harness.measured_default());
+        assert_eq!(decision.declined_fallback, None);
+    }
+
+    #[test]
+    fn an_explicit_choice_is_kept_whatever_the_opt_in() {
+        for allow in [false, true] {
+            let decision = gate_harness_coordinator(
+                RoleModel::new("anthropic", "claude-haiku-5-5"),
+                None,
+                true,
+                allow,
+            );
+            assert_eq!(decision.outcome, HarnessGateOutcome::KeptExplicit);
+            assert_eq!(
+                decision.route,
+                RoleModel::new("anthropic", "claude-haiku-5-5")
+            );
+        }
+    }
+
+    #[test]
+    fn fenced_benchmark_runs_keep_the_old_cross_provider_reroute() {
+        assert!(!harness_provider_fallback_allowed(false, false, false));
+        assert!(harness_provider_fallback_allowed(true, false, false));
+        assert!(harness_provider_fallback_allowed(false, true, false));
+        assert!(harness_provider_fallback_allowed(false, false, true));
     }
 }

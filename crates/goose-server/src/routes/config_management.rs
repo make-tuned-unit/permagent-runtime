@@ -81,9 +81,32 @@ pub struct ConfigResponse {
     /// projection so env/default-backed choices are not shown as blank.
     #[serde(default)]
     pub resolved_routes: HashMap<String, ResolvedModelRoute>,
+    /// The coding harness's configured per-role WORKER routes
+    /// (`PERMAGENT_ROLE_<ROLE>_PROVIDER/_MODEL`), each with its published
+    /// price. A role that is not listed runs on the coordinator
+    /// (`resolved_routes.harness`). Added 2026-11-06 (flow-tests Area 3 B1)
+    /// so the Build tab can show what a launch will actually spend on.
+    #[serde(default)]
+    pub harness_workers: Vec<ResolvedWorkerRoute>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+/// One configured coding-harness worker role and the model it routes to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ResolvedWorkerRoute {
+    /// `WorkflowRole` label, e.g. `mechanical`, `edit`, `review`.
+    pub role: String,
+    pub provider: String,
+    pub model: String,
+    /// Published USD per million input tokens; absent when no price is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_usd_per_mtok: Option<f64>,
+    /// Published USD per million output tokens; absent when no price is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_usd_per_mtok: Option<f64>,
+}
+
+// `Eq` dropped 2026-11-06: the harness row now carries f64 prices.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
 pub struct ResolvedModelRoute {
     pub provider: String,
     pub model: String,
@@ -97,6 +120,37 @@ pub struct ResolvedModelRoute {
     /// otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// `harness` only: the provider/model the user's config asked for, before
+    /// the coordinator gate. When it differs from `provider`/`model`, the run
+    /// is NOT on the user's chosen model and the Build tab must say so
+    /// (2026-11-06, flow-tests Area 3 B1). Absent on chat/voice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_model: Option<String>,
+    /// `harness` only: the graduated fallback the gate declined because it is
+    /// another provider and `harness_allow_provider_fallback` is off, as
+    /// `provider/model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declined_fallback: Option<String>,
+    /// `harness` only: published USD per million input/output tokens for the
+    /// route that runs, from the same pricing table the cost meter uses.
+    /// Absent when no price is known (e.g. a local model).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_usd_per_mtok: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_usd_per_mtok: Option<f64>,
+}
+
+/// Published (input, output) USD per Mtok for a route, if known.
+fn route_price_per_mtok(provider: &str, model: &str) -> (Option<f64>, Option<f64>) {
+    if provider.is_empty() || model.is_empty() {
+        return (None, None);
+    }
+    match permagent::providers::canonical::maybe_get_pricing(provider, model) {
+        Some(pricing) => (pricing.input, pricing.output),
+        None => (None, None),
+    }
 }
 
 fn source_label(source: RoleModelSource) -> &'static str {
@@ -120,6 +174,11 @@ fn resolved_route(
         model,
         source: source.to_string(),
         notice: None,
+        requested_provider: None,
+        requested_model: None,
+        declined_fallback: None,
+        input_usd_per_mtok: None,
+        output_usd_per_mtok: None,
     }
 }
 
@@ -135,12 +194,44 @@ fn harness_resolved_route(
     } else {
         source_label(effective.source)
     };
+    let (input_usd_per_mtok, output_usd_per_mtok) =
+        route_price_per_mtok(&effective.route.provider, &effective.route.model);
+    let (requested_provider, requested_model) = match effective.requested {
+        Some(requested) => (Some(requested.provider), Some(requested.model)),
+        None => (None, None),
+    };
     ResolvedModelRoute {
         provider: effective.route.provider,
         model: effective.route.model,
         source: source.to_string(),
         notice: effective.notice,
+        requested_provider,
+        requested_model,
+        declined_fallback: effective
+            .declined_fallback
+            .map(|r| format!("{}/{}", r.provider, r.model)),
+        input_usd_per_mtok,
+        output_usd_per_mtok,
     }
+}
+
+/// The configured coding-harness worker routes, priced. See
+/// [`ConfigResponse::harness_workers`].
+fn resolved_worker_routes() -> Vec<ResolvedWorkerRoute> {
+    permagent::cost_router::role_map::configured()
+        .into_iter()
+        .map(|(role, route)| {
+            let (input_usd_per_mtok, output_usd_per_mtok) =
+                route_price_per_mtok(&route.provider, &route.model);
+            ResolvedWorkerRoute {
+                role: role.as_str().to_string(),
+                provider: route.provider,
+                model: route.model,
+                input_usd_per_mtok,
+                output_usd_per_mtok,
+            }
+        })
+        .collect()
 }
 
 fn resolved_model_routes() -> HashMap<String, ResolvedModelRoute> {
@@ -174,6 +265,11 @@ fn resolved_model_routes() -> HashMap<String, ResolvedModelRoute> {
                 }
                 .to_string(),
                 notice: None,
+                requested_provider: None,
+                requested_model: None,
+                declined_fallback: None,
+                input_usd_per_mtok: None,
+                output_usd_per_mtok: None,
             },
             // `None` is the explicit voice=session choice. Expose the
             // effective session route rather than leaving the mobile control
@@ -677,6 +773,7 @@ pub async fn read_all_config() -> Result<Json<ConfigResponse>, ErrorResponse> {
         config: values,
         effective_goose_mode,
         resolved_routes: resolved_model_routes(),
+        harness_workers: resolved_worker_routes(),
     }))
 }
 
@@ -1145,7 +1242,9 @@ pub(crate) fn choose_models_source(
         {
             ModelsSource::Stored(models)
         }
-        Some((models, _)) => ModelsSource::Live { stale: Some(models) },
+        Some((models, _)) => ModelsSource::Live {
+            stale: Some(models),
+        },
         None => ModelsSource::Live { stale: None },
     }
 }
@@ -2054,6 +2153,7 @@ mod tests {
                 model: "claude-haiku".into(),
                 source: "configured".into(),
                 notice: None,
+                ..Default::default()
             }
         );
 
@@ -2074,6 +2174,7 @@ mod tests {
             model: "deepseek-chat".into(),
             source: "default".into(),
             notice: None,
+            ..Default::default()
         };
         let value = serde_json::to_value(response).expect("route is JSON-compatible");
         assert_eq!(value["provider"], "custom_deepseek");
@@ -2091,8 +2192,11 @@ mod tests {
             "GOOSE_MODEL" => Some("claude-haiku-4-5".to_string()),
             _ => None,
         };
-        let route =
-            harness_resolved_route(permagent::config::effective_harness_route(session_haiku));
+        // Opted in to the cross-provider fallback: the pre-2026-11-06 reroute.
+        let route = harness_resolved_route(permagent::config::effective_harness_route(
+            session_haiku,
+            true,
+        ));
         let measured = ModelRole::Harness.measured_default();
         assert_eq!(route.provider, measured.provider);
         assert_eq!(route.model, measured.model);
@@ -2102,10 +2206,50 @@ mod tests {
             .as_str()
             .expect("a rerouted harness says why");
         assert!(notice.contains("anthropic/claude-haiku-4-5"), "{notice}");
+        // The Build tab compares these to say "not your chosen model".
+        assert_eq!(value["requested_provider"], "anthropic");
+        assert_eq!(value["requested_model"], "claude-haiku-4-5");
 
-        let fresh = harness_resolved_route(permagent::config::effective_harness_route(|_| None));
+        let fresh =
+            harness_resolved_route(permagent::config::effective_harness_route(|_| None, false));
         assert_eq!(fresh.source, "default");
         assert_eq!(fresh.notice, None);
+    }
+
+    /// 2026-11-06, flow-tests Area 3 B1: without the opt-in the projection
+    /// shows the user's own model running, names the declined fallback, and
+    /// prices the route that runs.
+    #[test]
+    fn harness_projection_without_opt_in_keeps_the_users_provider() {
+        let session_haiku = |key: &str| match key {
+            "GOOSE_PROVIDER" => Some("anthropic".to_string()),
+            "GOOSE_MODEL" => Some("claude-haiku-4-5".to_string()),
+            _ => None,
+        };
+        let route = harness_resolved_route(permagent::config::effective_harness_route(
+            session_haiku,
+            false,
+        ));
+        assert_eq!(route.provider, "anthropic");
+        assert_eq!(route.model, "claude-haiku-4-5");
+        assert_eq!(route.source, "session_model");
+        assert_eq!(route.requested_provider.as_deref(), Some("anthropic"));
+        assert_eq!(route.requested_model.as_deref(), Some("claude-haiku-4-5"));
+        let measured = ModelRole::Harness.measured_default();
+        assert_eq!(
+            route.declined_fallback,
+            Some(format!("{}/{}", measured.provider, measured.model))
+        );
+        assert!(route
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("harness_allow_provider_fallback")));
+
+        // The default route has a published price.
+        let fresh =
+            harness_resolved_route(permagent::config::effective_harness_route(|_| None, false));
+        assert!(fresh.input_usd_per_mtok.is_some_and(|p| p > 0.0));
+        assert!(fresh.output_usd_per_mtok.is_some_and(|p| p > 0.0));
     }
 
     #[tokio::test]

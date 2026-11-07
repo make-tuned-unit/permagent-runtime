@@ -6,7 +6,13 @@
  * (the desktop crate greps those literals — keep this list in lockstep).
  *
  * Order is the ranking goal dispatch uses: subscription CLIs first ($0 at the
- * margin), then the Permagent harness for routed cheap models.
+ * margin), then the metered Permagent harness.
+ *
+ * 2026-11-06 (flow-tests Area 3 B1): the Permagent copy used to promise
+ * "routed cheap models" while the run silently started on a paid fallback.
+ * The static tooltip now only states the cost policy; the model it starts on,
+ * its price and whether it is the user's choice come from the daemon
+ * (`build/harnessRoute.ts`) and are appended by `launchTooltip`.
  */
 export const CODING_AGENTS = [
   {
@@ -39,7 +45,7 @@ export const CODING_AGENTS = [
     command: 'permagent run --recipe permagent-coding --interactive',
     costTier: 'cheap_api',
     tooltip:
-      'Permagent harness — routed cheap models when you want per-role spend, or when no subscription CLI is installed. Not cheaper than Claude/Codex if you already pay for those.',
+      'Permagent harness — metered API models, for per-role spend control or when no subscription CLI is installed. Not cheaper than Claude/Codex if you already pay for those.',
   },
 ] as const;
 
@@ -57,18 +63,23 @@ export function codingAgentByCommand(command: string): CodingAgent | undefined {
 
 const NO_ROOT = 'Add a root path to launch a terminal here.';
 
-/** Tooltip on a Projects launch button. Root-path gate wins; otherwise the cost policy. */
-export function launchTooltip(command: string, hasRoot: boolean): string {
+/** Tooltip on a Projects launch button. Root-path gate wins; otherwise the cost
+ *  policy, plus — for the metered harness, when the daemon has said — the
+ *  model it starts on (`harnessLaunchDetail`, 2026-11-06 Area 3 B1). */
+export function launchTooltip(command: string, hasRoot: boolean, harnessDetail?: string | null): string {
   if (!hasRoot) return NO_ROOT;
-  return codingAgentByCommand(command)?.tooltip ?? NO_ROOT;
+  const agent = codingAgentByCommand(command);
+  if (!agent) return NO_ROOT;
+  if (agent.costTier !== 'subscription' && harnessDetail) return `${agent.tooltip} ${harnessDetail}`;
+  return agent.tooltip;
 }
 
 /** Grow's Send-to-agent select: subscription CLIs read as $0 extra, harness as routed. */
 export function codingAgentSelectLabel(agent: CodingAgent): string {
   return agent.costTier === 'subscription'
     ? `${agent.label} · $0 extra`
-    : `${agent.label} · routed`;
+    : `${agent.label} · metered`;
 }
 
 export const SUBSCRIPTION_FIRST_HINT =
-  'Claude / Codex / Cursor first if you have a subscription — they cost nothing extra. Permagent is for routed cheap models.';
+  'Claude / Codex / Cursor first if you have a subscription — they cost nothing extra. Permagent bills per token on the model shown below.';
