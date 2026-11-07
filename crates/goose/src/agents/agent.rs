@@ -9102,8 +9102,7 @@ mod tests {
     #[tokio::test]
     async fn h3_endless_truncated_responses_fail_with_a_stated_cause() -> anyhow::Result<()> {
         let work = tempfile::tempdir()?;
-        let run =
-            run_budget_fixture(|_| BudgetStep::ReasoningOnly, 10, None, work.path()).await?;
+        let run = run_budget_fixture(|_| BudgetStep::ReasoningOnly, 10, None, work.path()).await?;
         assert_eq!(
             run.calls, 5,
             "2 re-sends + 1 judged turn + 2 continuations: {run:?}"
