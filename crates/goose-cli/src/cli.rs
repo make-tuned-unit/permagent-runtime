@@ -48,7 +48,27 @@ use tracing::warn;
 /// meant to measure it. Lowered well under that floor; an explicit
 /// `PERMAGENT_HEADLESS_DRAIN_SECS` still overrides this for any run whose
 /// own timeout differs.
-pub(crate) const DEFAULT_HEADLESS_DRAIN_SECS: u64 = 240;
+///
+/// 2026-11-06 (H1, docs/qa/growth-actions-review-2026-11-06.md "Run log",
+/// GL-1 attempt 2; flow-tests-2026-11-06/SUMMARY.md "Real-work findings" 1):
+/// the 240 s floor above protected the eval, but the eval never reads this
+/// default — it ALWAYS sets `PERMAGENT_HEADLESS_DRAIN_SECS` explicitly
+/// (`permagent-eval`'s `headless_drain_secs`, harness_timeout − 60 s), and
+/// that path is unchanged. The only runs that read the default were real
+/// headless runs: a real task on the owner's repo was stopped at 240.7 s,
+/// twice, and reported "no candidate diff"; the same task needed 41 minutes.
+/// Unset now means "as long as a worker can legitimately run": an hour. It
+/// is a ceiling, not a wait — the drain returns as soon as every goal
+/// settles, and a worker ends on its own turn cap and provider stall limits.
+pub(crate) const DEFAULT_HEADLESS_DRAIN_SECS: u64 = 3600;
+
+/// The post-run drain cap for `handle_run_command`: the configured
+/// `PERMAGENT_HEADLESS_DRAIN_SECS` when set (the eval, a runner script, an
+/// operator — `0` still disables the wait), else
+/// [`DEFAULT_HEADLESS_DRAIN_SECS`]. Pure.
+pub(crate) fn resolve_headless_drain_secs(configured: Option<u64>) -> u64 {
+    configured.unwrap_or(DEFAULT_HEADLESS_DRAIN_SECS)
+}
 
 #[derive(Parser)]
 #[command(name = "permagent", author, version, display_name = "", about, long_about = None)]
@@ -61,18 +81,56 @@ pub struct Cli {
 mod worker_session_tests {
     use super::*;
 
-    /// Lane U / U3, the default value itself: pins the exact repair (600 →
-    /// 240) so a future edit cannot silently drift the default back above
-    /// the eval's measured harness_timeout floor.
+    /// 2026-11-06 (H1, growth-actions-review-2026-11-06 GL-1 attempt 2):
+    /// replaces Lane U / U3's "default < 400 s" pin. The eval never reads the
+    /// default (it always sets the variable — pinned below), so the default
+    /// is sized for real headless work: the 41-minute GL-1 task must fit.
     #[test]
-    fn default_headless_drain_secs_is_well_under_the_evals_harness_timeout_floor() {
-        assert_eq!(DEFAULT_HEADLESS_DRAIN_SECS, 240);
+    fn default_headless_drain_secs_fits_real_headless_work() {
+        assert_eq!(DEFAULT_HEADLESS_DRAIN_SECS, 3600);
         const {
             assert!(
-                DEFAULT_HEADLESS_DRAIN_SECS < 400,
-                "the default must stay under the eval's smallest measured harness_timeout (400.1s)"
+                DEFAULT_HEADLESS_DRAIN_SECS >= 41 * 60,
+                "the GL-1 real task took 41 minutes; the unset default must outlast it"
             );
         }
+    }
+
+    /// 2026-11-06 (H1): an explicit value — the eval's (e.g. 840), or `0` —
+    /// is used exactly as configured; only an unset variable gets the
+    /// default.
+    #[test]
+    fn headless_drain_secs_resolution_keeps_an_explicit_value() {
+        assert_eq!(resolve_headless_drain_secs(None), 3600);
+        assert_eq!(resolve_headless_drain_secs(Some(840)), 840);
+        assert_eq!(resolve_headless_drain_secs(Some(240)), 240);
+        assert_eq!(
+            resolve_headless_drain_secs(Some(0)),
+            0,
+            "0 still disables the wait"
+        );
+    }
+
+    /// 2026-11-06 (H1): the eval always passes the variable to its child, so
+    /// the new default can never reach a benchmark run. The in-repo bench
+    /// scripts that drive `permagent run` under an external subprocess
+    /// timeout (an uncatchable SIGKILL) must set it too, or the 3600 s default
+    /// outlasts that timeout and nothing parks or salvages (H1 repair round).
+    #[test]
+    fn the_eval_always_sets_the_headless_drain_variable() {
+        let runner = include_str!("../../permagent-eval/src/runner.rs");
+        assert!(runner.contains("\"PERMAGENT_HEADLESS_DRAIN_SECS\".to_string(),"));
+        let swe = include_str!("../../permagent-eval/src/swe_branch.rs");
+        assert!(swe.contains("\"PERMAGENT_HEADLESS_DRAIN_SECS\","));
+        let sweep = include_str!("../../../scripts/bench/model_defaults_sweep.py");
+        assert!(sweep.contains(
+            "env[\"PERMAGENT_HEADLESS_DRAIN_SECS\"] = str(max(task[\"harness_timeout\"] - 60, 0))"
+        ));
+        let polyglot = include_str!("../../../scripts/bench/polyglot_bench.py");
+        assert!(polyglot.contains(
+            "run_env[\"PERMAGENT_HEADLESS_DRAIN_SECS\"] = str(max(args.timeout - 60, 0))"
+        ));
+        assert!(polyglot.contains("env=run_env"));
     }
 
     #[tokio::test]
@@ -1332,9 +1390,16 @@ mod e4_env_audit_tests {
     #[test]
     fn e4_hidden_audit_bridge_parses_without_run_or_provider_options() {
         let cli = Cli::try_parse_from([
-            "permagent", "env-audit", "--workspace", "/tmp/work space",
-            "--prompt-file", "/tmp/prompt", "--out", "/tmp/audit.json",
-        ]).unwrap();
+            "permagent",
+            "env-audit",
+            "--workspace",
+            "/tmp/work space",
+            "--prompt-file",
+            "/tmp/prompt",
+            "--out",
+            "/tmp/audit.json",
+        ])
+        .unwrap();
         assert!(matches!(cli.command, Some(Command::EnvAudit { .. })));
     }
 }
@@ -1866,9 +1931,14 @@ async fn handle_run_command(
         // lowered well under that floor. `CliSession::drain_dispatched_goals`
         // additionally races the wait against a SIGTERM/SIGINT so a kill
         // during the drain still parks whatever is still running first.
-        let drain_cap_secs: u64 = Config::global()
-            .get_param("PERMAGENT_HEADLESS_DRAIN_SECS")
-            .unwrap_or(DEFAULT_HEADLESS_DRAIN_SECS);
+        // 2026-11-06 (H1): unset now means "as long as a worker can
+        // legitimately run" (`DEFAULT_HEADLESS_DRAIN_SECS`), not 240 s; an
+        // explicit value (the eval's) resolves exactly as before.
+        let drain_cap_secs: u64 = resolve_headless_drain_secs(
+            Config::global()
+                .get_param("PERMAGENT_HEADLESS_DRAIN_SECS")
+                .ok(),
+        );
         let drain_result = session
             .drain_dispatched_goals(std::time::Duration::from_secs(drain_cap_secs))
             .await;
@@ -2281,11 +2351,16 @@ pub async fn cli() -> anyhow::Result<()> {
     );
 
     match cli.command {
-        Some(Command::EnvAudit { workspace, prompt_file, out }) => {
+        Some(Command::EnvAudit {
+            workspace,
+            prompt_file,
+            out,
+        }) => {
             let prompt = std::fs::read_to_string(prompt_file)?;
             let report = permagent::agents::platform_extensions::baseline_tests::audit_environment(
                 &workspace, &prompt,
-            ).await?;
+            )
+            .await?;
             std::fs::write(out, serde_json::to_vec_pretty(&report)?)?;
             Ok(())
         }
