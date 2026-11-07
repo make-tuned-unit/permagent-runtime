@@ -209,6 +209,11 @@ final class HubWatchRelay: NSObject, WCSessionDelegate {
             done.done = true
             done.text = acc.text.isEmpty ? "Done — check your desktop." : acc.text
             send(done)
+        } catch APIError.daemon(let message) {
+            // 2026-11-06 (F7 repair): the hub answered — e.g. "still working
+            // on your last message" — so say what it said, not "Couldn't
+            // reach the hub".
+            send(WatchResponse.fail(id, op: "chatDelta", message))
         } catch {
             send(WatchResponse.fail(id, op: "chatDelta",
                                     ChatConnection.isLoss(error)

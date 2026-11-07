@@ -96,6 +96,35 @@ final class ReplyStreamParserTests: XCTestCase {
     }
 }
 
+/// 2026-11-06 (F7): replies now stream from the session bus, which carries
+/// every turn's frames (and replays earlier ones). Only this turn's tagged
+/// frames may reach the parser.
+final class SessionFrameTests: XCTestCase {
+    func testOnlyTaggedFramesCarryARequestId() {
+        XCTAssertEqual(
+            SessionFrame.chatRequestId(of: #"data: {"type":"Finish","reason":"stop","chat_request_id":"r1"}"#),
+            "r1"
+        )
+        XCTAssertNil(SessionFrame.chatRequestId(of: #"data: {"type":"ActiveRequests","request_ids":["r1"]}"#))
+        XCTAssertNil(SessionFrame.chatRequestId(of: ": ping 3"))
+        XCTAssertNil(SessionFrame.chatRequestId(of: "id: 7"))
+        XCTAssertNil(SessionFrame.chatRequestId(of: "data: not json"))
+    }
+
+    func testRequestBodyMatchesTheDaemonsSessionReplyShape() throws {
+        let msg = ReplyMessage(
+            role: "user", created: 0,
+            content: [ReplyContent(type: "text", text: "hi")],
+            metadata: ReplyMeta(userVisible: true, agentVisible: true)
+        )
+        let data = try JSONEncoder().encode(SessionReplyRequest(request_id: "r1", user_message: msg))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["request_id"] as? String, "r1")
+        XCTAssertNotNil(json["user_message"])
+        XCTAssertNil(json["session_id"], "the session is in the path, not the body")
+    }
+}
+
 final class AssistantAccumulatorTests: XCTestCase {
     private func d(text: String = "", thinking: String = "", brk: Bool = false) -> ReplyDelta {
         ReplyDelta(text: text, thinking: thinking, awaitingApproval: nil, segmentBreak: brk)
@@ -220,6 +249,24 @@ final class ChatConnectionTests: XCTestCase {
         }
         struct Other: Error {}
         XCTAssertFalse(ChatConnection.isLoss(Other()))
+    }
+
+    // 2026-11-06 (F7 repair): a follow-up sent while the hub still runs the
+    // last turn is refused with 400; say so instead of "HTTP 400".
+    func testBusySessionReplyReadsAsStillWorking() {
+        let body = Data(#"{"message":"Session already has an active request. Cancel it first."}"#.utf8)
+        XCTAssertEqual(ChatConnection.replyRefusal(status: 400, body: body), ChatConnection.busyMessage)
+    }
+
+    func testOtherRefusalsKeepTheHubsReason() {
+        let body = Data(#"{"message":"One or more attachments do not belong to session s1"}"#.utf8)
+        XCTAssertEqual(
+            ChatConnection.replyRefusal(status: 400, body: body),
+            "The hub refused the message: One or more attachments do not belong to session s1"
+        )
+        XCTAssertNil(ChatConnection.replyRefusal(status: 400, body: Data("nope".utf8)))
+        XCTAssertNil(ChatConnection.replyRefusal(status: 500, body: body))
+        XCTAssertNil(ChatConnection.replyRefusal(status: 200, body: Data()))
     }
 }
 

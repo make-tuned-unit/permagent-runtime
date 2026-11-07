@@ -1099,7 +1099,6 @@ struct ChatView: View {
         // out the stream may die — that's what catchUpFromHub() is for.
         beginBackgroundGrace()
         Task {
-            var releasedForApproval = false
             var showingApprovalNotice = false
             // The paragraph-break bookkeeping (per channel — a break announced
             // by a thinking-only delta must still separate the next text) is
@@ -1117,9 +1116,13 @@ struct ChatView: View {
                         messages[idx].text = acc.text
                         messages[idx].thinking = acc.thinking
                         if let approval = delta.awaitingApproval {
-                            messages[idx].text = "I asked to use \(approval.toolName) — approve below, or say yes."
-                            sending = false
-                            releasedForApproval = true
+                            // 2026-11-06 (QA Area 6, F7 repair): the turn
+                            // now runs on the hub's session-reply path, which
+                            // takes one turn at a time, so a typed "yes" would
+                            // be refused (400) while this turn waits. Point at
+                            // the decision strip and keep the composer held
+                            // until the turn ends.
+                            messages[idx].text = "I asked to use \(approval.toolName) — approve or deny below."
                             showingApprovalNotice = true
                             decisionTick += 1
                         }
@@ -1142,11 +1145,22 @@ struct ChatView: View {
                     if scenePhase == .active {
                         await catchUpFromHub()
                     }
+                } else if case APIError.daemon(let message)? = error as? APIError,
+                          message == ChatConnection.busyMessage {
+                    // 2026-11-06 (F7 repair): the hub refused this message
+                    // because the previous turn is still running, so it was
+                    // NOT sent. Give the text back and say why, rather than
+                    // leaving a user bubble that looks delivered.
+                    if draft.isEmpty { draft = text }
+                    if idx < messages.count, idx >= 1 {
+                        messages.removeSubrange((idx - 1)...idx)
+                    }
+                    messages.append(ChatBubble(role: "assistant", text: "⚠️ " + message))
                 } else if idx < messages.count {
                     messages[idx].text = "⚠️ " + Self.describeChatFailure(error)
                 }
             }
-            if !releasedForApproval { sending = false }
+            sending = false
             endBackgroundGrace()
         }
     }

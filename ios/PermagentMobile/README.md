@@ -13,8 +13,9 @@ session as the phone, so the Mac, iPhone, and Watch are one conversation.
 
 ## v1 surfaces
 Pairing (paste the Settings → Devices URL) · Decisions · In Flight · **Chat
-(live)** — sends to the hub's `POST /reply` and streams the agent's answer over
-SSE, so an ask on the phone runs on the Mac. **Dictate** — record a note on
+(live)** — sends to the hub's `POST /sessions/{id}/reply` and streams the
+agent's answer from `GET /sessions/{id}/events` (the desktop's path), so an ask
+on the phone runs on the Mac and keeps running if the phone locks. **Dictate** — record a note on
 the phone (16 kHz WAV), the HUB transcribes it with its local Whisper
 (`/api/dictation/transcribe` — no cloud STT), you review/edit, confirm
 heuristic to-do proposals, pick a project, and it lands as a project note
