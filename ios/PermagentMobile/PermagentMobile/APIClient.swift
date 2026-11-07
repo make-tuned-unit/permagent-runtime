@@ -225,7 +225,11 @@ actor APIClient {
                     req.httpBody = try JSONEncoder().encode(
                         SessionReplyRequest(request_id: requestId, user_message: msg)
                     )
-                    let (_, resp) = try await URLSession.shared.data(for: req)
+                    let (body, resp) = try await URLSession.shared.data(for: req)
+                    if let http = resp as? HTTPURLResponse,
+                       let refusal = ChatConnection.replyRefusal(status: http.statusCode, body: body) {
+                        throw APIError.daemon(refusal)
+                    }
                     try Self.check(resp)
 
                     // 3. Render this turn's frames. The parsing — including the

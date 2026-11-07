@@ -250,6 +250,24 @@ final class ChatConnectionTests: XCTestCase {
         struct Other: Error {}
         XCTAssertFalse(ChatConnection.isLoss(Other()))
     }
+
+    // 2026-11-06 (F7 repair): a follow-up sent while the hub still runs the
+    // last turn is refused with 400; say so instead of "HTTP 400".
+    func testBusySessionReplyReadsAsStillWorking() {
+        let body = Data(#"{"message":"Session already has an active request. Cancel it first."}"#.utf8)
+        XCTAssertEqual(ChatConnection.replyRefusal(status: 400, body: body), ChatConnection.busyMessage)
+    }
+
+    func testOtherRefusalsKeepTheHubsReason() {
+        let body = Data(#"{"message":"One or more attachments do not belong to session s1"}"#.utf8)
+        XCTAssertEqual(
+            ChatConnection.replyRefusal(status: 400, body: body),
+            "The hub refused the message: One or more attachments do not belong to session s1"
+        )
+        XCTAssertNil(ChatConnection.replyRefusal(status: 400, body: Data("nope".utf8)))
+        XCTAssertNil(ChatConnection.replyRefusal(status: 500, body: body))
+        XCTAssertNil(ChatConnection.replyRefusal(status: 200, body: Data()))
+    }
 }
 
 final class ChatGreetingTests: XCTestCase {

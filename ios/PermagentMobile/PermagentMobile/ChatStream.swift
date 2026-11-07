@@ -284,6 +284,30 @@ enum ChatConnection {
             return false
         }
     }
+
+    /// 2026-11-06 (QA flow-tests Area 6, F7 repair): `POST
+    /// /sessions/{id}/reply` allows one turn per session and answers 400
+    /// "Session already has an active request" while one runs (legacy
+    /// `/reply` never checked). Coming back from the lock screen mid-turn
+    /// and typing a follow-up hits exactly that; a bare "HTTP 400" (or the
+    /// Watch's "Couldn't reach the hub") names the wrong layer.
+    static let busyMessage =
+        "Still working on your last message — wait for it to finish, or stop it from the desktop."
+
+    /// The user-facing reason a session-reply POST was refused, read from
+    /// the hub's `{"message": …}` error body; nil when it is not a 400 the
+    /// hub explained (the caller falls back to the status code).
+    static func replyRefusal(status: Int, body: Data) -> String? {
+        guard status == 400 else { return nil }
+        struct Body: Decodable { let message: String? }
+        guard let message = (try? JSONDecoder().decode(Body.self, from: body))?.message,
+              !message.isEmpty
+        else { return nil }
+        if message.localizedCaseInsensitiveContains("already has an active request") {
+            return busyMessage
+        }
+        return "The hub refused the message: \(message)"
+    }
 }
 
 // ── The empty-state greeting ─────────────────────────────────────────────────
