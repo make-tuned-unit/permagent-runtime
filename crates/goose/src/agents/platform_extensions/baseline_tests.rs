@@ -73,6 +73,10 @@ pub const BASELINE_MAX_IDS: usize = 200;
 /// Seconds to wait for a still-running environment bootstrap before recording
 /// `bootstrap_pending` and leaving the run to the first verify.
 pub const BASELINE_BOOTSTRAP_GRACE_SECS: u64 = 120;
+/// H8: how long a dispatch baseline left `bootstrap_pending` keeps waiting
+/// for the bootstrap in the background before it leaves the work to the
+/// first verify.
+pub const BASELINE_BOOTSTRAP_LATE_SECS: u64 = 1_800;
 
 /// Seconds between readiness polls while waiting for the bootstrap.
 const BOOTSTRAP_POLL_SECS: u64 = 2;
@@ -296,6 +300,8 @@ struct Plan {
     runner: String,
     program: String,
     kind: RunnerKind,
+    /// The detected label the command was built from (`python tests/runtests.py`).
+    base: String,
 }
 
 fn shell_quote(text: &str) -> String {
@@ -716,7 +722,312 @@ fn plan(dir: &Path, hint: &[String]) -> Option<Plan> {
         runner: runner.to_string(),
         program,
         kind,
+        base,
     })
+}
+
+// --- H8: related tests from the goal's own symbols ------------------------------
+//
+// Benchmark r44: every Django goal recorded `no related test labels for
+// tests/runtests.py` and every sympy goal ran (and timed out on) the whole
+// suite, because the goal named no file path (the issue text names classes and
+// functions, not files) or named one whose test file is not called like it
+// (`matrices/common.py` is tested by `test_commonmatrix.py`). The symbols the
+// goal text names are found where they are DEFINED in the repo's source
+// files, and the existing touched-test discovery finds the test files that
+// call them. Only the repository and the goal text are read.
+
+/// A pytest suite with at least this many test files is not run whole when
+/// the goal's related tests can be found instead (sympy has ~700; a whole run
+/// does not fit [`BASELINE_TIME_BOX_SECS`]).
+pub const LARGE_SUITE_TEST_FILES: usize = 300;
+/// At most this many goal identifiers are looked up.
+const GOAL_MAX_IDENTIFIERS: usize = 40;
+/// At most this many tracked source files are scanned for their definitions.
+const GOAL_MAX_SCANNED_SOURCES: usize = 8_000;
+/// At most this many defining source files are taken.
+const GOAL_MAX_SOURCES: usize = 3;
+
+static GOAL_IDENT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").expect("static regex"));
+
+/// The code-shaped identifiers in `goal_text`, in order of appearance: a word
+/// of at least [`TOUCHED_MIN_SYMBOL_LEN`] characters that is camel-cased
+/// (`AuthenticationForm`), snake-cased (`get_field`), called (`hstack(`),
+/// accessed as an attribute (`.hstack`) or quoted in backticks. Plain prose
+/// words never qualify. Pure.
+fn goal_identifiers(goal_text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for found in GOAL_IDENT_RE.find_iter(goal_text) {
+        let word = found.as_str();
+        if word.len() < TOUCHED_MIN_SYMBOL_LEN
+            || (word.starts_with("__") && word.ends_with("__"))
+            || !word.chars().any(|c| c.is_ascii_alphabetic())
+        {
+            continue;
+        }
+        let before = goal_text[..found.start()].chars().next_back();
+        let after = goal_text[found.end()..].chars().next();
+        let core = word.trim_matches('_');
+        let snake = core.contains('_');
+        let camel = word
+            .chars()
+            .zip(word.chars().skip(1))
+            .any(|(a, b)| a.is_ascii_lowercase() && b.is_ascii_uppercase());
+        let code_context = before == Some('.')
+            || after == Some('(')
+            || (before == Some('`') && after == Some('`'));
+        if (snake || camel || code_context) && !out.iter().any(|w| w == word) {
+            out.push(word.to_string());
+            if out.len() >= GOAL_MAX_IDENTIFIERS {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Whether `path` lies under a directory that holds tests, fixtures,
+/// documentation or examples (never the definition the goal means).
+fn under_non_source_dir(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let mut parts: Vec<&str> = lower.split('/').collect();
+    parts.pop();
+    parts.iter().any(|p| {
+        matches!(
+            *p,
+            "test"
+                | "tests"
+                | "testing"
+                | "__tests__"
+                | "spec"
+                | "specs"
+                | "fixtures"
+                | "doc"
+                | "docs"
+                | "examples"
+                | "example"
+                | "benchmarks"
+                | "bench"
+        )
+    })
+}
+
+/// The tracked source files (of `tracked`, read through `read`) that DEFINE
+/// one of `identifiers` (`def`, `class`, `function`, `fn`, `func`, ...), most
+/// distinct definitions first, at most [`GOAL_MAX_SOURCES`]. Test files and
+/// files under test/doc/example directories are never candidates.
+fn goal_source_files_in(
+    tracked: &[String],
+    identifiers: &[String],
+    read: impl Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    if identifiers.is_empty() {
+        return Vec::new();
+    }
+    let alternation: Vec<String> = identifiers.iter().map(|i| regex::escape(i)).collect();
+    let Ok(definition) = Regex::new(&format!(
+        r"(?m)^[ \t]*(?:export[ \t]+)?(?:pub(?:\([^)\n]*\))?[ \t]+)?(?:async[ \t]+)?(?:def|class|function|fn|func|struct|interface|enum|trait)[ \t]+({})\b",
+        alternation.join("|")
+    )) else {
+        return Vec::new();
+    };
+    let mut hits: Vec<(String, usize)> = Vec::new();
+    for path in tracked
+        .iter()
+        .filter(|p| {
+            lang_for_ext(ext_of(p)).is_some() && !is_test_path(p) && !under_non_source_dir(p)
+        })
+        .take(GOAL_MAX_SCANNED_SOURCES)
+    {
+        let Some(text) = read(path) else { continue };
+        let defined: BTreeSet<&str> = definition
+            .captures_iter(&text)
+            .filter_map(|c| c.get(1).map(|m| m.as_str()))
+            .collect();
+        if !defined.is_empty() {
+            hits.push((path.clone(), defined.len()));
+        }
+    }
+    hits.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.matches('/').count().cmp(&b.0.matches('/').count()))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    hits.into_iter()
+        .take(GOAL_MAX_SOURCES)
+        .map(|(path, _)| path)
+        .collect()
+}
+
+/// The files the touched-test discovery starts from: `hint`, and — when the
+/// hint names no source file of a known language — the source files that
+/// define the identifiers the goal text names. Reads only tracked files inside
+/// `root`. Blocking.
+fn goal_named_files(root: &Path, hint: &[String], goal_text: &str) -> Vec<String> {
+    let mut named: Vec<String> = hint.to_vec();
+    let hint_has_source = hint
+        .iter()
+        .any(|p| lang_for_ext(ext_of(p.trim())).is_some());
+    if hint_has_source || goal_text.trim().is_empty() {
+        return named;
+    }
+    let identifiers = goal_identifiers(goal_text);
+    if identifiers.is_empty() {
+        return named;
+    }
+    let Ok(canon_root) = std::fs::canonicalize(root) else {
+        return named;
+    };
+    let tracked: Vec<String> = git_output(root, &["ls-files"])
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let read = |rel: &str| -> Option<String> {
+        let file = checkout_file(&canon_root, rel)?;
+        if std::fs::metadata(&file).ok()?.len() > TOUCHED_MAX_FILE_BYTES {
+            return None;
+        }
+        std::fs::read_to_string(file).ok()
+    };
+    for source in goal_source_files_in(&tracked, &identifiers, read) {
+        if !named.contains(&source) {
+            named.push(source);
+        }
+    }
+    named
+}
+
+/// The related selections for `kind` found from the goal: pytest test-file
+/// paths, or `tests/runtests.py` labels (the test modules that call the goal's
+/// symbols, converted to dotted labels; else the test packages of the
+/// defining source files). Empty for other runners or when nothing relates.
+/// Blocking.
+fn discovered_selection(
+    dir: &Path,
+    kind: RunnerKind,
+    hint: &[String],
+    goal_text: &str,
+) -> Vec<String> {
+    if !matches!(kind, RunnerKind::Pytest | RunnerKind::Runtests) {
+        return Vec::new();
+    }
+    let named = goal_named_files(dir, hint, goal_text);
+    if named.is_empty() {
+        return Vec::new();
+    }
+    let discovered: Vec<String> = discover_touched_tests(dir, &named, goal_text)
+        .files
+        .into_iter()
+        .filter(|f| accepts(kind, f))
+        .collect();
+    match kind {
+        RunnerKind::Pytest => {
+            let mut files = discovered;
+            for file in related_test_files(kind, dir, &named) {
+                if !files.contains(&file) {
+                    files.push(file);
+                }
+            }
+            files.truncate(BASELINE_MAX_RELATED_FILES);
+            files
+        }
+        RunnerKind::Runtests => {
+            let entries = tests_dir_entries(dir);
+            let modules = runtests_labels(&discovered, &entries);
+            if modules.is_empty() {
+                runtests_labels(&named, &entries)
+            } else {
+                modules
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// `plan` re-scoped to `selections` (pytest files or runtests labels). `None`
+/// for another runner or no selection. Pure.
+fn related_plan(plan: &Plan, selections: &[String]) -> Option<Plan> {
+    if selections.is_empty() {
+        return None;
+    }
+    let quoted: Vec<String> = selections.iter().map(|s| shell_quote(s)).collect();
+    let command = match plan.kind {
+        RunnerKind::Pytest => format!("pytest -q -p no:cacheprovider {}", quoted.join(" ")),
+        RunnerKind::Runtests => format!("{} {}", plan.base, quoted.join(" ")),
+        _ => return None,
+    };
+    Some(Plan {
+        command,
+        scope: BaselineScope::Related,
+        ..plan.clone()
+    })
+}
+
+/// How many tracked pytest test files `dir` has.
+fn pytest_test_file_count(dir: &Path) -> usize {
+    git_output(dir, &["ls-files"])
+        .unwrap_or_default()
+        .lines()
+        .filter(|p| accepts(RunnerKind::Pytest, p) && is_test_path(p))
+        .count()
+}
+
+/// Whether `plan` should be re-scoped from the goal before it runs: a runtests
+/// plan with no label from the named files, or a whole-suite pytest plan in a
+/// repository with [`LARGE_SUITE_TEST_FILES`] or more test files.
+fn wants_discovery(plan: &Plan, test_files: impl FnOnce() -> usize) -> bool {
+    match plan.kind {
+        RunnerKind::Runtests => plan.command.is_empty(),
+        RunnerKind::Pytest => {
+            plan.scope == BaselineScope::Suite && test_files() >= LARGE_SUITE_TEST_FILES
+        }
+        _ => false,
+    }
+}
+
+/// Whether a whole-suite record gave up for want of time (the run or its
+/// collection timed out), so a related run is worth a second try.
+fn suite_ran_out_of_time(record: &BaselineTests) -> bool {
+    record.scope == BaselineScope::Suite
+        && !record.is_ok()
+        && (record.reason.starts_with("timeout:") || record.reason.contains("collection_timeout"))
+}
+
+/// `plan` re-scoped to the goal's related tests, when any are found.
+async fn rescoped_plan(cwd: &Path, plan: &Plan, hint: &[String], goal_text: &str) -> Option<Plan> {
+    let selections = {
+        let (dir, kind, hint, text) = (
+            cwd.to_path_buf(),
+            plan.kind,
+            hint.to_vec(),
+            goal_text.to_string(),
+        );
+        tokio::task::spawn_blocking(move || discovered_selection(&dir, kind, &hint, &text))
+            .await
+            .unwrap_or_default()
+    };
+    related_plan(plan, &selections)
+}
+
+/// [`plan`], re-scoped from the goal when [`wants_discovery`] says so.
+async fn plan_with_goal(cwd: &Path, hint: &[String], goal_text: &str) -> Option<Plan> {
+    let planned = plan(cwd, hint)?;
+    let wanted = {
+        let (dir, planned) = (cwd.to_path_buf(), planned.clone());
+        tokio::task::spawn_blocking(move || {
+            wants_discovery(&planned, || pytest_test_file_count(&dir))
+        })
+        .await
+        .unwrap_or(false)
+    };
+    if wanted {
+        if let Some(rescoped) = rescoped_plan(cwd, &planned, hint, goal_text).await {
+            return Some(rescoped);
+        }
+    }
+    Some(planned)
 }
 
 // --- running ------------------------------------------------------------------
@@ -1280,26 +1591,34 @@ fn run_env(cwd: &Path, env_source: &Path, kind: RunnerKind) -> Vec<(String, Stri
     env
 }
 
-/// Plan and run the baseline in `cwd`.
+/// Plan and run the baseline in `cwd`. `goal_text` (the issue text; may be
+/// empty) scopes the run when the hint does not (H8): a runtests repo gets
+/// the labels of the test modules that call the goal's symbols, a large
+/// pytest suite gets the related test files instead of the whole suite, and a
+/// whole-suite run that runs out of time is retried on the related files.
 async fn compute_in(
     cwd: &Path,
     env_source: &Path,
     hint: &[String],
+    goal_text: &str,
     tree: &str,
     time_box_secs: u64,
 ) -> BaselineTests {
-    let Some(plan) = plan(cwd, hint) else {
+    let Some(plan) = plan_with_goal(cwd, hint, goal_text).await else {
         let mut record = BaselineTests::unverified("no_runner: no test command could be detected");
         record.tree_hash = tree.to_string();
         return record;
     };
     if plan.command.is_empty() {
-        let mut record = BaselineTests::unverified("no related test labels for tests/runtests.py");
+        let mut record = BaselineTests::unverified(
+            "no related test labels for tests/runtests.py (none from the named files or from the \
+             symbols the goal names)",
+        );
         record.tree_hash = tree.to_string();
         return record;
     }
     let env = run_env(cwd, env_source, plan.kind);
-    execute_baseline(
+    let record = execute_baseline(
         &plan.command,
         plan.scope,
         &plan.runner,
@@ -1309,7 +1628,26 @@ async fn compute_in(
         tree,
         time_box_secs,
     )
-    .await
+    .await;
+    if !suite_ran_out_of_time(&record) {
+        return record;
+    }
+    let Some(related) = rescoped_plan(cwd, &plan, hint, goal_text).await else {
+        return record;
+    };
+    let mut retried = execute_baseline(
+        &related.command,
+        related.scope,
+        &related.runner,
+        &related.program,
+        cwd,
+        &env,
+        tree,
+        time_box_secs,
+    )
+    .await;
+    retried.duration_secs += record.duration_secs;
+    retried
 }
 
 /// X4a: the same test command the baseline recorded, run on a candidate's tree.
@@ -1822,6 +2160,17 @@ pub async fn compute_baseline_at_commit(
     seed_commit: &str,
     scope_hint: &[String],
 ) -> BaselineTests {
+    compute_baseline_at_commit_for_goal(worktree, seed_commit, scope_hint, "").await
+}
+
+/// [`compute_baseline_at_commit`] with the goal's text, which scopes the run
+/// when the hint does not (H8).
+async fn compute_baseline_at_commit_for_goal(
+    worktree: &Path,
+    seed_commit: &str,
+    scope_hint: &[String],
+    goal_text: &str,
+) -> BaselineTests {
     let temp = match tempfile::Builder::new()
         .prefix("permagent-baseline-")
         .tempdir()
@@ -1849,6 +2198,7 @@ pub async fn compute_baseline_at_commit(
         }
         Err(error) => return BaselineTests::unverified(format!("seed_checkout_failed: {error}")),
     }
+    mirror_generated(worktree, &seed_dir).await;
     let tree = {
         let dir = seed_dir.clone();
         tokio::task::spawn_blocking(move || tree_hash(&dir))
@@ -1859,13 +2209,20 @@ pub async fn compute_baseline_at_commit(
         &seed_dir,
         worktree,
         scope_hint,
+        goal_text,
         &tree,
         BASELINE_TIME_BOX_SECS,
     )
     .await;
     // Lane T2: the same seed checkout answers for the touched tests' whole files.
-    if let Some(touched) =
-        touched_at_seed(&seed_dir, worktree, scope_hint, "", TOUCHED_TIME_BOX_SECS).await
+    if let Some(touched) = touched_at_seed(
+        &seed_dir,
+        worktree,
+        scope_hint,
+        goal_text,
+        TOUCHED_TIME_BOX_SECS,
+    )
+    .await
     {
         merge_touched_before(&mut record, touched);
     }
@@ -1982,6 +2339,7 @@ struct Pending {
     card_id: String,
     baseline_commit: String,
     hint: Vec<String>,
+    goal_text: String,
 }
 
 static PENDING: LazyLock<Mutex<HashMap<PathBuf, Pending>>> =
@@ -2021,22 +2379,25 @@ pub fn spawn_dispatch_baseline(
 /// write jail already covers), run there with the worker tree's prepared
 /// environment (`run_env` puts the detached tree first on `PYTHONPATH`, so
 /// the pre-fix sources are imported even though an editable install points at
-/// the worker's tree; a compiled-extension project has no built artefacts in
-/// the detached tree and stays `unverified` with its import error, as before),
-/// and remove the checkout again on every path. When the checkout cannot be
-/// made the run falls back to the worker's tree (`tree: "worker"`) with the
+/// the worker's tree; H8: because of that, the bootstrap's git-ignored
+/// generated files — a setuptools_scm `_version.py`, in-place compiled
+/// extensions — are copied from the worker's tree first, see
+/// [`mirror_generated`]), and remove the checkout again on every path. When
+/// the checkout cannot be made the run falls back to the worker's tree (`tree: "worker"`) with the
 /// old tree-hash sanity check.
 async fn baseline_for_dispatch(
     worktree: &Path,
     baseline_commit: Option<&str>,
     hint: &[String],
+    goal_text: &str,
     tree: &str,
     time_box_secs: u64,
 ) -> BaselineTests {
     if let Some(commit) = baseline_commit {
         if let Some(dest) = detached_dir_for(worktree) {
             if add_detached(worktree, &dest, commit).await.is_ok() {
-                let record = run_on_detached(worktree, &dest, hint, tree, time_box_secs).await;
+                let record =
+                    run_on_detached(worktree, &dest, hint, goal_text, tree, time_box_secs).await;
                 remove_detached(worktree, &dest).await;
                 return record;
             }
@@ -2044,7 +2405,7 @@ async fn baseline_for_dispatch(
             remove_detached(worktree, &dest).await;
         }
     }
-    let mut record = compute_in(worktree, worktree, hint, tree, time_box_secs).await;
+    let mut record = compute_in(worktree, worktree, hint, goal_text, tree, time_box_secs).await;
     let after = hash_of(worktree).await;
     if after != tree {
         record = BaselineTests::unverified(format!(
@@ -2060,11 +2421,12 @@ async fn run_on_detached(
     worktree: &Path,
     detached: &Path,
     hint: &[String],
+    goal_text: &str,
     tree: &str,
     time_box_secs: u64,
 ) -> BaselineTests {
     let before = hash_of(detached).await;
-    let mut record = compute_in(detached, worktree, hint, tree, time_box_secs).await;
+    let mut record = compute_in(detached, worktree, hint, goal_text, tree, time_box_secs).await;
     // The seed checkout nobody edits should never change; if a test run
     // rewrote tracked files, the measurement is still suspect.
     if hash_of(detached).await != before {
@@ -2127,10 +2489,29 @@ async fn add_detached(worktree: &Path, dest: &Path, commit: &str) -> Result<(), 
         .output()
         .await
         .map_err(|e| e.to_string())?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    mirror_generated(worktree, dest).await;
+    Ok(())
+}
+
+/// H8: the worker's bootstrap-generated, git-ignored files (a setuptools_scm
+/// `_version.py`, in-place compiled extensions) copied into the seed checkout
+/// `dest`, so it imports like the worker's tree
+/// ([`worktree_env::mirror_generated_files`]).
+async fn mirror_generated(worktree: &Path, dest: &Path) {
+    let (from, to) = (worktree.to_path_buf(), dest.to_path_buf());
+    let copied =
+        tokio::task::spawn_blocking(move || worktree_env::mirror_generated_files(&from, &to))
+            .await
+            .unwrap_or(0);
+    if copied > 0 {
+        tracing::debug!(
+            target: "permagentd::brain",
+            dest = %dest.display(),
+            "mirrored {copied} generated file(s) into the seed checkout"
+        );
     }
 }
 
@@ -2162,6 +2543,7 @@ async fn record_at_dispatch(
     {
         return;
     }
+    let goal_text = goal_text_of(&pool, &card_id).await;
     let record = match wait_for_bootstrap(&worktree, BASELINE_BOOTSTRAP_GRACE_SECS).await {
         BootstrapState::Failed(why) => {
             let mut record = BaselineTests::unverified(format!("bootstrap_failed: {why}"));
@@ -2171,7 +2553,11 @@ async fn record_at_dispatch(
         BootstrapState::Pending => {
             let mut record = BaselineTests::unverified(REASON_BOOTSTRAP_PENDING);
             record.tree_hash = tree;
-            if let (Some(commit), Ok(mut pending)) = (baseline_commit, PENDING.lock()) {
+            let Some(commit) = baseline_commit else {
+                write_record(&pool, &card_id, &record).await;
+                return;
+            };
+            if let Ok(mut pending) = PENDING.lock() {
                 pending.insert(
                     worktree.clone(),
                     Pending {
@@ -2179,16 +2565,20 @@ async fn record_at_dispatch(
                         card_id: card_id.clone(),
                         baseline_commit: commit,
                         hint,
+                        goal_text,
                     },
                 );
             }
-            record
+            write_record(&pool, &card_id, &record).await;
+            finish_after_bootstrap(&worktree).await;
+            return;
         }
         BootstrapState::Ready => {
             let record = baseline_for_dispatch(
                 &worktree,
                 baseline_commit.as_deref(),
                 &hint,
+                &goal_text,
                 &tree,
                 BASELINE_TIME_BOX_SECS,
             )
@@ -2204,6 +2594,49 @@ async fn record_at_dispatch(
         }
     };
     write_record(&pool, &card_id, &record).await;
+}
+
+/// The goal's text for discovery (the issue text and the planner's
+/// identifiers; never test expectations), empty when the card is unreadable.
+async fn goal_text_of(pool: &sqlx::Pool<sqlx::Sqlite>, card_id: &str) -> String {
+    match crate::cards::get_card(pool, card_id).await {
+        Ok(Some(card)) => super::dispatch_brief::touched_goal_text(&card),
+        _ => String::new(),
+    }
+}
+
+/// H8 (benchmark r44, astropy-13453: the build outlasted the
+/// [`BASELINE_BOOTSTRAP_GRACE_SECS`] grace and the worker never ran a verify,
+/// so the record stayed `bootstrap_pending`): keep waiting for the bootstrap,
+/// up to [`BASELINE_BOOTSTRAP_LATE_SECS`], and compute the baseline at the seed
+/// as soon as it is ready — unless the first verify ([`on_check_ran`]) has
+/// already taken the pending entry. Still pending at the cap: the entry is
+/// left for the first verify.
+async fn finish_after_bootstrap(worktree: &Path) {
+    let state = wait_for_bootstrap(worktree, BASELINE_BOOTSTRAP_LATE_SECS).await;
+    if matches!(state, BootstrapState::Pending) {
+        return;
+    }
+    let taken = PENDING.lock().ok().and_then(|mut p| p.remove(worktree));
+    let Some(pending) = taken else {
+        return;
+    };
+    let record = match state {
+        BootstrapState::Failed(why) => {
+            BaselineTests::unverified(format!("bootstrap_failed: {why}"))
+        }
+        _ if !worktree.is_dir() => return,
+        _ => {
+            compute_baseline_at_commit_for_goal(
+                worktree,
+                &pending.baseline_commit,
+                &pending.hint,
+                &pending.goal_text,
+            )
+            .await
+        }
+    };
+    write_record(&pending.pool, &pending.card_id, &record).await;
 }
 
 /// The second chance: called when the harness runs a check in `dir` (the
@@ -2225,8 +2658,13 @@ pub fn on_check_ran(dir: &Path) {
         return;
     }
     detach(async move {
-        let record =
-            compute_baseline_at_commit(&worktree, &pending.baseline_commit, &pending.hint).await;
+        let record = compute_baseline_at_commit_for_goal(
+            &worktree,
+            &pending.baseline_commit,
+            &pending.hint,
+            &pending.goal_text,
+        )
+        .await;
         write_record(&pending.pool, &pending.card_id, &record).await;
     });
 }
@@ -2871,9 +3309,13 @@ async fn touched_at_seed(
     }
     let discovery = {
         let (dir, hint, text) = (seed_dir.to_path_buf(), hint.to_vec(), goal_text.to_string());
-        tokio::task::spawn_blocking(move || discover_touched_tests(&dir, &hint, &text))
-            .await
-            .ok()?
+        tokio::task::spawn_blocking(move || {
+            // H8: a goal that names no file still names its symbols.
+            let named = goal_named_files(&dir, &hint, &text);
+            discover_touched_tests(&dir, &named, &text)
+        })
+        .await
+        .ok()?
     };
     if discovery.files.is_empty() {
         return None;
@@ -2983,10 +3425,7 @@ async fn record_touched_at_dispatch(
     {
         return;
     }
-    let goal_text = match crate::cards::get_card(pool, card_id).await {
-        Ok(Some(card)) => super::dispatch_brief::touched_goal_text(&card),
-        _ => String::new(),
-    };
+    let goal_text = goal_text_of(pool, card_id).await;
     let Some(dest) = detached_dir_for(worktree) else {
         return;
     };
@@ -3895,7 +4334,7 @@ mod tests {
         // The worker has already edited: its tree now passes.
         std::fs::write(repo.join("Makefile"), "test:\n\t@echo '4 passed'; exit 0\n").unwrap();
         let tree = tree_hash(&repo);
-        let record = baseline_for_dispatch(&repo, Some(&seed), &[], &tree, 60).await;
+        let record = baseline_for_dispatch(&repo, Some(&seed), &[], "", &tree, 60).await;
         assert_eq!(record.status, BaselineStatus::Verified, "{record:?}");
         assert_eq!(record.tree, TREE_DETACHED);
         // The SEED's failure, not the worker's passing edit.
@@ -3908,7 +4347,7 @@ mod tests {
     async fn x1b_the_detached_checkout_is_removed_afterwards() {
         let (tmp, repo, seed) = x1b_fixture();
         let tree = tree_hash(&repo);
-        let _ = baseline_for_dispatch(&repo, Some(&seed), &[], &tree, 60).await;
+        let _ = baseline_for_dispatch(&repo, Some(&seed), &[], "", &tree, 60).await;
         let listing = git(&repo, &["worktree", "list", "--porcelain"]);
         assert_eq!(listing.matches("worktree ").count(), 1, "{listing}");
         assert!(!tmp
@@ -3930,7 +4369,7 @@ mod tests {
         )
         .unwrap();
         let tree = tree_hash(&dir);
-        let record = baseline_for_dispatch(&dir, Some("deadbeef"), &[], &tree, 60).await;
+        let record = baseline_for_dispatch(&dir, Some("deadbeef"), &[], "", &tree, 60).await;
         assert_eq!(record.tree, TREE_WORKER);
         assert_eq!(record.status, BaselineStatus::Verified, "{record:?}");
         assert_eq!(record.failing_ids, vec!["tests/test_a.py::test_w"]);
@@ -4739,5 +5178,253 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
             ),
             "external_service_failure"
         );
+    }
+
+    // --- H8: baseline coverage ------------------------------------------------
+
+    fn h8_repo(dir: &Path, files: &[(&str, &str)]) {
+        std::fs::create_dir_all(dir).unwrap();
+        git(dir, &["init", "-q"]);
+        git(dir, &["config", "user.email", "t@t.t"]);
+        git(dir, &["config", "user.name", "t"]);
+        for (path, text) in files {
+            let file = dir.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "seed"]);
+    }
+
+    #[test]
+    fn h8_goal_identifiers_are_the_code_shaped_words_only() {
+        let ids = goal_identifiers(
+            "AuthenticationForm's username field doesn't set maxlength. \
+             Calling Matrix.hstack(M1) or vstack(M2) with `zeros` and get_field \
+             breaks; see __init__ and the GitHub forum. Also AuthenticationForm.",
+        );
+        assert_eq!(
+            ids,
+            vec![
+                "AuthenticationForm",
+                "hstack",
+                "vstack",
+                "zeros",
+                "get_field",
+                "GitHub"
+            ]
+        );
+        // Prose alone has nothing to look up.
+        assert!(goal_identifiers("The username field does not render anymore.").is_empty());
+    }
+
+    #[test]
+    fn h8_goal_sources_are_where_the_symbols_are_defined_never_tests_or_docs() {
+        let files: BTreeMap<&str, &str> = [
+            (
+                "pkg/matrices/common.py",
+                "class MatrixCommon:\n    def hstack(cls):\n        pass\n    def vstack(cls):\n        pass\n",
+            ),
+            ("pkg/sparse.py", "def hstack(x):\n    return x\n"),
+            ("pkg/uses.py", "y = hstack(1)\n"),
+            ("pkg/tests/test_common.py", "def hstack():\n    pass\n"),
+            ("doc/src/example.py", "def hstack():\n    pass\n"),
+            ("README.md", "def hstack"),
+        ]
+        .into_iter()
+        .collect();
+        let tracked: Vec<String> = files.keys().map(|k| k.to_string()).collect();
+        let ids = ["hstack".to_string(), "vstack".to_string()];
+        let found = goal_source_files_in(&tracked, &ids, |p| files.get(p).map(|t| t.to_string()));
+        assert_eq!(found, vec!["pkg/matrices/common.py", "pkg/sparse.py"]);
+        assert!(goal_source_files_in(&tracked, &[], |_| None).is_empty());
+    }
+
+    /// Class 2: a Django-shaped `tests/runtests.py` repo whose goal names a
+    /// class and no file: the label is the test module that calls it.
+    #[tokio::test]
+    async fn h8_runtests_labels_come_from_the_test_modules_calling_the_goal_symbols() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        h8_repo(
+            &repo,
+            &[
+                ("setup.py", ""),
+                ("tests/runtests.py", "print('runner')\n"),
+                (
+                    "django/contrib/auth/forms.py",
+                    "class AuthenticationForm:\n    def __init__(self):\n        self.max_length = None\n",
+                ),
+                ("django/contrib/auth/__init__.py", ""),
+                (
+                    "tests/auth_tests/test_forms.py",
+                    "from django.contrib.auth.forms import AuthenticationForm\n\n\n\
+                     class AuthenticationFormTest:\n    def test_username_field_max_length(self):\n        \
+                     form = AuthenticationForm()\n        assert form\n",
+                ),
+                (
+                    "tests/auth_tests/test_views.py",
+                    "class ViewTest:\n    def test_login(self):\n        assert True\n",
+                ),
+                ("tests/forms_tests/test_widgets.py", "def test_w():\n    pass\n"),
+            ],
+        );
+        let goal = "AuthenticationForm's username field doesn't set maxlength HTML attribute.";
+        // Before H8: no hint, no label, no baseline.
+        let bare = plan(&repo, &[]).unwrap();
+        assert_eq!(bare.kind, RunnerKind::Runtests);
+        assert!(bare.command.is_empty());
+        let planned = plan_with_goal(&repo, &[], goal).await.unwrap();
+        assert_eq!(
+            planned.command,
+            "python tests/runtests.py 'auth_tests.test_forms'"
+        );
+        assert_eq!(planned.scope, BaselineScope::Related);
+        // A goal symbol no test calls: the defining file's test package.
+        let lonely = discovered_selection(
+            &repo,
+            RunnerKind::Runtests,
+            &[],
+            "PasswordResetTokenGenerator is wrong",
+        );
+        assert!(lonely.is_empty(), "{lonely:?}");
+        std::fs::write(
+            repo.join("django/contrib/auth/tokens.py"),
+            "class PasswordResetTokenGenerator:\n    pass\n",
+        )
+        .unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "tokens"]);
+        let by_package = discovered_selection(
+            &repo,
+            RunnerKind::Runtests,
+            &[],
+            "PasswordResetTokenGenerator is wrong",
+        );
+        assert_eq!(by_package, vec!["auth_tests"]);
+        // Prose with no symbol still records no label (never the suite).
+        let none = plan_with_goal(&repo, &[], "the login page is broken")
+            .await
+            .unwrap();
+        assert!(none.command.is_empty());
+    }
+
+    /// Class 3: a large pytest suite is scoped to the files that call the
+    /// goal's symbols (here `test_commonmatrix.py`, which is not named like
+    /// `common.py`); a small one still runs whole.
+    #[tokio::test]
+    async fn h8_a_large_pytest_suite_is_scoped_to_the_goals_related_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let mut files: Vec<(String, String)> = vec![
+            ("pytest.ini".into(), "[pytest]\n".into()),
+            (
+                "pkg/matrices/common.py".into(),
+                "class MatrixCommon:\n    def hstack(cls, *args):\n        return args\n".into(),
+            ),
+            (
+                "pkg/matrices/tests/test_commonmatrix.py".into(),
+                "from pkg.matrices.common import MatrixCommon\n\n\n\
+                 def test_hstack():\n    assert MatrixCommon.hstack(1)\n"
+                    .into(),
+            ),
+        ];
+        for i in 0..LARGE_SUITE_TEST_FILES {
+            files.push((
+                format!("pkg/other/tests/test_fill_{i}.py"),
+                "def test_fill():\n    assert True\n".into(),
+            ));
+        }
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        h8_repo(&repo, &refs);
+        let goal = "Behavior of Matrix hstack changed: Matrix.hstack(M1, M2).shape is wrong";
+        let bare = plan(&repo, &[]).unwrap();
+        assert_eq!(bare.kind, RunnerKind::Pytest);
+        assert_eq!(bare.scope, BaselineScope::Suite);
+        let planned = plan_with_goal(&repo, &[], goal).await.unwrap();
+        assert_eq!(planned.scope, BaselineScope::Related, "{planned:?}");
+        assert_eq!(
+            planned.command,
+            "pytest -q -p no:cacheprovider 'pkg/matrices/tests/test_commonmatrix.py'"
+        );
+        // The same plan in a small repo keeps the whole suite.
+        assert!(!wants_discovery(&bare, || LARGE_SUITE_TEST_FILES - 1));
+        assert!(wants_discovery(&bare, || LARGE_SUITE_TEST_FILES));
+        // A goal with nothing to find keeps the suite.
+        let prose = plan_with_goal(&repo, &[], "the shape is wrong")
+            .await
+            .unwrap();
+        assert_eq!(prose.scope, BaselineScope::Suite);
+    }
+
+    #[test]
+    fn h8_only_a_whole_suite_that_ran_out_of_time_is_retried_on_related_files() {
+        let mut record =
+            BaselineTests::unverified("timeout: the baseline run did not finish in 300s");
+        record.scope = BaselineScope::Suite;
+        assert!(suite_ran_out_of_time(&record));
+        record.reason = "environment: collection_timeout".into();
+        assert!(suite_ran_out_of_time(&record));
+        record.reason = "environment: collection_failed: exit Some(2)".into();
+        assert!(!suite_ran_out_of_time(&record));
+        record.reason = "timeout: the baseline run did not finish in 300s".into();
+        record.scope = BaselineScope::Related;
+        assert!(!suite_ran_out_of_time(&record));
+        let base = Plan {
+            command: String::new(),
+            scope: BaselineScope::NoScope,
+            runner: "runtests".into(),
+            program: "python".into(),
+            kind: RunnerKind::Runtests,
+            base: "python tests/runtests.py".into(),
+        };
+        let related = related_plan(&base, &["a.tests".to_string()]).unwrap();
+        assert_eq!(related.command, "python tests/runtests.py 'a.tests'");
+        assert_eq!(related.scope, BaselineScope::Related);
+        assert!(related_plan(&base, &[]).is_none());
+        let cargo = Plan {
+            kind: RunnerKind::Cargo,
+            ..base
+        };
+        assert!(related_plan(&cargo, &["x".to_string()]).is_none());
+    }
+
+    /// Class 1: the seed checkout imports a module the bootstrap generated
+    /// (git-ignored, so `git worktree add` never brings it): the baseline is
+    /// measured, not `unverified` on the missing module.
+    #[tokio::test]
+    async fn h8_the_seed_checkout_has_the_workers_generated_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join(".permagent-goal-worktrees").join("run1");
+        h8_repo(
+            &repo,
+            &[
+                (".gitignore", "gen/_version.py\n"),
+                ("gen/__init__.py", "from ._version import version\n"),
+                (
+                    "Makefile",
+                    "test:\n\t@test -f gen/_version.py && echo '1 passed' || \
+                     (echo \"ModuleNotFoundError: No module named 'gen._version'\"; exit 1)\n",
+                ),
+            ],
+        );
+        let seed = git(&repo, &["rev-parse", "HEAD"]);
+        // The bootstrap's setuptools_scm write in the worker's tree.
+        std::fs::write(repo.join("gen/_version.py"), "version = '1.0'\n").unwrap();
+        let tree = tree_hash(&repo);
+        let record = baseline_for_dispatch(&repo, Some(&seed), &[], "", &tree, 60).await;
+        assert_eq!(record.status, BaselineStatus::Verified, "{record:?}");
+        assert_eq!(record.tree, TREE_DETACHED);
+        assert!(record.failing_ids.is_empty());
+        // The detached checkout is gone again and the worker's tree untouched.
+        assert!(!tmp
+            .path()
+            .join(".permagent-goal-worktrees")
+            .join(".baseline-run1")
+            .exists());
+        assert_eq!(tree_hash(&repo), tree);
     }
 }
