@@ -1553,4 +1553,100 @@ mod tests {
             Err(ReservationBoundError::InvalidAttempts)
         );
     }
+
+    /// 2026-11-06, QA flow-tests Area 1 (F5): on a fresh install
+    /// `permagent run --provider anthropic --model claude-haiku-5-5 -t "hi"`
+    /// was refused before sending: "task budget refused provider call (…
+    /// requested bound $8.18, ceiling $6.00)". The installed build's registry
+    /// row for `anthropic/claude-haiku-5.5` carried limits (1M / 128K,
+    /// reasoning) but `cost: {}`, so the bound fell to the provider's worst
+    /// case. This first rebuilds that shape and reproduces the exact number
+    /// (a 55,310-token counted prompt — system prompt plus tool schemas —
+    /// over the default two reserved attempts), then resolves the same pair
+    /// through the real entry points and requires cents, not dollars.
+    #[test]
+    fn default_haiku_5_5_can_reserve_a_hi_turn() {
+        let counted_hi_prompt = Some(55_310);
+        let installed_shape = ModelConfig {
+            model_name: "claude-haiku-5-5".to_string(),
+            context_limit: Some(1_000_000),
+            max_tokens: Some(128_000),
+            reasoning: Some(true),
+            ..ModelConfig::default()
+        };
+        let worst = worst_case_pricing("anthropic").expect("anthropic worst case");
+        let old = calculate_bound_for_prompt(
+            &installed_shape,
+            DEFAULT_RESERVED_ATTEMPTS,
+            worst,
+            PricingProvenance::WorstCase,
+            counted_hi_prompt,
+        )
+        .unwrap();
+        assert_eq!(format!("{:.2}", old.amount_usd), "8.18", "{old:?}");
+
+        // The fix: the configured spelling resolves a real price AND limits
+        // through `ModelConfig::with_canonical_limits` — the way every
+        // provider builds the config the reservation reads.
+        let cfg = ModelConfig {
+            model_name: "claude-haiku-5-5".to_string(),
+            ..ModelConfig::default()
+        }
+        .with_canonical_limits("anthropic");
+        assert_eq!(cfg.context_limit, Some(100_000));
+        assert_eq!(cfg.max_tokens, Some(64_000));
+        let (pricing, provenance) = resolve_pricing("anthropic", "claude-haiku-5-5").unwrap();
+        assert_eq!(provenance, PricingProvenance::CanonicalExact);
+        assert_eq!((pricing.input, pricing.output), (Some(0.10), Some(0.50)));
+        let bound = plan_reservation_bound_for_prompt(
+            "anthropic",
+            "claude-haiku-5-5",
+            CostTier::PaidApi,
+            &cfg,
+            DEFAULT_RESERVED_ATTEMPTS,
+            counted_hi_prompt,
+        )
+        .unwrap()
+        .expect("a paid model needs a hold");
+        assert!(
+            bound.amount_usd < 0.05,
+            "a 'hi' turn on the cheapest Anthropic model must reserve cents: {bound:?}"
+        );
+    }
+
+    /// 2026-11-06, QA flow-tests Area 4 (F5): with `custom_deepseek` /
+    /// `deepseek-v4-flash` (or `-pro`) as the chat model, every turn failed
+    /// "cannot authorize provider call: maximum output tokens are required for
+    /// a paid reservation" unless `GOOSE_MAX_TOKENS` was set — the price
+    /// resolved through the wrapper id, but no canonical row supplied limits.
+    #[test]
+    fn custom_deepseek_reserves_without_goose_max_tokens() {
+        for (model, input, output) in [
+            ("deepseek-v4-flash", 0.44, 1.32),
+            ("deepseek-v4-pro", 1.32, 3.96),
+        ] {
+            let cfg = ModelConfig {
+                model_name: model.to_string(),
+                ..ModelConfig::default()
+            }
+            .with_canonical_limits("custom_deepseek");
+            assert_eq!(cfg.context_limit, Some(128_000), "{model}");
+            assert_eq!(cfg.max_tokens, Some(64_000), "{model}");
+            let (pricing, provenance) = resolve_pricing("custom_deepseek", model).unwrap();
+            assert_eq!(provenance, PricingProvenance::CanonicalExact, "{model}");
+            assert_eq!((pricing.input, pricing.output), (Some(input), Some(output)));
+            let bound = plan_reservation_bound_for_prompt(
+                "custom_deepseek",
+                model,
+                CostTier::PaidApi,
+                &cfg,
+                DEFAULT_RESERVED_ATTEMPTS,
+                Some(31_000),
+            )
+            .unwrap()
+            .expect("a paid model needs a hold");
+            assert_eq!(bound.output_tokens, RESERVED_OUTPUT_TOKENS, "{model}");
+            assert!(bound.amount_usd < 0.25, "{model}: {bound:?}");
+        }
+    }
 }

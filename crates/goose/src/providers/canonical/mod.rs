@@ -73,9 +73,22 @@ pub fn maybe_get_canonical_model(provider: &str, model: &str) -> Option<Canonica
 
     // map_to_canonical_model returns the canonical ID (provider/model)
     // Parse it to get provider and model parts for registry lookup
-    let canonical_id = map_to_canonical_model(provider, model, registry)?;
+    let Some((canonical_id, mut found)) = map_to_canonical_model(provider, model, registry)
+        .and_then(|id| {
+            let (p, m) = id.split_once('/')?;
+            let row = registry.get(p, m).cloned()?;
+            Some((id, row))
+        })
+    else {
+        // 2026-11-06 (QA flow-tests Area 1/4, F5): no registry row at all.
+        // Synthesize one from the hand-kept tables when they carry both a
+        // price and limits, so `/config/canonical-model-info`, `ModelConfig`
+        // limits and the paid reservation all see the model `maybe_get_pricing`
+        // already priced (`custom_deepseek/deepseek-v4-flash`,
+        // `anthropic/claude-haiku-5-5`). A registry row always wins.
+        return synthesize_from_published(provider, model);
+    };
     let (canon_provider, canon_model) = canonical_id.split_once('/')?;
-    let mut found = registry.get(canon_provider, canon_model).cloned()?;
 
     // Backfill from the hand-maintained table ONLY when the generated one has
     // no price. A regenerated registry always wins; see `published_prices` for
@@ -92,6 +105,59 @@ pub fn maybe_get_canonical_model(provider: &str, model: &str) -> Option<Canonica
         found.cost = corrected;
     }
     Some(found)
+}
+
+/// The hand-kept `(provider, model)` spellings to try for a pair: the
+/// configured provider id and the provider the model NAME implies (a wrapper
+/// such as `custom_deepseek` serves someone else's models), each with and
+/// without the version suffix — the candidates `maybe_get_pricing` tries.
+fn published_candidates(provider: &str, model: &str) -> Vec<(String, String)> {
+    let bare = strip_version_suffix(model);
+    let providers = [
+        Some(map_provider_name(provider).to_string()),
+        infer_provider_from_model(&bare).map(str::to_string),
+    ];
+    let mut out = Vec::new();
+    for candidate_provider in providers.into_iter().flatten() {
+        for name in [bare.as_str(), model] {
+            out.push((candidate_provider.clone(), name.to_string()));
+        }
+    }
+    out
+}
+
+/// A full [`CanonicalModel`] for a pair the registry has no row for, built
+/// from [`published_prices`] — only when that table records BOTH a price and
+/// limits, so a synthesized row can never be unpriced or unbounded.
+fn synthesize_from_published(provider: &str, model: &str) -> Option<CanonicalModel> {
+    published_candidates(provider, model)
+        .into_iter()
+        .find_map(|(p, m)| {
+            let cost = published_prices::published_pricing(&p, &m)?;
+            let (context, output) = published_prices::published_limits(&p, &m)?;
+            Some(CanonicalModel {
+                id: format!("{p}/{m}"),
+                name: m,
+                family: None,
+                attachment: None,
+                reasoning: None,
+                tool_call: true,
+                temperature: None,
+                knowledge: None,
+                release_date: None,
+                last_updated: None,
+                modalities: Modalities {
+                    input: vec![Modality::Text],
+                    output: vec![Modality::Text],
+                },
+                open_weights: None,
+                cost,
+                limit: Limit {
+                    context,
+                    output: Some(output),
+                },
+            })
+        })
 }
 
 /// The most expensive price the registry knows for this provider — the rate an
