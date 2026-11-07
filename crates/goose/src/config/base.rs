@@ -27,6 +27,113 @@ fn write_secrets_file(path: &Path, content: &str) -> std::io::Result<()> {
 
 const KEYRING_SERVICE: &str = "permagent";
 const KEYRING_USERNAME: &str = "secrets";
+
+/// The Keychain service this process's secrets blob lives under.
+///
+/// 2026-11-06 (QA flow tests, P0 #3 "Secrets", Areas 1/4/7): a scratch, eval or
+/// test daemon started with `PERMAGENT_PATH_ROOT` pointing somewhere else used
+/// to share the service `"permagent"` with the user's real install — it read
+/// the real keys (and spent them), and its `set_secret` rewrote the real blob.
+/// The default root keeps `"permagent"` exactly as before; any other root gets
+/// its own `"permagent:<hash of the root>"` service that starts EMPTY. Nothing
+/// is copied from the live blob: a non-default profile must not import live
+/// secrets — unless the caller opts in explicitly with [`KEYRING_SERVICE_ENV`].
+pub fn keyring_service() -> String {
+    keyring_service_choice().service
+}
+
+/// Explicit opt-in naming the Keychain service to read, overriding the per-root
+/// choice of [`keyring_service`]. Never inferred from anything else.
+///
+/// 2026-11-06 (QA P0 #3 repair): the harness / bench / eval runners give every
+/// run a fresh `PERMAGENT_PATH_ROOT` but deliberately take provider keys from
+/// the live blob through the signed CLI (`permagent-eval --use-keyring`,
+/// `scripts/bench/model_defaults_*.py`). Per-root isolation alone would hand
+/// each run an empty, never-seedable service, so those runners set
+/// `PERMAGENT_KEYRING_SERVICE=permagent`. When the override names a service
+/// other than the root's own, the blob is READ-ONLY for this process: an eval
+/// run can spend the live keys it was pointed at but can never rewrite them.
+pub const KEYRING_SERVICE_ENV: &str = "PERMAGENT_KEYRING_SERVICE";
+
+/// Which Keychain service this process uses, and whether it may write to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyringServiceChoice {
+    pub service: String,
+    /// True when [`KEYRING_SERVICE_ENV`] borrowed another root's service.
+    pub read_only: bool,
+}
+
+/// [`keyring_service`] plus the read-only bit, from the process environment.
+pub fn keyring_service_choice() -> KeyringServiceChoice {
+    let default_root = dirs::home_dir().map(|h| h.join(".permagent"));
+    keyring_service_choice_for(
+        env::var(KEYRING_SERVICE_ENV).ok().as_deref(),
+        env::var_os("PERMAGENT_PATH_ROOT").as_deref().map(Path::new),
+        default_root.as_deref(),
+    )
+}
+
+/// Pure half of [`keyring_service_choice`]. `service_override` is the value of
+/// [`KEYRING_SERVICE_ENV`] (None / blank = no override).
+pub fn keyring_service_choice_for(
+    service_override: Option<&str>,
+    root: Option<&Path>,
+    default_root: Option<&Path>,
+) -> KeyringServiceChoice {
+    let own = keyring_service_for_root(root, default_root);
+    match service_override.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(chosen) => KeyringServiceChoice {
+            read_only: chosen != own,
+            service: chosen.to_string(),
+        },
+        None => KeyringServiceChoice {
+            service: own,
+            read_only: false,
+        },
+    }
+}
+
+/// Pure half of [`keyring_service`]: `root` is `PERMAGENT_PATH_ROOT` (None or
+/// empty = the default root), `default_root` is `~/.permagent`.
+pub fn keyring_service_for_root(root: Option<&Path>, default_root: Option<&Path>) -> String {
+    use sha2::{Digest, Sha256};
+
+    let Some(root) = root.filter(|r| !r.as_os_str().is_empty()) else {
+        return KEYRING_SERVICE.to_string();
+    };
+    // Lexical normalisation only (absolute + no trailing `/`, `.`), so the name
+    // is stable whether or not the directory exists yet. A root that names the
+    // default directory explicitly is still the default profile.
+    let lexical = |p: &Path| -> PathBuf {
+        std::path::absolute(p)
+            .unwrap_or_else(|_| p.to_path_buf())
+            .components()
+            .collect()
+    };
+    let normalised = lexical(root);
+    if let Some(default_root) = default_root {
+        let default_lexical = lexical(default_root);
+        let same_dir = match (normalised.canonicalize(), default_lexical.canonicalize()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+        if normalised == default_lexical || same_dir {
+            return KEYRING_SERVICE.to_string();
+        }
+    }
+    let digest = Sha256::digest(normalised.to_string_lossy().as_bytes());
+    format!("{KEYRING_SERVICE}:{}", &hex::encode(digest)[..12])
+}
+
+/// Serialises every secrets-blob read-modify-write in THIS process, across all
+/// `Config` instances (the per-instance `guard` only covers one instance).
+///
+/// 2026-11-06 (QA P0 #3): the blob is one JSON value, so two writers that each
+/// read, insert their key and write back can drop each other's key. Inside this
+/// lock the writer also re-reads the store fresh (not the cache) before
+/// writing. Cross-process writers (two daemons on one root) are NOT covered —
+/// that needs a cross-process lock or per-key Keychain items (follow-up).
+static SECRET_BLOB_WRITE_LOCK: Mutex<()> = Mutex::new(());
 /// Longest we wait for one system-keychain operation before reporting it as
 /// failed.
 ///
@@ -203,8 +310,14 @@ pub struct Config {
 }
 
 enum SecretStorage {
-    Keyring { service: String },
-    File { path: PathBuf },
+    /// `read_only`: set_secret/delete_secret refuse (see [`KEYRING_SERVICE_ENV`]).
+    Keyring {
+        service: String,
+        read_only: bool,
+    },
+    File {
+        path: PathBuf,
+    },
 }
 
 // Global instance
@@ -306,8 +419,10 @@ impl Default for Config {
                 path: config_dir.join("secrets.yaml"),
             }
         } else {
+            let choice = keyring_service_choice();
             SecretStorage::Keyring {
-                service: KEYRING_SERVICE.to_string(),
+                service: choice.service,
+                read_only: choice.read_only,
             }
         };
         Config {
@@ -469,6 +584,7 @@ impl Config {
             defaults_path: None,
             secrets: SecretStorage::Keyring {
                 service: service.to_string(),
+                read_only: false,
             },
             keyring_fallback_active: AtomicBool::new(false),
             guard: Mutex::new(()),
@@ -938,7 +1054,7 @@ impl Config {
             tracing::debug!("secrets cache miss, fetching from storage");
 
             let loaded = match &self.secrets {
-                SecretStorage::Keyring { service } => {
+                SecretStorage::Keyring { service, .. } => {
                     let result =
                         self.handle_keyring_operation(|entry| entry.get_password(), service, None);
 
@@ -1417,6 +1533,7 @@ impl Config {
     where
         V: Serialize,
     {
+        self.refuse_read_only_blob(key)?;
         // Refuse to write a key that is READ from somewhere else.
         //
         // The write would succeed, the keychain would hold a value nobody ever
@@ -1440,6 +1557,12 @@ impl Config {
 
         // Lock before reading to prevent race condition.
         let _guard = self.guard.lock().unwrap();
+        let _blob = SECRET_BLOB_WRITE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Fresh read inside the lock (QA 2026-11-06): a cached map can predate
+        // another writer's key, and writing it back would erase that key.
+        self.invalidate_secrets_cache();
 
         let mut values = self.all_secrets()?;
         let new_value = serde_json::to_value(value)?;
@@ -1447,7 +1570,7 @@ impl Config {
         values.insert(key.to_string(), new_value);
 
         match &self.secrets {
-            SecretStorage::Keyring { service } => {
+            SecretStorage::Keyring { service, .. } => {
                 let json_value = serde_json::to_string(&values)?;
                 match self.handle_keyring_operation(
                     move |entry| entry.set_password(&json_value),
@@ -1483,14 +1606,20 @@ impl Config {
     /// - There is an error accessing the keyring
     /// - There is an error serializing the remaining values
     pub fn delete_secret(&self, key: &str) -> Result<(), ConfigError> {
+        self.refuse_read_only_blob(key)?;
         // Lock before reading to prevent race condition.
         let _guard = self.guard.lock().unwrap();
+        let _blob = SECRET_BLOB_WRITE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Fresh read inside the lock — see `set_secret`.
+        self.invalidate_secrets_cache();
 
         let mut values = self.all_secrets()?;
         let existed = values.remove(key).is_some();
 
         match &self.secrets {
-            SecretStorage::Keyring { service } => {
+            SecretStorage::Keyring { service, .. } => {
                 let json_value = serde_json::to_string(&values)?;
                 match self.handle_keyring_operation(
                     move |entry| entry.set_password(&json_value),
@@ -1512,6 +1641,21 @@ impl Config {
 
         announce_config_change(&[key], "deleted", true, existed);
         Ok(())
+    }
+
+    /// 2026-11-06 (QA P0 #3 repair): a blob borrowed via [`KEYRING_SERVICE_ENV`]
+    /// is never written — fail loudly rather than touch the live secrets.
+    fn refuse_read_only_blob(&self, key: &str) -> Result<(), ConfigError> {
+        match &self.secrets {
+            SecretStorage::Keyring {
+                service,
+                read_only: true,
+            } => Err(ConfigError::KeyringError(format!(
+                "not saving '{key}': Keychain service '{service}' is read-only in this process \
+                 ({KEYRING_SERVICE_ENV} borrows another data root's secrets)"
+            ))),
+            _ => Ok(()),
+        }
     }
 
     /// Read secrets from a YAML file
@@ -3487,6 +3631,161 @@ mod tests {
         let mode = std::fs::metadata(&secrets_path)?.permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
 
+        Ok(())
+    }
+
+    // ── QA 2026-11-06 P0 #3: per-root Keychain service + blob write safety ──
+
+    #[test]
+    fn default_root_keeps_the_live_keychain_service() {
+        let home = Path::new("/Users/someone/.permagent");
+        assert_eq!(keyring_service_for_root(None, Some(home)), KEYRING_SERVICE);
+        assert_eq!(
+            keyring_service_for_root(Some(Path::new("")), Some(home)),
+            KEYRING_SERVICE
+        );
+        // Naming the default directory explicitly is still the default profile.
+        assert_eq!(
+            keyring_service_for_root(Some(home), Some(home)),
+            KEYRING_SERVICE
+        );
+        assert_eq!(
+            keyring_service_for_root(Some(Path::new("/Users/someone/.permagent/")), Some(home)),
+            KEYRING_SERVICE
+        );
+        assert_eq!(
+            KEYRING_SERVICE, "permagent",
+            "the live service name is unchanged"
+        );
+    }
+
+    #[test]
+    fn non_default_root_gets_its_own_stable_keychain_service() {
+        let home = Path::new("/Users/someone/.permagent");
+        let a = keyring_service_for_root(Some(Path::new("/tmp/eval-run-1")), Some(home));
+        let a_again = keyring_service_for_root(Some(Path::new("/tmp/eval-run-1/")), Some(home));
+        let b = keyring_service_for_root(Some(Path::new("/tmp/eval-run-2")), Some(home));
+        assert_ne!(a, KEYRING_SERVICE);
+        assert!(a.starts_with("permagent:"), "{a}");
+        assert_eq!(a.len(), "permagent:".len() + 12, "{a}");
+        assert_eq!(a, a_again, "the name must be stable for one root");
+        assert_ne!(a, b, "two roots must not share a blob");
+        // No home dir known: an explicit root is still isolated.
+        assert_ne!(
+            keyring_service_for_root(Some(Path::new("/tmp/eval-run-1")), None),
+            KEYRING_SERVICE
+        );
+    }
+
+    #[test]
+    fn this_test_binary_does_not_resolve_the_live_service() {
+        // The ctor pins PERMAGENT_PATH_ROOT to a temp root, so the resolver
+        // `Config::default` uses must not name the user's real blob.
+        let _guard = env_lock::lock_env([(KEYRING_SERVICE_ENV, None::<&str>)]);
+        assert_ne!(keyring_service(), KEYRING_SERVICE);
+    }
+
+    #[test]
+    fn explicit_service_override_borrows_the_live_blob_read_only() {
+        let home = Path::new("/Users/someone/.permagent");
+        let eval_root = Some(Path::new("/tmp/eval-run-1"));
+        let own = keyring_service_for_root(eval_root, Some(home));
+
+        // No override (or a blank one): the root's own, writable service.
+        for none in [None, Some(""), Some("  ")] {
+            assert_eq!(
+                keyring_service_choice_for(none, eval_root, Some(home)),
+                KeyringServiceChoice {
+                    service: own.clone(),
+                    read_only: false
+                }
+            );
+        }
+        // The bench/eval opt-in: an eval root reads the live service, read-only.
+        assert_eq!(
+            keyring_service_choice_for(Some("permagent"), eval_root, Some(home)),
+            KeyringServiceChoice {
+                service: KEYRING_SERVICE.to_string(),
+                read_only: true
+            }
+        );
+        // Naming the root's own service is a no-op: still writable.
+        assert_eq!(
+            keyring_service_choice_for(Some("permagent"), None, Some(home)),
+            KeyringServiceChoice {
+                service: KEYRING_SERVICE.to_string(),
+                read_only: false
+            }
+        );
+        assert!(!keyring_service_choice_for(Some(&own), eval_root, Some(home)).read_only);
+    }
+
+    #[test]
+    fn env_override_is_read_by_the_process_resolver() {
+        let _guard = env_lock::lock_env([(KEYRING_SERVICE_ENV, Some("permagent"))]);
+        // The ctor pins PERMAGENT_PATH_ROOT to a temp root, so this borrows.
+        assert_eq!(
+            keyring_service_choice(),
+            KeyringServiceChoice {
+                service: KEYRING_SERVICE.to_string(),
+                read_only: true
+            }
+        );
+    }
+
+    #[test]
+    fn read_only_keyring_refuses_writes_before_touching_the_keychain() -> Result<(), ConfigError> {
+        let config_file = NamedTempFile::new().unwrap();
+        let mut config = Config::new(config_file.path(), "permagent-test-never-touched")?;
+        config.secrets = SecretStorage::Keyring {
+            service: "permagent-test-never-touched".to_string(),
+            read_only: true,
+        };
+        for result in [
+            config.set_secret("OPENAI_API_KEY", &"sk-nope"),
+            config.delete_secret("OPENAI_API_KEY"),
+        ] {
+            match result {
+                Err(ConfigError::KeyringError(msg)) => {
+                    assert!(msg.contains("read-only"), "{msg}");
+                    assert!(msg.contains(KEYRING_SERVICE_ENV), "{msg}");
+                }
+                other => panic!("expected a read-only refusal, got {other:?}"),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn two_writers_on_one_blob_both_keep_their_keys() -> Result<(), ConfigError> {
+        let dir = TempDir::new().unwrap();
+        let secrets_path = dir.path().join("secrets.yaml");
+        let a = Config::new_with_file_secrets(NamedTempFile::new().unwrap().path(), &secrets_path)?;
+        let b = Config::new_with_file_secrets(NamedTempFile::new().unwrap().path(), &secrets_path)?;
+
+        // A caches the (empty) blob, then B writes; A's write must re-read
+        // fresh instead of writing its stale map back over B's key.
+        assert!(a.all_secrets()?.is_empty());
+        b.set_secret("FIRST_KEY", &"one")?;
+        a.set_secret("SECOND_KEY", &"two")?;
+        a.set_secret("THIRD_KEY", &"three")?;
+
+        let fresh =
+            Config::new_with_file_secrets(NamedTempFile::new().unwrap().path(), &secrets_path)?;
+        let all = fresh.all_secrets()?;
+        assert_eq!(all.get("FIRST_KEY"), Some(&Value::from("one")));
+        assert_eq!(all.get("SECOND_KEY"), Some(&Value::from("two")));
+        assert_eq!(all.get("THIRD_KEY"), Some(&Value::from("three")));
+
+        // Same for delete: B's cached view must neither resurrect the removed
+        // key nor drop one written since.
+        assert_eq!(b.all_secrets()?.len(), 3);
+        a.delete_secret("THIRD_KEY")?;
+        b.set_secret("FOURTH_KEY", &"four")?;
+        fresh.invalidate_secrets_cache();
+        let all = fresh.all_secrets()?;
+        assert!(!all.contains_key("THIRD_KEY"), "{all:?}");
+        assert_eq!(all.len(), 3, "{all:?}");
         Ok(())
     }
 }

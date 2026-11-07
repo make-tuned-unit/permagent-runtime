@@ -926,10 +926,10 @@ fn check_backups() -> CheckResult {
 
 // ── 15. Secret env shadowing ──
 
-// Mirror of the (private) constants in permagent::config::base. The doctor
-// only performs a read-only metadata lookup against this item — it never
-// reads or writes the secret payload.
-const SECRETS_KEYRING_SERVICE: &str = "permagent";
+// Mirror of the (private) account constant in permagent::config::base. The
+// doctor only performs a read-only metadata lookup against this item — it
+// never reads or writes the secret payload. The SERVICE is per data root since
+// 2026-11-06 (QA P0 #3), so it comes from `permagent::config::keyring_service`.
 const SECRETS_KEYRING_ACCOUNT: &str = "secrets";
 
 /// WARN when a `*_API_KEY` is injected via the launchd plist or is present in
@@ -1102,11 +1102,12 @@ fn daemon_process_api_key_names() -> Vec<String> {
 /// Read-only existence check for the keychain secrets blob. Deliberately
 /// avoids `-w` (no secret data is read), so macOS does not prompt.
 fn keychain_blob_exists() -> bool {
+    let service = permagent::config::keyring_service();
     std::process::Command::new("security")
         .args([
             "find-generic-password",
             "-s",
-            SECRETS_KEYRING_SERVICE,
+            service.as_str(),
             "-a",
             SECRETS_KEYRING_ACCOUNT,
         ])
@@ -1146,7 +1147,8 @@ fn check_secret_split_brain() -> CheckResult {
             name: "secret-split-brain".into(),
             status: CheckStatus::Warn,
             detail: format!(
-                "both the keychain blob (service '{SECRETS_KEYRING_SERVICE}') and {} exist",
+                "both the keychain blob (service '{}') and {} exist",
+                permagent::config::keyring_service(),
                 yaml_path.display()
             ),
             remediation: Some(

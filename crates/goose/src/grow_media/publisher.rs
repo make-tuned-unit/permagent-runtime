@@ -171,7 +171,7 @@ async fn write_publisher(
 
 fn client() -> Result<PostizClient, String> {
     PostizClient::from_user_secrets().ok_or_else(|| {
-        "Save a Postiz API key in Grow first (once per install). Then connect Instagram or LinkedIn for this project."
+        "Save a Postiz API key (and its server URL, if self-hosted) in Grow first (once per install). Then connect Instagram or LinkedIn for this project."
             .into()
     })
 }

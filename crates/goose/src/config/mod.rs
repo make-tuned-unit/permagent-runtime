@@ -23,7 +23,10 @@ pub mod worker_probe;
 use std::collections::HashMap;
 
 pub use crate::agents::ExtensionConfig;
-pub use base::{Config, ConfigError};
+pub use base::{
+    keyring_service, keyring_service_choice, keyring_service_choice_for, keyring_service_for_root,
+    Config, ConfigError, KeyringServiceChoice, KEYRING_SERVICE_ENV,
+};
 pub use declarative_providers::DeclarativeProviderConfig;
 pub use declarative_providers::{DeclarativeCostTier, ProviderBillingOverride};
 pub use experiments::ExperimentManager;
