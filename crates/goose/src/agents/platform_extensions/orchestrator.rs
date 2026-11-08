@@ -42552,7 +42552,8 @@ async fn escalated_goal_review(
         // 2026-11-08: a configured ladder names the escalation reviewers in
         // order; the next servable entry after the one that answered is asked.
         let (escalated, why) = if let Some(ladder) = ladder.as_deref() {
-            let servable = servable_reviewers(available, calling_session_id, &unservable);
+            let pool = available_with_ladder(available, ladder);
+            let servable = servable_reviewers(&pool, calling_session_id, &unservable);
             match next_on_review_ladder(ladder, answered, &servable) {
                 Some(next) => (
                     next,
@@ -42699,6 +42700,31 @@ fn ladder_label(ladder: &[crate::cost_router::RoleModel]) -> String {
         .map(|m| format!("{}/{}", m.provider, m.model))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Pure: `available` plus every ladder model whose provider is already
+/// available (configured with a key). The ladder is an explicit choice, and a
+/// provider's discovered model list can lag its newest models (2026-11-08:
+/// neither MiniMax-M3.1-Flash nor claude-opus-5-5 was discovered, though both
+/// are priced). Budget, circuit and independence checks still decide.
+fn available_with_ladder(
+    available: &[crate::cost_router::AvailableModel],
+    ladder: &[crate::cost_router::RoleModel],
+) -> Vec<crate::cost_router::AvailableModel> {
+    let mut pool = available.to_vec();
+    for m in ladder {
+        let provider_known = available.iter().any(|a| a.provider == m.provider);
+        let listed = pool
+            .iter()
+            .any(|a| a.provider == m.provider && a.model == m.model);
+        if provider_known && !listed {
+            pool.push(crate::cost_router::AvailableModel::new(
+                &m.provider,
+                &m.model,
+            ));
+        }
+    }
+    pool
 }
 
 /// Pure: the next entry of `ladder` after `answered` (or from the start when
@@ -92879,6 +92905,19 @@ mod r65a_tests {
             Some("anthropic/claude-opus-5-5"),
             "an unservable entry is skipped"
         );
+
+        // A ladder model joins the pool when its provider is available, even
+        // if the provider's discovered list lags; an unknown provider does not.
+        let discovered = vec![
+            crate::cost_router::AvailableModel::new("minimax", "MiniMax-M2.5"),
+            crate::cost_router::AvailableModel::new("custom_deepseek", "deepseek-flash"),
+        ];
+        let pool = available_with_ladder(&discovered, &ladder);
+        assert!(pool
+            .iter()
+            .any(|a| a.provider == "minimax" && a.model == "MiniMax-M3.1-Flash"));
+        assert!(!pool.iter().any(|a| a.provider == "anthropic"));
+        assert_eq!(pool.len(), 3);
     }
 
     #[tokio::test]
