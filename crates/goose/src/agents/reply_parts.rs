@@ -6267,10 +6267,26 @@ mod tests {
             (spend_governor::DB_ENV, Some(db.to_str().unwrap())),
             (spend_governor::SCOPE_ENV, Some("accounted-stop-scope")),
             (spend_governor::RUN_ID_ENV, Some("accounted-stop-run")),
-            (spend_governor::RUN_CEILING_ENV, Some("0.0000001")),
+            (spend_governor::RUN_CEILING_ENV, Some("1.0")),
             (spend_governor::AGGREGATE_CEILING_ENV, None),
             (spend_governor::PROVIDER_CEILINGS_ENV, None),
         ]);
+        // Real spend has used the ceiling, so this request fits on its own but
+        // not on top of what was spent: a cap refusal, which latches the run
+        // stop. (A request whose hold alone exceeds the ceiling is refused
+        // without a stop since 2026-10-31, r44-parity-c, so a near-zero
+        // ceiling no longer exercises this path.)
+        let governor = spend_governor::open_from_env().unwrap().unwrap();
+        governor
+            .reserve("prior-spend", "anthropic", "claude-haiku-4.5", 0.999, 1)
+            .unwrap();
+        governor
+            .finalize(
+                "prior-spend",
+                spend_governor::GovernorState::Settled,
+                Some(0.999),
+            )
+            .unwrap();
         let mut paid = FastAccountingProvider::paid(Usage::default());
         // Use the exact canonical identity so this exercises cap refusal,
         // independently of alias-resolution or unverified-price stops.
