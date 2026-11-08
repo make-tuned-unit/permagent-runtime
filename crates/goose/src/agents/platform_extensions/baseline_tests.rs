@@ -30,6 +30,13 @@
 //! (`dispatch_brief::touched_tests_section`) and the send-back carries the
 //! failing test's name, source and assertion output ([`newly_failing_send_back`]).
 //!
+//! H5: the T2 run drives only Python runners, so a vitest/jest repository had
+//! no regression check. [`js_touched_on_candidate`] selects on the candidate's
+//! final tree (the test files it touched and the tests beside the source files
+//! it touched), runs them with the repository's own vitest or jest and a JSON
+//! reporter, reruns what fails on the goal's base commit, and
+//! [`fold_js_touched`] puts the result into the same filter evidence.
+//!
 //! Switches: `PERMAGENT_BASELINE_TESTS=0` turns the dispatch hook off;
 //! `PERMAGENT_TOUCHED_TESTS=0` turns the T2 additions off.
 
@@ -2346,6 +2353,10 @@ pub struct TouchedFileTests {
     /// The newly failing tests at the tip, detailed for the send-back.
     #[serde(default)]
     pub failures: Vec<FailureContext>,
+    /// H5: how the JS selection was made smaller than what matched (empty
+    /// when nothing was cut).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub selection_note: String,
 }
 
 impl TouchedFileTests {
@@ -2363,6 +2374,7 @@ impl TouchedFileTests {
             reason_after: String::new(),
             duration_secs: 0,
             failures: Vec::new(),
+            selection_note: String::new(),
         }
     }
 
@@ -2902,6 +2914,7 @@ async fn touched_at_seed(
         reason_after: String::new(),
         duration_secs: run.duration_secs,
         failures: Vec::new(),
+        selection_note: String::new(),
     })
 }
 
@@ -3017,8 +3030,8 @@ async fn record_touched_at_dispatch(
 /// Lane T2c: keep the candidate's touched-file run (with the newly failing
 /// tests' names, sources and outputs) on the card's baseline record, so a
 /// later brief (the escalated attempt's preamble) can carry it. The seed's
-/// fields and `failing_ids` are untouched. No-op without a measured record or a
-/// touched run on `after`.
+/// fields and `failing_ids` are untouched. No-op without a touched run on
+/// `after`, and, unless that run is an H5 JS one, without a measured record.
 pub async fn store_candidate_touched(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     card_id: &str,
@@ -3027,10 +3040,15 @@ pub async fn store_candidate_touched(
     let Some(touched) = after.touched_file_tests.clone() else {
         return false;
     };
-    let Some(mut record) = existing_record(pool, card_id).await else {
-        return false;
+    // H5: a JS record may be the only measurement the goal has, so it is kept
+    // on an unmeasured X1 record too, or on a new one.
+    let js = is_js_touched(&touched);
+    let mut record = match existing_record(pool, card_id).await {
+        Some(record) => record,
+        None if js => BaselineTests::unverified("no_baseline: only the JS touched-tests check ran"),
+        None => return false,
     };
-    if !record.is_ok() {
+    if !record.is_ok() && !js {
         return false;
     }
     record.touched_file_tests = Some(touched);
@@ -3199,10 +3217,14 @@ pub fn newly_failing_send_back(after: &BaselineTests) -> Option<String> {
     if touched.failures.is_empty() {
         return None;
     }
-    let mut out = String::from(
+    let js = is_js_touched(touched);
+    let mut out = String::from(if js {
+        "These tests fail on your final tree and did not fail on the base (the test files you \
+         touched, and the tests beside the source files you touched, were re-run):"
+    } else {
         "These existing tests pass on the unmodified code and fail with your change (the whole \
-         test files that exercise the code you touched were re-run):",
-    );
+         test files that exercise the code you touched were re-run):"
+    });
     for failure in &touched.failures {
         out.push_str(&format!("\n\n- `{}` (test `{}`)", failure.id, failure.name));
         if !failure.source.is_empty() {
@@ -3220,11 +3242,771 @@ pub fn newly_failing_send_back(after: &BaselineTests) -> Option<String> {
             ));
         }
     }
-    out.push_str(&format!(
-        "\n\n{FAILURE_GIVEN_HERE} What these tests assert is the behaviour the repository \
-         already promises: change your fix so they pass again, and do not edit them."
-    ));
+    if js {
+        out.push_str(&format!(
+            "\n\n{FAILURE_GIVEN_HERE} Rerun them on your final tree and make them pass: a test \
+             file you added or edited must agree with the code you are landing."
+        ));
+    } else {
+        out.push_str(&format!(
+            "\n\n{FAILURE_GIVEN_HERE} What these tests assert is the behaviour the repository \
+             already promises: change your fix so they pass again, and do not edit them."
+        ));
+    }
     Some(out)
+}
+
+// --- H5: the JS/TS tests the candidate touched ------------------------------------
+//
+// The T2 run above only drives Python runners. On a vitest/jest repository the
+// candidate check had nothing: a worker could edit a test file, never rerun
+// it, and land a tree where it fails. Here the selection is made on the
+// candidate's FINAL tree (the test files it touched, and the tests beside the
+// source files it touched), run there with a JSON reporter, and, only when
+// something fails, run again on the goal's base commit. A test failing on both
+// is not a regression; a test file that is new on the candidate has no base,
+// so its failures are. No package manager is ever run (network fence): the
+// repository's own `node_modules/.bin/<runner>` or nothing.
+
+/// Most test files one JS touched-tests run names.
+pub const JS_TOUCHED_MAX_FILES: usize = 12;
+/// Reason prefix of a JS repository this check cannot drive (no vitest or
+/// jest, or the runner is not installed). Such a record leaves the other
+/// evidence as it is; it is never a pass.
+pub const REASON_NO_JS_RUNNER: &str = "no_js_runner";
+/// The id suffix of a test file that failed before any test in it ran.
+const JS_SUITE_FAILED: &str = "(the test file failed to run)";
+const JS_EXTS: &[&str] = &["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsRunner {
+    Vitest,
+    Jest,
+}
+
+impl JsRunner {
+    fn name(self) -> &'static str {
+        match self {
+            JsRunner::Vitest => "vitest",
+            JsRunner::Jest => "jest",
+        }
+    }
+}
+
+fn is_js_path(path: &str) -> bool {
+    JS_EXTS.contains(&ext_of(path)) && !path.split('/').any(|p| p == "node_modules")
+}
+
+/// `*.test.*`, `*.spec.*`, or any JS file under a `__tests__` directory.
+fn is_js_test_file(path: &str) -> bool {
+    if !is_js_path(path) {
+        return false;
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.contains(".test.")
+        || name.contains(".spec.")
+        || path.split('/').rev().skip(1).any(|p| p == "__tests__")
+}
+
+/// The runner `package.json` names: vitest (a dependency, or the `test`
+/// script runs it), else jest the same way, else none. Pure.
+fn js_runner_of_package(text: &str) -> Option<JsRunner> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let has_dep = |name: &str| {
+        [
+            "dependencies",
+            "devDependencies",
+            "optionalDependencies",
+            "peerDependencies",
+        ]
+        .iter()
+        .any(|key| value.get(key).and_then(|deps| deps.get(name)).is_some())
+    };
+    let script = value
+        .pointer("/scripts/test")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if has_dep("vitest") || script.contains("vitest") {
+        Some(JsRunner::Vitest)
+    } else if has_dep("jest") || script.contains("jest") {
+        Some(JsRunner::Jest)
+    } else {
+        None
+    }
+}
+
+/// The runner and its local binary in `dir`. `None` when `dir` has no root
+/// `package.json` (not a JS repository: nothing to say); `Some(Err(reason))`
+/// when it has one this check cannot drive.
+fn detect_js_runner(dir: &Path) -> Option<Result<(JsRunner, PathBuf), String>> {
+    let text = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    let Some(runner) = js_runner_of_package(&text) else {
+        return Some(Err(format!(
+            "{REASON_NO_JS_RUNNER}: package.json names neither vitest nor jest (no supported JS \
+             runner)"
+        )));
+    };
+    let bin = dir.join("node_modules/.bin").join(runner.name());
+    if !bin.is_file() {
+        return Some(Err(format!(
+            "{REASON_NO_JS_RUNNER}: {name} is declared but node_modules/.bin/{name} is not \
+             installed (nothing is installed here)",
+            name = runner.name()
+        )));
+    }
+    Some(Ok((runner, bin)))
+}
+
+fn split_dir(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+
+/// The tests beside a touched source file `foo.jsx`: `foo*.test.*` and
+/// `foo*.spec.*` in its directory, and `foo*` in a `__tests__` directory
+/// next to it. Pure; sorted.
+fn js_sibling_tests(source: &str, tree_files: &[String]) -> Vec<String> {
+    let (dir, name) = split_dir(source);
+    let stem = name.split('.').next().unwrap_or(name);
+    if stem.is_empty() {
+        return Vec::new();
+    }
+    let tests_dir = if dir.is_empty() {
+        "__tests__".to_string()
+    } else {
+        format!("{dir}/__tests__")
+    };
+    let mut out: Vec<String> = tree_files
+        .iter()
+        .filter(|f| is_js_test_file(f))
+        .filter(|f| {
+            let (fdir, fname) = split_dir(f);
+            (fdir == dir || fdir == tests_dir) && fname != name && fname.starts_with(stem)
+        })
+        .cloned()
+        .collect();
+    out.sort();
+    out
+}
+
+/// The test files to run for a candidate that changed `changed`, on its tree
+/// `tree_files`: the touched test files that still exist, then the siblings of
+/// the touched source files. Pure. Returns the capped selection and how many
+/// matched before the cap.
+fn js_selection(changed: &[String], tree_files: &[String]) -> (Vec<String>, usize) {
+    let on_tree: BTreeSet<&str> = tree_files.iter().map(String::as_str).collect();
+    let mut out: Vec<String> = Vec::new();
+    let add = |path: String, out: &mut Vec<String>| {
+        if !out.contains(&path) {
+            out.push(path);
+        }
+    };
+    let cleaned: Vec<String> = changed
+        .iter()
+        .map(|p| p.trim().trim_start_matches("./").to_string())
+        .collect();
+    for path in &cleaned {
+        if is_js_test_file(path) && on_tree.contains(path.as_str()) {
+            add(path.clone(), &mut out);
+        }
+    }
+    for path in &cleaned {
+        if is_js_path(path) && !is_js_test_file(path) {
+            for sibling in js_sibling_tests(path, tree_files) {
+                add(sibling, &mut out);
+            }
+        }
+    }
+    let total = out.len();
+    out.truncate(JS_TOUCHED_MAX_FILES);
+    (out, total)
+}
+
+/// The command that runs `files` with `runner`'s JSON reporter into `report`.
+fn js_command(runner: JsRunner, bin: &Path, report: &Path, files: &[String]) -> String {
+    let bin = shell_quote(&bin.display().to_string());
+    let report = shell_quote(&report.display().to_string());
+    let quoted: Vec<String> = files.iter().map(|f| shell_quote(f)).collect();
+    match runner {
+        JsRunner::Vitest => format!(
+            "{bin} run --reporter=json --outputFile={report} {}",
+            quoted.join(" ")
+        ),
+        JsRunner::Jest => format!(
+            "{bin} --ci --watchAll=false --json --outputFile={report} --runTestsByPath {}",
+            quoted.join(" ")
+        ),
+    }
+}
+
+/// What a vitest or jest JSON report says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct JsReport {
+    /// `file > describe > test`, sorted and de-duplicated.
+    failing: Vec<String>,
+    /// Tests the report counted (any status).
+    total: u64,
+    /// The failure messages per failing id.
+    outputs: BTreeMap<String, String>,
+}
+
+/// `path` relative to the first of `roots` it sits under, else as given.
+fn relative_to(path: &str, roots: &[String]) -> String {
+    for root in roots {
+        let root = root.trim_end_matches('/');
+        if let Some(rest) = path.strip_prefix(root).and_then(|r| r.strip_prefix('/')) {
+            return rest.to_string();
+        }
+    }
+    path.trim_start_matches("./").to_string()
+}
+
+/// Parse the jest-shaped JSON both vitest (`--reporter=json`) and jest
+/// (`--json`) write. Pure: `roots` are the run's directory spellings, used to
+/// make the report's absolute file names relative.
+fn parse_js_report(text: &str, roots: &[String]) -> Result<JsReport, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("the JSON report did not parse: {e}"))?;
+    let files = value
+        .get("testResults")
+        .and_then(|v| v.as_array())
+        .ok_or("the JSON report has no testResults")?;
+    let mut report = JsReport::default();
+    let mut failing: BTreeSet<String> = BTreeSet::new();
+    let text_of = |v: Option<&serde_json::Value>| -> String {
+        match v {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(serde_json::Value::Array(items)) => items
+                .iter()
+                .filter_map(|i| i.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        }
+    };
+    for file in files {
+        let name = file.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let rel = relative_to(name, roots);
+        let tests = file
+            .get("assertionResults")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut any_failed = false;
+        for test in &tests {
+            report.total += 1;
+            if test.get("status").and_then(|v| v.as_str()) != Some("failed") {
+                continue;
+            }
+            any_failed = true;
+            let mut titles: Vec<String> = test
+                .get("ancestorTitles")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|t| t.as_str())
+                        .filter(|t| !t.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            match test.get("title").and_then(|v| v.as_str()) {
+                Some(title) => titles.push(title.to_string()),
+                None => titles.push(text_of(test.get("fullName"))),
+            }
+            let id = format!("{rel} > {}", titles.join(" > "));
+            report
+                .outputs
+                .insert(id.clone(), text_of(test.get("failureMessages")));
+            failing.insert(id);
+        }
+        // A file that failed to load (syntax error, failed import) has no
+        // failed test of its own; it still fails.
+        if !any_failed && file.get("status").and_then(|v| v.as_str()) == Some("failed") {
+            let id = format!("{rel} > {JS_SUITE_FAILED}");
+            report
+                .outputs
+                .insert(id.clone(), text_of(file.get("message")));
+            failing.insert(id);
+        }
+    }
+    report.failing = failing.into_iter().collect();
+    Ok(report)
+}
+
+/// The file part of a JS failing id.
+fn js_file_of(id: &str) -> &str {
+    id.split(" > ").next().unwrap_or(id)
+}
+
+/// The text of the test titled `title` in a JS test file: from the line that
+/// calls `it`/`test` with that title to where its brackets close, at most
+/// `max_lines`. Pure; `None` when no such call is found.
+fn js_test_source(text: &str, title: &str, max_lines: usize) -> Option<String> {
+    if title.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let quoted = [
+        format!("'{title}'"),
+        format!("\"{title}\""),
+        format!("`{title}`"),
+    ];
+    let start = lines.iter().position(|line| {
+        let t = line.trim_start();
+        (t.starts_with("it") || t.starts_with("test")) && quoted.iter().any(|q| t.contains(q))
+    })?;
+    let mut depth: i64 = 0;
+    let mut end = start;
+    for (i, line) in lines.iter().enumerate().skip(start) {
+        for c in line.chars() {
+            match c {
+                '(' | '{' | '[' => depth += 1,
+                ')' | '}' | ']' => depth -= 1,
+                _ => {}
+            }
+        }
+        end = i;
+        if depth <= 0 {
+            break;
+        }
+    }
+    let body = &lines[start..=end];
+    if body.len() > max_lines {
+        let mut out = body[..max_lines].join("\n");
+        out.push_str(&format!("\n  ... ({} more lines)", body.len() - max_lines));
+        Some(out)
+    } else {
+        Some(body.join("\n"))
+    }
+}
+
+fn js_failure_context(cwd: &Path, id: &str, outputs: &BTreeMap<String, String>) -> FailureContext {
+    let name = id.rsplit(" > ").next().unwrap_or(id).to_string();
+    let source = std::fs::canonicalize(cwd)
+        .ok()
+        .and_then(|root| checkout_file(&root, js_file_of(id)))
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| js_test_source(&text, &name, FAILURE_SOURCE_MAX_LINES))
+        .unwrap_or_default();
+    let plain = ANSI_RE.replace_all(outputs.get(id).map_or("", String::as_str), "");
+    let lines: Vec<&str> = plain.lines().collect();
+    let skip = lines.len().saturating_sub(FAILURE_OUTPUT_MAX_LINES);
+    FailureContext {
+        id: id.to_string(),
+        name,
+        source,
+        output: lines[skip..].join("\n").trim_end().to_string(),
+    }
+}
+
+/// One JS run's outcome.
+struct JsRun {
+    command: String,
+    status: BaselineStatus,
+    reason: String,
+    ids: Vec<String>,
+    outputs: BTreeMap<String, String>,
+}
+
+/// Turn a finished JS run and its report into an outcome. A timeout, a
+/// runner that did not start, or a run without a readable report is
+/// `unverified` (an environment outcome), never a pass or a failure. Pure.
+fn classify_js(
+    runner: JsRunner,
+    run: &RunResult,
+    report: Option<&str>,
+    roots: &[String],
+    secs: u64,
+) -> (BaselineStatus, String, JsReport) {
+    let unverified = |reason: String| (BaselineStatus::Unverified, reason, JsReport::default());
+    let name = runner.name();
+    match &run.end {
+        RunEnd::TimedOut => {
+            return unverified(format!("timeout: the {name} run did not finish in {secs}s"))
+        }
+        RunEnd::SpawnError(error) => {
+            return unverified(format!("runner_unavailable: {name} did not start: {error}"))
+        }
+        RunEnd::Exited => {}
+    }
+    let tail: String = {
+        let chars: Vec<char> = run.output.chars().collect();
+        chars[chars.len().saturating_sub(2000)..].iter().collect()
+    };
+    let exit = run.exit.map_or("signal".to_string(), |c| c.to_string());
+    let parsed = match report.map(|text| parse_js_report(text, roots)) {
+        Some(Ok(parsed)) => parsed,
+        Some(Err(why)) => return unverified(format!("runner_failed: {why} (exit {exit}): {tail}")),
+        None => {
+            return unverified(format!(
+                "runner_failed: {name} wrote no JSON report (exit {exit}): {tail}"
+            ))
+        }
+    };
+    if parsed.failing.is_empty() && parsed.total == 0 {
+        return unverified(format!(
+            "runner_failed: no tests were collected (exit {exit})"
+        ));
+    }
+    if parsed.failing.is_empty() && run.exit != Some(0) {
+        return unverified(format!(
+            "runner_failed: {name} exited {exit} but its report names no failing test: {tail}"
+        ));
+    }
+    if parsed.failing.len() > BASELINE_MAX_IDS {
+        return unverified(format!(
+            "too_many_failures: {} failing ids (more than {BASELINE_MAX_IDS}) points at the \
+             environment, not at the code",
+            parsed.failing.len()
+        ));
+    }
+    (BaselineStatus::Verified, String::new(), parsed)
+}
+
+/// Run `files` with `runner` in `cwd`, with `env_source`'s environment.
+#[allow(clippy::too_many_arguments)]
+async fn run_js(
+    runner: JsRunner,
+    bin: &Path,
+    cwd: &Path,
+    env_source: &Path,
+    files: &[String],
+    scratch: &Path,
+    label: &str,
+    secs: u64,
+) -> JsRun {
+    let report = scratch.join(format!("{label}-report.json"));
+    let _ = std::fs::remove_file(&report);
+    let command = js_command(runner, bin, &report, files);
+    let mut env = run_env(cwd, env_source, RunnerKind::Node);
+    env.push(("CI".to_string(), "1".to_string()));
+    let run = run_command(&command, cwd, &env, secs).await;
+    let text = std::fs::read_to_string(&report).ok();
+    let mut roots = vec![cwd.display().to_string()];
+    if let Ok(canon) = std::fs::canonicalize(cwd) {
+        roots.push(canon.display().to_string());
+    }
+    let (status, reason, parsed) = classify_js(runner, &run, text.as_deref(), &roots, secs);
+    JsRun {
+        command,
+        status,
+        reason,
+        ids: parsed.failing,
+        outputs: parsed.outputs,
+    }
+}
+
+/// Which of `files` exist at `commit` in `worktree`'s repository.
+async fn files_at_commit(worktree: &Path, commit: &str, files: &[String]) -> Vec<String> {
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let output = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(["ls-tree", "-r", "--name-only", commit, "--"])
+        .args(files)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await;
+    let listed: BTreeSet<String> = match output {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect(),
+        _ => return Vec::new(),
+    };
+    files
+        .iter()
+        .filter(|f| listed.contains(*f))
+        .cloned()
+        .collect()
+}
+
+/// H5: the JS/TS touched-tests check of a candidate in `worktree` (its final
+/// tree), against `base_commit`. `None` when there is nothing to say: the
+/// switch is off, the repository has no root `package.json`, or no test file
+/// is selected. Bounded runs share the candidate-check wall.
+pub async fn js_touched_on_candidate(
+    worktree: &Path,
+    base_commit: &str,
+    changed: &[String],
+) -> Option<TouchedFileTests> {
+    let deadline = candidate_check_wall(
+        super::goal_engine::remaining_run_wall(),
+        super::goal_engine::run_wall_reserve(),
+    )
+    .map(|available| Instant::now() + available);
+    js_touched_with_deadline(
+        worktree,
+        base_commit,
+        changed,
+        TOUCHED_TIME_BOX_SECS,
+        deadline,
+    )
+    .await
+}
+
+async fn js_touched_with_deadline(
+    worktree: &Path,
+    base_commit: &str,
+    changed: &[String],
+    time_box_secs: u64,
+    deadline: Option<Instant>,
+) -> Option<TouchedFileTests> {
+    if !touched_enabled() {
+        return None;
+    }
+    let detected = detect_js_runner(worktree)?;
+    let tree_files: Vec<String> = {
+        let dir = worktree.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            git_output(
+                &dir,
+                &["ls-files", "--cached", "--others", "--exclude-standard"],
+            )
+        })
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+    };
+    let (files, total) = js_selection(changed, &tree_files);
+    if files.is_empty() {
+        return None;
+    }
+    let note = if total > files.len() {
+        format!(
+            "selection capped: {} of {total} matching test files were run",
+            files.len()
+        )
+    } else {
+        String::new()
+    };
+    let unverified = |files: Vec<String>, reason: String, runner: &str| {
+        let mut out = TouchedFileTests::unverified(files, reason);
+        out.runner = runner.to_string();
+        out.selection_note = note.clone();
+        out
+    };
+    let (runner, bin) = match detected {
+        Ok(found) => found,
+        Err(reason) => return Some(unverified(files, reason, "")),
+    };
+    let secs_left = || deadline.map_or(time_box_secs, |d| timeout_secs_left(d, time_box_secs));
+    let started = Instant::now();
+    let scratch = match tempfile::Builder::new()
+        .prefix("permagent-js-touched-")
+        .tempdir()
+    {
+        Ok(scratch) => scratch,
+        Err(error) => {
+            return Some(unverified(
+                files,
+                format!("runner_unavailable: no scratch directory: {error}"),
+                runner.name(),
+            ))
+        }
+    };
+    let secs = secs_left();
+    if secs == 0 {
+        return Some(unverified(
+            files,
+            "timeout: no candidate-check wall remains for the JS touched tests".into(),
+            runner.name(),
+        ));
+    }
+    let after = run_js(
+        runner,
+        &bin,
+        worktree,
+        worktree,
+        &files,
+        scratch.path(),
+        "candidate",
+        secs,
+    )
+    .await;
+    let mut out = unverified(files.clone(), String::new(), runner.name());
+    out.command = after.command.clone();
+    out.status_after = Some(after.status);
+    out.reason_after = after.reason.clone();
+    if after.status != BaselineStatus::Verified {
+        out.reason = format!(
+            "not compared: the candidate run did not finish: {}",
+            after.reason
+        );
+        out.duration_secs = started.elapsed().as_secs();
+        return Some(out);
+    }
+    out.failing_ids_after = Some(after.ids.clone());
+    // Only the files that fail on the candidate need a base run, and only the
+    // ones that exist there; a file new on the candidate has no base.
+    let failing_files: Vec<String> = files
+        .iter()
+        .filter(|f| after.ids.iter().any(|id| js_file_of(id) == f.as_str()))
+        .cloned()
+        .collect();
+    let on_base = files_at_commit(worktree, base_commit, &failing_files).await;
+    if after.ids.is_empty() {
+        out.status = BaselineStatus::Verified;
+        out.reason = "base not run: no selected test fails on the candidate".into();
+    } else if on_base.is_empty() {
+        out.status = BaselineStatus::Verified;
+        out.reason = "base not run: every failing test file is new on the candidate".into();
+    } else {
+        let secs = secs_left();
+        let dest = scratch.path().join("base");
+        if secs == 0 {
+            out.reason = "timeout: no candidate-check wall remains for the base run".into();
+        } else if let Err(error) = add_detached(worktree, &dest, base_commit).await {
+            remove_detached(worktree, &dest).await;
+            out.reason = format!("base_checkout_failed: {error}");
+        } else {
+            // The base checkout uses the candidate's installed packages.
+            let link = dest.join("node_modules");
+            if !link.exists() {
+                link_dir(&worktree.join("node_modules"), &link);
+            }
+            let base_bin = link.join(".bin").join(runner.name());
+            let before = run_js(
+                runner,
+                &base_bin,
+                &dest,
+                worktree,
+                &on_base,
+                scratch.path(),
+                "base",
+                secs,
+            )
+            .await;
+            if link.is_symlink() {
+                let _ = std::fs::remove_file(&link);
+            }
+            remove_detached(worktree, &dest).await;
+            out.status = before.status;
+            out.reason = before.reason;
+            out.failing_ids_before = before.ids;
+        }
+    }
+    out.duration_secs = started.elapsed().as_secs();
+    let newly = out.newly_failing();
+    out.failures = newly
+        .new
+        .iter()
+        .take(FAILURE_MAX_TESTS)
+        .map(|id| js_failure_context(worktree, id, &after.outputs))
+        .collect();
+    Some(out)
+}
+
+#[cfg(unix)]
+fn link_dir(target: &Path, link: &Path) {
+    let _ = std::os::unix::fs::symlink(target, link);
+}
+
+#[cfg(not(unix))]
+fn link_dir(_target: &Path, _link: &Path) {}
+
+/// Whether `touched` is an H5 JS record (its runner is vitest or jest).
+fn is_js_touched(touched: &TouchedFileTests) -> bool {
+    matches!(touched.runner.as_str(), "vitest" | "jest")
+        || touched.reason.starts_with(REASON_NO_JS_RUNNER)
+}
+
+/// Put `js` on the candidate record unless that already carries failures.
+fn attach_touched(after: &mut BaselineTests, js: TouchedFileTests) {
+    if after
+        .touched_file_tests
+        .as_ref()
+        .is_none_or(|t| t.failures.is_empty())
+    {
+        after.touched_file_tests = Some(js);
+    }
+}
+
+/// H5: fold the JS touched-tests check into the evidence the acceptance filter
+/// compares: `baseline` (the card's X1 record) and `after` (the X1 command
+/// re-run on the candidate). Returns the pair the filter should use. Pure.
+///
+/// - both runs compared, X1 measured on both sides: the JS ids join each side;
+/// - both runs compared and a test newly fails: that is conclusive on its own,
+///   whatever X1 says;
+/// - both runs compared and clean, X1 not measured and not another runner's
+///   (empty or `node`) and its base record not `ok`: the JS check is the
+///   repository's measurement;
+/// - a timeout or a crash on either side: the candidate's check is not a pass,
+///   unless X1 already found a newly failing test;
+/// - no supported runner: nothing changes (never a pass on its own).
+pub fn fold_js_touched(
+    baseline: Option<BaselineTests>,
+    after: Option<BaselineTests>,
+    js: TouchedFileTests,
+) -> (Option<BaselineTests>, Option<BaselineTests>) {
+    let newly = js.newly_failing();
+    let x1_measured = baseline.as_ref().is_some_and(BaselineTests::is_ok)
+        && after.as_ref().is_some_and(BaselineTests::is_ok);
+    if newly.comparable {
+        if x1_measured {
+            return match (baseline, after) {
+                (Some(mut base), Some(mut cand)) => {
+                    let mut ids: BTreeSet<String> = base.failing_ids.iter().cloned().collect();
+                    ids.extend(js.failing_ids_before.iter().cloned());
+                    base.failing_ids = ids.into_iter().collect();
+                    let mut ids: BTreeSet<String> = cand.failing_ids.iter().cloned().collect();
+                    ids.extend(js.failing_ids_after.iter().flatten().cloned());
+                    cand.failing_ids = ids.into_iter().collect();
+                    attach_touched(&mut cand, js);
+                    (Some(base), Some(cand))
+                }
+                // Not reached: x1_measured means both runs are present.
+                unchanged => unchanged,
+            };
+        }
+        let x1_other_runner = baseline
+            .as_ref()
+            .is_some_and(|b| !b.runner.is_empty() && b.runner != "node");
+        let x1_base_ok = baseline.as_ref().is_some_and(BaselineTests::is_ok);
+        if !newly.new.is_empty() || (!x1_other_runner && !x1_base_ok) {
+            let base = js.as_baseline();
+            let mut cand = base.clone();
+            cand.failing_ids = js.failing_ids_after.clone().unwrap_or_default();
+            cand.reason = js.reason_after.clone();
+            cand.touched_file_tests = Some(js);
+            return (Some(base), Some(cand));
+        }
+        let mut after = after;
+        if let Some(cand) = after.as_mut() {
+            attach_touched(cand, js);
+        }
+        return (baseline, after);
+    }
+    let environment = !js.reason.starts_with(REASON_NO_JS_RUNNER);
+    let mut after = after;
+    if let Some(cand) = after.as_mut() {
+        let primary_new = baseline
+            .as_ref()
+            .is_some_and(|b| !newly_failing(b, &cand.failing_ids).new.is_empty());
+        if environment && cand.is_ok() && !primary_new {
+            cand.status = BaselineStatus::Unverified;
+            cand.reason = format!(
+                "the {} touched-tests check did not complete: {}",
+                if js.runner.is_empty() {
+                    "JS"
+                } else {
+                    js.runner.as_str()
+                },
+                js.reason
+            );
+            cand.failing_ids.clear();
+            cand.passing_count = None;
+        }
+        attach_touched(cand, js);
+    }
+    (baseline, after)
 }
 
 #[cfg(test)]
@@ -3477,6 +4259,7 @@ mod tests {
             reason_after: String::new(),
             duration_secs: 0,
             failures: Vec::new(),
+            selection_note: String::new(),
         }
     }
 
@@ -4119,6 +4902,7 @@ mod tests {
             reason_after: String::new(),
             duration_secs: 1,
             failures: Vec::new(),
+            selection_note: String::new(),
         }
     }
 
@@ -4739,5 +5523,571 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
             ),
             "external_service_failure"
         );
+    }
+
+    // --- H5: JS/TS touched tests ---
+
+    #[test]
+    fn h5_runner_detection_prefers_vitest_then_jest_then_none() {
+        let vitest_dep = r#"{"devDependencies": {"vitest": "^2.0.0", "jest": "^29"}}"#;
+        assert_eq!(js_runner_of_package(vitest_dep), Some(JsRunner::Vitest));
+        let vitest_script = r#"{"scripts": {"test": "vitest run"}}"#;
+        assert_eq!(js_runner_of_package(vitest_script), Some(JsRunner::Vitest));
+        let jest = r#"{"dependencies": {"jest": "29"}, "scripts": {"test": "jest"}}"#;
+        assert_eq!(js_runner_of_package(jest), Some(JsRunner::Jest));
+        let mocha = r#"{"devDependencies": {"mocha": "10"}, "scripts": {"test": "mocha"}}"#;
+        assert_eq!(js_runner_of_package(mocha), None);
+        assert_eq!(js_runner_of_package("not json"), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        // No package.json: not a JS repository, nothing to say.
+        assert!(detect_js_runner(dir.path()).is_none());
+        std::fs::write(dir.path().join("package.json"), mocha).unwrap();
+        let none = detect_js_runner(dir.path()).unwrap().unwrap_err();
+        assert!(none.starts_with(REASON_NO_JS_RUNNER), "{none}");
+        assert!(none.contains("no supported JS runner"), "{none}");
+        // Declared but not installed: never installed here.
+        std::fs::write(dir.path().join("package.json"), vitest_dep).unwrap();
+        let missing = detect_js_runner(dir.path()).unwrap().unwrap_err();
+        assert!(missing.starts_with(REASON_NO_JS_RUNNER), "{missing}");
+        assert!(missing.contains("node_modules/.bin/vitest"), "{missing}");
+        std::fs::create_dir_all(dir.path().join("node_modules/.bin")).unwrap();
+        std::fs::write(dir.path().join("node_modules/.bin/vitest"), "").unwrap();
+        let (runner, bin) = detect_js_runner(dir.path()).unwrap().unwrap();
+        assert_eq!(runner, JsRunner::Vitest);
+        assert!(bin.ends_with("node_modules/.bin/vitest"));
+    }
+
+    #[test]
+    fn h5_selection_takes_touched_tests_and_the_siblings_of_touched_sources() {
+        let tree: Vec<String> = [
+            "src/pages/homepage.jsx",
+            "src/pages/homepageParity.test.jsx",
+            "src/pages/homepage.spec.tsx",
+            "src/pages/__tests__/homepage.js",
+            "src/pages/about.test.jsx",
+            "src/pages/edited.test.js",
+            "src/util/__tests__/fmt.test.ts",
+            "node_modules/x/homepage.test.js",
+            "tests/test_py.py",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let changed: Vec<String> = [
+            "src/pages/edited.test.js",
+            "src/pages/deleted.test.js",
+            "src/pages/homepage.jsx",
+            "README.md",
+            "tests/test_py.py",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let (files, total) = js_selection(&changed, &tree);
+        assert_eq!(
+            files,
+            vec![
+                "src/pages/edited.test.js",
+                "src/pages/__tests__/homepage.js",
+                "src/pages/homepage.spec.tsx",
+                "src/pages/homepageParity.test.jsx",
+            ]
+        );
+        assert_eq!(total, 4);
+        assert!(is_js_test_file("src/util/__tests__/fmt.test.ts"));
+        assert!(!is_js_test_file("node_modules/x/homepage.test.js"));
+        assert!(!is_js_test_file("src/pages/homepage.jsx"));
+
+        // Capped, and the total says by how much.
+        let many: Vec<String> = (0..20).map(|i| format!("src/t{i:02}.test.ts")).collect();
+        let (capped, total) = js_selection(&many, &many);
+        assert_eq!(capped.len(), JS_TOUCHED_MAX_FILES);
+        assert_eq!(total, 20);
+    }
+
+    const H5_VITEST_REPORT: &str = r#"{
+      "numTotalTests": 4, "numFailedTests": 2, "numPassedTests": 2, "success": false,
+      "testResults": [
+        {"name": "/work/repo/src/pages/homepageParity.test.jsx", "status": "failed", "message": "",
+         "assertionResults": [
+           {"ancestorTitles": ["Homepage parity"], "fullName": "Homepage parity renders three intent cards",
+            "title": "renders three intent cards", "status": "failed",
+            "failureMessages": ["AssertionError: expected [ 1, 2, 3, 4 ] to have a length of 3 but got 4"]},
+           {"ancestorTitles": ["Homepage parity"], "fullName": "Homepage parity has a hero",
+            "title": "has a hero", "status": "passed", "failureMessages": []}
+         ]},
+        {"name": "/private/work/repo/src/broken.test.js", "status": "failed",
+         "message": "SyntaxError: Unexpected token", "assertionResults": []},
+        {"name": "/work/repo/src/ok.test.js", "status": "passed", "message": "",
+         "assertionResults": [
+           {"ancestorTitles": [], "fullName": "adds", "title": "adds", "status": "passed", "failureMessages": []},
+           {"ancestorTitles": [], "fullName": "later", "title": "later", "status": "skipped", "failureMessages": []}
+         ]}
+      ]}"#;
+
+    const H5_JEST_REPORT: &str = r#"{
+      "numFailedTests": 1, "numTotalTests": 2, "success": false,
+      "testResults": [
+        {"name": "/work/repo/src/sum.test.js", "status": "failed", "message": "● sum › adds",
+         "assertionResults": [
+           {"ancestorTitles": ["sum", "positive"], "fullName": "sum positive adds", "title": "adds",
+            "status": "failed", "failureMessages": ["Error: expect(received).toBe(expected)\n\nExpected: 3\nReceived: 4"]},
+           {"ancestorTitles": ["sum"], "fullName": "sum zero", "title": "zero",
+            "status": "passed", "failureMessages": []}
+         ]}
+      ]}"#;
+
+    #[test]
+    fn h5_parses_vitest_and_jest_json_reports() {
+        let roots = vec!["/work/repo".to_string(), "/private/work/repo/".to_string()];
+        let vitest = parse_js_report(H5_VITEST_REPORT, &roots).unwrap();
+        assert_eq!(
+            vitest.failing,
+            vec![
+                "src/broken.test.js > (the test file failed to run)",
+                "src/pages/homepageParity.test.jsx > Homepage parity > renders three intent cards",
+            ]
+        );
+        assert_eq!(vitest.total, 4);
+        assert!(vitest.outputs
+            ["src/pages/homepageParity.test.jsx > Homepage parity > renders three intent cards"]
+            .contains("got 4"));
+        assert!(
+            vitest.outputs["src/broken.test.js > (the test file failed to run)"]
+                .contains("SyntaxError")
+        );
+
+        let jest = parse_js_report(H5_JEST_REPORT, &roots).unwrap();
+        assert_eq!(
+            jest.failing,
+            vec!["src/sum.test.js > sum > positive > adds"]
+        );
+        assert_eq!(jest.total, 2);
+        assert!(jest.outputs["src/sum.test.js > sum > positive > adds"].contains("Received: 4"));
+
+        assert!(parse_js_report("{}", &roots).is_err());
+        assert!(parse_js_report("garbage", &roots).is_err());
+    }
+
+    fn h5_run(end: RunEnd, exit: Option<i32>) -> RunResult {
+        RunResult {
+            exit,
+            output: "some output".into(),
+            end,
+        }
+    }
+
+    #[test]
+    fn h5_timeouts_crashes_and_missing_reports_are_environment_outcomes() {
+        let roots = vec!["/work/repo".to_string()];
+        let v = JsRunner::Vitest;
+        let (status, reason, _) = classify_js(v, &h5_run(RunEnd::TimedOut, None), None, &roots, 9);
+        assert_eq!(status, BaselineStatus::Unverified);
+        assert!(reason.starts_with("timeout:"), "{reason}");
+        let (status, reason, _) = classify_js(
+            v,
+            &h5_run(RunEnd::SpawnError("no such file".into()), None),
+            None,
+            &roots,
+            9,
+        );
+        assert_eq!(status, BaselineStatus::Unverified);
+        assert!(reason.starts_with("runner_unavailable:"), "{reason}");
+        let (status, reason, _) = classify_js(v, &h5_run(RunEnd::Exited, Some(1)), None, &roots, 9);
+        assert_eq!(status, BaselineStatus::Unverified);
+        assert!(reason.contains("no JSON report"), "{reason}");
+        // Exit 1 and a report with no failing test: something else went wrong.
+        let clean = r#"{"testResults": [{"name": "/work/repo/a.test.js", "status": "passed",
+            "assertionResults": [{"title": "x", "status": "passed"}]}]}"#;
+        let (status, _, _) =
+            classify_js(v, &h5_run(RunEnd::Exited, Some(1)), Some(clean), &roots, 9);
+        assert_eq!(status, BaselineStatus::Unverified);
+        let (status, _, report) =
+            classify_js(v, &h5_run(RunEnd::Exited, Some(0)), Some(clean), &roots, 9);
+        assert_eq!(status, BaselineStatus::Verified);
+        assert!(report.failing.is_empty());
+        let (status, _, report) = classify_js(
+            v,
+            &h5_run(RunEnd::Exited, Some(1)),
+            Some(H5_VITEST_REPORT),
+            &roots,
+            9,
+        );
+        assert_eq!(status, BaselineStatus::Verified);
+        assert_eq!(report.failing.len(), 2);
+    }
+
+    fn h5_js(before: &[&str], after: Option<&[&str]>) -> TouchedFileTests {
+        let mut js = TouchedFileTests::unverified(vec!["src/a.test.js".into()], String::new());
+        js.runner = "vitest".into();
+        js.command = "vitest run".into();
+        js.status = BaselineStatus::Verified;
+        js.failing_ids_before = before.iter().map(|s| s.to_string()).collect();
+        js.failing_ids_after = after.map(|a| a.iter().map(|s| s.to_string()).collect());
+        js.status_after = Some(if after.is_some() {
+            BaselineStatus::Verified
+        } else {
+            BaselineStatus::Unverified
+        });
+        js
+    }
+
+    #[test]
+    fn h5_only_tests_not_failing_on_the_base_are_regressions() {
+        let js = h5_js(
+            &["src/a.test.js > old"],
+            Some(
+                &[
+                    "src/a.test.js > old",
+                    "src/a.test.js > new",
+                    "src/n.test.js > t",
+                ][..],
+            ),
+        );
+        let newly = js.newly_failing();
+        assert!(newly.comparable);
+        assert_eq!(newly.new, vec!["src/a.test.js > new", "src/n.test.js > t"]);
+        assert_eq!(newly.pre_existing, vec!["src/a.test.js > old"]);
+    }
+
+    #[test]
+    fn h5_fold_puts_js_regressions_into_the_filter_evidence() {
+        // X1 unverified (the JS repo's `npm test` said nothing usable): a JS
+        // regression is conclusive on its own.
+        let mut x1 = BaselineTests::unverified("runner_failed: no failing test named");
+        x1.runner = "node".into();
+        let js = h5_js(
+            &["src/a.test.js > old"],
+            Some(&["src/a.test.js > old", "src/a.test.js > new"][..]),
+        );
+        let (base, after) = fold_js_touched(Some(x1), None, js);
+        let (base, after) = (base.unwrap(), after.unwrap());
+        assert!(base.is_ok() && after.is_ok());
+        let newly = newly_failing(&base, &after.failing_ids);
+        assert_eq!(newly.new, vec!["src/a.test.js > new"]);
+        assert_eq!(after.touched_file_tests.unwrap().runner, "vitest");
+
+        // Clean, with nothing else measured: the JS check stands in.
+        let js = h5_js(&[], Some(&[][..]));
+        let (base, after) = fold_js_touched(None, None, js);
+        assert!(base.unwrap().is_ok());
+        assert!(after.unwrap().failing_ids.is_empty());
+
+        // Clean, but X1 is another runner's and unmeasured: unchanged.
+        let mut py = BaselineTests::unverified("environment: import failed");
+        py.runner = "pytest".into();
+        let (base, after) = fold_js_touched(Some(py), None, h5_js(&[], Some(&[][..])));
+        assert!(!base.unwrap().is_ok());
+        assert!(after.is_none());
+
+        // X1 measured on both sides: the JS ids join each side, and only the
+        // new one is newly failing.
+        let x1 = ok_record(&["t.py::pre"]);
+        let mut cand = ok_record(&["t.py::pre"]);
+        cand.tree_hash = "tip".into();
+        let js = h5_js(
+            &["src/a.test.js > old"],
+            Some(&["src/a.test.js > old", "src/a.test.js > new"][..]),
+        );
+        let (base, after) = fold_js_touched(Some(x1), Some(cand), js);
+        let (base, after) = (base.unwrap(), after.unwrap());
+        assert!(base
+            .failing_ids
+            .contains(&"src/a.test.js > old".to_string()));
+        let newly = newly_failing(&base, &after.failing_ids);
+        assert_eq!(newly.new, vec!["src/a.test.js > new"]);
+        assert_eq!(newly.pre_existing.len(), 2);
+    }
+
+    #[test]
+    fn h5_fold_never_turns_an_unfinished_or_unsupported_check_into_a_pass() {
+        // A timeout on the candidate: X1's pass is not a pass any more.
+        let mut js = h5_js(&[], None);
+        js.status = BaselineStatus::Unverified;
+        js.reason = "not compared: the candidate run did not finish: timeout: 9s".into();
+        js.reason_after = "timeout: the vitest run did not finish in 9s".into();
+        let (base, after) = fold_js_touched(Some(ok_record(&[])), Some(ok_record(&[])), js.clone());
+        assert!(base.unwrap().is_ok());
+        let after = after.unwrap();
+        assert!(!after.is_ok());
+        assert!(after.reason.contains("timeout"), "{}", after.reason);
+        // ... unless X1 already found a newly failing test.
+        let (_, after) =
+            fold_js_touched(Some(ok_record(&[])), Some(ok_record(&["t.py::broke"])), js);
+        assert!(after.unwrap().is_ok());
+        // No supported runner: the evidence is left as it was.
+        let none = TouchedFileTests::unverified(
+            vec!["src/a.test.js".into()],
+            format!("{REASON_NO_JS_RUNNER}: package.json names neither vitest nor jest"),
+        );
+        let (base, after) = fold_js_touched(None, None, none.clone());
+        assert!(base.is_none() && after.is_none());
+        let (_, after) = fold_js_touched(Some(ok_record(&[])), Some(ok_record(&[])), none);
+        let after = after.unwrap();
+        assert!(after.is_ok());
+        assert!(after.touched_file_tests.is_some());
+    }
+
+    #[test]
+    fn h5_send_back_quotes_the_js_test_and_its_assertion() {
+        let text = "import { it, expect } from 'vitest'\n\
+describe('Homepage parity', () => {\n\
+  it('renders three intent cards', () => {\n\
+    const cards = render()\n\
+    expect(cards).toHaveLength(3)\n\
+  })\n\
+  it('has a hero', () => {})\n\
+})\n";
+        let source = js_test_source(text, "renders three intent cards", 40).unwrap();
+        assert!(source.contains("toHaveLength(3)"));
+        assert!(!source.contains("has a hero"));
+        let mut js = h5_js(
+            &[],
+            Some(&["src/h.test.jsx > Homepage parity > renders three intent cards"][..]),
+        );
+        js.failures = vec![FailureContext {
+            id: "src/h.test.jsx > Homepage parity > renders three intent cards".into(),
+            name: "renders three intent cards".into(),
+            source,
+            output: "expected 4 to be 3".into(),
+        }];
+        let mut record = ok_record(&[]);
+        record.touched_file_tests = Some(js);
+        let back = newly_failing_send_back(&record).unwrap();
+        assert!(back.contains("did not fail on the base"));
+        assert!(back.contains("expected 4 to be 3"));
+        assert!(!back.contains("do not edit them"));
+    }
+
+    /// A stand-in vitest: a test file passes when its `EXPECT=n` equals the
+    /// `COUNT=n` in `src/home.jsx`. Writes the jest-shaped JSON report.
+    const H5_FAKE_VITEST: &str = r#"#!/bin/sh
+out=""
+files=""
+for a in "$@"; do
+  case "$a" in
+    --outputFile=*) out="${a#--outputFile=}" ;;
+    run|--reporter=json) ;;
+    *) files="$files $a" ;;
+  esac
+done
+here="$(pwd -P)"
+count="$(sed -n 's/.*COUNT=\([0-9]*\).*/\1/p' src/home.jsx)"
+sep=""
+failed=0
+printf '{"testResults": [' > "$out"
+for f in $files; do
+  exp="$(sed -n 's/.*EXPECT=\([0-9]*\).*/\1/p' "$f")"
+  if [ "$exp" = "$count" ]; then st=passed; else st=failed; failed=1; fi
+  printf '%s{"name": "%s/%s", "status": "%s", "assertionResults": [{"ancestorTitles": ["home"], "title": "count", "status": "%s", "failureMessages": ["expected %s got %s"]}]}' "$sep" "$here" "$f" "$st" "$st" "$exp" "$count" >> "$out"
+  sep=","
+done
+printf ']}' >> "$out"
+exit $failed
+"#;
+
+    #[tokio::test]
+    async fn h5_candidate_regressions_are_measured_against_the_base_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["config", "user.email", "t@t.t"]);
+        git(&repo, &["config", "user.name", "t"]);
+        std::fs::write(repo.join(".gitignore"), "node_modules/\n").unwrap();
+        std::fs::write(
+            repo.join("package.json"),
+            r#"{"scripts": {"test": "vitest run"}}"#,
+        )
+        .unwrap();
+        std::fs::write(repo.join("src/home.jsx"), "// COUNT=3\n").unwrap();
+        std::fs::write(repo.join("src/home.test.jsx"), "// EXPECT=3\n").unwrap();
+        // Fails on the base too: pre-existing, not a regression.
+        std::fs::write(repo.join("src/homeLegacy.test.jsx"), "// EXPECT=9\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "base"]);
+        let base = git(&repo, &["rev-parse", "HEAD"]);
+        // The candidate changes the count, edits the test without fixing it,
+        // and adds a new failing test file.
+        std::fs::write(repo.join("src/home.jsx"), "// COUNT=4\n").unwrap();
+        std::fs::write(repo.join("src/home.test.jsx"), "// edited\n// EXPECT=3\n").unwrap();
+        std::fs::write(repo.join("src/new.test.jsx"), "// EXPECT=5\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "candidate"]);
+        let bin = repo.join("node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("vitest"), H5_FAKE_VITEST).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(bin.join("vitest"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        let changed: Vec<String> = ["src/home.jsx", "src/home.test.jsx", "src/new.test.jsx"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let js = js_touched_with_deadline(&repo, &base, &changed, 60, None)
+            .await
+            .expect("a JS repository with selected tests");
+        assert_eq!(js.runner, "vitest");
+        assert_eq!(js.status, BaselineStatus::Verified, "{}", js.reason);
+        assert_eq!(
+            js.status_after,
+            Some(BaselineStatus::Verified),
+            "{}",
+            js.reason_after
+        );
+        assert_eq!(
+            js.failing_ids_before,
+            vec!["src/homeLegacy.test.jsx > home > count"]
+        );
+        let newly = js.newly_failing();
+        assert_eq!(
+            newly.new,
+            vec![
+                "src/home.test.jsx > home > count",
+                "src/new.test.jsx > home > count"
+            ]
+        );
+        assert_eq!(
+            newly.pre_existing,
+            vec!["src/homeLegacy.test.jsx > home > count"]
+        );
+        assert_eq!(js.failures.len(), 2);
+        assert!(js.failures[0].output.contains("expected 3 got 4"));
+        // The base checkout is gone and the shared node_modules survived it.
+        assert!(bin.join("vitest").is_file());
+        assert!(!git(&repo, &["worktree", "list"]).contains("permagent-js-touched-"));
+
+        // Through the fold, with nothing else measured: the filter's evidence.
+        let (b, a) = fold_js_touched(None, None, js);
+        let after = a.unwrap();
+        assert_eq!(newly_failing(&b.unwrap(), &after.failing_ids).new.len(), 2);
+
+        // A fixed candidate: nothing fails, the base is not even run.
+        std::fs::write(repo.join("src/home.test.jsx"), "// EXPECT=4\n").unwrap();
+        std::fs::write(repo.join("src/new.test.jsx"), "// EXPECT=4\n").unwrap();
+        std::fs::write(repo.join("src/homeLegacy.test.jsx"), "// EXPECT=4\n").unwrap();
+        let js = js_touched_with_deadline(&repo, &base, &changed, 60, None)
+            .await
+            .unwrap();
+        assert!(js.newly_failing().comparable);
+        assert!(js.newly_failing().new.is_empty());
+        assert!(js.reason.starts_with("base not run"), "{}", js.reason);
+    }
+
+    #[tokio::test]
+    async fn h5_a_hanging_runner_is_a_timeout_not_a_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(repo.join("node_modules/.bin")).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["config", "user.email", "t@t.t"]);
+        git(&repo, &["config", "user.name", "t"]);
+        std::fs::write(repo.join(".gitignore"), "node_modules/\n").unwrap();
+        std::fs::write(
+            repo.join("package.json"),
+            r#"{"devDependencies": {"jest": "29"}}"#,
+        )
+        .unwrap();
+        std::fs::write(repo.join("a.test.js"), "x\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "base"]);
+        let base = git(&repo, &["rev-parse", "HEAD"]);
+        let bin = repo.join("node_modules/.bin/jest");
+        std::fs::write(&bin, "#!/bin/sh\nsleep 30\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let started = Instant::now();
+        let js = js_touched_with_deadline(&repo, &base, &["a.test.js".to_string()], 1, None)
+            .await
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(js.runner, "jest");
+        assert_eq!(js.status_after, Some(BaselineStatus::Unverified));
+        assert!(
+            js.reason_after.starts_with("timeout:"),
+            "{}",
+            js.reason_after
+        );
+        assert!(!js.newly_failing().comparable);
+    }
+
+    /// The real vitest, when this machine has one. Set
+    /// `PERMAGENT_TEST_VITEST_NODE_MODULES` to a `node_modules` directory that
+    /// holds vitest; nothing is downloaded, and without it the test skips.
+    #[tokio::test]
+    async fn h5_real_vitest_fixture_when_available() {
+        let Some(modules) = std::env::var_os("PERMAGENT_TEST_VITEST_NODE_MODULES")
+            .map(PathBuf::from)
+            .filter(|p| p.join(".bin/vitest").is_file())
+        else {
+            eprintln!(
+                "skipped: PERMAGENT_TEST_VITEST_NODE_MODULES names no node_modules with vitest"
+            );
+            return;
+        };
+        let node_ok = std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !node_ok {
+            eprintln!("skipped: node is not on PATH");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["config", "user.email", "t@t.t"]);
+        git(&repo, &["config", "user.name", "t"]);
+        std::fs::write(repo.join(".gitignore"), "node_modules/\n").unwrap();
+        std::fs::write(
+            repo.join("package.json"),
+            r#"{"type": "module", "devDependencies": {"vitest": "*"}}"#,
+        )
+        .unwrap();
+        std::fs::write(repo.join("vitest.config.mjs"), "export default {};\n").unwrap();
+        std::fs::write(
+            repo.join("src/cards.js"),
+            "export const cards = () => [1, 2, 3];\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("src/cards.test.js"),
+            "import { it, expect } from 'vitest';\nimport { cards } from './cards.js';\n\
+             it('has three cards', () => {\n  expect(cards()).toHaveLength(3);\n});\n",
+        )
+        .unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "base"]);
+        let base = git(&repo, &["rev-parse", "HEAD"]);
+        std::fs::write(
+            repo.join("src/cards.js"),
+            "export const cards = () => [1, 2, 3, 4];\n",
+        )
+        .unwrap();
+        git(&repo, &["commit", "-qam", "candidate"]);
+        link_dir(&modules, &repo.join("node_modules"));
+        let js = js_touched_with_deadline(&repo, &base, &["src/cards.js".to_string()], 120, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            js.status_after,
+            Some(BaselineStatus::Verified),
+            "{}",
+            js.reason_after
+        );
+        assert_eq!(js.status, BaselineStatus::Verified, "{}", js.reason);
+        assert_eq!(
+            js.newly_failing().new,
+            vec!["src/cards.test.js > has three cards"]
+        );
+        assert!(js.failures[0].source.contains("toHaveLength(3)"));
     }
 }
