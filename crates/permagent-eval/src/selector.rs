@@ -1049,7 +1049,7 @@ index 1111111..5555555 100644\n\
         assert_eq!(landing[1].tier, LandingTier::Unverified);
         assert_eq!(
             crate::landing::acceptance_landing_decision(&landing, false),
-            // Unscored, so withheld (Jesse 2026-10-19); the chosen index is
+            // Unscored, so withheld (user ruling 2026-10-19); the chosen index is
             // still the selected one.
             crate::landing::LandingDecision::Withhold {
                 index: 1,

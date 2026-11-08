@@ -346,7 +346,7 @@ pub fn run_task(task: &Task, tier: &Tier, cfg: &RunConfig, deps: &Deps<'_>) -> R
     let drain_secs = headless_drain_secs(effective_harness_timeout_secs);
     inv.envs
         .push(("PERMAGENT_HEADLESS_AUTOLAND".to_string(), "1".to_string()));
-    // Jesse 2026-10-22 ("benchmark/headless only"): an unattended eval run
+    // User ruling 2026-10-22 ("benchmark/headless only"): an unattended eval run
     // lands its best non-Fail candidate as `unverified_best_effort` instead of
     // withholding it on a low reviewer score. Default OFF in the product.
     // Set both states explicitly: omitting the switch when withholding would

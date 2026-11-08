@@ -83,7 +83,7 @@ impl Drop for ModeGuard {
 pub(super) enum Failure {
     NoDiff,
     FailedChecks,
-    /// Jesse 2026-10-19: the candidate is `Unverified` with no reviewer score,
+    /// User ruling 2026-10-19: the candidate is `Unverified` with no reviewer score,
     /// or scored below the bar. 2026-10-26 (harness measurement: four of five
     /// wrong fixes the frozen bench accepted were `unverified_reviewed`): this
     /// now earns the same single escalated retry as an execution failure, with

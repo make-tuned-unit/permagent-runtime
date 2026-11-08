@@ -80,7 +80,7 @@ enum Plan {
     Escalate {
         chosen: Chosen,
     },
-    /// Jesse 2026-10-19: the best candidate is `Unverified` and may not land:
+    /// User ruling 2026-10-19: the best candidate is `Unverified` and may not land:
     /// it has no reviewer score, or a reviewer scored it below the bar with
     /// no escalated attempt left. Nothing lands; the caller parks it or sends
     /// it back with [`al::withheld_reason`].
@@ -1411,7 +1411,7 @@ async fn apply_selector(
     })
 }
 
-/// Jesse 2026-10-19 (coordinator ruling 2026-10-20): an `Unverified` candidate
+/// User ruling 2026-10-19 (coordinator ruling 2026-10-20): an `Unverified` candidate
 /// never lands without a reviewer score, and the selector's winner is no
 /// exception. After the selector chose, the winner carries reviewer evidence
 /// of its own before the (unchanged) landing rule runs:
@@ -1809,7 +1809,7 @@ async fn plan_landing(
             c.tip != current.tip
                 && c.acceptance.as_ref().map(|a| a.tier()) == Some(LandingTier::Pass)
         });
-    // Jesse 2026-10-19: an `Unverified` candidate never lands without a
+    // User ruling 2026-10-19: an `Unverified` candidate never lands without a
     // reviewer score round, in every pipeline mode (single-owner included)
     // and whatever the size of the change. There is no trivial-change
     // exemption: the old one skipped review for "no product source OR at
@@ -2512,7 +2512,7 @@ pub(super) async fn settle_by_filter(
                     );
                 }
                 Err(why) => {
-                    // Jesse 2026-10-19: below the bar and no escalated attempt
+                    // User ruling 2026-10-19: below the bar and no escalated attempt
                     // after all: it never lands as a best effort, it parks.
                     let reason = format!(
                         "{} (the escalated attempt could not be requested: {why})",
@@ -2523,7 +2523,7 @@ pub(super) async fn settle_by_filter(
                 }
             }
         }
-        // Jesse 2026-10-19: an `Unverified` candidate that may not land. Not
+        // User ruling 2026-10-19: an `Unverified` candidate that may not land. Not
         // reviewed: park with the exact reason (reviewing again would meet the
         // same refusal). Reviewed below the bar with no escalation left: send
         // it back with the reason and the reviewer's findings, parking when no
@@ -2814,7 +2814,7 @@ async fn salvage_by_filter_at(
                     ),
                 },
                 Err(e) => {
-                    // Jesse 2026-10-19: below the bar and no escalated attempt
+                    // User ruling 2026-10-19: below the bar and no escalated attempt
                     // after all: it never lands as a best effort.
                     let note = format!(
                         "{} (the escalated attempt could not be requested: {e})",
@@ -2826,7 +2826,7 @@ async fn salvage_by_filter_at(
                 }
             }
         }
-        // Jesse 2026-10-19: an `Unverified` salvage that may not land. Reviewed
+        // User ruling 2026-10-19: an `Unverified` salvage that may not land. Reviewed
         // below the bar: requeued with the reason and findings while an attempt
         // remains. Not reviewed, or nothing remains: not salvaged, with the
         // exact reason recorded.
@@ -3042,7 +3042,7 @@ async fn unjudged_best_tip(
     })
 }
 
-/// Jesse 2026-10-22 ("benchmark/headless only"): the landing policy of this
+/// User ruling 2026-10-22 ("benchmark/headless only"): the landing policy of this
 /// process. The unattended best-effort rule is on only when BOTH an installed
 /// headless dispatch policy has auto-land on (the daemon and the interactive
 /// app never install one, so they always get the default veto) AND the eval
@@ -3278,7 +3278,7 @@ mod tests {
     }
     use super::*;
 
-    /// Jesse 2026-10-22: the unattended best-effort landing is on only for a
+    /// User ruling 2026-10-22: the unattended best-effort landing is on only for a
     /// headless auto-land process the eval driver flagged; the interactive
     /// app (no headless policy) and an unflagged headless run keep the veto.
     #[test]

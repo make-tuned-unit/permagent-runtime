@@ -21,8 +21,8 @@
 //!    fails; django-11815's correct tip always did) is scored 0 whatever the
 //!    reviewer said, so it is below the bar (it earns the escalation), and an
 //!    un-penalised candidate of the same tier beats it regardless of score.
-//! 6. Jesse 2026-10-19: an `Unverified` candidate NEVER lands without a
-//!    reviewer score round, EXCEPT in unattended runs (Jesse 2026-10-22,
+//! 6. User ruling 2026-10-19: an `Unverified` candidate NEVER lands without a
+//!    reviewer score round, EXCEPT in unattended runs (user ruling 2026-10-22,
 //!    "benchmark/headless only", [`LandingPolicy::unattended_best_effort`]),
 //!    where the best non-`Fail` candidate lands as `unverified_best_effort`
 //!    when no escalation is left. In interactive use (the default policy) the
@@ -155,9 +155,9 @@ pub enum LandingBasis {
     UnverifiedReviewed(f64),
     /// Unverified, scored below the bar (or not scored) with no escalation
     /// left: the best candidate there is lands, and the record says so.
-    /// Produced only under [`LandingPolicy::unattended_best_effort`] (Jesse
+    /// Produced only under [`LandingPolicy::unattended_best_effort`] (user ruling
     /// 2026-10-22, benchmark/headless runs); never by the default policy
-    /// (Jesse 2026-10-19). Older records carry it too.
+    /// (user ruling 2026-10-19). Older records carry it too.
     UnverifiedBestEffort,
     /// X2c: the best candidate carries a filter penalty (a baseline test
     /// newly fails) and no escalation is left; lands as a best effort. The
@@ -212,7 +212,7 @@ pub enum LandingDecision {
     /// The best candidate (`index`) is an `Unverified` one scored below the
     /// bar and an escalated attempt is still possible: spend it first.
     Escalate { index: usize },
-    /// Jesse 2026-10-19: the best candidate (`index`) is `Unverified` and may
+    /// User ruling 2026-10-19: the best candidate (`index`) is `Unverified` and may
     /// not land, for `reason`; nothing lands.
     Withhold {
         index: usize,
@@ -222,7 +222,7 @@ pub enum LandingDecision {
     Hold,
 }
 
-/// Why an `Unverified` best candidate is withheld from landing (Jesse
+/// Why an `Unverified` best candidate is withheld from landing (user ruling
 /// 2026-10-19: an `Unverified` candidate never lands without a reviewer score
 /// round).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,7 +326,7 @@ pub struct LandingPolicy {
     /// default; the headless policy may raise it from
     /// [`UNVERIFIED_LAND_SCORE_ENV`]. Above 1.0 no score can clear it.
     pub unverified_land_score: f64,
-    /// Jesse 2026-10-22 ("benchmark/headless only"): in an unattended run,
+    /// User ruling 2026-10-22 ("benchmark/headless only"): in an unattended run,
     /// land the best non-`Fail` `Unverified` candidate as
     /// `unverified_best_effort` instead of withholding it for a low or
     /// missing reviewer score once no escalation is left. OFF by default;
@@ -433,7 +433,7 @@ pub fn acceptance_landing_decision_with_policy(
                 basis: LandingBasis::UnverifiedPenalised(best.score.unwrap_or(0.0)),
             }
         }
-        // Jesse 2026-10-22: unattended, nothing left to try, and the filters
+        // User ruling 2026-10-22: unattended, nothing left to try, and the filters
         // neither failed it nor flagged a regression: land it and say so.
         _ if policy.unattended_best_effort && !best.penalised => LandingDecision::Land {
             index,
@@ -469,7 +469,7 @@ mod tests {
         }
     }
 
-    // ── Jesse 2026-10-22: unattended best-effort landing ───────────────────
+    // ── User ruling 2026-10-22: unattended best-effort landing ─────────────
 
     /// (a) unattended, Unverified best scored 0.0, no escalation: lands.
     /// (b) the default policy withholds exactly as before.
@@ -649,7 +649,7 @@ mod tests {
             ..c(LandingTier::Unverified, Some(0.4), 2)
         };
         // Both are below the bar with no escalation left, so the chosen one
-        // is withheld (Jesse 2026-10-19); it is still the one with more
+        // is withheld (user ruling 2026-10-19); it is still the one with more
         // verified facts.
         assert_eq!(
             acceptance_landing_decision(&[correct, wrong], false),
@@ -931,7 +931,7 @@ mod tests {
         ));
     }
 
-    /// Jesse 2026-10-19: an unscored best never lands, but a candidate a reviewer
+    /// User ruling 2026-10-19: an unscored best never lands, but a candidate a reviewer
     /// scored at the bar elsewhere in the set does; with none, nothing lands.
     #[test]
     fn an_unscored_best_yields_to_a_reviewed_candidate_at_the_bar() {

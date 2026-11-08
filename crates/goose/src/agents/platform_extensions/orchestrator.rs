@@ -86996,7 +86996,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     #[tokio::test]
     #[serial_test::serial(routing_env)]
     async fn single_owner_unverified_candidate_is_reviewed_and_parks_below_the_bar() {
-        // Jesse 2026-10-19: single-owner mode follows the same rule as every
+        // User ruling 2026-10-19: single-owner mode follows the same rule as every
         // other mode. The reviewer round now runs (it used to be skipped here),
         // and a candidate scored below the bar with no escalation lands nothing:
         // the attempt fails as `unverified_not_landable`, which is not execution
@@ -87547,7 +87547,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert_eq!(acceptance["findings"][0], "the loop bound looks off");
     }
 
-    /// Jesse 2026-10-19: unverified, a reviewer requests changes (score 0), no
+    /// User ruling 2026-10-19: unverified, a reviewer requests changes (score 0), no
     /// escalation worker configured: nothing lands. The goal is sent back with
     /// the reason and the reviewer's findings. This replaces the old best-effort
     /// landing.
@@ -89319,7 +89319,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// the escalated attempt 2 stalled with no commit, and the verify-first
     /// salvage then sent the goal to the legacy "required independent review",
     /// which refused it as unmeasurable. With the tip already judged, the filter
-    /// re-plans over the recorded candidates. Jesse 2026-10-19: a reviewer scored
+    /// re-plans over the recorded candidates. user ruling 2026-10-19: a reviewer scored
     /// the only candidate below the bar and no escalation is left, so it no
     /// longer lands as the best effort: it is withheld with the exact reason
     /// (requeued with it while an attempt remains, otherwise not salvaged).

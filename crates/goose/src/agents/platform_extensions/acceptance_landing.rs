@@ -637,7 +637,7 @@ pub fn escalation_brief(acceptance: &CandidateAcceptance) -> Vec<String> {
     lines
 }
 
-/// Jesse 2026-10-19: the reason prefix of an `Unverified` candidate withheld
+/// User ruling 2026-10-19: the reason prefix of an `Unverified` candidate withheld
 /// because no reviewer score round could run.
 pub const UNVERIFIED_UNREVIEWED_PREFIX: &str = "[ACCEPTANCE_UNVERIFIED_UNREVIEWED]";
 
