@@ -244,12 +244,48 @@ fn pick_from(
 ) -> ReviewerPick {
     let kb: Option<&'static ModelKnowledge> = lookup_model(provider, model);
     let inventory = if kb.is_none() {
-        super::inventory::current_snapshot()
-            .and_then(|snapshot| inventory_route_facts(snapshot.candidates(), provider, model))
+        with_canonical_price(
+            super::inventory::current_snapshot()
+                .and_then(|snapshot| inventory_route_facts(snapshot.candidates(), provider, model)),
+            canonical_price(provider, model),
+        )
     } else {
         None
     };
     pick_from_sources(provider, model, worker_family, source, why, kb, inventory)
+}
+
+/// The model's published input/output USD per MTok from the canonical model
+/// table (`providers::canonical`, which carries `published_prices.rs`), when
+/// both are positive.
+fn canonical_price(provider: &str, model: &str) -> Option<(f64, f64)> {
+    let row = crate::providers::canonical::maybe_get_canonical_model(provider, model)?;
+    match (row.cost.input, row.cost.output) {
+        (Some(input), Some(output)) if input > 0.0 && output > 0.0 => Some((input, output)),
+        _ => None,
+    }
+}
+
+/// Pure: inventory facts with the canonical published price filled in where
+/// the inventory has none (2026-11-08: MiniMax-M3.1-Flash and claude-opus-5-5
+/// are priced in the canonical table but had no knowledge-base row or priced
+/// inventory route, so the review escalation to them was refused as unpriced).
+fn with_canonical_price(
+    inventory: Option<InventoryRouteFacts>,
+    canonical: Option<(f64, f64)>,
+) -> Option<InventoryRouteFacts> {
+    match (inventory, canonical) {
+        (Some(facts), _) if facts.price.is_some() => Some(facts),
+        (Some(facts), Some(price)) => Some(InventoryRouteFacts {
+            price: Some(price),
+            ..facts
+        }),
+        (None, Some(price)) => Some(InventoryRouteFacts {
+            price: Some(price),
+            is_local: false,
+        }),
+        (facts, None) => facts,
+    }
 }
 
 /// Pure core of [`pick_from`]: the knowledge base row wins; inventory facts are
@@ -1470,5 +1506,46 @@ mod review_pin_strict_tests {
         assert!(!review_pin_strict_from(Some("0")));
         assert!(!review_pin_strict_from(Some("")));
         assert!(!review_pin_strict_from(None));
+    }
+
+    /// 2026-11-08: a model with no knowledge-base row and no priced inventory
+    /// route is priced from the canonical table; an inventory price wins.
+    #[test]
+    fn canonical_published_price_fills_a_missing_inventory_price() {
+        let filled = with_canonical_price(None, Some((0.15, 0.60))).unwrap();
+        assert_eq!(filled.price, Some((0.15, 0.60)));
+        assert!(!filled.is_local);
+        let unpriced = InventoryRouteFacts {
+            price: None,
+            is_local: false,
+        };
+        assert_eq!(
+            with_canonical_price(Some(unpriced), Some((4.0, 20.0)))
+                .unwrap()
+                .price,
+            Some((4.0, 20.0))
+        );
+        let priced = InventoryRouteFacts {
+            price: Some((1.0, 2.0)),
+            is_local: false,
+        };
+        assert_eq!(
+            with_canonical_price(Some(priced), Some((4.0, 20.0)))
+                .unwrap()
+                .price,
+            Some((1.0, 2.0))
+        );
+        assert!(with_canonical_price(None, None).is_none());
+        let pick = pick_from_sources(
+            "minimax",
+            "MiniMax-M3.1-Flash",
+            "deepseek",
+            ReviewerSource::Derived,
+            String::new(),
+            None,
+            with_canonical_price(None, Some((0.15, 0.60))),
+        );
+        assert!(pick.priced);
+        assert_eq!(pick.output_usd_per_mtok, 0.60);
     }
 }

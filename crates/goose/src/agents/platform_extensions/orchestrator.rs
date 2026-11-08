@@ -42644,7 +42644,15 @@ async fn escalated_goal_review(
         if let crate::cost_router::SpendDecision::Refuse { reason } =
             crate::cost_router::reviewer_spend_gate(&pick, &verdict)
         {
-            return (Err(reason), record);
+            // 2026-11-08: a reviewer the spend gate refuses is one this review
+            // cannot use; the next candidate is tried (each pass excludes one
+            // more model, so this ends), and only when none can run does the
+            // escalation fail, with every refusal listed.
+            skipped.push(format!("{}/{}: {reason}", pick.provider, pick.model));
+            unservable
+                .models
+                .push((pick.provider.clone(), pick.model.clone()));
+            continue;
         }
         // Lane R68a: same retry-once-on-timeout treatment as the first review —
         // a timeout is an infrastructure failure, not a verdict, so it becomes
