@@ -38594,17 +38594,12 @@ const REVIEWER_GATE_MIN_USEFUL_BUDGET_SECS: u64 = 30;
 
 /// The total wall-clock budget for ALL reviewer calls across one goal's
 /// independent review — shared (not per-cycle) by the first reviewer's
-/// attempts and the escalated reviewer's, so a slow first reviewer leaves
-/// less of it for the escalation. The unverified salvage path never
-/// escalates (Lane R65a scoped escalation to `GoalReviewKind::Verified`
-/// only), so its own fixed [`REVIEWER_GATE_SALVAGE_TIMEOUT_SECS`] already
-/// bounds its one-reviewer worst case to twice that value; a total budget
-/// on top would only ever matter if it were SMALLER, which would silently
-/// shrink the salvage retry this lane shipped, so salvage's budget is
-/// exactly that natural ceiling rather than the configurable one below.
+/// attempts and the escalated reviewers', so a slow first reviewer leaves
+/// less of it for the escalation. Since 2026-11-08 both goal kinds escalate,
+/// so both get it (the salvage path used to stop at one reviewer and was
+/// capped at two salvage calls).
 ///
-/// For `GoalReviewKind::Verified` (the auto-land/escalation path this was
-/// written for): the smaller of [`DEFAULT_REVIEWER_GATE_TOTAL_BUDGET_SECS`]
+/// The budget is the smaller of [`DEFAULT_REVIEWER_GATE_TOTAL_BUDGET_SECS`]
 /// (or its env override) and the goal's own remaining wall-clock budget —
 /// [`remaining_wall_budget_secs`], the SAME helper the headless drain and
 /// `wall_budget_exhausted_refusal` already use — when the goal has one
@@ -38614,18 +38609,17 @@ fn reviewer_gate_total_budget(
     kind: &GoalReviewKind<'_>,
     metadata: &serde_json::Value,
 ) -> std::time::Duration {
-    match kind {
-        GoalReviewKind::Salvage { .. } => {
-            std::time::Duration::from_secs(REVIEWER_GATE_SALVAGE_TIMEOUT_SECS).saturating_mul(2)
-        }
-        GoalReviewKind::Verified { .. } => {
-            std::time::Duration::from_secs(reviewer_gate_total_budget_secs(
-                reviewer_gate_total_budget_from_env(),
-                remaining_wall_budget_secs(metadata),
-                remaining_headless_drain_secs(),
-            ))
-        }
-    }
+    // 2026-11-08: a salvage review escalates too (confident landing policy),
+    // so it shares the same total as a verified one. Its old fixed ceiling of
+    // two salvage calls left the escalation no time: in the GS-1 trial the
+    // first reviewer's two attempts took 180 s of its 240 s, the escalated
+    // reviewer got 60 s, and the final adjudicator none.
+    let _ = kind;
+    std::time::Duration::from_secs(reviewer_gate_total_budget_secs(
+        reviewer_gate_total_budget_from_env(),
+        remaining_wall_budget_secs(metadata),
+        remaining_headless_drain_secs(),
+    ))
 }
 
 /// Lane R71b (M55 r70 s2): how much of the headless drain is left, or `None`
@@ -94581,13 +94575,14 @@ mod r68a_tests {
             std::time::Duration::from_secs(DEFAULT_REVIEWER_GATE_TOTAL_BUDGET_SECS)
         );
 
-        // Salvage's budget is its own fixed double-timeout ceiling,
-        // regardless of the goal's wall budget.
+        // 2026-11-08: a salvage review escalates too, so it gets the same
+        // total as a verified one, bounded the same way by the goal's wall
+        // budget.
         let salvage =
             reviewer_gate_total_budget(&GoalReviewKind::Salvage { verify_note: "x" }, &metadata);
         assert_eq!(
             salvage,
-            std::time::Duration::from_secs(REVIEWER_GATE_SALVAGE_TIMEOUT_SECS * 2)
+            reviewer_gate_total_budget(&GoalReviewKind::Verified { verification: None }, &metadata)
         );
     }
 
