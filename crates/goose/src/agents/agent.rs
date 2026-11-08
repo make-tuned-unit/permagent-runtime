@@ -9091,7 +9091,12 @@ mod tests {
         .await?;
         assert!(run.tool_errors.is_empty(), "{run:?}");
         assert_eq!(run.calls, 4, "{run:?}");
-        assert!(run.notices.is_empty(), "no nudge text: {run:?}");
+        // The only notice is the 2-turn cap's countdown after the first counted
+        // turn (call 3). It says one action remains, so neither re-send cost a
+        // turn, and no truncation nudge was injected.
+        assert_eq!(run.notices.len(), 1, "{run:?}");
+        assert_eq!(run.notices[0].0, 3, "{run:?}");
+        assert!(run.notices[0].1.starts_with("1 action remains."), "{run:?}");
         assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Succeeded), "{run:?}");
         Ok(())
     }
