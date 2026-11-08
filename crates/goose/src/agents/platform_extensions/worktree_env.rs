@@ -4852,6 +4852,188 @@ pub fn install_env_excludes(worktree: &Path, patterns: &[&str]) -> Result<(), St
         .map_err(|e| format!("append {}: {e}", exclude_path.display()))
 }
 
+// ── Generated files for a sibling checkout (H8) ──────────────────────────
+
+/// At most this many files are mirrored into one checkout.
+pub const MIRROR_MAX_FILES: usize = 5_000;
+/// At most this many bytes are mirrored into one checkout.
+pub const MIRROR_MAX_BYTES: u64 = 512 * 1024 * 1024;
+/// A single generated file larger than this is not mirrored.
+pub const MIRROR_MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Ignored directories that are never mirrored: environments, dependency
+/// trees, caches and build scratch (the importable artefacts a build leaves
+/// in the source tree — `_version.py`, `*.so` beside their sources — are not
+/// under these).
+const MIRROR_SKIP_DIRS: &[&str] = &[
+    ".git",
+    ".venv",
+    "venv",
+    "node_modules",
+    "__pycache__",
+    ".tox",
+    ".nox",
+    ".eggs",
+    "build",
+    "dist",
+    "target",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".hypothesis",
+    "htmlcov",
+    ".cache",
+    ".idea",
+    ".vscode",
+];
+
+fn mirror_skips_dir(name: &str, dir: &Path) -> bool {
+    MIRROR_SKIP_DIRS.contains(&name)
+        || name.starts_with(".permagent")
+        || name == super::goal_engine::GOAL_WORKTREES_DIR
+        // Any virtualenv, whatever it is called.
+        || dir.join("pyvenv.cfg").is_file()
+}
+
+struct MirrorBudget {
+    files: usize,
+    bytes: u64,
+}
+
+impl MirrorBudget {
+    fn spent(&self) -> bool {
+        self.files >= MIRROR_MAX_FILES || self.bytes >= MIRROR_MAX_BYTES
+    }
+}
+
+/// Copy the regular file `from/rel` to `to/rel` unless `to/rel` exists. Never
+/// follows or creates symlinks.
+fn mirror_file(from: &Path, to: &Path, rel: &Path, budget: &mut MirrorBudget) {
+    if budget.spent() {
+        return;
+    }
+    let source = from.join(rel);
+    let Ok(meta) = fs::symlink_metadata(&source) else {
+        return;
+    };
+    if !meta.file_type().is_file()
+        || meta.len() > MIRROR_MAX_FILE_BYTES
+        || budget.bytes.saturating_add(meta.len()) > MIRROR_MAX_BYTES
+    {
+        return;
+    }
+    let dest = to.join(rel);
+    if fs::symlink_metadata(&dest).is_ok() {
+        return;
+    }
+    if let Some(parent) = dest.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+    if fs::copy(&source, &dest).is_ok() {
+        budget.files += 1;
+        budget.bytes = budget.bytes.saturating_add(meta.len());
+    }
+}
+
+fn mirror_dir(from: &Path, to: &Path, rel: &Path, budget: &mut MirrorBudget) {
+    let Ok(entries) = fs::read_dir(from.join(rel)) else {
+        return;
+    };
+    let mut entries: Vec<fs::DirEntry> = entries.filter_map(Result::ok).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        if budget.spent() {
+            return;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let name = entry.file_name();
+        let child = rel.join(&name);
+        if kind.is_dir() {
+            if !mirror_skips_dir(&name.to_string_lossy(), &entry.path()) {
+                mirror_dir(from, to, &child, budget);
+            }
+        } else if kind.is_file() {
+            mirror_file(from, to, &child, budget);
+        }
+    }
+}
+
+/// H8 (benchmark r44: the dispatch baseline of 4 pytest goals failed on
+/// `No module named '_pytest._version'`, astropy's on its missing compiled
+/// modules): a fresh `git worktree add` of the seed has the TRACKED files
+/// only, while the worker's worktree also holds what the environment
+/// bootstrap generated in the source tree — setuptools_scm's `write_to`
+/// module (or the host's synthesized one), in-place compiled extensions,
+/// `egg-info` metadata. All of those are git-ignored (by the project or by
+/// the K1 excludes), so they never show as changes. Copy the ignored files of
+/// `from` (the worker's worktree) into `to` (a checkout of the seed), so a
+/// test run there imports the same generated modules the worker's does.
+///
+/// Never overwrites anything in `to` (a tracked file always wins), never
+/// copies untracked-but-not-ignored files (those are the worker's own new
+/// files), skips environments, dependency trees and caches
+/// ([`MIRROR_SKIP_DIRS`], any directory holding a `pyvenv.cfg`), copies no
+/// symlinks, and is bounded by [`MIRROR_MAX_FILES`] / [`MIRROR_MAX_BYTES`].
+/// Returns how many files were copied. Blocking.
+pub fn mirror_generated_files(from: &Path, to: &Path) -> usize {
+    let Ok(output) = std::process::Command::new("git")
+        .arg("-C")
+        .arg(from)
+        .args([
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "--no-empty-directory",
+        ])
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return 0;
+    };
+    if !output.status.success() {
+        return 0;
+    }
+    let listing = String::from_utf8_lossy(&output.stdout).into_owned();
+    let mut entries: Vec<&str> = listing.split('\0').filter(|e| !e.is_empty()).collect();
+    entries.sort_unstable();
+    let mut budget = MirrorBudget { files: 0, bytes: 0 };
+    for entry in entries {
+        if budget.spent() {
+            break;
+        }
+        let rel = Path::new(entry.trim_end_matches('/'));
+        if rel.is_absolute()
+            || rel
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            continue;
+        }
+        // Inside a skipped directory at any depth (a nested listing).
+        let mut walked = from.to_path_buf();
+        let skipped = rel.components().any(|component| {
+            walked.push(component);
+            walked.is_dir() && mirror_skips_dir(&component.as_os_str().to_string_lossy(), &walked)
+        });
+        if skipped {
+            continue;
+        }
+        match fs::symlink_metadata(from.join(rel)) {
+            Ok(meta) if meta.file_type().is_dir() => mirror_dir(from, to, rel, &mut budget),
+            Ok(meta) if meta.file_type().is_file() => mirror_file(from, to, rel, &mut budget),
+            _ => {}
+        }
+    }
+    budget.files
+}
+
 /// Q2b: output saying a package manager installed the packages but held
 /// back some dependencies' build scripts for want of approval. An entry
 /// matches when all its needles appear (ASCII case-insensitive, colour codes
@@ -6293,6 +6475,107 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
     use std::sync::Mutex;
+
+    fn h8_git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// H8: a setuptools_scm-shaped package whose import needs a generated,
+    /// git-ignored `_version.py`; the seed checkout gets the generated
+    /// files, never the environment, caches or the worker's own new files.
+    #[test]
+    fn h8_generated_ignored_files_are_mirrored_into_the_seed_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let worker = tmp.path().join("worker");
+        fs::create_dir_all(worker.join("src/pkg")).unwrap();
+        h8_git(&worker, &["init", "-q"]);
+        h8_git(&worker, &["config", "user.email", "t@t.t"]);
+        h8_git(&worker, &["config", "user.name", "t"]);
+        fs::write(
+            worker.join(".gitignore"),
+            "src/pkg/_version.py\n*.so\nnode_modules/\n.venv/\nenvx/\nbuild/\n__pycache__/\n",
+        )
+        .unwrap();
+        fs::write(
+            worker.join("src/pkg/__init__.py"),
+            "from ._version import version\n",
+        )
+        .unwrap();
+        h8_git(&worker, &["add", "-A"]);
+        h8_git(&worker, &["commit", "-q", "-m", "seed"]);
+        // What the bootstrap generated in the source tree.
+        fs::write(worker.join("src/pkg/_version.py"), "version = '1.0'\n").unwrap();
+        fs::write(worker.join("src/pkg/_speedups.so"), b"\x7fELF").unwrap();
+        // Environment, dependency tree, build scratch and caches.
+        fs::create_dir_all(worker.join(".venv/lib")).unwrap();
+        fs::write(worker.join(".venv/lib/site.py"), "x").unwrap();
+        fs::create_dir_all(worker.join("envx")).unwrap();
+        fs::write(worker.join("envx/pyvenv.cfg"), "home = /usr\n").unwrap();
+        fs::create_dir_all(worker.join("node_modules/a")).unwrap();
+        fs::write(worker.join("node_modules/a/index.js"), "x").unwrap();
+        fs::create_dir_all(worker.join("build/lib")).unwrap();
+        fs::write(worker.join("build/lib/x.so"), "x").unwrap();
+        fs::create_dir_all(worker.join("src/pkg/__pycache__")).unwrap();
+        fs::write(worker.join("src/pkg/__pycache__/a.pyc"), "x").unwrap();
+        // The worker's own new file (untracked, not ignored) and an edit.
+        fs::write(worker.join("src/pkg/new_module.py"), "x = 1\n").unwrap();
+        fs::write(worker.join("src/pkg/__init__.py"), "EDITED\n").unwrap();
+
+        let seed = tmp.path().join("seed");
+        h8_git(
+            &worker,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                seed.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        assert!(!seed.join("src/pkg/_version.py").exists());
+        let copied = mirror_generated_files(&worker, &seed);
+        assert_eq!(copied, 2);
+        assert_eq!(
+            fs::read_to_string(seed.join("src/pkg/_version.py")).unwrap(),
+            "version = '1.0'\n"
+        );
+        assert!(seed.join("src/pkg/_speedups.so").is_file());
+        for absent in [
+            ".venv",
+            "envx",
+            "node_modules",
+            "build",
+            "src/pkg/__pycache__",
+            "src/pkg/new_module.py",
+        ] {
+            assert!(!seed.join(absent).exists(), "{absent} was mirrored");
+        }
+        // The seed's tracked file is the seed's, never the worker's edit.
+        assert_eq!(
+            fs::read_to_string(seed.join("src/pkg/__init__.py")).unwrap(),
+            "from ._version import version\n"
+        );
+        // Mirrored files are ignored: the seed checkout stays clean.
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&seed)
+            .args(["status", "--porcelain"])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&status.stdout).trim().is_empty());
+        // A second pass copies nothing (never overwrites).
+        assert_eq!(mirror_generated_files(&worker, &seed), 0);
+    }
 
     /// Records every command; never installs anything.
     #[derive(Default)]
