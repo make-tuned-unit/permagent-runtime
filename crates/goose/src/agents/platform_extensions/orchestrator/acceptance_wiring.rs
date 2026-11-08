@@ -191,25 +191,38 @@ async fn timed_session_commands(
                 )
             })
             .collect(),
-        Err(_) => match super::super::dispatch_brief::load_transcript_rows(pool, session_id).await {
-            Ok(rows) => rows.into_iter().map(|(role, content)| (role, content, None)).collect(),
-            Err(_) => return Err(()),
-        },
-    };
-    let nested_commands = match crate::agents::nested_tool_evidence::load_shell_commands(pool, session_id).await {
-        Ok(commands) => commands,
-        Err(error) => {
-            tracing::warn!(session_id, "nested command history could not be loaded for acceptance: {error}");
-            return Err(());
+        Err(_) => {
+            match super::super::dispatch_brief::load_transcript_rows(pool, session_id).await {
+                Ok(rows) => rows
+                    .into_iter()
+                    .map(|(role, content)| (role, content, None))
+                    .collect(),
+                Err(_) => return Err(()),
+            }
         }
     };
+    let nested_commands =
+        match crate::agents::nested_tool_evidence::load_shell_commands(pool, session_id).await {
+            Ok(commands) => commands,
+            Err(error) => {
+                tracing::warn!(
+                    session_id,
+                    "nested command history could not be loaded for acceptance: {error}"
+                );
+                return Err(());
+            }
+        };
     if rows.is_empty() && nested_commands.is_empty() {
         return Ok(None);
     }
     let mut commands = nested_commands;
     for (role, content, at) in rows {
         if let Some(found) = al::shell_commands_from_rows(&[(role, content)]) {
-            commands.extend(found.into_iter().map(|command| TimedCommand { at, command }));
+            commands.extend(
+                found
+                    .into_iter()
+                    .map(|command| TimedCommand { at, command }),
+            );
         }
     }
     Ok(Some(commands))
@@ -309,25 +322,41 @@ async fn evaluate_candidate(
     git_dir: Option<&std::path::Path>,
     reproducer_override: Option<filter::ReproducerEvidence>,
 ) -> AcceptanceVerdict {
-    let baseline_record = baseline_tests::BaselineTests::from_card_metadata(&card.metadata_json);
-    let after_failing = match (baseline_record.as_ref(), test_dir) {
-        (Some(record), Some(dir)) if record.is_ok() => {
-            let after = baseline_tests::run_recorded_on_candidate(
+    let mut baseline_record =
+        baseline_tests::BaselineTests::from_card_metadata(&card.metadata_json);
+    let mut after = match (baseline_record.as_ref(), test_dir) {
+        (Some(record), Some(dir)) if record.is_ok() => Some(
+            baseline_tests::run_recorded_on_candidate(
                 dir,
                 record,
                 baseline_tests::BASELINE_TIME_BOX_SECS,
             )
-            .await;
-            if after.is_ok() {
-                // Lane T2c: keep the candidate's touched-file run on the card so
-                // the escalated brief can quote the test it newly broke.
-                if !baseline_tests::store_candidate_touched(pool, &card.id, &after).await {
-                    tracing::debug!(target: "acceptance", "could not store the touched-file run");
-                }
-                Some(after.failing_ids)
-            } else {
-                None
+            .await,
+        ),
+        _ => None,
+    };
+    // H5: the JS/TS tests the candidate touched, on its final tree against the
+    // goal's base. Folded into the same evidence the X1/T2 check feeds.
+    let seed = card
+        .metadata_json
+        .pointer("/dispatch_evidence/baseline_commit")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let (Some(dir), Some(seed)) = (test_dir, seed) {
+        let changed = al::changed_paths_from_diff(diff);
+        if let Some(js) = baseline_tests::js_touched_on_candidate(dir, seed, &changed).await {
+            (baseline_record, after) = baseline_tests::fold_js_touched(baseline_record, after, js);
+        }
+    }
+    let after_failing = match after {
+        Some(after) if after.is_ok() => {
+            // Lane T2c: keep the candidate's touched-file run on the card so
+            // the escalated brief can quote the test it newly broke.
+            if !baseline_tests::store_candidate_touched(pool, &card.id, &after).await {
+                tracing::debug!(target: "acceptance", "could not store the touched-file run");
             }
+            Some(after.failing_ids)
         }
         _ => None,
     };
@@ -352,8 +381,10 @@ async fn evaluate_candidate(
         };
         filter::reproducer_evidence_at_candidate(
             super::super::developer::issue_observable::issue_reproducer_for_candidate(
-                &card.id, candidate_hash.as_deref(),
-            ).as_ref(),
+                &card.id,
+                candidate_hash.as_deref(),
+            )
+            .as_ref(),
             candidate_hash.as_deref(),
         )
     } else {
@@ -993,7 +1024,10 @@ fn source_hunks_only(diff: &str) -> String {
             || lower.ends_with(".md")
             || lower.contains("changelog")
             || lower.starts_with("changes")
-            || lower.rsplit('/').next().is_some_and(|f| f.starts_with("test_"))
+            || lower
+                .rsplit('/')
+                .next()
+                .is_some_and(|f| f.starts_with("test_"))
     };
     let mut out = String::new();
     let mut keep = true;
@@ -1549,7 +1583,8 @@ pub(super) async fn judge_partner_tip(
     if measured_tip.trim() != tip.trim() {
         return None;
     }
-    let evidence = match super::super::reproduce_step::passes_at(card_id, &scratch.dir, None).await {
+    let evidence = match super::super::reproduce_step::passes_at(card_id, &scratch.dir, None).await
+    {
         Some(true) => filter::ReproducerEvidence::Validated {
             passes_after: true,
             detail: "the goal's validated reproducer passes at this tip".to_string(),
@@ -1607,23 +1642,30 @@ async fn plan_landing(
     // mismatched checkouts. The runner binds evidence before and after use.
     if head_matches_tip(&current.dir, &current.tip).await
         && git_in_worktree(&current.dir, &["diff", "--quiet", "HEAD", "--"])
-            .await.is_ok()
-        && super::super::developer::issue_observable::reproducer_candidate_hash(&current.dir).is_some()
+            .await
+            .is_ok()
+        && super::super::developer::issue_observable::reproducer_candidate_hash(&current.dir)
+            .is_some()
     {
         let task = goal_task_contract_text(&card.metadata_json)
             .unwrap_or_else(|| format!("{}\n\n{}", card.title, card.description));
-        super::super::developer::verify::finalize_reproducer_evidence(
-            card_id, &task, &current.dir,
-        ).await;
-        let identity = super::super::developer::issue_observable::reproducer_candidate_hash(&current.dir);
+        super::super::developer::verify::finalize_reproducer_evidence(card_id, &task, &current.dir)
+            .await;
+        let identity =
+            super::super::developer::issue_observable::reproducer_candidate_hash(&current.dir);
         let record = super::super::developer::issue_observable::issue_reproducer_for_candidate(
-            card_id, identity.as_deref(),
+            card_id,
+            identity.as_deref(),
         );
         if let Some(record) = record {
             record_candidate_log(
-                pool, card_id, current.session.as_deref(), Some(&current.tip),
+                pool,
+                card_id,
+                current.session.as_deref(),
+                Some(&current.tip),
                 serde_json::json!({ "reproducer": record, "reproducer_tip": current.tip }),
-            ).await;
+            )
+            .await;
         }
     }
 
@@ -3019,7 +3061,11 @@ fn landing_policy() -> al::LandingPolicy {
 /// Pure: [`landing_policy`] from its inputs. The landing bar override only
 /// applies under the headless auto-land policy: an interactive session keeps
 /// the default rule whatever the environment says.
-fn landing_policy_for(headless_auto_land: bool, env_on: bool, bar: Option<f64>) -> al::LandingPolicy {
+fn landing_policy_for(
+    headless_auto_land: bool,
+    env_on: bool,
+    bar: Option<f64>,
+) -> al::LandingPolicy {
     let policy = if headless_auto_land && env_on {
         al::LandingPolicy::unattended()
     } else {
@@ -3243,8 +3289,14 @@ mod tests {
         assert!(!landing_policy_for(false, false, None).unattended_best_effort);
         // The bar override is a headless-only knob and never lowers below a
         // sane value; interactive sessions ignore it entirely.
-        assert_eq!(landing_policy_for(true, false, Some(1.5)).unverified_land_score, 1.5);
-        assert_eq!(landing_policy_for(true, true, Some(0.9)).unverified_land_score, 0.9);
+        assert_eq!(
+            landing_policy_for(true, false, Some(1.5)).unverified_land_score,
+            1.5
+        );
+        assert_eq!(
+            landing_policy_for(true, true, Some(0.9)).unverified_land_score,
+            0.9
+        );
         assert_eq!(
             landing_policy_for(false, false, Some(1.5)).unverified_land_score,
             al::ACCEPTANCE_UNVERIFIED_LAND_SCORE
