@@ -54708,7 +54708,11 @@ mod tests {
     /// and R18g's own one-shot budget was already spent — must now be
     /// salvaged instead of parked unread.
     #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy)]
     async fn hold_exhaustion_park_salvages_committed_work() {
+        // Assumes no headless dispatch policy is installed (goal completion and the
+        // review-rejection continuation read it); see take_headless_dispatch_policy_for_test.
+        let _policy = take_headless_dispatch_policy_for_test();
         let pool = test_pool().await;
         let (card, _dir, _head) =
             r20b_setup_goal_with_committed_work(&pool, "r20b-hold-salvage", None).await;
@@ -54796,7 +54800,11 @@ mod tests {
     /// baseline recorded) has nothing for salvage to find — falls straight
     /// through to the ordinary park, exactly as it did before this lane.
     #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy)]
     async fn hold_exhaustion_park_with_uncommitted_work_parks() {
+        // Assumes no headless dispatch policy is installed (goal completion and the
+        // review-rejection continuation read it); see take_headless_dispatch_policy_for_test.
+        let _policy = take_headless_dispatch_policy_for_test();
         let pool = test_pool().await;
         let goal = create_roadmap_goal(
             &pool,
@@ -54884,7 +54892,11 @@ mod tests {
     /// land via salvage (not park) AND leave a `salvaged_on_park`
     /// `decision_audit` row, independent of the card-metadata receipt.
     #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy)]
     async fn hold_exhaustion_park_at_attempt_cap_salvages_and_audits() {
+        // Assumes no headless dispatch policy is installed (goal completion and the
+        // review-rejection continuation read it); see take_headless_dispatch_policy_for_test.
+        let _policy = take_headless_dispatch_policy_for_test();
         let pool = test_pool().await;
         let (card, _dir, _head) =
             r20b_setup_goal_with_committed_work(&pool, "r22c-attempt-cap-salvage", None).await;
@@ -54960,7 +54972,11 @@ mod tests {
     /// row a future analysis can find without cross-referencing card
     /// metadata or the goal worktree's own git history.
     #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy)]
     async fn hold_exhaustion_park_at_attempt_cap_with_no_commits_skips_and_audits() {
+        // Assumes no headless dispatch policy is installed (goal completion and the
+        // review-rejection continuation read it); see take_headless_dispatch_policy_for_test.
+        let _policy = take_headless_dispatch_policy_for_test();
         let pool = test_pool().await;
         let (card, _dir) =
             r20b_setup_goal_with_no_commits(&pool, "r22c-attempt-cap-no-commit").await;
@@ -55215,7 +55231,11 @@ mod tests {
     /// with no detectable checks must be handed to Review, never branded a
     /// failed salvage.
     #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy)]
     async fn hold_exhaustion_park_with_no_detectable_checks_hands_to_review() {
+        // Assumes no headless dispatch policy is installed (goal completion and the
+        // review-rejection continuation read it); see take_headless_dispatch_policy_for_test.
+        let _policy = take_headless_dispatch_policy_for_test();
         let pool = test_pool().await;
         let (card, _dir) = r22c_b_setup_goal_with_no_checks_fix(&pool, "r22c-b-no-checks").await;
         persist_card_meta(&pool, &card.id, |m| {
@@ -55279,7 +55299,11 @@ mod tests {
     /// in the note and the `decision_audit` row's evidence — never confused
     /// with the honest "nothing could run" cases above.
     #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy)]
     async fn hold_exhaustion_park_with_a_real_test_failure_names_the_failing_check() {
+        // Assumes no headless dispatch policy is installed (goal completion and the
+        // review-rejection continuation read it); see take_headless_dispatch_policy_for_test.
+        let _policy = take_headless_dispatch_policy_for_test();
         let pool = test_pool().await;
         let (card, _dir) =
             r22c_b_setup_goal_with_committed_failing_fix(&pool, "r22c-b-real-fail").await;
@@ -57244,8 +57268,12 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// `commits_unlanded_at_trunk` must still find 1 unlanded commit and
     /// salvage must fire.
     #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy)]
     async fn hold_exhaustion_park_salvages_against_unlanded_trunk_when_rolling_baseline_equals_tip()
     {
+        // Assumes no headless dispatch policy is installed (goal completion and the
+        // review-rejection continuation read it); see take_headless_dispatch_policy_for_test.
+        let _policy = take_headless_dispatch_policy_for_test();
         let pool = test_pool().await;
         let (trunk, goal_dir, _base_sha, fix_sha) = r22d_trunk_and_goal_worktree("r22d-unlanded");
 
@@ -57343,7 +57371,11 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// `salvage_skipped_already_landed`, never re-attempt landing work
     /// that is already there.
     #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy)]
     async fn hold_exhaustion_park_skips_salvage_when_the_tip_already_landed_on_trunk() {
+        // Assumes no headless dispatch policy is installed (goal completion and the
+        // review-rejection continuation read it); see take_headless_dispatch_policy_for_test.
+        let _policy = take_headless_dispatch_policy_for_test();
         let pool = test_pool().await;
         let (trunk, goal_dir, base_sha, fix_sha) =
             r22d_trunk_and_goal_worktree("r22d-already-landed");
@@ -69246,7 +69278,11 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     }
 
     #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy)]
     async fn contract_bearing_trivial_goal_cannot_auto_land_without_its_required_review() {
+        // Assumes no headless dispatch policy is installed (goal completion and the
+        // review-rejection continuation read it); see take_headless_dispatch_policy_for_test.
+        let _policy = take_headless_dispatch_policy_for_test();
         let (repo, head) = n4_repo_with_goal_branch("contract-trivial-run", |root| {
             n4_replace_in(
                 root,
