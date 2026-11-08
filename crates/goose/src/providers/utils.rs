@@ -414,8 +414,20 @@ impl RequestLog {
     where
         Payload: Serialize,
     {
-        let logs_dir = Paths::in_state_dir("logs");
-        fs_err::create_dir_all(&logs_dir)?;
+        Self::start_in(&Paths::in_state_dir("logs"), model_config, payload)
+    }
+
+    /// As [`RequestLog::start`], in `logs_dir`. The log is finished and rotated
+    /// in the same directory.
+    fn start_in<Payload>(
+        logs_dir: &std::path::Path,
+        model_config: &ModelConfig,
+        payload: &Payload,
+    ) -> Result<Self>
+    where
+        Payload: Serialize,
+    {
+        fs_err::create_dir_all(logs_dir)?;
 
         let request_id = Uuid::new_v4();
         let temp_name = format!("llm_request.{request_id}.jsonl");
@@ -606,7 +618,12 @@ impl RequestLog {
                 fs_err::rename(&self.temp_path, self.temp_path.with_extension("completed.jsonl"))?;
                 return Ok(());
             }
-            let logs_dir = Paths::in_state_dir("logs");
+            // Rotate where the log was started, not wherever the state dir
+            // points now.
+            let logs_dir = match self.temp_path.parent() {
+                Some(dir) => dir.to_path_buf(),
+                None => Paths::in_state_dir("logs"),
+            };
             let log_path = |i| logs_dir.join(format!("llm_request.{}.jsonl", i));
 
             for i in (0..LOGS_TO_KEEP - 1).rev() {
@@ -701,26 +718,29 @@ mod tests {
 
     #[test]
     fn request_log_retention_preserves_every_request_only_when_opted_in() {
-        let _guard = env_lock::lock_env([
-            ("PERMAGENT_PATH_ROOT", None::<&str>),
-            (RETAIN_REQUEST_LOGS_ENV, None::<&str>),
-        ]);
+        // Its own logs directory: other tests that log provider requests write
+        // to the shared state dir, which made this test fail whenever one ran
+        // alongside it.
+        let _guard = env_lock::lock_env([(RETAIN_REQUEST_LOGS_ENV, None::<&str>)]);
         for retain in [false, true] {
             let root = tempfile::tempdir().unwrap();
-            std::env::set_var("PERMAGENT_PATH_ROOT", root.path());
+            let logs_dir = root.path().join("logs");
             std::env::set_var(RETAIN_REQUEST_LOGS_ENV, if retain { "1" } else { "0" });
             let count = LOGS_TO_KEEP + 3;
             for request in 0..count {
-                let mut log = RequestLog::start(
-                    &ModelConfig::new("test").unwrap(), &json!({"request": request}),
-                ).unwrap();
+                let mut log = RequestLog::start_in(
+                    &logs_dir,
+                    &ModelConfig::new("test").unwrap(),
+                    &json!({"request": request}),
+                )
+                .unwrap();
                 log.write_json(&json!({"completed": request})).unwrap();
                 log.finish().unwrap();
                 // Drop must not rotate or duplicate an already finished log.
                 drop(log);
             }
             let mut requests = Vec::new();
-            for entry in std::fs::read_dir(Paths::in_state_dir("logs")).unwrap() {
+            for entry in std::fs::read_dir(&logs_dir).unwrap() {
                 let path = entry.unwrap().path();
                 assert_eq!(path.to_string_lossy().ends_with(".completed.jsonl"), retain);
                 let text = std::fs::read_to_string(path).unwrap();
