@@ -766,8 +766,11 @@ fn goal_identifiers(goal_text: &str) -> Vec<String> {
         {
             continue;
         }
-        let before = goal_text[..found.start()].chars().next_back();
-        let after = goal_text[found.end()..].chars().next();
+        // Match bounds are char boundaries, so `get` always succeeds here.
+        let before = goal_text
+            .get(..found.start())
+            .and_then(|s| s.chars().next_back());
+        let after = goal_text.get(found.end()..).and_then(|s| s.chars().next());
         let core = word.trim_matches('_');
         let snake = core.contains('_');
         let camel = word
