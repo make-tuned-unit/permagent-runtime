@@ -3042,11 +3042,19 @@ async fn unjudged_best_tip(
     })
 }
 
-/// User ruling 2026-10-22 ("benchmark/headless only"): the landing policy of this
-/// process. The unattended best-effort rule is on only when BOTH an installed
-/// headless dispatch policy has auto-land on (the daemon and the interactive
-/// app never install one, so they always get the default veto) AND the eval
-/// driver set [`al::UNATTENDED_BEST_EFFORT_ENV`] to `1`.
+/// The landing policy of this process.
+///
+/// - User ruling 2026-11-08 ("never push work that it isn't confident about"):
+///   every product landing, interactive or headless, uses
+///   [`al::LandingPolicy::confident`]: a filter pass or an explicit APPROVE
+///   from the final reviewer, nothing else.
+/// - User ruling 2026-10-22 ("benchmark/headless only"), now limited to
+///   benchmark submission: the legacy unattended rule (an UNCERTAIN score, a
+///   penalised approval or best effort lands) applies only when BOTH an
+///   installed headless dispatch policy has auto-land on AND the eval driver
+///   set [`al::UNATTENDED_BEST_EFFORT_ENV`] to `1`. Its landings are graded
+///   submissions, and each records its basis, so the confident subset is
+///   reported separately.
 fn landing_policy() -> al::LandingPolicy {
     let headless_auto_land = headless_dispatch_policy_config().is_some_and(|c| c.auto_land);
     let env_on = std::env::var(al::UNATTENDED_BEST_EFFORT_ENV)
@@ -3059,20 +3067,25 @@ fn landing_policy() -> al::LandingPolicy {
 }
 
 /// Pure: [`landing_policy`] from its inputs. The landing bar override only
-/// applies under the headless auto-land policy: an interactive session keeps
-/// the default rule whatever the environment says.
+/// applies under the headless auto-land policy; on a product run it may raise
+/// the confident bar but never lower it.
 fn landing_policy_for(
     headless_auto_land: bool,
     env_on: bool,
     bar: Option<f64>,
 ) -> al::LandingPolicy {
-    let policy = if headless_auto_land && env_on {
-        al::LandingPolicy::unattended()
-    } else {
-        al::LandingPolicy::default()
-    };
+    if headless_auto_land && env_on {
+        let policy = al::LandingPolicy::unattended();
+        return match bar {
+            Some(score) => policy.with_unverified_land_score(score),
+            None => policy,
+        };
+    }
+    let policy = al::LandingPolicy::confident();
     match bar {
-        Some(score) if headless_auto_land => policy.with_unverified_land_score(score),
+        Some(score) if headless_auto_land && score > policy.unverified_land_score => {
+            policy.with_unverified_land_score(score)
+        }
         _ => policy,
     }
 }
@@ -3281,6 +3294,7 @@ mod tests {
     /// User ruling 2026-10-22: the unattended best-effort landing is on only for a
     /// headless auto-land process the eval driver flagged; the interactive
     /// app (no headless policy) and an unflagged headless run keep the veto.
+    /// Since 2026-11-08 every other run is held to the confident policy.
     #[test]
     fn unattended_best_effort_needs_headless_auto_land_and_the_eval_flag() {
         assert!(landing_policy_for(true, true, None).unattended_best_effort);
@@ -3299,11 +3313,36 @@ mod tests {
         );
         assert_eq!(
             landing_policy_for(false, false, Some(1.5)).unverified_land_score,
-            al::ACCEPTANCE_UNVERIFIED_LAND_SCORE
+            al::CONFIDENT_REVIEW_SCORE
         );
         assert_eq!(
             landing_policy_for(true, true, Some(f64::NAN)).unverified_land_score,
             al::ACCEPTANCE_UNVERIFIED_LAND_SCORE
+        );
+    }
+
+    /// User ruling 2026-11-08: product runs (interactive, or headless without
+    /// the eval flag) land only on a filter pass or an explicit APPROVE, never
+    /// a penalised candidate or best effort, and no override lowers that bar.
+    #[test]
+    fn product_runs_are_held_to_the_confident_policy() {
+        for (headless, env_on) in [(false, false), (false, true), (true, false)] {
+            let policy = landing_policy_for(headless, env_on, None);
+            assert_eq!(
+                policy,
+                al::LandingPolicy::confident(),
+                "{headless} {env_on}"
+            );
+            assert!(!policy.unattended_best_effort && !policy.land_penalised);
+        }
+        assert_eq!(
+            landing_policy_for(true, false, Some(0.5)).unverified_land_score,
+            al::CONFIDENT_REVIEW_SCORE,
+            "an override cannot lower the confident bar"
+        );
+        assert_eq!(
+            landing_policy_for(true, true, None),
+            al::LandingPolicy::unattended()
         );
     }
 

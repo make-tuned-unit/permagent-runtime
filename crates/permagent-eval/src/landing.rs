@@ -65,6 +65,9 @@ pub const UNVERIFIED_LAND_SCORE_ENV: &str = "PERMAGENT_ACCEPTANCE_UNVERIFIED_LAN
 
 /// The reviewer score of an approval.
 pub const REVIEW_SCORE_APPROVE: f64 = 1.0;
+/// The score that counts as a confident sign-off under [`LandingPolicy::confident`]:
+/// an explicit APPROVE from the final reviewer.
+pub const CONFIDENT_REVIEW_SCORE: f64 = REVIEW_SCORE_APPROVE;
 /// The reviewer score of an "uncertain" review.
 pub const REVIEW_SCORE_UNCERTAIN: f64 = 0.5;
 /// The reviewer score of a request for changes.
@@ -332,6 +335,10 @@ pub struct LandingPolicy {
     /// missing reviewer score once no escalation is left. OFF by default;
     /// only the headless/eval path turns it on, never the interactive app.
     pub unattended_best_effort: bool,
+    /// X2c: with no escalation left, a filter-penalised candidate the reviewer
+    /// scored at the bar may still land as `unverified_penalised`. Off under
+    /// [`LandingPolicy::confident`].
+    pub land_penalised: bool,
 }
 
 /// Env var the eval driver sets (to `1`) on every benchmark child process. The
@@ -344,16 +351,35 @@ impl Default for LandingPolicy {
         Self {
             unverified_land_score: ACCEPTANCE_UNVERIFIED_LAND_SCORE,
             unattended_best_effort: false,
+            land_penalised: true,
         }
     }
 }
 
 impl LandingPolicy {
-    /// The unattended (headless / benchmark) policy.
+    /// The unattended (headless / benchmark) policy. Since 2026-11-08 only the
+    /// eval driver's benchmark submission uses it; product runs use
+    /// [`LandingPolicy::confident`].
     pub const fn unattended() -> Self {
         Self {
             unverified_land_score: ACCEPTANCE_UNVERIFIED_LAND_SCORE,
             unattended_best_effort: true,
+            land_penalised: true,
+        }
+    }
+
+    /// User ruling 2026-11-08 ("it should never push work that it isn't
+    /// confident about"; Astra consult, docs/research/ASTRA_LANDING_POLICY_2026-11-08.md):
+    /// the policy of every product landing, interactive or headless. An
+    /// `Unverified` candidate lands only on an explicit APPROVE from the final
+    /// reviewer (after the review ladder's escalations). UNCERTAIN, a
+    /// filter-penalised candidate and best effort never land; withheld work is
+    /// kept for review.
+    pub const fn confident() -> Self {
+        Self {
+            unverified_land_score: CONFIDENT_REVIEW_SCORE,
+            unattended_best_effort: false,
+            land_penalised: false,
         }
     }
 
@@ -423,7 +449,8 @@ pub fn acceptance_landing_decision_with_policy(
         },
         // X2c: the reviewer approved it; only the filters' penalty keeps it
         // below the bar, and no escalation is left.
-        _ if best.penalised
+        _ if policy.land_penalised
+            && best.penalised
             && best
                 .score
                 .is_some_and(|score| score >= policy.unverified_land_score) =>
@@ -961,5 +988,95 @@ mod tests {
     fn withhold_reasons_print_stably() {
         assert_eq!(WithholdReason::NotReviewed.key(), "not_reviewed");
         assert_eq!(WithholdReason::ReviewedBelowBar.key(), "reviewed_below_bar");
+    }
+
+    // ── User ruling 2026-11-08: never land without confidence ──────────────
+
+    #[test]
+    fn confident_policy_lands_only_a_filter_pass_or_an_approval() {
+        let policy = LandingPolicy::confident();
+        let uncertain = [c(LandingTier::Unverified, Some(REVIEW_SCORE_UNCERTAIN), 1)];
+        assert_eq!(
+            acceptance_landing_decision_with_policy(&uncertain, false, policy),
+            LandingDecision::Withhold {
+                index: 0,
+                reason: WithholdReason::ReviewedBelowBar
+            },
+            "UNCERTAIN never lands"
+        );
+        let rejected = [c(
+            LandingTier::Unverified,
+            Some(REVIEW_SCORE_REQUEST_CHANGES),
+            1,
+        )];
+        assert_eq!(
+            acceptance_landing_decision_with_policy(&rejected, false, policy),
+            LandingDecision::Withhold {
+                index: 0,
+                reason: WithholdReason::ReviewedBelowBar
+            }
+        );
+        let unreviewed = [c(LandingTier::Unverified, None, 1)];
+        assert_eq!(
+            acceptance_landing_decision_with_policy(&unreviewed, false, policy),
+            LandingDecision::Withhold {
+                index: 0,
+                reason: WithholdReason::NotReviewed
+            },
+            "no best effort"
+        );
+        let approved = [c(LandingTier::Unverified, Some(REVIEW_SCORE_APPROVE), 1)];
+        assert_eq!(
+            acceptance_landing_decision_with_policy(&approved, false, policy),
+            LandingDecision::Land {
+                index: 0,
+                basis: LandingBasis::UnverifiedReviewed(REVIEW_SCORE_APPROVE)
+            }
+        );
+        let passed = [c(LandingTier::Pass, None, 1)];
+        assert_eq!(
+            acceptance_landing_decision_with_policy(&passed, false, policy),
+            LandingDecision::Land {
+                index: 0,
+                basis: LandingBasis::FilterPass
+            }
+        );
+    }
+
+    #[test]
+    fn confident_policy_never_lands_a_penalised_candidate_even_when_approved() {
+        let approved_penalised = [penalised(Some(REVIEW_SCORE_APPROVE), 1)];
+        assert_eq!(
+            acceptance_landing_decision_with_policy(
+                &approved_penalised,
+                false,
+                LandingPolicy::confident()
+            ),
+            LandingDecision::Withhold {
+                index: 0,
+                reason: WithholdReason::ReviewedBelowBar
+            }
+        );
+        // The legacy benchmark-submission policy still lands it (X2c).
+        assert!(matches!(
+            acceptance_landing_decision_with_policy(
+                &approved_penalised,
+                false,
+                LandingPolicy::unattended()
+            ),
+            LandingDecision::Land {
+                basis: LandingBasis::UnverifiedPenalised(_),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn confident_policy_still_asks_for_the_escalated_attempt_first() {
+        let uncertain = [c(LandingTier::Unverified, Some(REVIEW_SCORE_UNCERTAIN), 1)];
+        assert_eq!(
+            acceptance_landing_decision_with_policy(&uncertain, true, LandingPolicy::confident()),
+            LandingDecision::Escalate { index: 0 }
+        );
     }
 }

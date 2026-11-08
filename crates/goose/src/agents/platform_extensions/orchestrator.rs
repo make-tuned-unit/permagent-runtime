@@ -41579,7 +41579,14 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
         budget: &budget,
         ebc_sources: &ebc_sources,
     };
-    let escalate_uncertain = matches!(kind, GoalReviewKind::Verified { .. });
+    // User ruling 2026-11-08: an inconclusive review escalates for every goal
+    // kind. An unverified salvage used to stop at its first reviewer because
+    // an UNCERTAIN score let it land anyway; under the confident landing
+    // policy it lands only on an APPROVE, so it gets the ladder too.
+    let escalate_uncertain = matches!(
+        kind,
+        GoalReviewKind::Verified { .. } | GoalReviewKind::Salvage { .. }
+    );
     // AM1: a partial (over-window) review never gets a second opinion; it
     // cannot approve a landing anyway.
     let weak_evidence_note = target
@@ -42532,31 +42539,71 @@ async fn escalated_goal_review(
     // is tried; only when none can run does the escalation fail.
     let mut unservable = UnservableReviewers::default();
     let mut skipped: Vec<String> = Vec::new();
+    let ladder = configured_review_escalation_ladder();
+    if let (Some(ladder), Some(obj)) = (ladder.as_deref(), record.as_object_mut()) {
+        obj.insert(
+            "ladder".to_string(),
+            serde_json::json!(ladder_label(ladder)),
+        );
+    }
     // Every pass excludes one more provider or model, so this ends.
     loop {
-        // Ruling 2026-09-17: the one escalation goes to the next reviewer
-        // the same objective ranking puts above the one that was unsure.
-        let escalation = rank_servable_escalation(
-            assignment,
-            (answered_provider.as_str(), answered_model.as_str()),
-            worker_ref,
-            preferred,
-            available,
-            calling_session_id,
-            &unservable,
-        );
+        let answered = (answered_provider.as_str(), answered_model.as_str());
+        // 2026-11-08: a configured ladder names the escalation reviewers in
+        // order; the next servable entry after the one that answered is asked.
+        let (escalated, why) = if let Some(ladder) = ladder.as_deref() {
+            let servable = servable_reviewers(available, calling_session_id, &unservable);
+            match next_on_review_ladder(ladder, answered, &servable) {
+                Some(next) => (
+                    next,
+                    format!(
+                        "configured review escalation ladder ({REVIEW_ESCALATION_LADDER_KEY}: {}) \
+                         after {answered_provider}/{answered_model}",
+                        ladder_label(ladder)
+                    ),
+                ),
+                None => {
+                    return (
+                        Err(escalation_failure_reason(
+                            &format!(
+                                "no servable reviewer is left on the configured escalation ladder \
+                                 ({}) after {answered_provider}/{answered_model}",
+                                ladder_label(ladder)
+                            ),
+                            &skipped,
+                        )),
+                        record,
+                    );
+                }
+            }
+        } else {
+            // Ruling 2026-09-17: the escalation goes to the next reviewer the
+            // same objective ranking puts above the one that was unsure.
+            let escalation = rank_servable_escalation(
+                assignment,
+                answered,
+                worker_ref,
+                preferred,
+                available,
+                calling_session_id,
+                &unservable,
+            );
+            if let Some(obj) = record.as_object_mut() {
+                obj.insert("assignment".to_string(), escalation.to_json());
+            }
+            let Some(escalated) = escalation.pick_role_model() else {
+                return (
+                    Err(escalation_failure_reason(&escalation.why, &skipped)),
+                    record,
+                );
+            };
+            (escalated, escalation.why.clone())
+        };
         if let Some(obj) = record.as_object_mut() {
-            obj.insert("assignment".to_string(), escalation.to_json());
             if !skipped.is_empty() {
                 obj.insert("unservable_skipped".to_string(), serde_json::json!(skipped));
             }
         }
-        let Some(escalated) = escalation.pick_role_model() else {
-            return (
-                Err(escalation_failure_reason(&escalation.why, &skipped)),
-                record,
-            );
-        };
         let selection = crate::cost_router::select_reviewer(
             worker_ref,
             None,
@@ -42582,7 +42629,7 @@ async fn escalated_goal_review(
                 continue;
             }
         };
-        pick.why = escalation.why.clone();
+        pick.why = why;
         if let Some(obj) = record.as_object_mut() {
             obj.insert(
                 "to".to_string(),
@@ -42613,6 +42660,66 @@ async fn escalated_goal_review(
             ReviewerCallResult::Other(reason) => return (Err(reason), record),
         }
     }
+}
+
+/// Config key (env or config): the review escalation ladder, comma-separated
+/// `provider/model` entries in order (2026-11-08, e.g.
+/// `minimax/MiniMax-M3.1-Flash,anthropic/claude-opus-5-5`). When set, each
+/// escalation asks the next servable entry after the reviewer that answered
+/// instead of the strength ranking; budget, circuit and independence checks
+/// still apply. Unset: the ranking decides.
+pub(crate) const REVIEW_ESCALATION_LADDER_KEY: &str = "PERMAGENT_REVIEW_ESCALATION_LADDER";
+
+fn configured_review_escalation_ladder() -> Option<Vec<crate::cost_router::RoleModel>> {
+    let raw = crate::config::Config::global()
+        .get_param::<String>(REVIEW_ESCALATION_LADDER_KEY)
+        .ok()?;
+    parse_review_escalation_ladder(&raw)
+}
+
+/// Pure: the ladder from its config value; `None` when it names no entry.
+fn parse_review_escalation_ladder(raw: &str) -> Option<Vec<crate::cost_router::RoleModel>> {
+    let ladder: Vec<crate::cost_router::RoleModel> = raw
+        .split(',')
+        .filter_map(|entry| {
+            let (provider, model) = entry.trim().split_once('/')?;
+            let (provider, model) = (provider.trim(), model.trim());
+            (!provider.is_empty() && !model.is_empty()).then(|| crate::cost_router::RoleModel {
+                provider: provider.to_string(),
+                model: model.to_string(),
+            })
+        })
+        .collect();
+    (!ladder.is_empty()).then_some(ladder)
+}
+
+fn ladder_label(ladder: &[crate::cost_router::RoleModel]) -> String {
+    ladder
+        .iter()
+        .map(|m| format!("{}/{}", m.provider, m.model))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Pure: the next entry of `ladder` after `answered` (or from the start when
+/// `answered` is not on it) that `servable` contains.
+fn next_on_review_ladder(
+    ladder: &[crate::cost_router::RoleModel],
+    answered: (&str, &str),
+    servable: &[crate::cost_router::AvailableModel],
+) -> Option<crate::cost_router::RoleModel> {
+    let start = ladder
+        .iter()
+        .position(|m| m.provider == answered.0 && m.model == answered.1)
+        .map_or(0, |i| i + 1);
+    ladder[start..]
+        .iter()
+        .find(|m| {
+            servable
+                .iter()
+                .any(|a| a.provider == m.provider && a.model == m.model)
+        })
+        .cloned()
 }
 
 /// AS2: reviewers the escalation has found it cannot use in this review.
@@ -43186,6 +43293,9 @@ where
     let mut unreadable: Vec<String> = Vec::new();
     // The judged round the one judgement escalation followed.
     let mut judged: Option<ReviewAttempt> = None;
+    // User ruling 2026-11-08 (Astra: at most two model escalations): when the
+    // escalated reviewer is inconclusive too, one final reviewer adjudicates.
+    let mut adjudication_left = true;
     let mut current = first;
     let failed_escalation: Option<(String, &'static str)> = loop {
         let unparseable = matches!(current.round, ReviewRound::Unparseable { .. });
@@ -43209,6 +43319,14 @@ where
         {
             judged = Some(current.clone());
             "judgement"
+        } else if judged.is_some()
+            && adjudication_left
+            && escalate_uncertain
+            && !unparseable
+            && unsure
+        {
+            adjudication_left = false;
+            "adjudication"
         } else {
             break None;
         };
@@ -43242,6 +43360,18 @@ where
     // AS3: only a REQUEST_CHANGES or an incomplete CALLSITE table still
     // STANDS as an objection afterwards (`escalation_failed_stands`); an
     // UNCERTAIN stays UNCERTAIN, so a discriminating check can still land it.
+    // A final adjudication that could not run leaves the review where the one
+    // escalation left it; the refusal says so.
+    let (failed_escalation, adjudication_failed) = match failed_escalation {
+        Some((why, "adjudication")) => (None, Some(why)),
+        other => (other, None),
+    };
+    // Its request record is kept apart, so `escalation` stays the one that ran.
+    let adjudication_record = adjudication_failed
+        .is_some()
+        .then(|| escalations.pop())
+        .flatten();
+    let adjudicated = !adjudication_left && adjudication_failed.is_none();
     let escalation_failed_stands = judged.as_ref().is_some_and(|j| {
         matches!(
             j.round,
@@ -43393,6 +43523,13 @@ where
                             ),
                         }
                     }
+                    Some((reason, _)) if adjudicated => ReviewerGateOutcome::Refused {
+                        reason: format!(
+                            "{judged_description}; after two escalations the final \
+                             adjudicator {} was UNCERTAIN ({reason})",
+                            second.reviewer()
+                        ),
+                    },
                     Some((reason, _)) => ReviewerGateOutcome::Refused {
                         reason: if judged_errored || !judged_uncertain {
                             format!(
@@ -43416,7 +43553,24 @@ where
             }
         }
     };
+    let outcome = match (outcome, adjudication_failed.as_deref()) {
+        (ReviewerGateOutcome::Refused { reason }, Some(why)) => ReviewerGateOutcome::Refused {
+            reason: format!("{reason}; no final adjudicator could run: {why}"),
+        },
+        (ReviewerGateOutcome::Unreachable { reason }, Some(why)) => {
+            ReviewerGateOutcome::Unreachable {
+                reason: format!("{reason}; no final adjudicator could run: {why}"),
+            }
+        }
+        (outcome, _) => outcome,
+    };
     let mut extras = serde_json::Map::new();
+    if let Some(why) = &adjudication_failed {
+        extras.insert("adjudication_failed".to_string(), serde_json::json!(why));
+        if let Some(record) = &adjudication_record {
+            extras.insert("adjudication_request".to_string(), record.clone());
+        }
+    }
     if let Some(why) = escalation_failed {
         extras.insert(
             crate::cost_router::review_gate::ESCALATION_FAILED_KEY.to_string(),
@@ -92581,6 +92735,152 @@ mod r65a_tests {
         }
     }
 
+    // ── User ruling 2026-11-08: one final adjudication after an unsure escalation ──
+
+    /// Drive the ladder with a fixed queue of escalation answers (`None` means
+    /// no reviewer could run) and record what each request asked for.
+    async fn ladder_with(
+        first: ReviewAttempt,
+        answers: Vec<Option<ReviewAttempt>>,
+    ) -> (GoalReviewRun, Vec<(&'static str, String)>) {
+        let answers = std::sync::Mutex::new(answers);
+        let asked = std::sync::Mutex::new(Vec::new());
+        let run = finish_goal_review_ladder(first, true, |request: EscalationRequest| {
+            asked
+                .lock()
+                .unwrap()
+                .push((request.cause, request.from_model.clone()));
+            let next = answers.lock().unwrap().remove(0);
+            async move {
+                match next {
+                    Some(attempt) => (Ok(attempt), serde_json::json!({"from": request.from_model})),
+                    None => (Err("none left".to_string()), serde_json::Value::Null),
+                }
+            }
+        })
+        .await;
+        let asked = asked.into_inner().unwrap();
+        (run, asked)
+    }
+
+    #[tokio::test]
+    async fn an_unsure_escalation_gets_one_final_adjudication_and_only_an_approve_lands() {
+        let (run, asked) = ladder_with(
+            attempt(uncertain(), "custom_deepseek", "deepseek-flash"),
+            vec![
+                Some(attempt(uncertain(), "minimax", "MiniMax-M3.1-Flash")),
+                Some(attempt(
+                    ReviewRound::Approved {
+                        checked: "checked".to_string(),
+                    },
+                    "anthropic",
+                    "claude-opus-5-5",
+                )),
+            ],
+        )
+        .await;
+        assert!(
+            matches!(run.outcome, ReviewerGateOutcome::Approved { .. }),
+            "{:?}",
+            run.outcome
+        );
+        assert_eq!(run.reviews.len(), 3);
+        assert_eq!(
+            asked,
+            vec![
+                ("judgement", "deepseek-flash".to_string()),
+                ("adjudication", "MiniMax-M3.1-Flash".to_string())
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unsure_final_adjudicator_parks_and_says_two_escalations_ran() {
+        let (run, asked) = ladder_with(
+            attempt(uncertain(), "custom_deepseek", "deepseek-flash"),
+            vec![
+                Some(attempt(uncertain(), "minimax", "MiniMax-M3.1-Flash")),
+                Some(attempt(uncertain(), "anthropic", "claude-opus-5-5")),
+            ],
+        )
+        .await;
+        assert_eq!(asked.len(), 2, "never a third escalation");
+        match run.outcome {
+            ReviewerGateOutcome::Refused { ref reason } => {
+                assert!(reason.contains("after two escalations"), "{reason}");
+                assert!(reason.contains("anthropic/claude-opus-5-5"), "{reason}");
+            }
+            ref other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_final_adjudicator_leaves_the_one_escalation_outcome_and_says_so() {
+        let (run, asked) = ladder_with(
+            attempt(uncertain(), "custom_deepseek", "deepseek-flash"),
+            vec![
+                Some(attempt(uncertain(), "minimax", "MiniMax-M3.1-Flash")),
+                None,
+            ],
+        )
+        .await;
+        assert_eq!(asked.len(), 2);
+        match run.outcome {
+            ReviewerGateOutcome::Refused { ref reason } => {
+                assert!(reason.contains("both reviewers were UNCERTAIN"), "{reason}");
+                assert!(
+                    reason.contains("no final adjudicator could run: none left"),
+                    "{reason}"
+                );
+            }
+            ref other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert_eq!(
+            run.escalation,
+            Some(serde_json::json!({"from": "deepseek-flash"})),
+            "the escalation that ran stays the recorded one"
+        );
+        assert!(run.extras.contains_key("adjudication_failed"));
+        assert!(!run
+            .extras
+            .contains_key(crate::cost_router::review_gate::ESCALATION_FAILED_KEY));
+    }
+
+    #[test]
+    fn the_configured_review_ladder_asks_the_next_servable_entry() {
+        let ladder = parse_review_escalation_ladder(
+            " minimax/MiniMax-M3.1-Flash , anthropic/claude-opus-5-5,bad , /x",
+        )
+        .unwrap();
+        assert_eq!(
+            ladder_label(&ladder),
+            "minimax/MiniMax-M3.1-Flash, anthropic/claude-opus-5-5"
+        );
+        assert!(parse_review_escalation_ladder(" , ").is_none());
+        let both = vec![
+            crate::cost_router::AvailableModel::new("minimax", "MiniMax-M3.1-Flash"),
+            crate::cost_router::AvailableModel::new("anthropic", "claude-opus-5-5"),
+        ];
+        let next = |answered: (&str, &str), servable: &[crate::cost_router::AvailableModel]| {
+            next_on_review_ladder(&ladder, answered, servable)
+                .map(|m| format!("{}/{}", m.provider, m.model))
+        };
+        assert_eq!(
+            next(("custom_deepseek", "deepseek-flash"), &both).as_deref(),
+            Some("minimax/MiniMax-M3.1-Flash")
+        );
+        assert_eq!(
+            next(("minimax", "MiniMax-M3.1-Flash"), &both).as_deref(),
+            Some("anthropic/claude-opus-5-5")
+        );
+        assert_eq!(next(("anthropic", "claude-opus-5-5"), &both), None);
+        assert_eq!(
+            next(("custom_deepseek", "deepseek-flash"), &both[1..]).as_deref(),
+            Some("anthropic/claude-opus-5-5"),
+            "an unservable entry is skipped"
+        );
+    }
+
     #[tokio::test]
     async fn r65a_uncertain_escalates_once_to_the_next_ranked_reviewer_and_an_approve_lands() {
         let calls = AtomicUsize::new(0);
@@ -92657,7 +92957,8 @@ mod r65a_tests {
         assert!(run.escalation.is_none());
         assert_eq!(run.findings, vec!["[CORRECTNESS] x (a:1)".to_string()]);
 
-        // A non-verified (salvage) review never escalates, even when unsure.
+        // With escalation off, an unsure review never escalates. (Since
+        // 2026-11-08 every goal kind turns it on in production.)
         let run = finish_goal_review_with_escalation(
             attempt(uncertain(), "minimax", "MiniMax-M2.5"),
             false,

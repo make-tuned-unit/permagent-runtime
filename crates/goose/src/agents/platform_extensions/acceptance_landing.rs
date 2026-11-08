@@ -26,8 +26,9 @@ pub use permagent_eval::landing::{
     acceptance_landing_decision, acceptance_landing_decision_with_policy, format_score,
     landing_order, minimal_diff_decided, reviewer_score_for_label, LandingBasis, LandingCandidate,
     LandingDecision, LandingPolicy, LandingTier, WithholdReason, ACCEPTANCE_UNVERIFIED_LAND_SCORE,
-    REVIEW_SCORE_APPROVE, REVIEW_SCORE_REQUEST_CHANGES, REVIEW_SCORE_UNCERTAIN,
-    SELECTOR_MINIMAL_DIFF, UNATTENDED_BEST_EFFORT_ENV, UNVERIFIED_LAND_SCORE_ENV,
+    CONFIDENT_REVIEW_SCORE, REVIEW_SCORE_APPROVE, REVIEW_SCORE_REQUEST_CHANGES,
+    REVIEW_SCORE_UNCERTAIN, SELECTOR_MINIMAL_DIFF, UNATTENDED_BEST_EFFORT_ENV,
+    UNVERIFIED_LAND_SCORE_ENV,
 };
 
 use super::acceptance_filter::{
@@ -615,10 +616,10 @@ pub fn escalation_brief(acceptance: &CandidateAcceptance) -> Vec<String> {
     let score = acceptance.score.map_or("none".to_string(), format_score);
     let mut lines = vec![format!(
         "[ACCEPTANCE_UNVERIFIED_LOW_SCORE] The previous candidate passed no failing filter but \
-         could not be verified, and a reviewer scored it {score} (below \
-         {}). This stronger attempt is the goal's one escalation: produce a candidate whose \
-         behaviour is checked, then declare done.",
-        format_score(ACCEPTANCE_UNVERIFIED_LAND_SCORE)
+         could not be verified, and the reviewer's verdict was {} (score {score}), not a \
+         confident approval. This stronger attempt is the goal's one escalation: produce a \
+         candidate whose behaviour is checked, then declare done.",
+        verdict_word(acceptance.score)
     )];
     lines.extend(penalty_lines(acceptance));
     // Lane C: what the issue critic found missing, verbatim.
@@ -662,20 +663,32 @@ pub fn withheld_reason(acceptance: &CandidateAcceptance, why: WithholdReason) ->
                 acceptance.findings.join("; ")
             };
             format!(
-                "{UNVERIFIED_UNREVIEWED_PREFIX} the candidate is unverified ({unverified}) and no \
-                 reviewer score round could run ({cause}); an unverified candidate never lands \
-                 without one, so nothing was landed"
+                "{UNVERIFIED_UNREVIEWED_PREFIX} withheld; review required: the candidate is \
+                 unverified ({unverified}) and no reviewer score round could run ({cause}); an \
+                 unverified candidate never lands without one, so nothing was landed. The \
+                 change is kept on its goal branch for review."
             )
         }
         WithholdReason::ReviewedBelowBar => format!(
-            "{UNVERIFIED_LOW_SCORE_PREFIX} the candidate is unverified ({unverified}) and a \
-             reviewer scored it {} (below {}) with no escalated attempt left, so nothing was \
-             landed",
+            "{UNVERIFIED_LOW_SCORE_PREFIX} withheld; review required: the candidate is \
+             unverified ({unverified}) and the final reviewer's verdict was {} (score {}), not \
+             a confident approval, with no escalated attempt left, so nothing was landed. The \
+             change is kept on its goal branch for review.",
+            verdict_word(acceptance.score),
             acceptance
                 .score
                 .map_or_else(|| "none".to_string(), format_score),
-            format_score(ACCEPTANCE_UNVERIFIED_LAND_SCORE)
         ),
+    }
+}
+
+/// The verdict a reviewer score stands for, in words.
+fn verdict_word(score: Option<f64>) -> &'static str {
+    match score {
+        Some(s) if s >= REVIEW_SCORE_APPROVE => "an approval of a penalised candidate",
+        Some(s) if s >= REVIEW_SCORE_UNCERTAIN => "UNCERTAIN",
+        Some(_) => "REQUEST_CHANGES",
+        None => "missing",
     }
 }
 
@@ -1252,7 +1265,19 @@ mod tests {
         record.findings.clear();
         let below = withheld_reason(&record, WithholdReason::ReviewedBelowBar);
         assert!(below.starts_with(UNVERIFIED_LOW_SCORE_PREFIX), "{below}");
-        assert!(below.contains("scored it 0 (below 0.5)"), "{below}");
+        assert!(
+            below.contains("verdict was REQUEST_CHANGES (score 0)"),
+            "{below}"
+        );
+        assert!(below.contains("withheld; review required"), "{below}");
+        assert!(below.contains("kept on its goal branch"), "{below}");
+
+        record.score = Some(REVIEW_SCORE_UNCERTAIN);
+        let uncertain = withheld_reason(&record, WithholdReason::ReviewedBelowBar);
+        assert!(
+            uncertain.contains("verdict was UNCERTAIN (score 0.5), not a confident approval"),
+            "{uncertain}"
+        );
     }
 
     /// X2c (django-11815): a candidate whose only mark is a newly failing
