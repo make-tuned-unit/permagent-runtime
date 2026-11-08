@@ -2675,6 +2675,40 @@ pub async fn reap_terminal_goal_worktree(
 /// their unconditional treatment — that prefix is proof enough of provenance, and
 /// #504's second leak form is a `cli-` dir git no longer tracks.
 pub async fn sweep_orphaned_worktrees(repo: &Path, active_run_ids: &[String]) -> usize {
+    sweep_orphaned_worktrees_older_than(repo, active_run_ids, ORPHAN_SWEEP_MIN_AGE).await
+}
+
+/// A goal worktree younger than this is never treated as an orphan. The sweep
+/// reclaims what earlier process lifecycles left behind; a worktree this young
+/// belongs to the current one. In a headless run the boot sweep starts a few
+/// seconds after launch, which is when the first goal's worktree appears, a
+/// moment before the goal records the worker session id the active list is
+/// built from. 2026-11-08 (GS-2): the sweep deleted that fresh worktree and
+/// the run failed with "not a git repository".
+pub const ORPHAN_SWEEP_MIN_AGE: Duration = Duration::from_secs(15 * 60);
+
+/// Whether `path` was created less than `min_age` ago (its birth time, or its
+/// modification time where the filesystem has none). A time in the future
+/// counts as young; unreadable metadata does not, leaving the other guards.
+fn created_less_than_ago(path: &Path, min_age: Duration) -> bool {
+    if min_age.is_zero() {
+        return false;
+    }
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    match meta.created().or_else(|_| meta.modified()) {
+        Ok(born) => born.elapsed().map_or(true, |age| age < min_age),
+        Err(_) => false,
+    }
+}
+
+/// [`sweep_orphaned_worktrees`] with an explicit minimum age (zero: no grace).
+pub(crate) async fn sweep_orphaned_worktrees_older_than(
+    repo: &Path,
+    active_run_ids: &[String],
+    min_age: Duration,
+) -> usize {
     let dir = goal_worktrees_dir(repo);
     let mut entries = match tokio::fs::read_dir(&dir).await {
         Ok(e) => e,
@@ -2696,6 +2730,15 @@ pub async fn sweep_orphaned_worktrees(repo: &Path, active_run_ids: &[String]) ->
         };
         if active_run_ids.iter().any(|id| id == &name) {
             continue; // belongs to a live (non-terminal) goal — never reap
+        }
+        if created_less_than_ago(&path, min_age) {
+            tracing::info!(
+                target: "permagentd::brain",
+                "sweep: keeping {} — created less than {}s ago, too new to be an orphan",
+                path.display(),
+                min_age.as_secs()
+            );
+            continue;
         }
         // Safety guard (same as on-transition): keep readable worktrees that
         // hold unpushed commits. `None` (unreadable) is a truly-orphaned dir —
@@ -6853,9 +6896,29 @@ mod tests {
         std::fs::create_dir_all(orphan.join("target")).unwrap();
         std::fs::write(orphan.join("target").join("artifact.o"), "junk").unwrap();
 
-        let reclaimed = sweep_orphaned_worktrees(&repo, &[]).await;
+        let reclaimed = sweep_orphaned_worktrees_older_than(&repo, &[], Duration::ZERO).await;
         assert_eq!(reclaimed, 1);
         assert!(!orphan.exists(), "orphaned dir must be rm -rf'd");
+    }
+
+    /// 2026-11-08 (GS-2): a worktree created moments ago belongs to this run,
+    /// even before its goal records the worker session id, so the boot sweep
+    /// keeps it although no active goal claims it and it has no unpushed work.
+    #[tokio::test]
+    async fn sweep_keeps_a_worktree_created_this_run() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (repo, baseline) = init_repo_with_remote(tmp.path());
+        let fresh = create_goal_worktree(&repo, &baseline, "20261108_2")
+            .await
+            .unwrap();
+
+        let reclaimed = sweep_orphaned_worktrees(&repo, &[]).await;
+
+        assert_eq!(reclaimed, 0);
+        assert!(
+            fresh.join(".git").exists(),
+            "the fresh worktree must be kept"
+        );
     }
 
     /// Sweep safety: skips worktrees of active goals AND keeps unpushed ones,
@@ -6876,7 +6939,7 @@ mod tests {
             .unwrap();
 
         let active = vec!["cli-active".to_string()];
-        let reclaimed = sweep_orphaned_worktrees(&repo, &active).await;
+        let reclaimed = sweep_orphaned_worktrees_older_than(&repo, &active, Duration::ZERO).await;
 
         assert_eq!(reclaimed, 1, "only the finished pushed worktree is reaped");
         assert!(wt_active.exists(), "active goal worktree must be skipped");
@@ -6908,7 +6971,7 @@ mod tests {
             .unwrap();
 
         let active = vec!["20260901_1".to_string()];
-        let reclaimed = sweep_orphaned_worktrees(&repo, &active).await;
+        let reclaimed = sweep_orphaned_worktrees_older_than(&repo, &active, Duration::ZERO).await;
 
         assert_eq!(reclaimed, 1, "only the finished pushed worktree is reaped");
         assert!(
@@ -6937,7 +7000,7 @@ mod tests {
         std::fs::create_dir_all(&stranger).unwrap();
         std::fs::write(stranger.join("scratch.md"), "mine").unwrap();
 
-        let reclaimed = sweep_orphaned_worktrees(&repo, &[]).await;
+        let reclaimed = sweep_orphaned_worktrees_older_than(&repo, &[], Duration::ZERO).await;
 
         assert_eq!(reclaimed, 0);
         assert!(
