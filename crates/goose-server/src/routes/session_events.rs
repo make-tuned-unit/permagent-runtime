@@ -1115,8 +1115,8 @@ mod tests {
                 .expect("stream still open")
                 .unwrap();
             let text = String::from_utf8(chunk.to_vec()).unwrap();
-            if let Some(line) = text.lines().find(|l| l.starts_with("data: ")) {
-                return serde_json::from_str(&line["data: ".len()..]).unwrap();
+            if let Some(json) = text.lines().find_map(|l| l.strip_prefix("data: ")) {
+                return serde_json::from_str(json).unwrap();
             }
         }
     }

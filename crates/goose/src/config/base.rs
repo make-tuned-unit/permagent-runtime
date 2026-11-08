@@ -122,7 +122,8 @@ pub fn keyring_service_for_root(root: Option<&Path>, default_root: Option<&Path>
         }
     }
     let digest = Sha256::digest(normalised.to_string_lossy().as_bytes());
-    format!("{KEYRING_SERVICE}:{}", &hex::encode(digest)[..12])
+    // The first 6 bytes are the first 12 hex characters: the same service name.
+    format!("{KEYRING_SERVICE}:{}", hex::encode(&digest[..6]))
 }
 
 /// Serialises every secrets-blob read-modify-write in THIS process, across all
