@@ -1190,7 +1190,10 @@ mod tests {
 
     /// Default profile, prompt: byte-identical to the template before the lean
     /// profile existed (sha256 of the render for a fixed context).
+    // Serial: the turn-cap line reads GOOSE_SUBAGENT_MAX_TURNS, which the
+    // `subagent_task_config` tests set (to 30) under the same lock.
     #[tokio::test]
+    #[serial_test::serial]
     async fn default_worker_prompt_is_unchanged() {
         use sha2::{Digest, Sha256};
         assert_eq!(super::subagent_prompt_template(false), "subagent_system.md");

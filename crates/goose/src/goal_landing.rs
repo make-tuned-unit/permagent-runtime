@@ -381,10 +381,15 @@ fn parse_porcelain_z(raw: &str) -> Vec<(String, String)> {
     let mut entries = Vec::new();
     let mut fields = raw.split('\0').filter(|f| !f.is_empty());
     while let Some(field) = fields.next() {
-        if field.len() < 4 {
+        // `XY path`: two status letters and a space, then the path. `get`
+        // skips a malformed field instead of panicking mid-character.
+        let (Some(code), Some(path)) = (field.get(..2), field.get(3..)) else {
+            continue;
+        };
+        if path.is_empty() {
             continue;
         }
-        let (code, path) = (field[..2].to_string(), field[3..].to_string());
+        let (code, path) = (code.to_string(), path.to_string());
         // A rename/copy entry is followed by its source path as its own field.
         if code.starts_with('R') || code.starts_with('C') {
             let _ = fields.next();

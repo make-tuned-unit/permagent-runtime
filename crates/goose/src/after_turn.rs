@@ -3996,7 +3996,7 @@ fn shell_commits_count_as_progress(
         }
         let summary = GIT_COMMIT_SUMMARY_RE
             .find(&output)
-            .and_then(|m| output[m.start()..].lines().next())
+            .and_then(|m| output.get(m.start()..).and_then(|rest| rest.lines().next()))
             .unwrap_or_default()
             .to_string();
         if seen.insert(format!("commit\n{summary}")) {
