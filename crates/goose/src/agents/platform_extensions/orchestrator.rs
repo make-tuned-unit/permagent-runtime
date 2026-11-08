@@ -58833,9 +58833,11 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     // that touch it (same convention as `goal_status_reports_a_registered_
     // goal_worker_as_alive_and_leaves_it_alone`).
     #[tokio::test]
-    #[serial_test::serial(goal_workers)]
+    #[serial_test::serial(goal_workers, headless_dispatch_policy)]
     async fn maybe_hold_review_defers_fresh_verify_while_goal_worker_is_live_then_verifies_once_gone(
     ) {
+        // maybe_hold_review reads the headless dispatch policy; assume none is installed.
+        let _policy = take_headless_dispatch_policy_for_test();
         let pool = test_pool().await;
         let (trunk, goal_dir, base_sha, fix_sha) =
             r22d_trunk_and_goal_worktree("r42ac-defer-while-live");
