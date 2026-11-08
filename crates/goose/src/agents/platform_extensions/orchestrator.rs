@@ -87739,30 +87739,47 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert_eq!(r66a_state(&pool, &card.id).await, "complete");
     }
 
-    /// Unverified, a reviewer scores it 0.5: lands, the basis says so, and the
-    /// findings are stored as information.
+    /// User ruling 2026-11-08 ("never push work that it isn't confident about"):
+    /// unverified, the final reviewer is UNCERTAIN (0.5), no escalation worker:
+    /// nothing lands. Until then an UNCERTAIN score landed as
+    /// `unverified_reviewed(0.5)`; now it is sent back like a rejection, with
+    /// the verdict and the reviewer's findings.
     #[tokio::test]
-    #[serial_test::serial(routing_env)]
-    async fn x4_an_unverified_candidate_scored_at_the_bar_lands_with_its_basis() {
+    #[serial_test::serial(headless_dispatch_policy, routing_env)]
+    async fn x4_an_unverified_candidate_the_reviewer_is_uncertain_about_is_sent_back_not_landed() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
+        let _policy = take_headless_dispatch_policy_for_test();
+        install_headless_dispatch_policy_config(HeadlessDispatchPolicyConfig {
+            pipeline_mode: PipelineMode::Default,
+            coordinator_session_id: "coord-session-1".to_string(),
+            restrict_ranked_selection_to_internal_engine: false,
+            auto_land: true,
+        });
         let _score = acceptance_wiring::stub_reviewer_score(
             Some(0.5),
             vec!["the loop bound looks off".to_string()],
         );
         let (repo, head, pool, card, decision) = x4_fixture("x4-bar").await;
+        let trunk_before = git_v1(repo.path(), &["rev-parse", "HEAD"]);
 
         auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
 
-        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), head);
-        let after = x4_meta(&pool, &card.id).await;
         assert_eq!(
-            after["acceptance_landing"]["basis"],
-            "unverified_reviewed(0.5)"
+            git_v1(repo.path(), &["rev-parse", "HEAD"]),
+            trunk_before,
+            "an UNCERTAIN review never lands an unverified candidate"
         );
+        assert_ne!(trunk_before, head);
+        assert_eq!(r66a_state(&pool, &card.id).await, "ready");
+        let after = x4_meta(&pool, &card.id).await;
+        assert!(after["acceptance_landing"].is_null(), "{after}");
         let acceptance = &x4_entry(&after, &head)["acceptance"];
         assert_eq!(acceptance["outcome"], "unverified");
         assert_eq!(acceptance["score"], 0.5);
-        assert_eq!(acceptance["findings"][0], "the loop bound looks off");
+        let brief = after[REVIEW_FINDINGS_METADATA_KEY].to_string();
+        assert!(brief.contains("ACCEPTANCE_UNVERIFIED_LOW_SCORE"), "{brief}");
+        assert!(brief.contains("verdict was UNCERTAIN"), "{brief}");
+        assert!(brief.contains("the loop bound looks off"), "{brief}");
     }
 
     /// User ruling 2026-10-19: unverified, a reviewer requests changes (score 0), no
@@ -88911,7 +88928,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     ) {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _policy = u1_install_policy();
-        let _score = acceptance_wiring::stub_reviewer_score(Some(0.5), vec![]);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
         let (repo, head, pool, card) = u1_goal_with_unverified_tip("u1-filter-first").await;
 
         let held = maybe_hold_review(&pool, &card, true, Some("coord-session-1"))
@@ -88963,7 +88980,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     async fn u2_an_exhausted_allowance_judges_the_best_tip_before_failing_the_goal() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _policy = u1_install_policy();
-        let _score = acceptance_wiring::stub_reviewer_score(Some(0.5), vec![]);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
         let (repo, head, pool, card) = u1_goal_with_unverified_tip("u2-allowance").await;
         // The goal sits Ready, as it does when the dispatch is refused.
         crate::goal_transition::requeue_goal(
@@ -89055,7 +89072,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _best_of = BestOfGuard::set(2);
         let _policy = u1_install_policy();
-        let _score = acceptance_wiring::stub_reviewer_score(Some(0.5), vec![]);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
         let (repo, _base, tips, pool, card) =
             n_goal_with_two_attempts("s1-stall", [("fix.txt", "a\n"), ("other.txt", "b\n")]).await;
         bo::reserve_partner(&card.id, std::time::Duration::from_secs(30));
@@ -89152,7 +89169,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     async fn s2_an_unserviceable_escalation_request_lands_the_best_tip_with_the_reason() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _policy = u1_install_policy();
-        let _score = acceptance_wiring::stub_reviewer_score(Some(0.5), vec![]);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
         let (repo, head, pool, card) = u1_goal_with_unverified_tip("s2-escalation").await;
         crate::goal_transition::requeue_goal(
             &pool,
@@ -89241,7 +89258,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     async fn s3_the_cap_sweep_salvages_a_ready_goal_with_a_diff() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _policy = u1_install_policy();
-        let _score = acceptance_wiring::stub_reviewer_score(Some(0.5), vec![]);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
         let (repo, head, pool, card) = u1_goal_with_unverified_tip("s3-cap-sweep").await;
         crate::goal_transition::requeue_goal(
             &pool,
@@ -89477,7 +89494,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     async fn b31_a_judged_tip_lands_though_the_stalled_attempt_left_no_dispatch_evidence() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _policy = u1_install_policy();
-        let _score = acceptance_wiring::stub_reviewer_score(Some(0.5), vec![]);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
         let w = b31_stalled_goal("astropy-14995").await;
 
         let outcome = maybe_salvage_committed_work_with_policy(
@@ -89513,7 +89530,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     async fn b31_a_dirty_worktree_after_the_judged_commit_does_not_block_the_landing() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _policy = u1_install_policy();
-        let _score = acceptance_wiring::stub_reviewer_score(Some(0.5), vec![]);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
         let w = b31_stalled_goal("astropy-14995-dirty").await;
         std::fs::write(w.worktree.join("work.txt"), "edited after the commit\n").unwrap();
 
@@ -89673,7 +89690,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     async fn b31_the_run_end_sweep_waits_for_the_handler_judging_a_fresh_tip() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _policy = u1_install_policy();
-        let _score = acceptance_wiring::stub_reviewer_score(Some(0.5), vec![]);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
         let w = b31_stalled_goal("sphinx-9320").await;
         let guard = CompletionInFlight::begin(&w.card.id);
         let release = tokio::spawn(async move {
@@ -89901,7 +89918,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _best_of = BestOfGuard::set(2);
         let _policy = u1_install_policy();
-        let _score = acceptance_wiring::stub_reviewer_score(Some(0.5), vec![]);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
         // Astra review 2026-10-07: agreement requires genuinely identical
         // patches; inline whitespace differences must not be collapsed.
         let (repo, _base, tips, pool, card) = n_goal_with_two_attempts(
@@ -89950,7 +89967,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _best_of = BestOfGuard::set(2);
         let _policy = u1_install_policy();
-        let _score = acceptance_wiring::stub_reviewer_score(Some(0.5), vec![]);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
         // Call 1 shows (attempt 1, attempt 2) as (A, B): "A". Call 2 shows them
         // swapped, (attempt 2, attempt 1): "B" is attempt 1 again.
         let _pairwise = acceptance_wiring::stub_pairwise_replies(vec![
@@ -89993,7 +90010,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _best_of = BestOfGuard::set(2);
         let _policy = u1_install_policy();
-        let _score = acceptance_wiring::stub_reviewer_score(Some(0.5), vec![]);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
         let _pairwise = acceptance_wiring::stub_pairwise_replies(vec![
             n_reply(Side::A, "the first one"),
             n_reply(Side::A, "the first one"),
@@ -90091,7 +90108,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let _best_of = BestOfGuard::set(2);
         let _policy = u1_install_policy();
         let _score =
-            acceptance_wiring::stub_reviewer_score(Some(0.5), vec!["winner round".to_string()]);
+            acceptance_wiring::stub_reviewer_score(Some(1.0), vec!["winner round".to_string()]);
         let _pairwise = acceptance_wiring::stub_pairwise_replies(vec![
             n_reply(Side::A, "handles the empty case"),
             n_reply(Side::B, "handles the empty case"),
@@ -90116,11 +90133,11 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             "{after}"
         );
         assert_eq!(
-            after["acceptance_landing"]["basis"], "unverified_reviewed(0.5)",
+            after["acceptance_landing"]["basis"], "unverified_reviewed(1)",
             "{after}"
         );
         let winner = x4_entry(&after, &tips[0]);
-        assert_eq!(winner["acceptance"]["score"], 0.5, "{winner}");
+        assert_eq!(winner["acceptance"]["score"], 1.0, "{winner}");
         assert_eq!(winner["score_source"], "winner_review", "{winner}");
         assert_eq!(
             acceptance_wiring::reviewer_score_calls(),
@@ -90263,7 +90280,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     async fn n1_best_of_one_never_consults_the_selector() {
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _policy = u1_install_policy();
-        let _score = acceptance_wiring::stub_reviewer_score(Some(0.5), vec![]);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
         let (repo, _base, tips, pool, card) =
             n_goal_with_two_attempts("one", [("fix.txt", "the fix\n"), ("fix.txt", "the fix\n")])
                 .await;
@@ -90328,7 +90345,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let _mode = ModeGuard::set(AcceptanceMode::Filters);
         let _best_of = BestOfGuard::set(2);
         let _policy = u1_install_policy();
-        let _score = acceptance_wiring::stub_reviewer_score(Some(0.5), vec![]);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
         let (repo, _base, tips, pool, card) =
             n_goal_with_two_attempts("wait", [("fix.txt", "a\n"), ("other.txt", "b\n")]).await;
         bo::reserve_partner(&card.id, std::time::Duration::from_secs(30));
