@@ -1554,7 +1554,7 @@ async fn render_board(
             .or_else(|| members.iter().find_map(|row| row.superseded_at.clone()))
     };
     // Newest replacement first. RFC3339 instants from one clock sort as text.
-    groups.sort_by(|(a, a_rows), (b, b_rows)| replaced_at(b, b_rows).cmp(&replaced_at(a, a_rows)));
+    groups.sort_by_key(|(id, members)| std::cmp::Reverse(replaced_at(id, members)));
     let mut superseded = Vec::new();
     for (review_id, members) in groups.into_iter().take(SUPERSEDED_GROUPS_SHOWN) {
         let mut actions = Vec::with_capacity(members.len());
@@ -5472,25 +5472,19 @@ mod tests {
             review(&pool, &project, &run(&at), &generate).await;
 
             let prompt = prompts.lock().unwrap()[0].clone();
-            let previous = prompt
-                .find("Previously suggested and never started")
+            let (before_previous, previous) = prompt
+                .split_once("Previously suggested and never started")
                 .unwrap_or_else(|| panic!("no previous block:\n{prompt}"));
-            let live = prompt
-                .find("Already on this project's board")
+            let (_, live) = before_previous
+                .split_once("Already on this project's board")
                 .unwrap_or_else(|| panic!("no board block:\n{prompt}"));
+            assert!(live.contains("Instrument the signup funnel"), "{prompt}");
+            assert!(live.contains("in progress"), "{prompt}");
             assert!(
-                prompt[live..previous].contains("Instrument the signup funnel"),
-                "{prompt}"
-            );
-            assert!(prompt[live..previous].contains("in progress"), "{prompt}");
-            assert!(
-                !prompt[..previous].contains("Rewrite the homepage hero"),
+                !before_previous.contains("Rewrite the homepage hero"),
                 "a suggestion about to be replaced must not be forbidden ground:\n{prompt}"
             );
-            assert!(
-                prompt[previous..].contains("Rewrite the homepage hero"),
-                "{prompt}"
-            );
+            assert!(previous.contains("Rewrite the homepage hero"), "{prompt}");
         }
 
         /// The other half: fresh data re-proposing replaced advice in new
