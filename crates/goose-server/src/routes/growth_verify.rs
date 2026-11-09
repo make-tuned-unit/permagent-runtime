@@ -13,8 +13,8 @@
 use crate::routes::analytics_verify::Check;
 use permagent::growth::metrics::ANSWER_ENGINE_VISIT_EVENT;
 use permagent::growth::store::{
-    self as growth_store, GrowthActionRow, STATUS_DISMISSED, STATUS_DONE, STATUS_SUGGESTED,
-    VERIFIED_BY_CONTENT, VERIFIED_BY_EVENT, VERIFIED_BY_GIT, VERIFIED_BY_SELF,
+    self as growth_store, GrowthActionRow, STATUS_DONE, STATUS_SUGGESTED, VERIFIED_BY_CONTENT,
+    VERIFIED_BY_EVENT, VERIFIED_BY_GIT, VERIFIED_BY_SELF,
 };
 use permagent::projects::Project;
 use sqlx::{Pool, Sqlite};
@@ -354,7 +354,10 @@ pub async fn dismiss_already_present(
         let Some(found) = already_present(project, &text).await else {
             continue;
         };
-        match growth_store::set_status(pool, &project.id, &row.id, STATUS_DISMISSED, None).await {
+        // Recorded as the Steward's finding, not as the owner's refusal: the
+        // generator reads "already shipped" and "the owner said no" very
+        // differently, and before the reason was stored both read the same.
+        match growth_store::dismiss_as_already_present(pool, &project.id, &row.id).await {
             Ok(Some(_)) => {
                 let detail = found.detail();
                 tracing::info!(

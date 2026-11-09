@@ -475,6 +475,76 @@ async fn the_growth_action_lifecycle_holds_through_the_router() {
         "the frozen baseline has to reach the card: {board}"
     );
 
+    // ── Starting a suggestion: Send / Start mark it in progress ──
+    //
+    // Before this the server could not tell a card the owner was working on
+    // from one they never opened, and a Review that replaces untouched advice
+    // must never replace work in flight.
+    let to_start = growth_store::upsert_suggested(&pool, &project.id, &seed("Cut the signup form"))
+        .await
+        .unwrap();
+    let status_uri = |id: &str| format!("/api/projects/{}/growth-actions/{id}/status", project.id);
+    let resp = app
+        .clone()
+        .oneshot(req(
+            "POST",
+            &status_uri(&to_start.id),
+            Some(serde_json::json!({ "status": "in_progress" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let started = body_json(resp).await;
+    assert_eq!(started["status"], "in_progress");
+    assert!(
+        started["startedAt"].is_string(),
+        "starting records when: {started}"
+    );
+
+    // Only a suggestion can be started: a done action is not dragged back.
+    let resp = app
+        .clone()
+        .oneshot(req(
+            "POST",
+            &status_uri(&unfinished.id),
+            Some(serde_json::json!({ "status": "in_progress" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        growth_store::get(&pool, &project.id, &unfinished.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        growth_store::STATUS_DONE
+    );
+
+    // Superseding is a review's write, never a hand-set status.
+    let untouched_now =
+        growth_store::upsert_suggested(&pool, &project.id, &seed("Put the answer above the fold"))
+            .await
+            .unwrap();
+    let resp = app
+        .clone()
+        .oneshot(req(
+            "POST",
+            &status_uri(&untouched_now.id),
+            Some(serde_json::json!({ "status": "superseded" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        growth_store::get(&pool, &project.id, &untouched_now.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        growth_store::STATUS_SUGGESTED
+    );
+
     // ── A review outlives the request that asked for it ──
     //
     // REGRESSION for the user report of 2026-08-19: "I pressed Review my
@@ -532,4 +602,45 @@ async fn the_growth_action_lifecycle_holds_through_the_router() {
         settled["reason"].is_string(),
         "a review that ran with nobody waiting still records what it found: {settled}"
     );
+
+    // ── A review that could not generate replaces nothing ──
+    //
+    // This project has no analytics, so the review stops before any model
+    // call. Untouched advice is only ever replaced by a review that produced
+    // something to replace it with; anything less leaves the board as it was.
+    assert_eq!(
+        growth_store::get(&pool, &project.id, &untouched_now.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        growth_store::STATUS_SUGGESTED,
+        "a review that produced nothing must not wipe the board"
+    );
+    assert_eq!(
+        growth_store::get(&pool, &project.id, &to_start.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        growth_store::STATUS_IN_PROGRESS
+    );
+    // …and it is still recorded, with what it read and how the fresh pull went,
+    // so the header can say why the board did not change.
+    let last = &settled["lastReview"];
+    assert_eq!(last["outcome"], "not_ready", "{settled}");
+    assert_eq!(last["supersededCount"], 0, "{settled}");
+    assert!(last["drainStatus"].is_string(), "{settled}");
+    assert!(last["windowStart"].is_string(), "{settled}");
+    assert!(last["finishedAt"].is_string(), "{settled}");
+    assert_eq!(settled["superseded"], serde_json::json!([]), "{settled}");
+    assert!(
+        settled["untouchedSuggestions"].as_u64().unwrap_or(0) >= 1,
+        "the panel can name what the next review would replace: {settled}"
+    );
+    let reviews = growth_store::reviews_for_project(&pool, &project.id)
+        .await
+        .unwrap();
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0].outcome, growth_store::REVIEW_NOT_READY);
 }

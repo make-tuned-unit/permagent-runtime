@@ -40,7 +40,10 @@ use permagent::projects::{self, Project, UpdateProject};
 use serde::{Deserialize, Serialize};
 use sqlx::{Pool, Sqlite};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// A refusal the user can read.
 ///
@@ -182,7 +185,126 @@ pub struct ActionIdentity {
     /// zero, which would read as "no traffic before the change".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<BaselineView>,
+    /// When the action was suggested — or, for advice a review replaced and a
+    /// later review proposed again, re-suggested.
+    ///
+    /// On the wire because its absence is how August advice passed for current
+    /// in November: the panel showed only the last review's time, so every card
+    /// looked as fresh as the newest one.
+    #[serde(default)]
+    pub created_at: String,
+    /// The review that minted (or last re-proposed) this action. Absent for
+    /// every action written before reviews were recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_id: Option<String>,
+    /// The analytics this action was drawn from: the minting review's window
+    /// and the newest event it could see. Absent when there is no review
+    /// record to read it from — the card then says when it was suggested
+    /// rather than inventing a window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_window: Option<DataWindow>,
+    /// When the owner started it (Send or Start). Present on a started action
+    /// whatever its status now, because that is what kept it through a review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_at: Option<String>,
+    /// The review that replaced it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+    /// user | already_present — who dismissed it. Absent when it is not
+    /// dismissed, or was dismissed before the reason was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed_reason: Option<String>,
 }
+
+/// The analytics a review read: `[start, end)`, RFC3339, and the newest event
+/// it could see. `data_through` can sit well before `end` — a relay that could
+/// not be drained, a quiet site — and is the honest "as of" for the advice.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DataWindow {
+    pub start: String,
+    pub end: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_through: Option<String>,
+}
+
+impl DataWindow {
+    fn of(review: &growth_store::GrowthReviewRow) -> Option<Self> {
+        Some(DataWindow {
+            start: review.window_start.clone()?,
+            end: review.window_end.clone()?,
+            data_through: review.data_through.clone(),
+        })
+    }
+}
+
+/// The last finished review, as the panel header reports it.
+///
+/// A projection of `growth_store::GrowthReviewRow`: the header needs when it
+/// ran, what data it saw, whether the fresh pull worked and what it did to the
+/// board — and, when it did nothing, why. Before this the header showed one
+/// timestamp that moved to "today" even when the review minted nothing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewView {
+    pub id: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub window_start: Option<String>,
+    pub window_end: Option<String>,
+    pub data_through: Option<String>,
+    /// drained | not_configured | failed | timed_out.
+    pub drain_status: Option<String>,
+    pub drain_detail: Option<String>,
+    /// ok | empty | failed | not_ready. Only `ok` replaced anything.
+    pub outcome: String,
+    pub reason: Option<String>,
+    pub superseded_count: i64,
+    pub minted_count: i64,
+}
+
+impl From<growth_store::GrowthReviewRow> for ReviewView {
+    fn from(row: growth_store::GrowthReviewRow) -> Self {
+        ReviewView {
+            id: row.id,
+            started_at: row.started_at,
+            finished_at: row.finished_at,
+            window_start: row.window_start,
+            window_end: row.window_end,
+            data_through: row.data_through,
+            drain_status: row.drain_status,
+            drain_detail: row.drain_detail,
+            outcome: row.outcome,
+            reason: row.reason,
+            superseded_count: row.superseded_count,
+            minted_count: row.minted_count,
+        }
+    }
+}
+
+/// The untouched suggestions one review replaced.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SupersededGroup {
+    /// The review that replaced them.
+    pub review_id: String,
+    /// When that review ran. Falls back to the rows' own `superseded_at` if
+    /// the review record is gone.
+    pub replaced_at: Option<String>,
+    /// What data the replacing review read, so the group can say "replaced
+    /// by a reassessment of data through Nov 9".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_through: Option<String>,
+    pub actions: Vec<GrowthAction>,
+}
+
+/// How many "Previous reviews" groups the payload carries. Every review that
+/// replaced something adds a group and nothing is ever deleted, so without a
+/// cap the payload would grow for the life of the project. The total is still
+/// reported, so a long history reads as "and N earlier" rather than vanishing.
+const SUPERSEDED_GROUPS_SHOWN: usize = 10;
 
 /// One window of the frozen baseline: what the pre-registered metric read over
 /// the `window_days` days ENDING at the change, which is what the matching
@@ -421,6 +543,24 @@ pub struct GrowthActionsData {
     /// When the running review started (RFC3339). Absent when none is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation_started_at: Option<String>,
+    /// The last review that finished: when, over what data, whether the fresh
+    /// pull worked, and what it did to the board. Absent until one has been
+    /// recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_review: Option<ReviewView>,
+    /// Suggestions a review replaced, grouped by that review, newest first.
+    /// Kept rather than deleted: the owner asked for stale advice to be wiped,
+    /// not for its history to disappear.
+    #[serde(default)]
+    pub superseded: Vec<SupersededGroup>,
+    /// Every superseded action on the project, including those in groups
+    /// beyond [`SUPERSEDED_GROUPS_SHOWN`].
+    #[serde(default)]
+    pub superseded_total: usize,
+    /// How many suggestions the next Review would replace — the untouched
+    /// ones. The Review button's confirmation names this number.
+    #[serde(default)]
+    pub untouched_suggestions: usize,
 }
 
 /// The analytics shape the generator reasons over. Deliberately a plain struct
@@ -936,48 +1076,155 @@ async fn category_history(pool: &Pool<Sqlite>, project_id: &str) -> HashMap<Stri
 
 /// What `persist` did: the rows it wrote, and how many suggestions it refused
 /// as restatements of something already on the board.
+#[derive(Default)]
 pub struct PersistOutcome {
     pub rows: HashMap<String, growth_store::GrowthActionRow>,
     pub restated: usize,
+    /// Untouched suggestions a review's swap replaced. Always zero outside a
+    /// review, and zero for a review that had nothing to write.
+    pub superseded: usize,
+    /// The swap failed and rolled back: nothing was replaced and nothing new
+    /// was written. `None` everywhere else.
+    pub failed: Option<String>,
 }
 
-/// Persist the generated list so each action has an identity, dropping anything
-/// that merely restates what is already on the board.
+/// A review's stamp on what it writes: its id, and the moment it started —
+/// the boundary for what counts as an untouched suggestion it may replace.
+pub struct ReviewStamp<'a> {
+    pub review_id: &'a str,
+    pub before: &'a str,
+}
+
+/// Persist a list against the WHOLE board, outside any review — no swap, no
+/// review id. A review writes through [`write_actions`] with its stamp; this is
+/// the same guard and the same upsert without one, which is what the board
+/// tests seed rows with.
 ///
 /// Failures are logged and swallowed: a database hiccup must not turn a
 /// successful model call into an empty panel. The consequence is a card without
 /// a Verify button, which is visible; losing the advice is not.
+#[cfg(test)]
 async fn persist(
     pool: &Pool<Sqlite>,
     project_id: &str,
     actions: &[GrowthAction],
 ) -> PersistOutcome {
-    // The board is loaded ONCE and grown as we go, so the same mechanism guards
-    // both across-review duplication (an action restating last week's card) and
-    // within-review duplication (two actions in this batch restating each
-    // other). Two separate checks would have to agree, and eventually would not.
-    let mut board = growth_store::board(pool, project_id)
+    let board = growth_store::board(pool, project_id)
         .await
         .unwrap_or_default();
-    let mut rows = HashMap::new();
+    write_actions(pool, project_id, actions, board, None).await
+}
+
+/// A not-yet-written row standing in for a planned seed, so later actions in
+/// the same batch are checked against it exactly as against a stored one.
+fn planned_row(
+    project_id: &str,
+    fingerprint: &str,
+    seed: &ActionSeed,
+) -> growth_store::GrowthActionRow {
+    growth_store::GrowthActionRow {
+        project_id: project_id.to_string(),
+        fingerprint: fingerprint.to_string(),
+        title: seed.title.clone(),
+        recommendation: seed.recommendation.clone(),
+        category: seed.category.clone(),
+        status: growth_store::STATUS_SUGGESTED.to_string(),
+        ..Default::default()
+    }
+}
+
+/// Decide what to write, then write it.
+///
+/// `guard` is the board new suggestions are checked against. Outside a review
+/// it is the whole board. In a review it is the board WITHOUT the untouched
+/// suggestions the review is about to replace: checking fresh advice against
+/// stale advice that is on its way out is how a fresh "rewrite the homepage
+/// hero, bounce is now 57%" used to be dropped as a restatement of August's.
+///
+/// With a `stamp`, the write is the review's swap (`swap_in_review`): the
+/// untouched suggestions are superseded and the survivors written in one
+/// transaction — and only if at least one survived. A review whose every
+/// suggestion restated work in flight replaces nothing.
+async fn write_actions(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    actions: &[GrowthAction],
+    guard: Vec<growth_store::GrowthActionRow>,
+    stamp: Option<&ReviewStamp<'_>>,
+) -> PersistOutcome {
+    // The guard is grown as we go, so the same mechanism guards both
+    // across-review duplication (an action restating last week's card) and
+    // within-review duplication (two actions in this batch restating each
+    // other). Two separate checks would have to agree, and eventually would not.
+    let mut board = guard;
+    let mut planned: Vec<ActionSeed> = Vec::new();
+    let mut planned_fps: HashSet<String> = HashSet::new();
     let mut restated = 0usize;
 
     for action in actions {
         let fp = growth_store::fingerprint(project_id, &action.title, &action.recommendation);
-        let already_here = board.iter().any(|row| row.fingerprint == fp);
-        if !already_here {
-            // Scoped so the immutable borrow of `board` ends before the push
-            // below.
-            let restatement = growth_store::restates(&action.title, &action.recommendation, &board)
-                .map(|row| (row.title.clone(), row.status.clone()));
-            if let Some((existing, status)) = restatement {
+        if planned_fps.contains(&fp) {
+            // The same text twice in one batch is one row.
+            continue;
+        }
+        let on_board = board
+            .iter()
+            .find(|row| row.fingerprint == fp)
+            .map(|row| (row.title.clone(), row.status.clone()));
+        match &on_board {
+            // In a review, the exact text of work already in flight is not new
+            // advice. Writing it would hand back the in-flight row unchanged,
+            // count it as this review's output, and let the review replace the
+            // untouched suggestions with nothing new at all.
+            Some((existing, status))
+                if stamp.is_some() && status != growth_store::STATUS_SUGGESTED =>
+            {
                 restated += 1;
                 tracing::info!(
                     target: "permagentd::growth",
-                    "dropped \"{}\": restates \"{existing}\" already {status} on this board",
+                    "dropped \"{}\": it is \"{existing}\", already {status} on this board",
                     action.title
                 );
                 continue;
+            }
+            Some(_) => {}
+            None => {
+                // Scoped so the immutable borrow of `board` ends before the
+                // push below.
+                let restatement =
+                    growth_store::restates(&action.title, &action.recommendation, &board)
+                        .map(|row| (row.title.clone(), row.status.clone()));
+                if let Some((existing, status)) = restatement {
+                    restated += 1;
+                    tracing::info!(
+                        target: "permagentd::growth",
+                        "dropped \"{}\": restates \"{existing}\" already {status} on this board",
+                        action.title
+                    );
+                    continue;
+                }
+            }
+        }
+
+        // A measured, archived action owns this exact text and the store will
+        // refuse to resurrect it (see `upsert_suggested`). In a review that has
+        // to be known BEFORE the swap, or the review would replace the
+        // untouched suggestions on the strength of a seed that writes nothing.
+        if stamp.is_some() {
+            if let Ok(Some(existing)) =
+                growth_store::get_by_fingerprint(pool, project_id, &fp).await
+            {
+                if existing.status == growth_store::STATUS_ARCHIVED
+                    && existing.verified_at.is_some()
+                {
+                    restated += 1;
+                    tracing::info!(
+                        target: "permagentd::growth",
+                        "dropped \"{}\": restates an archived action that was already measured",
+                        action.title
+                    );
+                    continue;
+                }
             }
         }
 
@@ -1003,42 +1250,89 @@ async fn persist(
                 .and_then(|d| TargetDir::parse(d).ok())
                 .map(|d| d.as_str().to_string()),
         };
-        match growth_store::upsert_suggested(pool, project_id, &seed).await {
-            // An action that comes back still archived is one the store refused
-            // to resurrect: a finished experiment, whose outcomes and frozen
-            // baseline pivot belong to the text being re-proposed. It never
-            // reaches the active list, so recording it as a success here made it
-            // vanish with no card, no counter and no log line. It is a
-            // duplicate of work already on record, which is what this counter
-            // means, so it is counted as one and named.
-            Ok(row) if row.status == growth_store::STATUS_ARCHIVED => {
-                restated += 1;
-                tracing::info!(
-                    target: "permagentd::growth",
-                    "dropped \"{}\": restates an archived action that was already measured",
-                    action.title
-                );
-            }
-            Ok(row) => {
-                if !already_here {
-                    board.push(row.clone());
-                }
-                rows.insert(row.fingerprint.clone(), row);
-            }
-            Err(e) => tracing::warn!(
-                target: "permagentd::growth",
-                "could not persist growth action \"{}\": {e}", action.title
-            ),
+        if on_board.is_none() {
+            board.push(planned_row(project_id, &fp, &seed));
         }
+        planned_fps.insert(fp);
+        planned.push(seed);
     }
-    PersistOutcome { rows, restated }
+
+    let mut outcome = PersistOutcome {
+        restated,
+        ..Default::default()
+    };
+    let written: Vec<growth_store::GrowthActionRow> = match stamp {
+        None => {
+            let mut written = Vec::with_capacity(planned.len());
+            for seed in &planned {
+                match growth_store::upsert_suggested(pool, project_id, seed).await {
+                    Ok(row) => written.push(row),
+                    Err(e) => tracing::warn!(
+                        target: "permagentd::growth",
+                        "could not persist growth action \"{}\": {e}", seed.title
+                    ),
+                }
+            }
+            written
+        }
+        // Nothing survived: the review replaces nothing. The old board is
+        // better than an empty one.
+        Some(_) if planned.is_empty() => Vec::new(),
+        Some(stamp) => {
+            match growth_store::swap_in_review(
+                pool,
+                project_id,
+                stamp.review_id,
+                stamp.before,
+                &planned,
+            )
+            .await
+            {
+                Ok(swap) => {
+                    outcome.superseded = swap.superseded.len();
+                    swap.rows
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        target: "permagentd::growth",
+                        "the review's swap failed and rolled back; the board is unchanged: {e}"
+                    );
+                    outcome.failed = Some(e.to_string());
+                    Vec::new()
+                }
+            }
+        }
+    };
+
+    for row in written {
+        // An action that comes back still archived is one the store refused
+        // to resurrect: a finished experiment, whose outcomes and frozen
+        // baseline pivot belong to the text being re-proposed. It never
+        // reaches the active list, so recording it as a success here made it
+        // vanish with no card, no counter and no log line. It is a duplicate
+        // of work already on record, which is what this counter means, so it
+        // is counted as one and named.
+        if row.status == growth_store::STATUS_ARCHIVED {
+            outcome.restated += 1;
+            tracing::info!(
+                target: "permagentd::growth",
+                "dropped \"{}\": restates an archived action that was already measured",
+                row.title
+            );
+            continue;
+        }
+        outcome.rows.insert(row.fingerprint.clone(), row);
+    }
+    outcome
 }
 
 /// Where an action sits on the board: new work first, then work being measured,
 /// then work that is finished with.
 fn status_bucket(status: &str) -> u8 {
     match status {
-        growth_store::STATUS_SUGGESTED | growth_store::STATUS_DONE => 0,
+        growth_store::STATUS_SUGGESTED
+        | growth_store::STATUS_IN_PROGRESS
+        | growth_store::STATUS_DONE => 0,
         growth_store::STATUS_VERIFIED | growth_store::STATUS_MEASURING => 1,
         growth_store::STATUS_JUDGED => 2,
         growth_store::STATUS_DISMISSED => 3,
@@ -1134,6 +1428,10 @@ struct RenderedBoard {
     tracking: Vec<GrowthAction>,
     archived: Vec<GrowthAction>,
     dismissed: Vec<GrowthAction>,
+    /// Replaced by a review, grouped by that review, newest first, capped at
+    /// [`SUPERSEDED_GROUPS_SHOWN`] groups.
+    superseded: Vec<SupersededGroup>,
+    superseded_total: usize,
 }
 
 /// Is this action being measured rather than waiting on a decision?
@@ -1170,6 +1468,8 @@ async fn render_board(
                 tracking: Vec::new(),
                 archived: Vec::new(),
                 dismissed: Vec::new(),
+                superseded: Vec::new(),
+                superseded_total: 0,
             };
         }
     };
@@ -1180,46 +1480,42 @@ async fn render_board(
         .map(|(rank, prose)| (prose.fingerprint.as_str(), (prose, rank)))
         .collect();
     let transfers = transfer_notes(pool, project_id).await;
+    // Every review this project has recorded, read once: each card's data
+    // window comes from the review that minted it, and each superseded group
+    // is named by the review that replaced it.
+    let reviews: HashMap<String, growth_store::GrowthReviewRow> =
+        growth_store::reviews_for_project(pool, project_id)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|review| (review.id.clone(), review))
+            .collect();
 
     let mut active: Vec<(u8, usize, GrowthAction)> = Vec::new();
     let mut tracking: Vec<(u8, usize, GrowthAction)> = Vec::new();
     let mut archived: Vec<GrowthAction> = Vec::new();
     let mut dismissed: Vec<GrowthAction> = Vec::new();
+    let mut superseded_rows: Vec<growth_store::GrowthActionRow> = Vec::new();
     for row in rows {
+        // Superseded rows are set aside and only the shown groups are built:
+        // they accumulate with every review and nothing deletes them.
+        if row.status == growth_store::STATUS_SUPERSEDED {
+            superseded_rows.push(row);
+            continue;
+        }
         let found = by_fingerprint.get(row.fingerprint.as_str()).copied();
-        let prose = found.map(|(prose, _)| prose);
         // No cache entry means the card was never in a rendered review, or its
         // prose has since been pruned. It sorts last within its bucket rather
         // than being hidden.
         let rank = found.map(|(_, rank)| rank).unwrap_or(usize::MAX);
-        let action = GrowthAction {
-            title: row.title.clone(),
-            evidence: prose.map(|p| p.evidence.clone()).unwrap_or_default(),
-            recommendation: row.recommendation.clone(),
-            steps: prose.map(|p| p.steps.clone()).unwrap_or_default(),
-            artifact_kind: row
-                .artifact_kind
-                .clone()
-                .unwrap_or_else(|| "none".to_string()),
-            artifact: row.artifact.clone(),
-            category: row.category.clone().unwrap_or_else(|| "ux".to_string()),
-            impact: prose.map(|p| p.impact.clone()).unwrap_or_default(),
-            confidence: prose.map(|p| p.confidence.clone()).unwrap_or_default(),
-            target_metric: row.target_metric.clone(),
-            target_dir: row.target_dir.clone(),
-            transfer: row
-                .category
-                .as_deref()
-                .and_then(|category| transfers.get(category))
-                .cloned(),
-            // ALWAYS `Some`, for every row, whatever its status and whether or
-            // not the prose cache still remembers it. This is what the panel's
-            // controls key on: the four actions this project has carried since
-            // 2026-08-14 have no cache entry left, so a card built from the
-            // cache had no id to post a dismissal with and rendered with no
-            // control at all — visible, stale, and impossible to act on.
-            identity: Some(identity_of(pool, &row).await),
-        };
+        let action = board_action(
+            pool,
+            &row,
+            found.map(|(prose, _)| prose),
+            &transfers,
+            &reviews,
+        )
+        .await;
         // Four lists, because the user needs four different things from them:
         // work still asking for a decision, work whose effect is being
         // measured, work filed away, and advice already refused. A dismissed
@@ -1241,11 +1537,94 @@ async fn render_board(
     // rows with no cache entry keep newest-first order within their bucket.
     active.sort_by_key(|(bucket, rank, _)| (*bucket, *rank));
     tracking.sort_by_key(|(bucket, rank, _)| (*bucket, *rank));
+
+    let superseded_total = superseded_rows.len();
+    let mut groups: Vec<(String, Vec<growth_store::GrowthActionRow>)> = Vec::new();
+    for row in superseded_rows {
+        let key = row.superseded_by.clone().unwrap_or_default();
+        match groups.iter_mut().find(|(id, _)| *id == key) {
+            Some((_, members)) => members.push(row),
+            None => groups.push((key, vec![row])),
+        }
+    }
+    let replaced_at = |id: &str, members: &[growth_store::GrowthActionRow]| {
+        reviews
+            .get(id)
+            .map(|review| review.started_at.clone())
+            .or_else(|| members.iter().find_map(|row| row.superseded_at.clone()))
+    };
+    // Newest replacement first. RFC3339 instants from one clock sort as text.
+    groups.sort_by(|(a, a_rows), (b, b_rows)| replaced_at(b, b_rows).cmp(&replaced_at(a, a_rows)));
+    let mut superseded = Vec::new();
+    for (review_id, members) in groups.into_iter().take(SUPERSEDED_GROUPS_SHOWN) {
+        let mut actions = Vec::with_capacity(members.len());
+        for row in &members {
+            let prose = by_fingerprint
+                .get(row.fingerprint.as_str())
+                .map(|(prose, _)| *prose);
+            actions.push(board_action(pool, row, prose, &transfers, &reviews).await);
+        }
+        superseded.push(SupersededGroup {
+            replaced_at: replaced_at(&review_id, &members),
+            data_through: reviews
+                .get(&review_id)
+                .and_then(|review| review.data_through.clone()),
+            review_id,
+            actions,
+        });
+    }
+
     RenderedBoard {
         active: active.into_iter().map(|(_, _, action)| action).collect(),
         tracking: tracking.into_iter().map(|(_, _, action)| action).collect(),
         archived,
         dismissed,
+        superseded,
+        superseded_total,
+    }
+}
+
+/// One card, built from its durable row plus whatever prose the cache still
+/// holds for it.
+async fn board_action(
+    pool: &Pool<Sqlite>,
+    row: &growth_store::GrowthActionRow,
+    prose: Option<&CachedProse>,
+    transfers: &HashMap<String, TransferNote>,
+    reviews: &HashMap<String, growth_store::GrowthReviewRow>,
+) -> GrowthAction {
+    let review = row.review_id.as_deref().and_then(|id| reviews.get(id));
+    GrowthAction {
+        title: row.title.clone(),
+        evidence: prose.map(|p| p.evidence.clone()).unwrap_or_default(),
+        recommendation: row.recommendation.clone(),
+        steps: prose.map(|p| p.steps.clone()).unwrap_or_default(),
+        artifact_kind: row
+            .artifact_kind
+            .clone()
+            .unwrap_or_else(|| "none".to_string()),
+        artifact: row.artifact.clone(),
+        category: row.category.clone().unwrap_or_else(|| "ux".to_string()),
+        impact: prose.map(|p| p.impact.clone()).unwrap_or_default(),
+        confidence: prose.map(|p| p.confidence.clone()).unwrap_or_default(),
+        target_metric: row.target_metric.clone(),
+        target_dir: row.target_dir.clone(),
+        transfer: row
+            .category
+            .as_deref()
+            .and_then(|category| transfers.get(category))
+            .cloned(),
+        // ALWAYS `Some`, for every row, whatever its status and whether or
+        // not the prose cache still remembers it. This is what the panel's
+        // controls key on: the four actions this project has carried since
+        // 2026-08-14 have no cache entry left, so a card built from the
+        // cache had no id to post a dismissal with and rendered with no
+        // control at all — visible, stale, and impossible to act on.
+        identity: Some(identity_from(
+            row,
+            outcome_views(pool, &row.id).await,
+            review,
+        )),
     }
 }
 
@@ -1260,6 +1639,11 @@ pub struct GenerationBrief<'a> {
     /// generator restated three of its own actions on 2026-08-19: nothing in
     /// the prompt had ever mentioned that they existed.
     pub board: Option<String>,
+    /// The untouched suggestions this review is about to replace
+    /// (`growth_store::render_previous_suggestions`). Kept OUT of `board`:
+    /// listing them as "do NOT restate" is what let stale advice block fresh
+    /// advice on the same problem.
+    pub previous: Option<String>,
     /// This project's confirmed outcomes (`growth_store::render_learning`).
     pub learning: Option<String>,
     /// The same categories measured on the other active projects
@@ -1278,6 +1662,7 @@ pub fn render_brief(brief: &GenerationBrief<'_>, correction: Option<&str>) -> St
     for block in [
         brief.codebase.as_deref(),
         brief.board.as_deref(),
+        brief.previous.as_deref(),
         brief.learning.as_deref(),
         brief.pooled.as_deref(),
         correction,
@@ -1295,10 +1680,30 @@ pub fn render_brief(brief: &GenerationBrief<'_>, correction: Option<&str>) -> St
     out
 }
 
-async fn generate(
-    brief: &GenerationBrief<'_>,
-    correction: Option<&str>,
-) -> Result<Vec<GrowthAction>, String> {
+/// What one generation call produced, and what it cost.
+#[derive(Debug, Clone, Default)]
+pub struct Generated {
+    pub actions: Vec<GrowthAction>,
+    /// `provider/model`, as configured.
+    pub model: Option<String>,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+}
+
+/// The model call, as a review sees it: the rendered brief in, actions out.
+///
+/// A seam rather than a direct call so a review can be exercised end to end —
+/// a generation that fails, one that succeeds — without a provider. The
+/// production value is [`provider_generate`]; the prompt, the model and the
+/// parsing behind it are unchanged.
+pub type GenerateFuture = Pin<Box<dyn Future<Output = Result<Generated, String>> + Send>>;
+pub type Generate = dyn Fn(String) -> GenerateFuture + Send + Sync;
+
+fn provider_generate(user_text: String) -> GenerateFuture {
+    Box::pin(generate(user_text))
+}
+
+async fn generate(user_text: String) -> Result<Generated, String> {
     let config = permagent::config::Config::global();
     let provider_name = config
         .get_goose_provider()
@@ -1318,12 +1723,21 @@ async fn generate(
     // and an explicit "weak evidence" caveat attached (see
     // `growth::store::render_learning`) — a model shown one result without its
     // sample size will over-generalise from it.
-    let user = Message::user().with_text(render_brief(brief, correction));
-    let (response, _usage) = provider
+    let user = Message::user().with_text(user_text);
+    let (response, usage) = provider
         .complete_fast("growth-actions", SYSTEM, std::slice::from_ref(&user), &[])
         .await
         .map_err(|e| format!("The model call failed: {e}"))?;
-    Ok(parse_actions(&response.as_concat_text()))
+    Ok(Generated {
+        actions: parse_actions(&response.as_concat_text()),
+        model: Some(if usage.model.trim().is_empty() {
+            format!("{provider_name}/{model_name}")
+        } else {
+            format!("{provider_name}/{}", usage.model)
+        }),
+        input_tokens: usage.usage.input_tokens.map(i64::from),
+        output_tokens: usage.usage.output_tokens.map(i64::from),
+    })
 }
 
 // ── HTTP ─────────────────────────────────────────────────────────────────────
@@ -1547,7 +1961,17 @@ fn cached(project: &Project) -> ActionsCache {
 /// itself is still on the board, and may still be being measured. Entries whose
 /// fingerprint no longer matches any row are dropped: they belong to advice that
 /// no longer exists in any form.
+///
+/// The project is re-read immediately before the write. The metadata bag is
+/// shared — the analytics drain keeps its cursor in it — and a review now
+/// drains first and then spends a model call, so writing back a copy read
+/// before that would put the drain's cursor back where it was.
 async fn store(pool: &Pool<Sqlite>, project: &Project, fresh: &ActionsCache) -> Result<(), String> {
+    let current = projects::get_project(pool, &project.id)
+        .await
+        .ok()
+        .flatten();
+    let project = current.as_ref().unwrap_or(project);
     let rows = growth_store::list_for_project(pool, &project.id)
         .await
         .unwrap_or_default();
@@ -1634,6 +2058,18 @@ async fn assemble(
 ) -> GrowthActionsData {
     let board = render_board(pool, &project.id, cache).await;
     let started_at = review_started_at(&project.id);
+    let last_review = growth_store::last_finished_review(pool, &project.id)
+        .await
+        .ok()
+        .flatten()
+        .map(ReviewView::from);
+    // Read with "now" as the boundary: the count the confirmation names is the
+    // count a review started this instant would replace.
+    let untouched_suggestions =
+        growth_store::untouched(pool, &project.id, &chrono::Utc::now().to_rfc3339())
+            .await
+            .map(|rows| rows.len())
+            .unwrap_or(0);
     GrowthActionsData {
         actions: board.active,
         tracking: board.tracking,
@@ -1647,6 +2083,10 @@ async fn assemble(
         dropped_as_already_present: cache.dropped_as_already_present,
         generating: started_at.is_some(),
         generation_started_at: started_at,
+        last_review,
+        superseded: board.superseded,
+        superseded_total: board.superseded_total,
+        untouched_suggestions,
     }
 }
 
@@ -1697,26 +2137,98 @@ async fn regenerate(
     // the same `generating: true`, not with a second model call. Idempotent
     // rather than a refusal: the user asked for a review and a review is
     // running, so nothing has gone wrong and an error would say it had.
-    if let Some(slot) = begin_review(&project.id, chrono::Utc::now().to_rfc3339()) {
+    let started_at = chrono::Utc::now().to_rfc3339();
+    if let Some(slot) = begin_review(&project.id, started_at.clone()) {
         let pool = pool.clone();
         let id = project.id.clone();
         tokio::spawn(async move {
             // Moved into the task so the slot is released when the review ends
             // — including by panic.
             let _slot = slot;
-            run_review(&pool, &id).await;
+            run_review(&pool, &id, &started_at).await;
         });
     }
 
     Ok(Json(assemble(&pool, &project, &cached(&project)).await))
 }
 
-/// One review, end to end: generate, persist, cache, announce.
+/// How long a review waits for its fresh pull before going on without it.
+///
+/// A timed-out pull is cancelled, which is safe: drained events are written
+/// `INSERT OR IGNORE` against `UNIQUE(project_id, source_event_id)`, and the
+/// cursor is only persisted once a pass completes, so the next pass re-reads
+/// from the old cursor and the duplicates fall away.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// What the review's fresh pull of the analytics relay did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DrainReport {
+    /// Pulled this many events.
+    Drained(usize),
+    /// Nothing to pull: no relay configured, analytics off, or egress denied.
+    /// The data is as fresh as it ever is for this project.
+    NotConfigured,
+    /// The pull ran and failed — or sovereign mode refused it.
+    Failed(String),
+    TimedOut,
+}
+
+impl DrainReport {
+    pub fn status(&self) -> &'static str {
+        match self {
+            DrainReport::Drained(_) => "drained",
+            DrainReport::NotConfigured => "not_configured",
+            DrainReport::Failed(_) => "failed",
+            DrainReport::TimedOut => "timed_out",
+        }
+    }
+
+    pub fn detail(&self) -> Option<String> {
+        match self {
+            DrainReport::Drained(n) => Some(format!("pulled {n} new event(s)")),
+            DrainReport::NotConfigured => None,
+            DrainReport::Failed(e) => Some(e.clone()),
+            DrainReport::TimedOut => Some(format!(
+                "the analytics relay did not answer within {}s",
+                DRAIN_TIMEOUT.as_secs()
+            )),
+        }
+    }
+}
+
+/// Run a drain under a timeout, and say what happened. Never fails: a review
+/// whose pull failed goes on with the data it has and says so.
+async fn freshen<F>(drain: F, timeout: Duration) -> DrainReport
+where
+    F: Future<Output = Result<Option<usize>, String>>,
+{
+    match tokio::time::timeout(timeout, drain).await {
+        Ok(Ok(Some(n))) => DrainReport::Drained(n),
+        Ok(Ok(None)) => DrainReport::NotConfigured,
+        Ok(Err(e)) => DrainReport::Failed(e),
+        Err(_) => DrainReport::TimedOut,
+    }
+}
+
+/// The newest non-bot analytics event this project holds — what a review's
+/// figures are "as of". `None` when there are no events.
+async fn data_through(pool: &Pool<Sqlite>, project_id: &str) -> Option<String> {
+    sqlx::query_scalar::<_, Option<String>>(
+        "SELECT max(created_at) FROM analytics_events WHERE project_id = ?1 AND is_bot = 0",
+    )
+    .bind(project_id)
+    .fetch_one(pool)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// One review, end to end: pull fresh data, generate, swap, cache, announce.
 ///
 /// Split out of the handler so it can outlive the request that asked for it.
 /// It re-reads the project rather than taking one captured before the spawn,
 /// because the metadata bag it merges into may have been written since.
-async fn run_review(pool: &Pool<Sqlite>, project_id: &str) {
+async fn run_review(pool: &Pool<Sqlite>, project_id: &str, started_at: &str) {
     let project = match projects::get_project(pool, project_id).await {
         Ok(Some(project)) => project,
         Ok(None) => return,
@@ -1725,7 +2237,31 @@ async fn run_review(pool: &Pool<Sqlite>, project_id: &str) {
             return;
         }
     };
-    review(pool, &project).await;
+    // FRESH DATA FIRST. The relay is drained once a day in the background, so
+    // a review that only read the database could advise on figures a day old
+    // while calling them current. A failed or slow pull does not stop the
+    // review — it goes on with what it has, and the review record says which.
+    let drain = freshen(
+        crate::analytics_drain::drain_now(pool, &project),
+        DRAIN_TIMEOUT,
+    )
+    .await;
+    if let DrainReport::Failed(_) | DrainReport::TimedOut = &drain {
+        tracing::warn!(
+            target: "permagentd::growth",
+            project = %project.name,
+            "review continues on stored analytics: {}",
+            drain.detail().unwrap_or_default()
+        );
+    }
+    // Re-read: the drain wrote its cursor into the same metadata bag the review
+    // later merges its prose into.
+    let project = match projects::get_project(pool, project_id).await {
+        Ok(Some(fresh)) => fresh,
+        _ => project,
+    };
+    let run = ReviewRun { started_at, drain };
+    review(pool, &project, &run, &provider_generate).await;
     // Multi-client liveness (#629): the same seam every other project write
     // uses. The Grow panel refetches on it, so a review that finishes while the
     // user is on another tab shows its actions the moment they come back — and
@@ -1736,10 +2272,93 @@ async fn run_review(pool: &Pool<Sqlite>, project_id: &str) {
     ));
 }
 
-async fn review(pool: &Pool<Sqlite>, project: &Project) {
-    let period_days = 30;
-    let summary = load_summary(pool, &project.id, period_days).await;
+/// What a review was handed before it read anything.
+pub struct ReviewRun<'a> {
+    /// When the review started — its slot's timestamp. The boundary for what
+    /// it may replace: only suggestions created before it.
+    pub started_at: &'a str,
+    /// What the fresh pull did.
+    pub drain: DrainReport,
+}
+
+/// How a review's generation step ended, before anything is written.
+enum Attempt {
+    /// Too little data to say anything grounded.
+    NotReady(String),
+    /// The model call itself failed.
+    Failed(String),
+    /// The model answered. `kept` is what survived validation; `reason` says
+    /// why it is empty when it is.
+    Answered {
+        kept: Vec<GrowthAction>,
+        reason: Option<String>,
+    },
+}
+
+/// Review = a fresh reassessment
+/// (docs/research/GROW_ACTIONS_INVESTIGATION_2026-11-09.md §7.1).
+///
+/// The order is the design, and each step exists because its absence was a
+/// defect the owner saw:
+///
+/// 1. Record the review — its window, the newest event it can see, whether the
+///    fresh pull worked. The header used to show only a time, which moved to
+///    "today" even when the review minted nothing.
+/// 2. Generate against the work that is genuinely live. The untouched
+///    suggestions this review will replace are shown to the model as
+///    "previously suggested", NOT as "do NOT restate" — that is what let
+///    August's advice block November's.
+/// 3. Only if generation SUCCEEDED and something survived validation: in one
+///    transaction, supersede the untouched suggestions and write the new ones.
+///    A review that failed, found too little data, or produced nothing usable
+///    leaves the board exactly as it was. A wipe that leaves the owner with
+///    nothing because a provider call failed is worse than staleness.
+async fn review(pool: &Pool<Sqlite>, project: &Project, run: &ReviewRun<'_>, generate: &Generate) {
+    let period_days: u32 = 30;
     let now = chrono::Utc::now().to_rfc3339();
+    let started = chrono::DateTime::parse_from_rfc3339(run.started_at)
+        .map(|t| t.with_timezone(&chrono::Utc))
+        .unwrap_or_else(|_| chrono::Utc::now());
+    let window_start = (started - chrono::Duration::days(i64::from(period_days))).to_rfc3339();
+    let window_end = started.to_rfc3339();
+    let through = data_through(pool, &project.id).await;
+    let drain_detail = run.drain.detail();
+
+    let review_id = match growth_store::start_review_record(
+        pool,
+        &growth_store::ReviewStart {
+            project_id: &project.id,
+            started_at: run.started_at,
+            window_start: &window_start,
+            window_end: &window_end,
+            data_through: through.as_deref(),
+            drain_status: run.drain.status(),
+            drain_detail: drain_detail.as_deref(),
+        },
+    )
+    .await
+    {
+        Ok(id) => id,
+        Err(e) => {
+            // Without a record there is no review id to stamp the swap with,
+            // and a replacement nobody can trace back is not one to make.
+            tracing::warn!(target: "permagentd::growth", "could not record the review: {e}");
+            let cache = ActionsCache {
+                generated_at: Some(now),
+                reason: Some(format!(
+                    "The review could not be recorded ({e}), so nothing was changed."
+                )),
+                period_days: Some(period_days),
+                ..Default::default()
+            };
+            if let Err(e) = store(pool, project, &cache).await {
+                tracing::warn!(target: "permagentd::growth", "could not cache growth actions: {e}");
+            }
+            return;
+        }
+    };
+
+    let summary = load_summary(pool, &project.id, period_days).await;
 
     // The Steward reads the repo BEFORE the model does. Suggested work that is
     // already in the tree comes off the board so the prompt cannot treat it as
@@ -1747,20 +2366,28 @@ async fn review(pool: &Pool<Sqlite>, project: &Project) {
     // whether there is enough analytics to generate new advice.
     let dismissed_before = growth_verify::dismiss_already_present(pool, project).await;
 
+    // Loaded AFTER the Steward pass so dismissed-as-already-present rows show
+    // as shipped, not as open work — and split in two: what is live, and what
+    // this review is about to replace.
+    let replaceable = growth_store::untouched(pool, &project.id, run.started_at)
+        .await
+        .unwrap_or_default();
+    let replaceable_ids: HashSet<&str> = replaceable.iter().map(|r| r.id.as_str()).collect();
+    let in_flight: Vec<growth_store::GrowthActionRow> = growth_store::board(pool, &project.id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|row| !replaceable_ids.contains(row.id.as_str()))
+        .collect();
+
     let mut dropped_for_no_target = 0usize;
-    let (actions, reason) = match readiness(&summary) {
-        Err(reason) => (Vec::new(), Some(reason)),
+    let mut spend = Generated::default();
+    let attempt = match readiness(&summary) {
+        Err(reason) => Attempt::NotReady(reason),
         Ok(()) => {
-            // The board is what the generator was blind to. It is rendered from
-            // the same `growth_store::board` a new suggestion is then checked
-            // against, so the prompt and the guard can never describe different
-            // sets of open work. Loaded AFTER the Steward pass so dismissed-as-
-            // already-present rows show as dismissed, not as open work.
-            let board = growth_store::render_board(
-                &growth_store::board(pool, &project.id)
-                    .await
-                    .unwrap_or_default(),
-            );
+            // The live board is rendered from the same rows a new suggestion is
+            // then checked against, so the prompt and the guard can never
+            // describe different sets of open work.
             let learning = growth_store::render_learning(
                 &growth_store::learnable_outcomes(pool, &project.id, 8)
                     .await
@@ -1771,17 +2398,19 @@ async fn review(pool: &Pool<Sqlite>, project: &Project) {
             let brief = GenerationBrief {
                 project_name: &project.name,
                 summary: &summary,
-                board,
+                board: growth_store::render_board(&in_flight),
+                previous: growth_store::render_previous_suggestions(&replaceable),
                 learning,
                 pooled: pooled_block,
                 codebase,
             };
 
-            match generate(&brief, None).await {
-                Err(reason) => (Vec::new(), Some(reason)),
+            match generate(render_brief(&brief, None)).await {
+                Err(reason) => Attempt::Failed(reason),
                 Ok(first) => {
-                    let proposed = first.len();
-                    let (mut kept, dropped) = split_targeted(first);
+                    spend.add(&first);
+                    let proposed = first.actions.len();
+                    let (mut kept, dropped) = split_targeted(first.actions);
                     let mut refused: BTreeSet<String> = BTreeSet::new();
                     for (action, why) in &dropped {
                         tracing::warn!(
@@ -1794,9 +2423,12 @@ async fn review(pool: &Pool<Sqlite>, project: &Project) {
                         // Exactly one corrective. A second would be a loop, and
                         // a model that ignores a correction naming its own
                         // offending titles will ignore the next one too.
-                        match generate(&brief, Some(&retry_correction(&dropped))).await {
+                        match generate(render_brief(&brief, Some(&retry_correction(&dropped))))
+                            .await
+                        {
                             Ok(second) => {
-                                let (kept_again, dropped_again) = split_targeted(second);
+                                spend.add(&second);
+                                let (kept_again, dropped_again) = split_targeted(second.actions);
                                 for (action, why) in &dropped_again {
                                     tracing::warn!(
                                         target: "permagentd::growth",
@@ -1835,21 +2467,79 @@ async fn review(pool: &Pool<Sqlite>, project: &Project) {
                     } else {
                         None
                     };
-                    (kept, reason)
+                    Attempt::Answered { kept, reason }
                 }
             }
         }
     };
 
+    let (actions, mut reason, mut outcome) = match attempt {
+        Attempt::NotReady(reason) => (Vec::new(), Some(reason), growth_store::REVIEW_NOT_READY),
+        Attempt::Failed(reason) => (Vec::new(), Some(reason), growth_store::REVIEW_FAILED),
+        Attempt::Answered { kept, reason } if kept.is_empty() => {
+            (Vec::new(), reason, growth_store::REVIEW_EMPTY)
+        }
+        Attempt::Answered { kept, reason } => (kept, reason, growth_store::REVIEW_OK),
+    };
+
     // Identity first, then rank, then cache: ranking reads what actually worked
     // on this project, which only exists once the rows are there.
     let ranked = rank_with_history(actions, &category_history(pool, &project.id).await);
-    let persisted = persist(pool, &project.id, &ranked).await;
+    let stamp = ReviewStamp {
+        review_id: &review_id,
+        before: run.started_at,
+    };
+    // Nothing to write is nothing to swap: `write_actions` replaces untouched
+    // suggestions only when at least one fresh action survives the guard.
+    let persisted = if ranked.is_empty() {
+        PersistOutcome::default()
+    } else {
+        write_actions(pool, &project.id, &ranked, in_flight, Some(&stamp)).await
+    };
+    let minted = persisted
+        .rows
+        .values()
+        .filter(|row| row.review_id.as_deref() == Some(review_id.as_str()))
+        .count();
+    if outcome == growth_store::REVIEW_OK {
+        if let Some(e) = &persisted.failed {
+            outcome = growth_store::REVIEW_FAILED;
+            reason = Some(format!(
+                "The review's actions could not be saved ({e}), so your board was left as it was."
+            ));
+        } else if persisted.rows.is_empty() {
+            outcome = growth_store::REVIEW_EMPTY;
+            reason = Some(
+                "Every action this review proposed restated work already in progress or \
+                 measured, so nothing was replaced."
+                    .to_string(),
+            );
+        }
+    }
+
     // Newly persisted suggestions can themselves already be in the tree — the
     // model did not see a file the Steward's grep would have. Dismiss those
     // too, so they land in Dismissed rather than on the active board.
     let dismissed_after = growth_verify::dismiss_already_present(pool, project).await;
     let dropped_as_already_present = dismissed_before.len() + dismissed_after.len();
+
+    if let Err(e) = growth_store::finish_review_record(
+        pool,
+        &review_id,
+        &growth_store::ReviewFinish {
+            outcome: outcome.to_string(),
+            reason: reason.clone(),
+            model: spend.model.clone(),
+            input_tokens: spend.input_tokens,
+            output_tokens: spend.output_tokens,
+            superseded_count: persisted.superseded,
+            minted_count: minted,
+        },
+    )
+    .await
+    {
+        tracing::warn!(target: "permagentd::growth", "could not finish the review record: {e}");
+    }
 
     let cache = ActionsCache {
         // Only actions that reached a row contribute prose. A restatement was
@@ -1881,6 +2571,21 @@ async fn review(pool: &Pool<Sqlite>, project: &Project) {
     };
     if let Err(e) = store(pool, project, &cache).await {
         tracing::warn!(target: "permagentd::growth", "could not cache growth actions: {e}");
+    }
+}
+
+impl Generated {
+    /// Accumulate a call's spend into a review's total.
+    fn add(&mut self, call: &Generated) {
+        if call.model.is_some() {
+            self.model.clone_from(&call.model);
+        }
+        let sum = |a: Option<i64>, b: Option<i64>| match (a, b) {
+            (None, None) => None,
+            (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
+        };
+        self.input_tokens = sum(self.input_tokens, call.input_tokens);
+        self.output_tokens = sum(self.output_tokens, call.output_tokens);
     }
 }
 
@@ -2028,6 +2733,41 @@ fn reject_pointless_archive(
     Ok(())
 }
 
+/// Refuse the moves the lifecycle route must not make.
+///
+/// * `superseded` is machine-only. A review writes it, inside the guard that
+///   keeps it off anything started, measured or refused; a hand-set one would
+///   skip that guard and leave a row with no review to name.
+/// * `in_progress` is how a suggestion is STARTED, so only a suggestion can
+///   enter it (re-sending one already in progress is an idempotent retry).
+///   Moving done, verified or judged work "back" to in progress would drag a
+///   claim or a measurement backwards, and starting a superseded or dismissed
+///   card is starting advice the board no longer offers.
+fn reject_lifecycle_move(
+    action: &growth_store::GrowthActionRow,
+    requested: &str,
+) -> Result<(), (StatusCode, String)> {
+    if requested == growth_store::STATUS_SUPERSEDED {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Only a review replaces a suggestion. Dismiss it if you do not want it.".to_string(),
+        ));
+    }
+    if requested == growth_store::STATUS_IN_PROGRESS
+        && action.status != growth_store::STATUS_SUGGESTED
+        && action.status != growth_store::STATUS_IN_PROGRESS
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            format!(
+                "Only a suggestion can be started, and this action is already {}.",
+                action.status.replace('_', " ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Move an action through its lifecycle, pre-registering what it claims it will
 /// move.
 ///
@@ -2059,6 +2799,7 @@ async fn set_action_status(
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     reject_late_reregistration(&action, target)?;
     reject_pointless_archive(&action, &body.status)?;
+    reject_lifecycle_move(&action, &body.status)?;
 
     let will_have_target =
         target.is_some() || (action.target_metric.is_some() && action.target_dir.is_some());
@@ -2372,6 +3113,20 @@ async fn measure_now(
 /// missing from the identity the board returns for the same action.
 async fn identity_of(pool: &Pool<Sqlite>, row: &growth_store::GrowthActionRow) -> ActionIdentity {
     let outcomes = outcome_views(pool, &row.id).await;
+    let review = match row.review_id.as_deref() {
+        Some(id) => growth_store::get_review(pool, id).await.ok().flatten(),
+        None => None,
+    };
+    identity_from(row, outcomes, review.as_ref())
+}
+
+/// The one place an `ActionIdentity` is assembled, so the board (which reads
+/// every review once) and the single-row seams (which read one) cannot drift.
+fn identity_from(
+    row: &growth_store::GrowthActionRow,
+    outcomes: Vec<OutcomeView>,
+    review: Option<&growth_store::GrowthReviewRow>,
+) -> ActionIdentity {
     ActionIdentity {
         id: row.id.clone(),
         status: row.status.clone(),
@@ -2383,6 +3138,13 @@ async fn identity_of(pool: &Pool<Sqlite>, row: &growth_store::GrowthActionRow) -
         verified_detail: row.verified_detail.clone(),
         outcomes,
         baseline: baseline_view(row.baseline_json.as_deref()),
+        created_at: row.created_at.clone(),
+        review_id: row.review_id.clone(),
+        data_window: review.and_then(DataWindow::of),
+        started_at: row.started_at.clone(),
+        superseded_at: row.superseded_at.clone(),
+        superseded_by: row.superseded_by.clone(),
+        dismissed_reason: row.dismissed_reason.clone(),
     }
 }
 
@@ -3345,6 +4107,7 @@ mod tests {
                     .into(),
             ),
             created_at: "2026-08-01T00:00:00Z".into(),
+            ..Default::default()
         }
     }
 
@@ -3537,6 +4300,10 @@ mod tests {
                  — being measured\n"
                     .to_string(),
             ),
+            previous: Some(
+                "Previously suggested and never started (1). This review REPLACES them\n"
+                    .to_string(),
+            ),
             learning: Some("Previously tried on this project (1 measured action):\n".to_string()),
             pooled: Some(
                 "Across your other active projects, by category (one measured action per row, \
@@ -3556,7 +4323,10 @@ mod tests {
         };
         assert!(at("Pageviews:") < at("already in the tree"));
         assert!(at("already in the tree") < at("Already on this project's board"));
-        assert!(at("Already on this project's board") < at("Previously tried on this project"));
+        // The replaced suggestions follow the live board as their own block,
+        // never inside its "do NOT restate" list.
+        assert!(at("Already on this project's board") < at("Previously suggested and never"));
+        assert!(at("Previously suggested and never") < at("Previously tried on this project"));
         assert!(at("Previously tried on this project") < at("Across your other active projects"));
 
         let corrected = render_brief(&brief, Some("Your previous reply was wrong."));
@@ -4337,6 +5107,544 @@ mod tests {
                 .active;
             assert_eq!(rendered.len(), 1);
             assert!(rendered[0].transfer.is_none());
+        }
+    }
+
+    #[test]
+    fn the_lifecycle_route_refuses_moves_only_a_review_or_a_suggestion_can_make() {
+        let mut suggested = row(None, None);
+        suggested.status = growth_store::STATUS_SUGGESTED.into();
+
+        // Superseding is machine-only, from any state.
+        let err = reject_lifecycle_move(&suggested, growth_store::STATUS_SUPERSEDED).unwrap_err();
+        assert_eq!(err.0, StatusCode::BAD_REQUEST);
+        assert!(err.1.contains("Only a review"), "{}", err.1);
+
+        // Starting is for suggestions, and re-sending one in progress is a
+        // retry, not a move.
+        assert!(reject_lifecycle_move(&suggested, growth_store::STATUS_IN_PROGRESS).is_ok());
+        let mut started = suggested.clone();
+        started.status = growth_store::STATUS_IN_PROGRESS.into();
+        assert!(reject_lifecycle_move(&started, growth_store::STATUS_IN_PROGRESS).is_ok());
+        for status in [
+            growth_store::STATUS_DONE,
+            growth_store::STATUS_VERIFIED,
+            growth_store::STATUS_JUDGED,
+            growth_store::STATUS_DISMISSED,
+            growth_store::STATUS_SUPERSEDED,
+        ] {
+            let mut action = suggested.clone();
+            action.status = status.into();
+            let err =
+                reject_lifecycle_move(&action, growth_store::STATUS_IN_PROGRESS).expect_err(status);
+            assert_eq!(err.0, StatusCode::CONFLICT, "{status}");
+        }
+        // And the gate touches nothing else.
+        assert!(reject_lifecycle_move(&suggested, growth_store::STATUS_DISMISSED).is_ok());
+    }
+
+    // ── Review = fresh reassessment ──────────────────────────────────────────
+
+    mod reassess {
+        use super::*;
+        use permagent::projects::CreateProject;
+        use permagent::session::spectral_schema::init_spectral_db;
+        use sqlx::sqlite::SqlitePoolOptions;
+        use std::sync::Mutex;
+
+        async fn pool() -> Pool<Sqlite> {
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .unwrap();
+            init_spectral_db(&pool).await.unwrap();
+            pool
+        }
+
+        async fn project(pool: &Pool<Sqlite>, name: &str) -> Project {
+            permagent::projects::create_project(
+                pool,
+                CreateProject {
+                    name: name.to_string(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+        }
+
+        /// Enough real pageviews, timestamped now, to pass `readiness`.
+        async fn traffic(pool: &Pool<Sqlite>, project_id: &str) {
+            for i in 0..(MIN_PAGEVIEWS + 5) {
+                sqlx::query(
+                    "INSERT INTO analytics_events (project_id, kind, path, session_id, is_bot)
+                     VALUES (?1, 'pageview', '/', ?2, 0)",
+                )
+                .bind(project_id)
+                .bind(format!("s{}", i % 7))
+                .execute(pool)
+                .await
+                .unwrap();
+            }
+        }
+
+        /// A review boundary a moment after everything a test has seeded.
+        fn started() -> String {
+            (chrono::Utc::now() + chrono::Duration::seconds(2)).to_rfc3339()
+        }
+
+        fn run(started_at: &str) -> ReviewRun<'_> {
+            ReviewRun {
+                started_at,
+                drain: DrainReport::NotConfigured,
+            }
+        }
+
+        fn failing(_: String) -> GenerateFuture {
+            Box::pin(async { Err("The model call failed: boom".to_string()) })
+        }
+
+        /// A generator that answers with `actions` and records every prompt
+        /// it was sent.
+        fn answering(
+            actions: Vec<GrowthAction>,
+            prompts: Arc<Mutex<Vec<String>>>,
+        ) -> impl Fn(String) -> GenerateFuture + Send + Sync {
+            move |prompt: String| -> GenerateFuture {
+                prompts.lock().unwrap().push(prompt);
+                let actions = actions.clone();
+                Box::pin(async move {
+                    Ok(Generated {
+                        actions,
+                        model: Some("stub/model".into()),
+                        input_tokens: Some(1200),
+                        output_tokens: Some(300),
+                    })
+                })
+            }
+        }
+
+        async fn seed(pool: &Pool<Sqlite>, project_id: &str, title: &str, status: &str) -> String {
+            let action = targeted(title, Some("sessions"), Some("up"));
+            persist(pool, project_id, std::slice::from_ref(&action)).await;
+            let row = growth_store::get_by_fingerprint(
+                pool,
+                project_id,
+                &growth_store::fingerprint(project_id, &action.title, &action.recommendation),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            if status != growth_store::STATUS_SUGGESTED {
+                growth_store::set_status(pool, project_id, &row.id, status, None)
+                    .await
+                    .unwrap();
+            }
+            row.id
+        }
+
+        async fn status_of(pool: &Pool<Sqlite>, project_id: &str, id: &str) -> String {
+            growth_store::get(pool, project_id, id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status
+        }
+
+        /// A wipe that leaves the owner with nothing because a provider call
+        /// failed is worse than staleness. The board stays, the review says
+        /// why, and the record shows it replaced nothing.
+        #[tokio::test]
+        async fn a_failed_generation_keeps_the_existing_board_and_records_the_reason() {
+            let pool = pool().await;
+            let project = project(&pool, "GrocerySaver").await;
+            traffic(&pool, &project.id).await;
+            let a = seed(&pool, &project.id, "Rewrite the homepage hero", "suggested").await;
+            let b = seed(&pool, &project.id, "Expand the coupon post", "suggested").await;
+
+            let at = started();
+            review(&pool, &project, &run(&at), &failing).await;
+
+            for id in [&a, &b] {
+                assert_eq!(
+                    status_of(&pool, &project.id, id).await,
+                    growth_store::STATUS_SUGGESTED
+                );
+            }
+            let last = growth_store::last_finished_review(&pool, &project.id)
+                .await
+                .unwrap()
+                .expect("a failed review is still recorded");
+            assert_eq!(last.outcome, growth_store::REVIEW_FAILED);
+            assert!(
+                last.reason.as_deref().unwrap_or("").contains("boom"),
+                "{last:?}"
+            );
+            assert_eq!(last.superseded_count, 0);
+            assert_eq!(last.minted_count, 0);
+            assert_eq!(last.drain_status.as_deref(), Some("not_configured"));
+            assert!(last.data_through.is_some(), "the review names its data");
+
+            let project = permagent::projects::get_project(&pool, &project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let data = assemble(&pool, &project, &cached(&project)).await;
+            assert_eq!(data.actions.len(), 2, "the board is kept");
+            assert!(data.superseded.is_empty());
+            assert_eq!(
+                data.last_review.as_ref().map(|r| r.outcome.as_str()),
+                Some(growth_store::REVIEW_FAILED)
+            );
+            assert_eq!(data.untouched_suggestions, 2);
+        }
+
+        /// Too little data is not a reason to empty the board either.
+        #[tokio::test]
+        async fn a_review_with_too_little_data_replaces_nothing() {
+            let pool = pool().await;
+            let project = project(&pool, "Kinrows").await;
+            let a = seed(&pool, &project.id, "Rewrite the homepage hero", "suggested").await;
+            let prompts = Arc::new(Mutex::new(Vec::new()));
+            let generate = answering(
+                vec![targeted("Fresh", Some("sessions"), Some("up"))],
+                prompts.clone(),
+            );
+
+            let at = started();
+            review(&pool, &project, &run(&at), &generate).await;
+
+            assert!(
+                prompts.lock().unwrap().is_empty(),
+                "no model call without data"
+            );
+            assert_eq!(
+                status_of(&pool, &project.id, &a).await,
+                growth_store::STATUS_SUGGESTED
+            );
+            let last = growth_store::last_finished_review(&pool, &project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(last.outcome, growth_store::REVIEW_NOT_READY);
+            assert_eq!(last.superseded_count, 0);
+        }
+
+        /// The owner's request, end to end: Review wipes the untouched
+        /// suggestions and replaces them with fresh ones, keeps everything
+        /// started, measured or refused, keeps the wiped ones in history, and
+        /// records what it did.
+        #[tokio::test]
+        async fn review_supersedes_only_untouched_suggestions_and_records_the_review() {
+            let pool = pool().await;
+            let project = project(&pool, "Evntally").await;
+            traffic(&pool, &project.id).await;
+            let stale = seed(&pool, &project.id, "Rewrite the homepage hero", "suggested").await;
+            let started_work = seed(
+                &pool,
+                &project.id,
+                "Instrument the signup funnel",
+                "in_progress",
+            )
+            .await;
+            let measuring = seed(&pool, &project.id, "Add FAQPage schema", "measuring").await;
+            let refused = seed(&pool, &project.id, "Expand the coupon post", "dismissed").await;
+            let marked = seed(&pool, &project.id, "Add alt text", "done").await;
+
+            let prompts = Arc::new(Mutex::new(Vec::new()));
+            let generate = answering(
+                vec![
+                    targeted(
+                        "Put the answer above the fold on blog entries",
+                        Some("bounce_rate"),
+                        Some("down"),
+                    ),
+                    targeted(
+                        "Cut the signup form to two fields",
+                        Some("sessions"),
+                        Some("up"),
+                    ),
+                ],
+                prompts.clone(),
+            );
+            let at = started();
+            review(&pool, &project, &run(&at), &generate).await;
+
+            let last = growth_store::last_finished_review(&pool, &project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(last.outcome, growth_store::REVIEW_OK, "{last:?}");
+            assert_eq!(last.superseded_count, 1);
+            assert_eq!(last.minted_count, 2);
+            assert_eq!(last.model.as_deref(), Some("stub/model"));
+            assert_eq!(last.input_tokens, Some(1200));
+            assert!(last.window_start.is_some() && last.window_end.is_some());
+
+            let replaced = growth_store::get(&pool, &project.id, &stale)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(replaced.status, growth_store::STATUS_SUPERSEDED);
+            assert_eq!(replaced.superseded_by.as_deref(), Some(last.id.as_str()));
+            for (id, status) in [
+                (&started_work, growth_store::STATUS_IN_PROGRESS),
+                (&measuring, growth_store::STATUS_MEASURING),
+                (&refused, growth_store::STATUS_DISMISSED),
+                (&marked, growth_store::STATUS_DONE),
+            ] {
+                assert_eq!(status_of(&pool, &project.id, id).await, status);
+            }
+
+            let project = permagent::projects::get_project(&pool, &project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let data = assemble(&pool, &project, &cached(&project)).await;
+            let mut active = titles(&data.actions);
+            active.sort_unstable();
+            assert_eq!(
+                active,
+                vec![
+                    "Add alt text",
+                    "Cut the signup form to two fields",
+                    "Instrument the signup funnel",
+                    "Put the answer above the fold on blog entries",
+                ]
+            );
+            // Kept, not deleted — under the review that replaced it.
+            assert_eq!(data.superseded.len(), 1);
+            assert_eq!(data.superseded[0].review_id, last.id);
+            assert_eq!(
+                titles(&data.superseded[0].actions),
+                vec!["Rewrite the homepage hero"]
+            );
+            assert_eq!(data.superseded_total, 1);
+            let review_view = data.last_review.expect("the header names the review");
+            assert_eq!(review_view.superseded_count, 1);
+            assert_eq!(review_view.minted_count, 2);
+
+            // Each fresh card says which data it came from.
+            let fresh = data
+                .actions
+                .iter()
+                .find(|a| a.title == "Cut the signup form to two fields")
+                .unwrap();
+            let identity = fresh.identity.as_ref().unwrap();
+            assert_eq!(identity.review_id.as_deref(), Some(last.id.as_str()));
+            let window = identity.data_window.as_ref().expect("a data window");
+            assert_eq!(Some(&window.start), last.window_start.as_ref());
+            assert_eq!(window.data_through, last.data_through);
+            assert!(!identity.created_at.is_empty());
+            // The fresh evidence travels with it.
+            assert_eq!(fresh.evidence, "1200 pageviews");
+        }
+
+        /// The defect behind "the actions seem stale": the open board was fed
+        /// back as "do NOT restate", so old suggestions forbade fresh advice on
+        /// the same problem. The live work is still forbidden ground; the
+        /// suggestions about to be replaced are shown as replaceable instead.
+        #[tokio::test]
+        async fn the_prompt_shows_in_flight_work_not_superseded_suggestions() {
+            let pool = pool().await;
+            let project = project(&pool, "Evntally").await;
+            traffic(&pool, &project.id).await;
+            seed(&pool, &project.id, "Rewrite the homepage hero", "suggested").await;
+            seed(
+                &pool,
+                &project.id,
+                "Instrument the signup funnel",
+                "in_progress",
+            )
+            .await;
+
+            let prompts = Arc::new(Mutex::new(Vec::new()));
+            let generate = answering(
+                vec![targeted(
+                    "Cut the signup form",
+                    Some("sessions"),
+                    Some("up"),
+                )],
+                prompts.clone(),
+            );
+            let at = started();
+            review(&pool, &project, &run(&at), &generate).await;
+
+            let prompt = prompts.lock().unwrap()[0].clone();
+            let previous = prompt
+                .find("Previously suggested and never started")
+                .unwrap_or_else(|| panic!("no previous block:\n{prompt}"));
+            let live = prompt
+                .find("Already on this project's board")
+                .unwrap_or_else(|| panic!("no board block:\n{prompt}"));
+            assert!(
+                prompt[live..previous].contains("Instrument the signup funnel"),
+                "{prompt}"
+            );
+            assert!(prompt[live..previous].contains("in progress"), "{prompt}");
+            assert!(
+                !prompt[..previous].contains("Rewrite the homepage hero"),
+                "a suggestion about to be replaced must not be forbidden ground:\n{prompt}"
+            );
+            assert!(
+                prompt[previous..].contains("Rewrite the homepage hero"),
+                "{prompt}"
+            );
+        }
+
+        /// The other half: fresh data re-proposing replaced advice in new
+        /// words is kept, not dropped as a "restatement" of the stale row.
+        #[tokio::test]
+        async fn a_fresh_reword_of_replaced_advice_is_kept_not_dropped() {
+            let pool = pool().await;
+            let project = project(&pool, "Evntally").await;
+            traffic(&pool, &project.id).await;
+            let old = GrowthAction {
+                title: "Instrument missing conversion funnel events to understand why 95% bounce"
+                    .into(),
+                recommendation: "No conversion events are recorded, so the funnel cannot be \
+                                 diagnosed. Add search and detail-view events."
+                    .into(),
+                ..targeted("ignored", Some("sessions"), Some("up"))
+            };
+            persist(&pool, &project.id, std::slice::from_ref(&old)).await;
+            let reword = GrowthAction {
+                title: "Instrument missing conversion funnel events to diagnose the 99% bounce"
+                    .into(),
+                recommendation: "Conversion events are still not recorded. Instrument search, \
+                                 category and detail-view events."
+                    .into(),
+                ..targeted("ignored", Some("sessions"), Some("up"))
+            };
+            // The guard would drop it against the old row on a plain board.
+            assert!(growth_store::restates(
+                &reword.title,
+                &reword.recommendation,
+                &growth_store::board(&pool, &project.id).await.unwrap()
+            )
+            .is_some());
+
+            let generate = answering(vec![reword.clone()], Arc::new(Mutex::new(Vec::new())));
+            let at = started();
+            review(&pool, &project, &run(&at), &generate).await;
+
+            let board = growth_store::board(&pool, &project.id).await.unwrap();
+            assert_eq!(titles_of(&board), vec![reword.title.as_str()]);
+            let project = permagent::projects::get_project(&pool, &project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(cached(&project).dropped_as_restatement, 0);
+        }
+
+        /// A review whose every suggestion restates work in flight has
+        /// nothing to put in the untouched suggestions' place, so it replaces
+        /// nothing — and says so.
+        #[tokio::test]
+        async fn a_review_that_only_restates_work_in_flight_replaces_nothing() {
+            let pool = pool().await;
+            let project = project(&pool, "Evntally").await;
+            traffic(&pool, &project.id).await;
+            let stale = seed(&pool, &project.id, "Rewrite the homepage hero", "suggested").await;
+            let in_flight = targeted("Instrument the signup funnel", Some("sessions"), Some("up"));
+            seed(&pool, &project.id, &in_flight.title, "in_progress").await;
+
+            let generate = answering(vec![in_flight.clone()], Arc::new(Mutex::new(Vec::new())));
+            let at = started();
+            review(&pool, &project, &run(&at), &generate).await;
+
+            assert_eq!(
+                status_of(&pool, &project.id, &stale).await,
+                growth_store::STATUS_SUGGESTED
+            );
+            let last = growth_store::last_finished_review(&pool, &project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(last.outcome, growth_store::REVIEW_EMPTY);
+            assert_eq!(last.superseded_count, 0);
+            assert!(last
+                .reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("nothing was replaced"));
+        }
+
+        /// A failed pull does not stop the review: it goes on with the data
+        /// it has, and the record says the data was not refreshed.
+        #[tokio::test]
+        async fn review_records_its_data_window_and_a_failed_pull() {
+            let pool = pool().await;
+            let project = project(&pool, "GrocerySaver").await;
+            traffic(&pool, &project.id).await;
+            let generate = answering(
+                vec![targeted("Fresh", Some("sessions"), Some("up"))],
+                Arc::new(Mutex::new(Vec::new())),
+            );
+            let at = started();
+            let run = ReviewRun {
+                started_at: &at,
+                drain: DrainReport::Failed("network error: relay unreachable".into()),
+            };
+            review(&pool, &project, &run, &generate).await;
+
+            let last = growth_store::last_finished_review(&pool, &project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(last.outcome, growth_store::REVIEW_OK);
+            assert_eq!(last.drain_status.as_deref(), Some("failed"));
+            assert!(last
+                .drain_detail
+                .as_deref()
+                .unwrap_or("")
+                .contains("relay unreachable"));
+            let newest: String = sqlx::query_scalar(
+                "SELECT max(created_at) FROM analytics_events WHERE project_id = ?1",
+            )
+            .bind(&project.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(last.data_through.as_deref(), Some(newest.as_str()));
+            let start = chrono::DateTime::parse_from_rfc3339(last.window_start.as_deref().unwrap())
+                .unwrap();
+            let end =
+                chrono::DateTime::parse_from_rfc3339(last.window_end.as_deref().unwrap()).unwrap();
+            assert_eq!((end - start).num_days(), 30);
+        }
+
+        /// The pull is bounded, and what it did is reported rather than
+        /// thrown: a pull that hangs must not hold the review forever.
+        #[tokio::test]
+        async fn the_fresh_pull_reports_what_it_did_and_never_hangs_the_review() {
+            let short = Duration::from_millis(20);
+            assert_eq!(
+                freshen(async { Ok(Some(12)) }, short).await,
+                DrainReport::Drained(12)
+            );
+            assert_eq!(
+                freshen(async { Ok(None) }, short).await,
+                DrainReport::NotConfigured
+            );
+            assert_eq!(
+                freshen(async { Err("sovereign mode is on".to_string()) }, short).await,
+                DrainReport::Failed("sovereign mode is on".into())
+            );
+            assert_eq!(
+                freshen(std::future::pending(), short).await,
+                DrainReport::TimedOut
+            );
+            assert_eq!(DrainReport::TimedOut.status(), "timed_out");
+            assert!(DrainReport::TimedOut
+                .detail()
+                .unwrap()
+                .contains("did not answer"));
+        }
+
+        fn titles_of(rows: &[growth_store::GrowthActionRow]) -> Vec<&str> {
+            rows.iter().map(|r| r.title.as_str()).collect()
         }
     }
 
