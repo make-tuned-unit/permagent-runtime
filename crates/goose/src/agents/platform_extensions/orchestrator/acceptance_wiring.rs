@@ -2531,14 +2531,14 @@ pub(super) async fn settle_by_filter(
         Plan::Withheld { chosen, why } => {
             let reason = al::withheld_reason(&chosen.acceptance, why);
             if single_owner_mode() {
-                match single_owner::fail_attempt(
-                    pool,
-                    &fresh,
-                    single_owner::Failure::UnverifiedNotLandable,
-                    std::slice::from_ref(&reason),
-                )
-                .await
-                {
+                // Step 2: a concrete REQUEST_CHANGES gets the review repair round.
+                let (failure, facts) = single_owner::withheld_failure(
+                    &chosen.acceptance,
+                    why,
+                    &fresh.metadata_json,
+                    &reason,
+                );
+                match single_owner::fail_attempt(pool, &fresh, failure, &facts).await {
                     Ok(()) => {
                         let _ = decisions::supersede_decision(pool, decision_id, &reason).await;
                     }
@@ -2833,14 +2833,14 @@ async fn salvage_by_filter_at(
         Plan::Withheld { chosen, why } => {
             let reason = al::withheld_reason(&chosen.acceptance, why);
             if single_owner_mode() {
-                return match single_owner::fail_attempt(
-                    pool,
-                    &fresh,
-                    single_owner::Failure::UnverifiedNotLandable,
-                    std::slice::from_ref(&reason),
-                )
-                .await
-                {
+                // Step 2: a concrete REQUEST_CHANGES gets the review repair round.
+                let (failure, facts) = single_owner::withheld_failure(
+                    &chosen.acceptance,
+                    why,
+                    &fresh.metadata_json,
+                    &reason,
+                );
+                return match single_owner::fail_attempt(pool, &fresh, failure, &facts).await {
                     Ok(()) => SalvageOutcome::Salvaged { note: reason },
                     Err(note) => SalvageOutcome::NotSalvaged {
                         note: format!("{reason} ({note})"),

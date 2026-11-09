@@ -91,6 +91,12 @@ pub(super) enum Failure {
     /// headless dispatch policy and its budget still gate the re-dispatch, so
     /// an interactive session (no policy installed) parks exactly as before.
     UnverifiedNotLandable,
+    /// User ruling 2026-11-08 (step 2 of the confident landing policy, Astra):
+    /// the final reviewer requested changes with concrete findings. One repair
+    /// round by the same worker, with the findings in its brief, then a fresh
+    /// review. Not an escalation: it needs no escalation worker, and it uses
+    /// the pipeline's one extra attempt.
+    ReviewRequestedChanges,
 }
 
 impl Failure {
@@ -99,7 +105,76 @@ impl Failure {
             Self::NoDiff => "no_candidate_diff",
             Self::FailedChecks => "failed_execution_checks",
             Self::UnverifiedNotLandable => "unverified_not_landable",
+            Self::ReviewRequestedChanges => REVIEW_REPAIR_KIND,
         }
+    }
+}
+
+/// The failure kind of the one review repair round.
+pub(super) const REVIEW_REPAIR_KIND: &str = "review_requested_changes";
+
+/// Set when the review repair round is requested, so it is never requested twice.
+pub(super) const REVIEW_REPAIR_KEY: &str = "single_owner_review_repair";
+
+/// Whether the one review repair round may still be requested: first attempt,
+/// no repair requested yet, no escalated worker used.
+pub(super) fn repair_available(meta: &serde_json::Value) -> bool {
+    attempts(meta) == 1
+        && meta
+            .get(REVIEW_REPAIR_KEY)
+            .is_none_or(serde_json::Value::is_null)
+        && meta
+            .get("worker_escalated")
+            .is_none_or(serde_json::Value::is_null)
+}
+
+/// `Some` while a requested review repair round waits for its dispatch.
+pub(super) fn repair_reason(meta: &serde_json::Value) -> Option<&'static str> {
+    if attempts(meta) != 1 {
+        return None;
+    }
+    (meta
+        .pointer("/single_owner_execution_failure/kind")?
+        .as_str()?
+        == REVIEW_REPAIR_KIND)
+        .then_some(REVIEW_REPAIR_KIND)
+}
+
+/// Whether another single-owner dispatch is allowed: the initial worker, the
+/// one review repair round, or the one execution-triggered escalation (which
+/// needs an escalation worker).
+pub(super) fn may_dispatch(meta: &serde_json::Value, escalation_worker_configured: bool) -> bool {
+    attempts(meta) == 0
+        || repair_reason(meta).is_some()
+        || (escalation_reason(meta).is_some() && escalation_worker_configured)
+}
+
+/// Step 2: the single-owner failure for a withheld candidate. A final
+/// REQUEST_CHANGES with concrete findings earns the review repair round (the
+/// findings are the brief's facts); anything else stays
+/// `UnverifiedNotLandable` with the withheld reason.
+pub(super) fn withheld_failure(
+    acceptance: &super::super::acceptance_landing::CandidateAcceptance,
+    why: super::super::acceptance_landing::WithholdReason,
+    meta: &serde_json::Value,
+    reason: &str,
+) -> (Failure, Vec<String>) {
+    use super::super::acceptance_landing::{WithholdReason, REVIEW_SCORE_REQUEST_CHANGES};
+    let request_changes = why == WithholdReason::ReviewedBelowBar
+        && acceptance.score == Some(REVIEW_SCORE_REQUEST_CHANGES)
+        && !acceptance.findings.is_empty()
+        && repair_available(meta);
+    if request_changes {
+        (
+            Failure::ReviewRequestedChanges,
+            acceptance
+                .findings
+                .iter()
+                .map(|finding| format!("- {finding}"))
+                .collect(),
+        )
+    } else {
+        (Failure::UnverifiedNotLandable, vec![reason.to_string()])
     }
 }
 
@@ -121,11 +196,22 @@ pub(super) fn escalation_reason(meta: &serde_json::Value) -> Option<&str> {
 pub(super) fn brief(card: &cards::Card) -> String {
     let issue =
         goal_task_contract_text(&card.metadata_json).unwrap_or_else(|| card.description.clone());
+    let kind = card
+        .metadata_json
+        .pointer("/single_owner_execution_failure/kind")
+        .and_then(serde_json::Value::as_str);
     match card
         .metadata_json
         .pointer("/single_owner_execution_failure/summary")
         .and_then(serde_json::Value::as_str)
     {
+        Some(summary) if kind == Some(REVIEW_REPAIR_KIND) => format!(
+            "{issue}\n\nThe independent review of your previous attempt requested changes. \
+             Check each finding against the full files, not only the diff. Fix every finding \
+             that holds; if a finding is wrong, leave that code as it is and say why, with the \
+             evidence, in your final message. Then verify and commit as before.\n\nReview \
+             findings:\n{summary}"
+        ),
         Some(summary) => format!("{issue}\n\nPrevious attempt execution evidence:\n{summary}"),
         None => issue,
     }
@@ -252,7 +338,8 @@ pub(super) async fn settle_failure(
     configured: bool,
     room: bool,
 ) -> Result<(), String> {
-    // These are filter facts, never reviewer findings or a worker's prose.
+    // These are filter facts, never a worker's prose; reviewer findings only
+    // for the review repair round (concrete REQUEST_CHANGES findings).
     if facts.is_empty() {
         return Err(
             "single_owner: no execution failure was recorded; escalation is not justified".into(),
@@ -262,7 +349,16 @@ pub(super) async fn settle_failure(
     let evidence = serde_json::json!({"kind": failure.key(), "summary": summary});
     let mut meta = card.metadata_json.clone();
     meta[FAILURE_KEY] = evidence.clone();
-    let available = escalation_reason(&meta).is_some() && configured && room;
+    let repair = failure == Failure::ReviewRequestedChanges;
+    let available = if repair {
+        repair_available(&card.metadata_json) && room
+    } else {
+        escalation_reason(&meta).is_some() && configured && room
+    };
+    let mut patch = vec![(FAILURE_KEY, evidence.clone())];
+    if repair && available {
+        patch.push((REVIEW_REPAIR_KEY, serde_json::json!({"round": 1})));
+    }
     // G1: the single-owner pipeline's escalation decision, with the execution
     // evidence that justified it (`no_candidate_diff` / `failed_execution_checks`).
     super::super::step_journal::record(
@@ -287,7 +383,7 @@ pub(super) async fn settle_failure(
                 decisions::ACTOR_HEADLESS_POLICY,
                 &summary,
                 None,
-                serde_json::Map::from_iter([(FAILURE_KEY.to_string(), evidence)]),
+                serde_json::Map::from_iter(patch.into_iter().map(|(k, v)| (k.to_string(), v))),
             )
             .await
             .map_err(String::from);
@@ -298,7 +394,7 @@ pub(super) async fn settle_failure(
             decisions::ACTOR_SYSTEM,
             current_attempt_count(&meta),
             &summary,
-            &[(FAILURE_KEY, evidence)],
+            &patch,
             false,
         )
         .await
@@ -407,5 +503,82 @@ mod tests {
             "single_owner_attempts": 2, FAILURE_KEY: {"kind": "no_candidate_diff"}})),
             None
         );
+    }
+
+    // ── Step 2 (2026-11-08): the review repair round ─────────────────────
+
+    #[test]
+    fn only_a_concrete_request_for_changes_on_the_first_attempt_earns_the_repair_round() {
+        use super::super::super::acceptance_landing::{CandidateAcceptance, WithholdReason};
+        let first = serde_json::json!({"single_owner_attempts": 1});
+        let rejected = CandidateAcceptance {
+            score: Some(0.0),
+            findings: vec!["[SPEC] the fourth post has no summary table".into()],
+            ..Default::default()
+        };
+        let (failure, facts) = withheld_failure(
+            &rejected,
+            WithholdReason::ReviewedBelowBar,
+            &first,
+            "withheld",
+        );
+        assert_eq!(failure, Failure::ReviewRequestedChanges);
+        assert_eq!(facts, vec!["- [SPEC] the fourth post has no summary table"]);
+
+        let uncertain = CandidateAcceptance {
+            score: Some(0.5),
+            ..rejected.clone()
+        };
+        let no_findings = CandidateAcceptance {
+            findings: vec![],
+            ..rejected.clone()
+        };
+        let repaired =
+            serde_json::json!({"single_owner_attempts": 1, REVIEW_REPAIR_KEY: {"round": 1}});
+        let second = serde_json::json!({"single_owner_attempts": 2});
+        for (acceptance, why, meta) in [
+            (&uncertain, WithholdReason::ReviewedBelowBar, &first),
+            (&no_findings, WithholdReason::ReviewedBelowBar, &first),
+            (&rejected, WithholdReason::NotReviewed, &first),
+            (&rejected, WithholdReason::ReviewedBelowBar, &repaired),
+            (&rejected, WithholdReason::ReviewedBelowBar, &second),
+        ] {
+            let (failure, facts) = withheld_failure(acceptance, why, meta, "withheld");
+            assert_eq!(failure, Failure::UnverifiedNotLandable, "{meta}");
+            assert_eq!(facts, vec!["withheld"]);
+        }
+    }
+
+    #[test]
+    fn a_pending_review_repair_may_dispatch_without_an_escalation_worker() {
+        assert!(may_dispatch(
+            &serde_json::json!({"single_owner_attempts": 0}),
+            false
+        ));
+        let pending = serde_json::json!({
+            "single_owner_attempts": 1,
+            FAILURE_KEY: {"kind": REVIEW_REPAIR_KIND, "summary": "- [SPEC] x"},
+            REVIEW_REPAIR_KEY: {"round": 1},
+        });
+        assert_eq!(repair_reason(&pending), Some(REVIEW_REPAIR_KIND));
+        assert!(
+            escalation_reason(&pending).is_none(),
+            "the repair is not an escalation"
+        );
+        assert!(may_dispatch(&pending, false));
+        let checks = serde_json::json!({
+            "single_owner_attempts": 1,
+            FAILURE_KEY: {"kind": "failed_execution_checks"},
+        });
+        assert!(
+            !may_dispatch(&checks, false),
+            "an escalation needs its worker"
+        );
+        assert!(may_dispatch(&checks, true));
+        let done = serde_json::json!({
+            "single_owner_attempts": 2,
+            FAILURE_KEY: {"kind": REVIEW_REPAIR_KIND},
+        });
+        assert!(!may_dispatch(&done, true), "one extra attempt only");
     }
 }

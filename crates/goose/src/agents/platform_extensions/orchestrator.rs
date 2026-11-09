@@ -9820,12 +9820,14 @@ pub(crate) async fn dispatch_goal_fn(
     }
 
     if single_owner_mode()
-        && single_owner::attempts(&card.metadata_json) > 0
-        && (single_owner::escalation_reason(&card.metadata_json).is_none()
-            || crate::cost_router::worker_escalation::escalation_worker().is_none())
+        && !single_owner::may_dispatch(
+            &card.metadata_json,
+            crate::cost_router::worker_escalation::escalation_worker().is_some(),
+        )
     {
         return Err(
-            "single_owner permits only the initial worker and one execution-triggered escalation"
+            "single_owner permits only the initial worker and one extra attempt: the review \
+             repair round or one execution-triggered escalation"
                 .into(),
         );
     }
@@ -41581,6 +41583,10 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
         kind,
         GoalReviewKind::Verified { .. } | GoalReviewKind::Salvage { .. }
     );
+    // Astra (2026-11-08): at most two reviewer escalations per goal, and a
+    // review repair round does not reset them.
+    let escalations_used = review_escalations_used(&card.metadata_json);
+    let max_judgements = MAX_REVIEW_ESCALATIONS_PER_GOAL.saturating_sub(escalations_used);
     // AM1: a partial (over-window) review never gets a second opinion; it
     // cannot approve a landing anyway.
     let weak_evidence_note = target
@@ -41646,6 +41652,7 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
         let run = finish_goal_review_ladder(
             first,
             escalate_uncertain,
+            max_judgements,
             move |request: EscalationRequest| async move {
                 escalated_goal_review(
                     assignment_ref,
@@ -41762,6 +41769,28 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
     };
     for (key, value) in review_extras {
         run.extras.entry(key).or_insert(value);
+    }
+    if let Some(used) = run
+        .extras
+        .get(JUDGEMENT_ESCALATIONS_KEY)
+        .and_then(serde_json::Value::as_u64)
+        .filter(|used| *used > 0)
+    {
+        let total = u64::from(escalations_used) + used;
+        if let Err(error) = cards::merge_card_metadata(
+            pool,
+            &card.id,
+            serde_json::json!({REVIEW_ESCALATIONS_USED_KEY: total}),
+            false,
+        )
+        .await
+        {
+            tracing::warn!(
+                target: "permagentd::brain",
+                goal_id = %card.id,
+                "could not record the goal's review escalations ({total}): {error}"
+            );
+        }
     }
     // Lane V1 (receipts): `review_reached` counts a goal only once a
     // reviewer actually answered — not when the card merely entered Review.
@@ -42665,6 +42694,20 @@ async fn escalated_goal_review(
     }
 }
 
+/// Astra (2026-11-08): reviewer escalations allowed per goal, across every
+/// review it gets (a review repair round does not reset them).
+const MAX_REVIEW_ESCALATIONS_PER_GOAL: u8 = 2;
+/// Card metadata: reviewer escalations this goal has used so far.
+pub(crate) const REVIEW_ESCALATIONS_USED_KEY: &str = "review_escalations_used";
+/// Review run extras: judgement escalations one review asked for.
+const JUDGEMENT_ESCALATIONS_KEY: &str = "judgement_escalations";
+
+fn review_escalations_used(meta: &serde_json::Value) -> u8 {
+    meta.get(REVIEW_ESCALATIONS_USED_KEY)
+        .and_then(serde_json::Value::as_u64)
+        .map_or(0, |used| u8::try_from(used).unwrap_or(u8::MAX))
+}
+
 /// Config key (env or config): the review escalation ladder, comma-separated
 /// `provider/model` entries in order (2026-11-08, e.g.
 /// `minimax/MiniMax-M3.1-Flash,anthropic/claude-opus-5-5`). When set, each
@@ -43253,6 +43296,7 @@ where
     finish_goal_review_ladder(
         first,
         escalate_uncertain,
+        MAX_REVIEW_ESCALATIONS_PER_GOAL,
         move |request: EscalationRequest| {
             let next = escalate.take();
             async move {
@@ -43309,6 +43353,7 @@ struct EscalationRequest {
 async fn finish_goal_review_ladder<E, Fut>(
     first: ReviewAttempt,
     escalate_uncertain: bool,
+    max_judgements: u8,
     mut escalate: E,
 ) -> GoalReviewRun
 where
@@ -43323,7 +43368,9 @@ where
     let mut judged: Option<ReviewAttempt> = None;
     // User ruling 2026-11-08 (Astra: at most two model escalations): when the
     // escalated reviewer is inconclusive too, one final reviewer adjudicates.
-    let mut adjudication_left = true;
+    let mut adjudication_left = max_judgements >= 2;
+    // Judgement escalations this review asked for (the goal's cap counts them).
+    let mut judgements_used: u8 = 0;
     let mut current = first;
     let failed_escalation: Option<(String, &'static str)> = loop {
         let unparseable = matches!(current.round, ReviewRound::Unparseable { .. });
@@ -43343,9 +43390,11 @@ where
             "unparseable"
         } else if judged.is_none()
             && !unparseable
+            && max_judgements >= 1
             && ((unsure && escalate_uncertain) || addendum.is_some())
         {
             judged = Some(current.clone());
+            judgements_used += 1;
             "judgement"
         } else if judged.is_some()
             && adjudication_left
@@ -43354,6 +43403,7 @@ where
             && unsure
         {
             adjudication_left = false;
+            judgements_used += 1;
             "adjudication"
         } else {
             break None;
@@ -43399,7 +43449,7 @@ where
         .is_some()
         .then(|| escalations.pop())
         .flatten();
-    let adjudicated = !adjudication_left && adjudication_failed.is_none();
+    let adjudicated = judgements_used >= 2 && adjudication_failed.is_none();
     let escalation_failed_stands = judged.as_ref().is_some_and(|j| {
         matches!(
             j.round,
@@ -43593,6 +43643,12 @@ where
         (outcome, _) => outcome,
     };
     let mut extras = serde_json::Map::new();
+    if judgements_used > 0 {
+        extras.insert(
+            JUDGEMENT_ESCALATIONS_KEY.to_string(),
+            serde_json::json!(judgements_used),
+        );
+    }
     if let Some(why) = &adjudication_failed {
         extras.insert("adjudication_failed".to_string(), serde_json::json!(why));
         if let Some(record) = &adjudication_record {
@@ -86327,6 +86383,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 "small-1",
             ),
             true,
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
             move |request: EscalationRequest| {
                 let mut seen = seen.lock().unwrap();
                 seen.push((
@@ -86377,6 +86434,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 "small-1",
             ),
             true,
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
             |_request: EscalationRequest| async move {
                 (
                     Ok(review_fix_attempt(
@@ -86513,6 +86571,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let run = finish_goal_review_ladder(
             review_fix_attempt(first, "vendor-a", "small-1"),
             false,
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
             move |request: EscalationRequest| {
                 counter.fetch_add(1, Ordering::SeqCst);
                 assert_eq!(request.cause, "judgement");
@@ -86553,6 +86612,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let run = finish_goal_review_ladder(
             review_fix_attempt(again, "vendor-a", "small-1"),
             false,
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
             move |_request: EscalationRequest| {
                 let second = second.clone();
                 async move {
@@ -86613,6 +86673,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let run = finish_goal_review_ladder(
             review_fix_attempt(round, "vendor-a", "small-1"),
             true,
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
             |_r: EscalationRequest| async { (Err("unused".to_string()), serde_json::Value::Null) },
         )
         .await;
@@ -86652,12 +86713,17 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             )
         };
         // The escalation is refused outright (Credits exhausted).
-        let run = finish_goal_review_ladder(uncertain(), true, |_r: EscalationRequest| async {
-            (
-                Err("Credits exhausted".to_string()),
-                serde_json::Value::Null,
-            )
-        })
+        let run = finish_goal_review_ladder(
+            uncertain(),
+            true,
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            |_r: EscalationRequest| async {
+                (
+                    Err("Credits exhausted".to_string()),
+                    serde_json::Value::Null,
+                )
+            },
+        )
         .await;
         assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
         assert_eq!(
@@ -86674,18 +86740,23 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         );
 
         // The escalated reviewer answers with nothing readable.
-        let run = finish_goal_review_ladder(uncertain(), true, |_r: EscalationRequest| async {
-            (
-                Ok(review_fix_attempt(
-                    ReviewRound::Unparseable {
-                        reason: "no VERDICT line".to_string(),
-                    },
-                    "vendor-b",
-                    "mid-1",
-                )),
-                serde_json::Value::Null,
-            )
-        })
+        let run = finish_goal_review_ladder(
+            uncertain(),
+            true,
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            |_r: EscalationRequest| async {
+                (
+                    Ok(review_fix_attempt(
+                        ReviewRound::Unparseable {
+                            reason: "no VERDICT line".to_string(),
+                        },
+                        "vendor-b",
+                        "mid-1",
+                    )),
+                    serde_json::Value::Null,
+                )
+            },
+        )
         .await;
         assert!(run
             .extras
@@ -86696,18 +86767,23 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         );
 
         // An escalation that answered leaves no such record.
-        let run = finish_goal_review_ladder(uncertain(), true, |_r: EscalationRequest| async {
-            (
-                Ok(review_fix_attempt(
-                    ReviewRound::Approved {
-                        checked: "x".to_string(),
-                    },
-                    "vendor-b",
-                    "mid-1",
-                )),
-                serde_json::Value::Null,
-            )
-        })
+        let run = finish_goal_review_ladder(
+            uncertain(),
+            true,
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            |_r: EscalationRequest| async {
+                (
+                    Ok(review_fix_attempt(
+                        ReviewRound::Approved {
+                            checked: "x".to_string(),
+                        },
+                        "vendor-b",
+                        "mid-1",
+                    )),
+                    serde_json::Value::Null,
+                )
+            },
+        )
         .await;
         assert!(!run
             .extras
@@ -87340,6 +87416,64 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             .unwrap();
             assert_eq!(state_binding_of(&pool, &card.id).await, "failed");
         }
+    }
+
+    /// Step 2 (2026-11-08): a concrete REQUEST_CHANGES requeues the goal once
+    /// for the same worker, with no escalation worker configured; the brief
+    /// carries the findings; a second rejection after the repair parks.
+    #[tokio::test]
+    async fn single_owner_review_repair_round_requeues_once_then_parks() {
+        let pool = test_pool().await;
+        let card = setup_goal_in_state(&pool, "in_progress", 1).await;
+        let findings = vec!["- [SPEC] the fourth entry post has no summary table".to_string()];
+        single_owner::settle_failure(
+            &pool,
+            &card,
+            single_owner::Failure::ReviewRequestedChanges,
+            &findings,
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(state_binding_of(&pool, &card.id).await, "ready");
+        let pending = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        assert_eq!(
+            single_owner::repair_reason(&pending.metadata_json),
+            Some(single_owner::REVIEW_REPAIR_KIND)
+        );
+        assert!(!pending.metadata_json[single_owner::REVIEW_REPAIR_KEY].is_null());
+        assert!(single_owner::may_dispatch(&pending.metadata_json, false));
+        let brief = single_owner::brief(&pending);
+        assert!(brief.contains("requested changes"), "{brief}");
+        assert!(
+            brief.contains("Check each finding against the full files"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("the fourth entry post has no summary table"),
+            "{brief}"
+        );
+
+        // The repair dispatch stamps the second attempt; a second rejection parks.
+        x4_merge(
+            &pool,
+            &card.id,
+            serde_json::json!({"single_owner_attempts": 2}),
+        )
+        .await;
+        let second = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        single_owner::settle_failure(
+            &pool,
+            &second,
+            single_owner::Failure::ReviewRequestedChanges,
+            &findings,
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(state_binding_of(&pool, &card.id).await, "failed");
     }
 
     #[tokio::test]
@@ -92788,9 +92922,17 @@ mod r65a_tests {
         first: ReviewAttempt,
         answers: Vec<Option<ReviewAttempt>>,
     ) -> (GoalReviewRun, Vec<(&'static str, String)>) {
+        ladder_capped(first, answers, MAX_REVIEW_ESCALATIONS_PER_GOAL).await
+    }
+
+    async fn ladder_capped(
+        first: ReviewAttempt,
+        answers: Vec<Option<ReviewAttempt>>,
+        max: u8,
+    ) -> (GoalReviewRun, Vec<(&'static str, String)>) {
         let answers = std::sync::Mutex::new(answers);
         let asked = std::sync::Mutex::new(Vec::new());
-        let run = finish_goal_review_ladder(first, true, |request: EscalationRequest| {
+        let run = finish_goal_review_ladder(first, true, max, |request: EscalationRequest| {
             asked
                 .lock()
                 .unwrap()
@@ -92889,6 +93031,50 @@ mod r65a_tests {
         assert!(!run
             .extras
             .contains_key(crate::cost_router::review_gate::ESCALATION_FAILED_KEY));
+    }
+
+    /// Astra: at most two escalations per goal. A goal that used one before
+    /// (e.g. before its review repair round) gets only the judgement
+    /// escalation; one that used both gets none.
+    #[tokio::test]
+    async fn the_goal_escalation_cap_limits_the_ladder_and_is_reported() {
+        let (run, asked) = ladder_capped(
+            attempt(uncertain(), "custom_deepseek", "deepseek-chat"),
+            vec![Some(attempt(uncertain(), "minimax", "MiniMax-M3.1-Flash"))],
+            1,
+        )
+        .await;
+        assert_eq!(asked.len(), 1, "no adjudication left");
+        assert!(matches!(
+            run.outcome,
+            ReviewerGateOutcome::Refused { ref reason } if reason.contains("both reviewers were UNCERTAIN")
+        ));
+        assert_eq!(run.extras[JUDGEMENT_ESCALATIONS_KEY], 1);
+
+        let (run, asked) = ladder_capped(
+            attempt(uncertain(), "custom_deepseek", "deepseek-chat"),
+            vec![],
+            0,
+        )
+        .await;
+        assert!(asked.is_empty(), "no escalation left");
+        assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
+        assert!(!run.extras.contains_key(JUDGEMENT_ESCALATIONS_KEY));
+
+        let (run, _) = ladder_with(
+            attempt(uncertain(), "custom_deepseek", "deepseek-chat"),
+            vec![
+                Some(attempt(uncertain(), "minimax", "MiniMax-M3.1-Flash")),
+                Some(attempt(uncertain(), "anthropic", "claude-opus-5-5")),
+            ],
+        )
+        .await;
+        assert_eq!(run.extras[JUDGEMENT_ESCALATIONS_KEY], 2);
+        assert_eq!(
+            review_escalations_used(&serde_json::json!({REVIEW_ESCALATIONS_USED_KEY: 1})),
+            1
+        );
+        assert_eq!(review_escalations_used(&serde_json::json!({})), 0);
     }
 
     #[test]
@@ -96200,12 +96386,17 @@ mod as_review_ladder_tests {
     /// stays an APPROVE.
     #[tokio::test]
     async fn as2_an_unservable_escalation_leaves_the_first_round_standing() {
-        let run = finish_goal_review_ladder(uncertain(), true, |_r: EscalationRequest| async {
-            (
-                Err("every stronger reviewer is unservable".to_string()),
-                serde_json::Value::Null,
-            )
-        })
+        let run = finish_goal_review_ladder(
+            uncertain(),
+            true,
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            |_r: EscalationRequest| async {
+                (
+                    Err("every stronger reviewer is unservable".to_string()),
+                    serde_json::Value::Null,
+                )
+            },
+        )
         .await;
         assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
         assert_eq!(run.reviews.len(), 1);
@@ -96221,9 +96412,14 @@ mod as_review_ladder_tests {
             "vendor-a",
             "small-1",
         );
-        let run = finish_goal_review_ladder(approved, true, |_r: EscalationRequest| async {
-            (Err("no reviewer".to_string()), serde_json::Value::Null)
-        })
+        let run = finish_goal_review_ladder(
+            approved,
+            true,
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            |_r: EscalationRequest| async {
+                (Err("no reviewer".to_string()), serde_json::Value::Null)
+            },
+        )
         .await;
         assert!(matches!(run.outcome, ReviewerGateOutcome::Approved { .. }));
         assert!(!run
@@ -96235,12 +96431,17 @@ mod as_review_ladder_tests {
     /// so a discriminating check still lands it (b10 django-12039).
     #[tokio::test]
     async fn as3_uncertain_with_a_failed_escalation_can_still_land_on_the_check() {
-        let run = finish_goal_review_ladder(uncertain(), true, |_r: EscalationRequest| async {
-            (
-                Err("circuit-open this session (billing)".to_string()),
-                serde_json::Value::Null,
-            )
-        })
+        let run = finish_goal_review_ladder(
+            uncertain(),
+            true,
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            |_r: EscalationRequest| async {
+                (
+                    Err("circuit-open this session (billing)".to_string()),
+                    serde_json::Value::Null,
+                )
+            },
+        )
         .await;
         assert_eq!(
             run.extras[crate::cost_router::review_gate::ESCALATION_FAILED_KEY],
@@ -96271,12 +96472,17 @@ mod as_review_ladder_tests {
             "vendor-a",
             "small-1",
         );
-        let run = finish_goal_review_ladder(incomplete, true, |_r: EscalationRequest| async {
-            (
-                Err("Credits exhausted".to_string()),
-                serde_json::Value::Null,
-            )
-        })
+        let run = finish_goal_review_ladder(
+            incomplete,
+            true,
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            |_r: EscalationRequest| async {
+                (
+                    Err("Credits exhausted".to_string()),
+                    serde_json::Value::Null,
+                )
+            },
+        )
         .await;
         assert_eq!(
             run.extras[crate::cost_router::review_gate::ESCALATION_FAILED_STANDS_KEY],
