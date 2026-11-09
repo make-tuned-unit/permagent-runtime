@@ -134,9 +134,15 @@ struct DrainEvent {
     #[serde(default)]
     country: Option<String>,
     /// Raw user agent, if the relay sends it. Used ONLY to classify is_bot when
-    /// the site did not, and never stored.
+    /// the site did not, and the device class when the relay sent none; never
+    /// stored.
     #[serde(default)]
     user_agent: Option<String>,
+    /// Device class the relay derived from the user agent at its own collect
+    /// time (`mobile` / `tablet` / `desktop`, install brief v3). Anything else
+    /// is ignored rather than stored.
+    #[serde(default)]
+    device: Option<String>,
 }
 
 fn id_as_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -741,10 +747,21 @@ async fn insert_event(
             .map(|ua| classify::is_bot(Some(ua)))
             .unwrap_or(false)
     }) as i64;
+    // Prefer the relay's own class; derive it from a forwarded user agent
+    // otherwise. A pre-v3 relay sends neither, and the row says so with NULL.
+    let device = ev
+        .device
+        .as_deref()
+        .and_then(classify::normalize_device)
+        .or_else(|| {
+            ev.user_agent
+                .as_deref()
+                .and_then(|ua| classify::device_class(Some(ua)))
+        });
     let properties = ev
         .properties
         .as_ref()
-        .and_then(classify::sanitize_properties);
+        .and_then(|p| classify::sanitize_event_properties(kind, ev.name.as_deref(), p));
     // Drop self-referrals at ingest. `document.referrer` is the site's own URL
     // on every hard internal load — a reload, an open-in-new-tab, or crossing a
     // locale boundary that is a full navigation — so storing it raw makes the
@@ -785,8 +802,9 @@ async fn insert_event(
     sqlx::query(
         "INSERT OR IGNORE INTO analytics_events
             (project_id, kind, path, referrer, name, visitor_hash, created_at, source_event_id,
-             properties, is_bot, session_id, utm_source, utm_medium, utm_campaign, country)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+             properties, is_bot, session_id, utm_source, utm_medium, utm_campaign, country,
+             device)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
     )
     .bind(project_id)
     .bind(kind)
@@ -803,6 +821,7 @@ async fn insert_event(
     .bind(ev.utm_medium.as_deref().or(utm.medium.as_deref()))
     .bind(ev.utm_campaign.as_deref().or(utm.campaign.as_deref()))
     .bind(ev.country.as_deref())
+    .bind(device)
     .execute(pool)
     .await
     .map_err(|e| format!("insert failed: {e}"))?;
@@ -896,6 +915,7 @@ mod tests {
             utm_campaign: None,
             country: None,
             user_agent: None,
+            device: None,
         }
     }
 
@@ -943,6 +963,84 @@ mod tests {
             Some("https://news.ycombinator.com/"),
             "a genuine referrer must survive"
         );
+    }
+
+    /// Device class at the relay ingest path: the relay's own `device` wins,
+    /// a forwarded user agent is classified when there is none, a value that
+    /// is not one of the three classes is ignored, and a pre-v3 relay that
+    /// sends neither leaves the column NULL — never a guess.
+    #[tokio::test]
+    async fn the_drain_stores_the_device_class_and_never_the_user_agent() {
+        let pool = mem_pool().await;
+        let mut reported = ev("1", "2026-07-01T10:00:00Z");
+        reported.device = Some("Mobile".into());
+        let mut from_ua = ev("2", "2026-07-01T10:00:01Z");
+        from_ua.user_agent = Some(
+            "Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like \
+             Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+                .into(),
+        );
+        let mut junk = ev("3", "2026-07-01T10:00:02Z");
+        junk.device = Some("smart fridge".into());
+        let old = ev("4", "2026-07-01T10:00:03Z");
+        for e in [&reported, &from_ua, &junk, &old] {
+            insert_event(&pool, "p1", e, None).await.unwrap();
+        }
+        let stored: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT device FROM analytics_events ORDER BY source_event_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            stored,
+            vec![Some("mobile".into()), Some("tablet".into()), None, None]
+        );
+        let leaked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM analytics_events
+              WHERE coalesce(properties, '') LIKE '%Mozilla%' OR coalesce(path, '') LIKE '%Mozilla%'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(leaked, 0, "the user agent itself is never stored");
+    }
+
+    /// Relayed v3 telemetry is validated again here: the site's collector was
+    /// written by a coding agent, so its clamps are not ours to trust.
+    #[tokio::test]
+    async fn relayed_telemetry_is_sanitized_at_ingest() {
+        let pool = mem_pool().await;
+        let mut err = ev("1", "2026-07-01T10:00:00Z");
+        err.kind = Some("event".into());
+        err.name = Some("js_error".into());
+        err.properties = Some(serde_json::json!({
+            "msg": "no user jane@x.io (id 1234567)", "file": "app.js", "line": 3, "stack": "s"
+        }));
+        let mut vitals = ev("2", "2026-07-01T10:00:01Z");
+        vitals.kind = Some("event".into());
+        vitals.name = Some("web_vitals".into());
+        vitals.properties = Some(serde_json::json!({ "lcp": "fast", "inp": 180, "cls": -1 }));
+        let mut signup = ev("3", "2026-07-01T10:00:02Z");
+        signup.kind = Some("event".into());
+        signup.name = Some("signup_completed".into());
+        signup.properties = Some(serde_json::json!({ "user_id": "jane@x.io", "plan": "pro" }));
+        for e in [&err, &vitals, &signup] {
+            insert_event(&pool, "p1", e, None).await.unwrap();
+        }
+        let stored: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT properties FROM analytics_events ORDER BY source_event_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let parse = |i: usize| -> serde_json::Value {
+            serde_json::from_str(stored[i].as_deref().unwrap()).unwrap()
+        };
+        assert_eq!(
+            parse(0),
+            serde_json::json!({ "msg": "no user <email> (id #)", "file": "app.js", "line": 3 })
+        );
+        assert_eq!(parse(1), serde_json::json!({ "inp": 180 }));
+        assert_eq!(parse(2), serde_json::json!({ "plan": "pro" }));
     }
 
     #[tokio::test]
@@ -1007,6 +1105,8 @@ mod tests {
             last_drain_at: None,
             last_error: None,
             relay_latest_id: None,
+            frustration_clicks: false,
+            identify: false,
         };
         let relay_url = format!("{}/api/permagent-analytics/drain", server.uri());
         drain_project(
@@ -1138,6 +1238,8 @@ mod tests {
             last_drain_at: None,
             last_error: None,
             relay_latest_id: None,
+            frustration_clicks: false,
+            identify: false,
         };
         let url = format!("{}/api/permagent-analytics/drain", server.uri());
 
@@ -1218,6 +1320,8 @@ mod tests {
             last_drain_at: None,
             last_error: None,
             relay_latest_id: None,
+            frustration_clicks: false,
+            identify: false,
         };
         // The URL EXACTLY as it was stored for Evntally — cursor params and all.
         let url = format!(
@@ -1302,6 +1406,8 @@ mod tests {
             last_drain_at: None,
             last_error: None,
             relay_latest_id: None,
+            frustration_clicks: false,
+            identify: false,
         };
         let url = format!("{}/api/permagent-analytics/drain", server.uri());
 
@@ -1368,6 +1474,8 @@ mod tests {
             last_drain_at: None,
             last_error: None,
             relay_latest_id: None,
+            frustration_clicks: false,
+            identify: false,
         };
         let err = drain_project(&pool, "p1", None, &server.uri(), "WRONG", &mut state)
             .await
@@ -1408,6 +1516,7 @@ mod tests {
             utm_campaign: None,
             country: None,
             user_agent: None,
+            device: None,
         }
     }
 

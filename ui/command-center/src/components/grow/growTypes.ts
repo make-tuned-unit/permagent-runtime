@@ -868,3 +868,12 @@ export interface GrowthActionsData {
   /** The site's goal: inferred by Grow, overridable, never a blocking step. */
   goal?: GrowthGoalView | null;
 }
+
+/** Snippet v3 fields on the first-party setup payload: the version served
+ *  and the two per-site opt-ins baked into it. Optional so an older daemon's
+ *  payload still type-checks. */
+export interface SnippetOptionsView {
+  snippetVersion?: number;
+  frustrationClicks?: boolean;
+  identify?: boolean;
+}

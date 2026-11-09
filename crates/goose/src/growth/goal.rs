@@ -249,19 +249,28 @@ pub const FAILURE_WORDS: &[&str] = &[
     "rejected",
 ];
 
-/// Machine events the collector or snippet emits on its own. Never a goal.
+/// Machine events the collector or snippet emits on its own. Never a goal,
+/// a funnel step or a paired failure. `engagement` and `web_vitals` are what
+/// snippet v3 actually sends; the playbook's spellings stay listed.
 const MACHINE_EVENTS: &[&str] = &[
     "session_attribution",
     "answer_engine_visit",
     "outbound_click",
     "scroll_depth",
     "page_engagement",
+    "engagement",
     "web_vital",
+    "web_vitals",
     "js_error",
     "rage_click",
     "dead_click",
     "page_not_found",
 ];
+
+/// Is this an event the snippet or collector sends on its own?
+pub fn is_machine_event(name: &str) -> bool {
+    MACHINE_EVENTS.contains(&name)
+}
 
 /// How goal-like an event name is, and what kind of outcome it names.
 /// `None` when it is not a goal at all.

@@ -445,6 +445,12 @@ pub fn raised_signals(d: &Diagnosis) -> BTreeSet<&'static str> {
             "D-GATE-identity" => add(&["identified_users", "G5"]),
             "D-GATE-direct" => add(&["direct_share", "ai_referral_share", "G6"]),
             "D-GATE-device" => add(&["device"]),
+            // Snippet v3 gates: the plays that add the signal, by their hint;
+            // the vitals signal only MEAS-RUM-WEB-VITALS carries.
+            "D-GATE-v3" | "D-GATE-vitals" => add(&["web_vital"]),
+            "D-GATE-frustration" => {}
+            "D-DEVICE-mix" => add(&["device"]),
+            "D-VITALS-site" => add(&["cwv"]),
             "D-TREND-sessions" => add(&["sessions_trend", "human_sessions_28d"]),
             "D-TREND-conversion" => add(&["conv_rate"]),
             "D-RET-cohorts" => add(&["retention", "cohort", "identified_users"]),
@@ -457,6 +463,25 @@ pub fn raised_signals(d: &Diagnosis) -> BTreeSet<&'static str> {
             _ if key.starts_with("D-DEVICE-") => add(&["device", "mobile", "conv_rate"]),
             _ if key.starts_with("D-COUNTRY-") => add(&["country"]),
             _ if key.starts_with("D-FAIL-") => add(&["js_error", "form_error"]),
+            // The failing metrics are named in the title: "… on /x (LCP, INP)".
+            _ if key.starts_with("D-CWV-") => {
+                add(&["cwv"]);
+                for (word, signal) in [("lcp", "lcp"), ("inp", "inp"), ("cls", "cls")] {
+                    if low.contains(word) {
+                        add(&[signal]);
+                    }
+                }
+            }
+            _ if key.starts_with("D-JSERR-") => add(&["js_error"]),
+            _ if key.starts_with("D-ENGAGE-") => add(&["landing page"]),
+            _ if key.starts_with("D-FRUST-") => {
+                if low.contains("rage") {
+                    add(&["rage_click"]);
+                }
+                if low.contains("dead") {
+                    add(&["dead_click"]);
+                }
+            }
             _ => {}
         }
         // The event names inside funnel and failure findings say which journey
@@ -472,7 +497,10 @@ pub fn raised_signals(d: &Diagnosis) -> BTreeSet<&'static str> {
             ("pricing", "pricing"),
             ("404", "not_found_rate"),
         ] {
-            if (key.starts_with("D-FUNNEL-") || key.starts_with("D-FAIL-")) && low.contains(word) {
+            let journey = ["D-FUNNEL-", "D-FAIL-", "D-JSERR-", "D-FRUST-"]
+                .iter()
+                .any(|p| key.starts_with(p));
+            if journey && low.contains(word) {
                 out.insert(signal);
             }
         }
@@ -702,5 +730,51 @@ mod tests {
             "the excerpt stays bounded: {}",
             text.len()
         );
+    }
+    /// Snippet v3 findings raise the signals their plays are triggered by,
+    /// so selection reaches the PERF and UX plays the data now supports.
+    #[test]
+    fn v3_findings_raise_their_signals() {
+        let mut d = diagnosis(
+            vec![
+                finding("D-CWV-pricing", Bucket::Conversion, &["PERF-LCP-TRIAGE"]),
+                finding("D-JSERR-checkout", Bucket::Conversion, &[]),
+                finding("D-FRUST-1", Bucket::Conversion, &[]),
+                finding("D-ENGAGE-blog", Bucket::Conversion, &[]),
+                finding("D-GATE-v3", Bucket::Measurement, &["MEAS-RUM-WEB-VITALS"]),
+                finding("D-DEVICE-mix", Bucket::Conversion, &[]),
+            ],
+            Some(Bucket::Conversion),
+            &[],
+        );
+        d.findings[0].title = "Core Web Vitals poor on /pricing (LCP, INP)".into();
+        d.findings[2].title = "Rage clicks on `button` (/checkout)".into();
+        let raised = raised_signals(&d);
+        for signal in [
+            "cwv",
+            "lcp",
+            "inp",
+            "js_error",
+            "rage_click",
+            "landing page",
+            "web_vital",
+            "device",
+            "checkout",
+        ] {
+            assert!(raised.contains(signal), "{signal}: {raised:?}");
+        }
+        assert!(!raised.contains("cls"));
+        assert!(!raised.contains("dead_click"));
+        assert!(
+            !raised.contains("mobile"),
+            "a split alone is not a mobile problem"
+        );
+        let chosen: Vec<&str> = playbook()
+            .select_for(&d)
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        assert!(chosen.contains(&"PERF-LCP-TRIAGE"), "{chosen:?}");
+        assert!(chosen.contains(&"MEAS-RUM-WEB-VITALS"), "{chosen:?}");
     }
 }

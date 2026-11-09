@@ -22,8 +22,9 @@ use crate::routes::analytics_funnel as funnel;
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use permagent::app_views::{self, AnalyticsWindow};
 use permagent::growth::diagnosis::{
-    self, Diagnosis, DiagnosisInput, EntryRow, EventRow, FunnelRow, FunnelStepRow, GoalRef,
-    PeriodTotals, SegmentRow, UserActivity,
+    self, Diagnosis, DiagnosisInput, EngagementPage, EntryRow, ErrorPage, EventRow, FrustrationRow,
+    FunnelRow, FunnelStepRow, GoalRef, PeriodTotals, SegmentRow, Telemetry, UserActivity,
+    VitalsSamples,
 };
 use permagent::growth::goal::{self, GrowthGoal};
 use permagent::projects::{self, Project, UpdateProject};
@@ -344,8 +345,7 @@ async fn identity(
     (ever, in_window, users.into_values().collect())
 }
 
-/// Does `analytics_events` have a column? Device class arrives with snippet
-/// v3 (phase 5); until then the diagnosis says it is not collected.
+/// Does `analytics_events` have a column?
 async fn has_column(pool: &Pool<Sqlite>, column: &str) -> bool {
     sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM pragma_table_info('analytics_events') WHERE name = ?1",
@@ -355,6 +355,323 @@ async fn has_column(pool: &Pool<Sqlite>, column: &str) -> bool {
     .await
     .map(|n| n > 0)
     .unwrap_or(false)
+}
+
+/// Is the device class collected for this window: the column exists AND some
+/// human row in the window carries one? The column alone is not enough — it
+/// exists on every database now, and a site whose relay predates it would
+/// show an all-empty device split instead of saying "not collected".
+async fn device_collected(pool: &Pool<Sqlite>, project_id: &str, from: &str, to: &str) -> bool {
+    if !has_column(pool, "device").await {
+        return false;
+    }
+    sqlx::query_scalar::<_, i64>(
+        "SELECT EXISTS (SELECT 1 FROM analytics_events
+                         WHERE project_id = ?1 AND is_bot = 0
+                           AND device IS NOT NULL AND device <> ''
+                           AND created_at >= ?2 AND created_at < ?3)",
+    )
+    .bind(project_id)
+    .bind(from)
+    .bind(to)
+    .fetch_one(pool)
+    .await
+    .map(|n| n > 0)
+    .unwrap_or(false)
+}
+
+/// Rows read per v3 signal: more than a busy site's month of page loads; the
+/// newest are kept when there are more.
+const TELEMETRY_ROW_CAP: i64 = 50_000;
+/// Pages per v3 signal handed to the diagnosis (it reports at most three).
+const TELEMETRY_PAGES: usize = 8;
+
+/// A numeric property as REAL, or NULL. A bare CAST would read a string
+/// ("fast") as 0.0 — a perfect score — so only JSON numbers count. `field`
+/// is one of the fixed names below, never input.
+fn number_sql(field: &str) -> String {
+    format!(
+        "CASE WHEN json_type(properties, '$.{field}') IN ('integer', 'real') \
+         THEN CAST(json_extract(properties, '$.{field}') AS REAL) END"
+    )
+}
+
+/// One `web_vitals` row: path, device class, LCP, INP, CLS.
+type VitalsRow = (
+    String,
+    Option<String>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+);
+
+/// Distinct human sessions with a pageview on `path` in the window.
+async fn sessions_viewing(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    from: &str,
+    to: &str,
+    path: &str,
+) -> Vec<String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT session_id FROM analytics_events
+          WHERE project_id = ?1 AND is_bot = 0 AND kind = 'pageview' AND path = ?4
+            AND session_id IS NOT NULL AND session_id <> ''
+            AND created_at >= ?2 AND created_at < ?3",
+    )
+    .bind(project_id)
+    .bind(from)
+    .bind(to)
+    .bind(path)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
+}
+
+/// What snippet v3 reported in the window, or `None` when no v3 snippet
+/// reported at all (no `engagement` or `web_vitals` event) — the diagnosis
+/// then says "install snippet v3" instead of reading silence as health.
+async fn telemetry(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    from: &str,
+    to: &str,
+    goal: Option<&str>,
+    has_device: bool,
+) -> Option<Telemetry> {
+    let live: i64 = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM analytics_events
+                         WHERE project_id = ?1 AND is_bot = 0 AND kind = 'event'
+                           AND name IN ('engagement', 'web_vitals')
+                           AND created_at >= ?2 AND created_at < ?3)",
+    )
+    .bind(project_id)
+    .bind(from)
+    .bind(to)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
+    if live == 0 {
+        return None;
+    }
+
+    // ── Core Web Vitals, by page and site-wide by device ──
+    // REAL so an integer and a real decode alike; a missing field is NULL.
+    let device = if has_device { "device" } else { "NULL" };
+    let (lcp, inp, cls) = (number_sql("lcp"), number_sql("inp"), number_sql("cls"));
+    let vitals: Vec<VitalsRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT path, {device}, {lcp}, {inp}, {cls}
+               FROM analytics_events
+              WHERE project_id = ?1 AND is_bot = 0 AND kind = 'event' AND name = 'web_vitals'
+                AND created_at >= ?2 AND created_at < ?3
+              ORDER BY id DESC
+              LIMIT {TELEMETRY_ROW_CAP}"
+    )))
+    // `device` is one of two literals and the rest come from `number_sql`
+    // over fixed names; every value is bound.
+    .bind(project_id)
+    .bind(from)
+    .bind(to)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let mut by_page: HashMap<String, VitalsSamples> = HashMap::new();
+    let mut site: BTreeMap<String, VitalsSamples> = BTreeMap::new();
+    let push = |v: &mut VitalsSamples, lcp: Option<f64>, inp: Option<f64>, cls: Option<f64>| {
+        v.lcp_ms.extend(lcp);
+        v.inp_ms.extend(inp);
+        v.cls.extend(cls);
+    };
+    for (path, device, lcp, inp, cls) in vitals {
+        let mut scopes = vec!["all".to_string()];
+        scopes.extend(device.filter(|d| !d.is_empty()));
+        for scope in scopes {
+            let entry = site.entry(scope.clone()).or_insert_with(|| VitalsSamples {
+                scope,
+                ..Default::default()
+            });
+            push(entry, lcp, inp, cls);
+        }
+        let entry = by_page
+            .entry(path.clone())
+            .or_insert_with(|| VitalsSamples {
+                scope: path,
+                ..Default::default()
+            });
+        push(entry, lcp, inp, cls);
+    }
+    let mut vitals_pages: Vec<VitalsSamples> = by_page.into_values().collect();
+    vitals_pages.sort_by(|a, b| b.loads().cmp(&a.loads()).then(a.scope.cmp(&b.scope)));
+    vitals_pages.truncate(TELEMETRY_PAGES);
+
+    // ── Engagement per page ──
+    let (active, scroll) = (number_sql("active_ms"), number_sql("scroll"));
+    let visits: Vec<(String, Option<f64>, Option<f64>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT path, {active}, {scroll}
+               FROM analytics_events
+              WHERE project_id = ?1 AND is_bot = 0 AND kind = 'event' AND name = 'engagement'
+                AND created_at >= ?2 AND created_at < ?3
+              ORDER BY id DESC
+              LIMIT {TELEMETRY_ROW_CAP}"
+        )))
+        .bind(project_id)
+        .bind(from)
+        .bind(to)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+    let mut engaged: HashMap<String, EngagementPage> = HashMap::new();
+    for (path, active, scroll) in visits {
+        let page = engaged
+            .entry(path.clone())
+            .or_insert_with(|| EngagementPage {
+                path,
+                ..Default::default()
+            });
+        page.active_ms.extend(active);
+        page.scroll.extend(scroll);
+    }
+    let mut engagement: Vec<EngagementPage> = engaged.into_values().collect();
+    engagement.sort_by(|a, b| {
+        b.active_ms
+            .len()
+            .cmp(&a.active_ms.len())
+            .then(a.path.cmp(&b.path))
+    });
+    engagement.truncate(TELEMETRY_PAGES);
+
+    // Sessions that reached the goal, for "do sessions with errors convert less".
+    let converted: BTreeSet<String> = match goal {
+        Some(goal) => sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT session_id FROM analytics_events
+              WHERE project_id = ?1 AND is_bot = 0 AND kind = 'event' AND name = ?4
+                AND session_id IS NOT NULL AND session_id <> ''
+                AND created_at >= ?2 AND created_at < ?3",
+        )
+        .bind(project_id)
+        .bind(from)
+        .bind(to)
+        .bind(goal)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect(),
+        None => BTreeSet::new(),
+    };
+
+    // ── JS errors per page ──
+    let error_rows: Vec<(String, String, Option<String>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT path, session_id, json_extract(properties, '$.msg')
+               FROM analytics_events
+              WHERE project_id = ?1 AND is_bot = 0 AND kind = 'event' AND name = 'js_error'
+                AND session_id IS NOT NULL AND session_id <> ''
+                AND created_at >= ?2 AND created_at < ?3
+              ORDER BY id DESC
+              LIMIT {TELEMETRY_ROW_CAP}"
+        )))
+        .bind(project_id)
+        .bind(from)
+        .bind(to)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+    #[derive(Default)]
+    struct Errors {
+        sessions: BTreeSet<String>,
+        count: i64,
+        messages: BTreeMap<String, i64>,
+    }
+    let mut by_error_page: HashMap<String, Errors> = HashMap::new();
+    for (path, session, msg) in error_rows {
+        let page = by_error_page.entry(path).or_default();
+        page.sessions.insert(session);
+        page.count += 1;
+        if let Some(msg) = msg.filter(|m| !m.trim().is_empty()) {
+            *page.messages.entry(msg).or_default() += 1;
+        }
+    }
+    let mut error_pages: Vec<(String, Errors)> = by_error_page.into_iter().collect();
+    error_pages.sort_by(|a, b| {
+        b.1.sessions
+            .len()
+            .cmp(&a.1.sessions.len())
+            .then(a.0.cmp(&b.0))
+    });
+    error_pages.truncate(TELEMETRY_PAGES);
+    let mut errors = Vec::with_capacity(error_pages.len());
+    for (path, page) in error_pages {
+        let viewing = sessions_viewing(pool, project_id, from, to, &path).await;
+        let top_message = page
+            .messages
+            .iter()
+            .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+            .map(|(m, _)| m.clone());
+        errors.push(ErrorPage {
+            sessions: viewing.len() as i64,
+            converted: viewing.iter().filter(|s| converted.contains(*s)).count() as i64,
+            error_sessions: page.sessions.len() as i64,
+            error_converted: page
+                .sessions
+                .iter()
+                .filter(|s| converted.contains(*s))
+                .count() as i64,
+            errors: page.count,
+            top_message,
+            path,
+        });
+    }
+
+    // ── Rage and dead clicks (opt-in sites only send them) ──
+    let clicks: Vec<(String, String, String, i64, i64)> = sqlx::query_as(
+        "SELECT path, name, coalesce(json_extract(properties, '$.el'), '(unnamed element)') AS el,
+                count(DISTINCT coalesce(nullif(session_id, ''), visitor_hash)), count(*)
+           FROM analytics_events
+          WHERE project_id = ?1 AND is_bot = 0 AND kind = 'event'
+            AND name IN ('rage_click', 'dead_click')
+            AND created_at >= ?2 AND created_at < ?3
+          GROUP BY path, name, el
+          ORDER BY 4 DESC, path ASC, el ASC
+          LIMIT 10",
+    )
+    .bind(project_id)
+    .bind(from)
+    .bind(to)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let mut page_sessions: HashMap<String, i64> = HashMap::new();
+    let mut frustration = Vec::with_capacity(clicks.len());
+    for (path, kind, element, sessions, count) in clicks {
+        let viewing = match page_sessions.get(&path) {
+            Some(n) => *n,
+            None => {
+                let n = sessions_viewing(pool, project_id, from, to, &path)
+                    .await
+                    .len() as i64;
+                page_sessions.insert(path.clone(), n);
+                n
+            }
+        };
+        frustration.push(FrustrationRow {
+            page_sessions: viewing,
+            path,
+            kind,
+            element,
+            sessions,
+            clicks: count,
+        });
+    }
+
+    Some(Telemetry {
+        vitals_pages,
+        vitals_site: site.into_values().collect(),
+        engagement,
+        errors,
+        frustration,
+    })
 }
 
 /// The repo's `permagent.event(...)` names, read off the async runtime.
@@ -553,7 +870,7 @@ pub async fn gather(pool: &Pool<Sqlite>, project: &Project, end: DateTime<Utc>) 
         )
         .await,
     );
-    let devices = if has_column(pool, "device").await {
+    let devices = if device_collected(pool, project_id, &start, &stop).await {
         Some(segments(
             first_touch_groups(
                 pool,
@@ -621,6 +938,18 @@ pub async fn gather(pool: &Pool<Sqlite>, project: &Project, end: DateTime<Utc>) 
     let (identified_users_ever, identified_users, users) =
         identity(pool, project_id, &windows).await;
 
+    let telemetry = telemetry(
+        pool,
+        project_id,
+        &start,
+        &stop,
+        goal_name,
+        has_column(pool, "device").await,
+    )
+    .await;
+    let frustration_opt_in = crate::routes::first_party_analytics::drain_config(project)
+        .is_some_and(|c| c.frustration_clicks);
+
     DiagnosisInput {
         window_start: start.clone(),
         window_end: stop.clone(),
@@ -644,6 +973,8 @@ pub async fn gather(pool: &Pool<Sqlite>, project: &Project, end: DateTime<Utc>) 
         identified_users,
         users,
         code_events: code.into_iter().collect(),
+        telemetry,
+        frustration_opt_in,
     }
 }
 
@@ -691,6 +1022,8 @@ mod tests {
         user: Option<&'a str>,
         country: Option<&'a str>,
         bot: bool,
+        device: Option<&'a str>,
+        props: Option<serde_json::Value>,
     }
 
     fn pv<'a>(session: &'a str, path: &'a str, days_ago: f64) -> Row<'a> {
@@ -703,6 +1036,8 @@ mod tests {
             user: None,
             country: Some("CA"),
             bot: false,
+            device: None,
+            props: None,
         }
     }
 
@@ -716,20 +1051,23 @@ mod tests {
             user: None,
             country: Some("CA"),
             bot: false,
+            device: None,
+            props: None,
         }
     }
 
     async fn insert(pool: &Pool<Sqlite>, project_id: &str, now: DateTime<Utc>, rows: &[Row<'_>]) {
         for r in rows {
             let at = now - Duration::milliseconds((r.days_ago * 86_400_000.0) as i64);
-            let properties = r
-                .user
-                .map(|u| serde_json::json!({ "user_id": u }).to_string());
+            let properties = r.props.as_ref().map(|p| p.to_string()).or_else(|| {
+                r.user
+                    .map(|u| serde_json::json!({ "user_id": u }).to_string())
+            });
             sqlx::query(
                 "INSERT INTO analytics_events
                     (project_id, kind, path, name, session_id, visitor_hash, created_at,
-                     is_bot, properties, country)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                     is_bot, properties, country, device)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )
             .bind(project_id)
             .bind(r.kind)
@@ -741,6 +1079,7 @@ mod tests {
             .bind(i64::from(r.bot))
             .bind(properties)
             .bind(r.country)
+            .bind(r.device)
             .execute(pool)
             .await
             .unwrap();
@@ -837,7 +1176,10 @@ mod tests {
 
         assert_eq!(input.countries[0].key, "CA");
         assert_eq!(input.countries[0].sessions, 40);
+        // The column exists on every database now; no row carries a device,
+        // so the split is "not collected", never an empty table.
         assert!(input.devices.is_none(), "device class is not collected yet");
+        assert!(input.telemetry.is_none(), "no v3 snippet reported");
         assert!(input.hours_since_last_event.unwrap() < 72.0);
         assert!(input.bot_events >= 1);
         assert_eq!(input.identified_users_ever, 0);
@@ -850,6 +1192,7 @@ mod tests {
         );
         assert!(d.finding("D-GATE-identity").is_some());
         assert!(d.finding("D-GATE-device").is_some());
+        assert!(d.finding("D-GATE-v3").is_some());
         assert_eq!(d.goal.conversions, 8);
         assert_eq!(
             d.bottleneck.bucket,
@@ -940,5 +1283,224 @@ mod tests {
         assert!(d.goal.event.is_none());
         assert!(d.finding("D-GATE-collection").is_some());
         assert_eq!(d.bottleneck.bucket, Some(Bucket::Measurement));
+    }
+    /// Once any human row in the window carries a device class, the split is
+    /// read from each session's landing pageview; a bot's device never counts.
+    #[tokio::test]
+    async fn the_device_split_is_read_once_any_row_carries_a_device() {
+        let pool = pool().await;
+        let project = project(&pool).await;
+        let now = Utc::now();
+        let mut rows = Vec::new();
+        let ids: Vec<String> = (0..60).map(|i| format!("s{i}")).collect();
+        for (i, id) in ids.iter().enumerate() {
+            let device = if i < 40 { "mobile" } else { "desktop" };
+            rows.push(Row {
+                device: Some(device),
+                ..pv(id, "/", 2.0)
+            });
+            // A device-less row later in the session does not change its class.
+            rows.push(pv(id, "/pricing", 1.99));
+        }
+        rows.push(Row {
+            bot: true,
+            device: Some("tablet"),
+            ..pv("bot1", "/", 1.0)
+        });
+        // An older session with no device at all is simply not in the split.
+        rows.push(pv("old-relay", "/", 3.0));
+        insert(&pool, &project.id, now, &rows).await;
+
+        let input = gather(&pool, &project, now).await;
+        let devices = input.devices.clone().expect("collected now");
+        let by = |k: &str| devices.iter().find(|d| d.key == k).map(|d| d.sessions);
+        assert_eq!(by("mobile"), Some(40));
+        assert_eq!(by("desktop"), Some(20));
+        assert_eq!(by("tablet"), None, "a bot's device is not a segment");
+        let d = diagnosis::diagnose(&input);
+        assert!(d.finding("D-GATE-device").is_none());
+        let mix = d.finding("D-DEVICE-mix").expect("the split is stated");
+        assert!(mix.detail.contains("n = 60"), "{}", mix.detail);
+    }
+
+    /// Snippet v3 telemetry is gathered per page: vitals samples by page and
+    /// device, engagement visits, JS-error sessions against the sessions that
+    /// viewed the page (and which converted), and rage/dead-click elements.
+    #[tokio::test]
+    async fn gather_reads_snippet_v3_telemetry_per_page() {
+        let pool = pool().await;
+        let project = project(&pool).await;
+        let now = Utc::now();
+        let telemetry_row = |session: &'static str,
+                             name: &'static str,
+                             path: &'static str,
+                             props: serde_json::Value,
+                             device: Option<&'static str>| Row {
+            path,
+            device,
+            props: Some(props),
+            ..event(session, name, 1.0)
+        };
+        let ids: Vec<String> = (0..40).map(|i| format!("c{i}")).collect();
+        let mut rows = Vec::new();
+        for (i, id) in ids.iter().enumerate() {
+            rows.push(pv(id, "/checkout", 1.5));
+            if i < 10 {
+                rows.push(event(id, "order_completed", 1.4));
+            }
+        }
+        for (i, id) in ids.iter().enumerate().skip(30) {
+            // Ten sessions hit an error on checkout; none of them converts.
+            rows.push(Row {
+                path: "/checkout",
+                props: Some(serde_json::json!({ "msg": "x is undefined", "line": 3 })),
+                ..event(id, "js_error", 1.45)
+            });
+            if i == 30 {
+                rows.push(Row {
+                    path: "/checkout",
+                    props: Some(serde_json::json!({ "msg": "rare", "line": 9 })),
+                    ..event(id, "js_error", 1.44)
+                });
+            }
+        }
+        rows.extend([
+            telemetry_row(
+                "c0",
+                "web_vitals",
+                "/checkout",
+                serde_json::json!({ "lcp": 4200, "inp": 180, "cls": 0.02 }),
+                Some("mobile"),
+            ),
+            telemetry_row(
+                "c1",
+                "web_vitals",
+                "/checkout",
+                serde_json::json!({ "lcp": 1800.5 }),
+                Some("desktop"),
+            ),
+            telemetry_row(
+                "c2",
+                "engagement",
+                "/checkout",
+                serde_json::json!({ "active_ms": 4000, "scroll": 40 }),
+                None,
+            ),
+            telemetry_row(
+                "c3",
+                "engagement",
+                "/checkout",
+                serde_json::json!({ "active_ms": 64000, "scroll": 100 }),
+                None,
+            ),
+            telemetry_row(
+                "c4",
+                "rage_click",
+                "/checkout",
+                serde_json::json!({ "el": "button[aria-label=\"Pay\"]" }),
+                None,
+            ),
+            telemetry_row(
+                "c4",
+                "rage_click",
+                "/checkout",
+                serde_json::json!({ "el": "button[aria-label=\"Pay\"]" }),
+                None,
+            ),
+            telemetry_row(
+                "c5",
+                "dead_click",
+                "/checkout",
+                serde_json::json!({ "el": "img" }),
+                None,
+            ),
+        ]);
+        // A pre-v3 row with a string where a number belongs is not a 0 ms load.
+        rows.push(telemetry_row(
+            "c6",
+            "web_vitals",
+            "/checkout",
+            serde_json::json!({ "lcp": "fast" }),
+            None,
+        ));
+        rows.push(Row {
+            bot: true,
+            ..telemetry_row(
+                "bot",
+                "web_vitals",
+                "/checkout",
+                serde_json::json!({ "lcp": 99999 }),
+                None,
+            )
+        });
+        insert(&pool, &project.id, now, &rows).await;
+        let goal = GrowthGoal {
+            event: Some("order_completed".into()),
+            source: goal::SOURCE_OWNER.into(),
+            confidence: goal::CONFIDENCE_HIGH.into(),
+            alternatives: Vec::new(),
+            inferred_at: now.to_rfc3339(),
+        };
+        write_goal(&pool, &project.id, &goal).await.unwrap();
+        let project = projects::get_project(&pool, &project.id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let input = gather(&pool, &project, now).await;
+        let t = input.telemetry.clone().expect("v3 reported");
+        let page = t
+            .vitals_pages
+            .iter()
+            .find(|v| v.scope == "/checkout")
+            .unwrap();
+        assert_eq!(
+            page.lcp_ms.len(),
+            2,
+            "the bot's sample and the string are excluded"
+        );
+        assert!(page.lcp_ms.contains(&1800.5));
+        assert_eq!(page.inp_ms, vec![180.0]);
+        let mobile = t.vitals_site.iter().find(|v| v.scope == "mobile").unwrap();
+        assert_eq!(mobile.lcp_ms, vec![4200.0]);
+        assert_eq!(
+            t.vitals_site
+                .iter()
+                .find(|v| v.scope == "all")
+                .unwrap()
+                .loads(),
+            2
+        );
+
+        let engaged = t.engagement.iter().find(|e| e.path == "/checkout").unwrap();
+        let mut active = engaged.active_ms.clone();
+        active.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(active, vec![4000.0, 64000.0]);
+
+        let errors = t.errors.iter().find(|e| e.path == "/checkout").unwrap();
+        assert_eq!(errors.sessions, 40);
+        assert_eq!(errors.converted, 10);
+        assert_eq!(errors.error_sessions, 10);
+        assert_eq!(errors.error_converted, 0);
+        assert_eq!(errors.errors, 11);
+        assert_eq!(errors.top_message.as_deref(), Some("x is undefined"));
+
+        let rage = t
+            .frustration
+            .iter()
+            .find(|f| f.kind == "rage_click")
+            .unwrap();
+        assert_eq!(rage.element, "button[aria-label=\"Pay\"]");
+        assert_eq!((rage.sessions, rage.clicks, rage.page_sessions), (1, 2, 40));
+        assert!(t.frustration.iter().any(|f| f.kind == "dead_click"));
+        assert!(!input.frustration_opt_in, "a project without the setting");
+
+        let d = diagnosis::diagnose(&input);
+        let js = d.finding("D-JSERR-checkout").expect("10 of 40 sessions");
+        assert!(js.title.contains("25% of sessions"), "{}", js.title);
+        assert!(d.finding("D-GATE-v3").is_none());
+        assert!(d.finding("D-GATE-frustration").is_some());
+        // The telemetry never pairs as a failure or becomes the goal.
+        assert!(d.finding("D-FAIL-js-error").is_none());
     }
 }
