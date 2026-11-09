@@ -396,6 +396,15 @@ fn number_sql(field: &str) -> String {
     )
 }
 
+/// One `web_vitals` row: path, device class, LCP, INP, CLS.
+type VitalsRow = (
+    String,
+    Option<String>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+);
+
 /// Distinct human sessions with a pageview on `path` in the window.
 async fn sessions_viewing(
     pool: &Pool<Sqlite>,
@@ -450,13 +459,7 @@ async fn telemetry(
     // REAL so an integer and a real decode alike; a missing field is NULL.
     let device = if has_device { "device" } else { "NULL" };
     let (lcp, inp, cls) = (number_sql("lcp"), number_sql("inp"), number_sql("cls"));
-    let vitals: Vec<(
-        String,
-        Option<String>,
-        Option<f64>,
-        Option<f64>,
-        Option<f64>,
-    )> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let vitals: Vec<VitalsRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT path, {device}, {lcp}, {inp}, {cls}
                FROM analytics_events
               WHERE project_id = ?1 AND is_bot = 0 AND kind = 'event' AND name = 'web_vitals'
