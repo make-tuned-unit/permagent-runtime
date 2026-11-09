@@ -88232,10 +88232,14 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
 
     // ── No-change verification (2026-11-09) ──────────────────────────────
 
-    /// The product headless policy the no-change tests run under.
+    /// The product headless policy the no-change and settle-once tests run
+    /// under. Its pipeline is `Default`: each test sets single-owner on its
+    /// own thread (`single_owner::ModeGuard`), which `pipeline_mode` reads
+    /// first, so a test without the policy slot that runs meanwhile (the
+    /// timeout and salvage tests) never sees a single-owner pipeline.
     fn no_change_policy() {
         install_headless_dispatch_policy_config(HeadlessDispatchPolicyConfig {
-            pipeline_mode: PipelineMode::SingleOwner,
+            pipeline_mode: PipelineMode::Default,
             coordinator_session_id: "coord-session-1".to_string(),
             restrict_ranked_selection_to_internal_engine: false,
             auto_land: true,
