@@ -13,7 +13,7 @@ use super::metrics::{MetricWindow, TargetDir, TargetMetric};
 use super::power::{Confounder, Judgement};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, Pool, Sqlite};
+use sqlx::{FromRow, Pool, Sqlite, SqliteConnection};
 use std::collections::BTreeSet;
 
 /// Lifecycle. `suggested` on first persist; the rest are user or job driven.
@@ -36,16 +36,56 @@ pub const STATUS_JUDGED: &str = "judged";
 /// CHECK constraint (spectral_schema.rs), so the allowlist below is the only
 /// gate there has ever been.
 pub const STATUS_ARCHIVED: &str = "archived";
+/// The owner has started this suggestion — sent it to a coding agent, or
+/// pressed Start. Copying the prompt does NOT count (owner decision,
+/// 2026-11-09): only an explicit act does.
+///
+/// It exists because before it the server could not tell a card the owner was
+/// working on from one they never opened — Copy and Send changed nothing on
+/// the row — and a review that replaces untouched advice must never replace
+/// work in flight. `started_at` is stamped the first time a row enters this
+/// state and is never cleared by a later status move, so a started action
+/// stays protected from [`supersede_untouched`] whatever happens to it next.
+pub const STATUS_IN_PROGRESS: &str = "in_progress";
+/// Replaced by a later review: an untouched suggestion the fresh data no
+/// longer had to re-propose. Kept, never deleted — the Grow panel lists it
+/// under "Previous reviews" — but off the [`board`], so its text no longer
+/// blocks fresh advice on the same problem, and resurrectable by
+/// [`upsert_suggested`] when a later review proposes the same thing again.
+///
+/// Machine-only. The lifecycle route refuses it as a requested status: only a
+/// review's [`supersede_untouched`] / [`swap_in_review`] writes it, and only
+/// under the guard that keeps it off anything started, measured or refused.
+pub const STATUS_SUPERSEDED: &str = "superseded";
 
 pub const STATUSES: &[&str] = &[
     STATUS_SUGGESTED,
+    STATUS_IN_PROGRESS,
     STATUS_DISMISSED,
     STATUS_DONE,
     STATUS_VERIFIED,
     STATUS_MEASURING,
     STATUS_JUDGED,
     STATUS_ARCHIVED,
+    STATUS_SUPERSEDED,
 ];
+
+/// Who dismissed an action. The two mean opposite things to the generator:
+/// the owner's "no" is advice it must not offer again, while the Steward's
+/// "already in the repo" is work that SHIPPED. Before this column both read
+/// as "dismissed — already in the repo or refused", so the model could not
+/// tell refused advice from finished work.
+pub const DISMISSED_BY_USER: &str = "user";
+pub const DISMISSED_ALREADY_PRESENT: &str = "already_present";
+
+/// Outcomes of a `growth_reviews` row. Only `ok` superseded anything: a review
+/// that failed, found too little data, or produced nothing usable leaves the
+/// board exactly as it was.
+pub const REVIEW_RUNNING: &str = "running";
+pub const REVIEW_OK: &str = "ok";
+pub const REVIEW_EMPTY: &str = "empty";
+pub const REVIEW_FAILED: &str = "failed";
+pub const REVIEW_NOT_READY: &str = "not_ready";
 
 /// How a change was confirmed to have landed. Shown on the card, because
 /// "verified from a commit" and "you told me so" are different claims.
@@ -54,7 +94,7 @@ pub const VERIFIED_BY_CONTENT: &str = "content";
 pub const VERIFIED_BY_EVENT: &str = "event";
 pub const VERIFIED_BY_SELF: &str = "self";
 
-#[derive(Debug, Clone, FromRow, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, FromRow, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GrowthActionRow {
     pub id: String,
@@ -82,6 +122,21 @@ pub struct GrowthActionRow {
     /// commit than the one that actually earned the verification.
     pub verified_detail: Option<String>,
     pub created_at: String,
+    // The review lifecycle columns. Declared AFTER `created_at` on purpose:
+    // `FromRow` reads in field order, and `verified_commit` must stay the first
+    // column a pre-v42 table is found missing (see the schema test below).
+    /// The `growth_reviews` row that minted (or last re-proposed) this action.
+    /// `None` for every action written before reviews were recorded.
+    pub review_id: Option<String>,
+    /// When the owner first started it. Never cleared by a later status move —
+    /// it is what keeps a started action out of [`supersede_untouched`].
+    pub started_at: Option<String>,
+    pub superseded_at: Option<String>,
+    /// The review that replaced it.
+    pub superseded_by: Option<String>,
+    /// [`DISMISSED_BY_USER`] | [`DISMISSED_ALREADY_PRESENT`]; `None` on a row
+    /// that is not dismissed, and on one dismissed before the column existed.
+    pub dismissed_reason: Option<String>,
 }
 
 /// What the generator supplies. Everything else on the row is lifecycle state
@@ -307,22 +362,67 @@ pub fn restates<'a>(
 /// back to `suggested` would put a completed experiment back on the board with
 /// its verdict still attached. Those stay archived, and [`get_by_fingerprint`]
 /// returning an archived row is the caller's signal to say so out loud.
+///
+/// A SUPERSEDED row is resurrected the same way, and for the same reason: a
+/// review released its text by replacing it, so when fresh data proposes the
+/// same thing again it must come back — with a fresh `created_at` and the new
+/// review's id, because the evidence behind it is new — instead of colliding
+/// with `UNIQUE(project_id, fingerprint)` and silently vanishing.
 pub async fn upsert_suggested(
     pool: &Pool<Sqlite>,
     project_id: &str,
     seed: &ActionSeed,
 ) -> anyhow::Result<GrowthActionRow> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let fp = {
+        let mut conn = pool.acquire().await?;
+        upsert_in(&mut conn, project_id, seed, None, &now).await?
+    };
+
+    let action = get_by_fingerprint(pool, project_id, &fp)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("growth action vanished immediately after upsert"))?;
+    feed_suggested(pool, project_id, &action).await;
+    Ok(action)
+}
+
+/// The brain-feed note for a live suggestion, keyed so a later supersede note
+/// for the same action REPLACES it rather than sitting beside it.
+async fn feed_suggested(pool: &Pool<Sqlite>, project_id: &str, action: &GrowthActionRow) {
+    crate::brain_feed::feed_for_project(
+        pool,
+        crate::brain_feed::FeedSource::Growth,
+        crate::brain_feed::feed_key("growth_action", &action.id, "suggested"),
+        project_id,
+        format!(
+            "Growth action suggested: '{}' — {}",
+            action.title, action.recommendation
+        ),
+    )
+    .await;
+}
+
+/// The single write behind [`upsert_suggested`] and [`swap_in_review`], on a
+/// connection the caller owns so a review can run it inside the same
+/// transaction as its supersede. Returns the fingerprint it wrote under.
+async fn upsert_in(
+    conn: &mut SqliteConnection,
+    project_id: &str,
+    seed: &ActionSeed,
+    review_id: Option<&str>,
+    now: &str,
+) -> anyhow::Result<String> {
     let fp = fingerprint(project_id, &seed.title, &seed.recommendation);
     // uuid v7 is time-ordered, so `ORDER BY id` doubles as creation order
     // (same reason projects.rs:138 uses it).
     let id = uuid::Uuid::now_v7().to_string();
-    let now = chrono::Utc::now().to_rfc3339();
 
     sqlx::query(
         "INSERT INTO growth_actions
             (id, project_id, fingerprint, title, recommendation, category,
-             artifact_kind, artifact, target_metric, target_dir, status, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'suggested', ?11)
+             artifact_kind, artifact, target_metric, target_dir, status, created_at,
+             review_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'suggested', ?11, ?12)
          ON CONFLICT(project_id, fingerprint) DO UPDATE SET
             title          = excluded.title,
             recommendation = excluded.recommendation,
@@ -337,17 +437,29 @@ pub async fn upsert_suggested(
             -- the pre-registered target and reopening the verify form.
             target_metric  = coalesce(excluded.target_metric, growth_actions.target_metric),
             target_dir     = coalesce(excluded.target_dir, growth_actions.target_dir),
-            -- Re-proposing a never-measured archived action puts it back on the
-            -- board, which is what archiving promised. created_at moves with it
-            -- because it is the window the verify strategies look for work in --
-            -- commits since the action was issued -- and leaving the original
-            -- date would credit the new suggestion with old commits.
-            status         = CASE WHEN growth_actions.status = 'archived'
+            -- Re-proposing a never-measured archived action, or a superseded
+            -- one, puts it back on the board: archiving promised that, and a
+            -- review replacing untouched advice released the text the same
+            -- way. created_at moves with it because it is the window the
+            -- verify strategies look for work in -- commits since the action
+            -- was issued -- and leaving the original date would credit the new
+            -- suggestion with old commits. Lifecycle stamps from the previous
+            -- life go too: it is a fresh suggestion now.
+            status         = CASE WHEN growth_actions.status IN ('archived', 'superseded')
                                   THEN 'suggested' ELSE growth_actions.status END,
-            created_at     = CASE WHEN growth_actions.status = 'archived'
-                                  THEN excluded.created_at ELSE growth_actions.created_at END
+            created_at     = CASE WHEN growth_actions.status IN ('archived', 'superseded')
+                                  THEN excluded.created_at ELSE growth_actions.created_at END,
+            started_at     = CASE WHEN growth_actions.status IN ('archived', 'superseded')
+                                  THEN NULL ELSE growth_actions.started_at END,
+            dismissed_reason = CASE WHEN growth_actions.status IN ('archived', 'superseded')
+                                  THEN NULL ELSE growth_actions.dismissed_reason END,
+            superseded_at  = NULL,
+            superseded_by  = NULL,
+            -- The review that proposed it this time. A plain (non-review)
+            -- upsert passes NULL and keeps whatever review minted it.
+            review_id      = coalesce(excluded.review_id, growth_actions.review_id)
          WHERE growth_actions.status = 'suggested'
-            OR (growth_actions.status = 'archived'
+            OR (growth_actions.status IN ('archived', 'superseded')
                 AND growth_actions.verified_at IS NULL)",
     )
     .bind(&id)
@@ -360,27 +472,208 @@ pub async fn upsert_suggested(
     .bind(seed.artifact.as_deref())
     .bind(seed.target_metric.as_deref())
     .bind(seed.target_dir.as_deref())
-    .bind(&now)
-    .execute(pool)
+    .bind(now)
+    .bind(review_id)
+    .execute(&mut *conn)
     .await?;
+    Ok(fp)
+}
 
-    let action = get_by_fingerprint(pool, project_id, &fp)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("growth action vanished immediately after upsert"))?;
+/// The guard on what a review may replace, in one place: a plain
+/// `suggested` row nobody started, verified, froze a baseline for or judged,
+/// created before the review began.
+///
+/// Every condition is a reason the owner or the outcome loop has a stake in
+/// the row: `started_at` is the owner acting on it, `verified_at` and
+/// `baseline_json` are a frozen pivot, an outcome row is a verdict. The status
+/// check alone already excludes in-progress, done, verified, measuring,
+/// judged, archived and dismissed work; the rest is belt and braces for a row
+/// that was moved BACK to `suggested` (a reopen, a manual status flip) after
+/// something happened to it.
+///
+/// `julianday` rather than a string comparison because `created_at` has been
+/// written both as `…Z` and as `…+00:00` over this table's life; an
+/// unparseable value compares as NULL and is therefore never superseded.
+const UNTOUCHED: &str = "status = 'suggested'
+       AND started_at IS NULL
+       AND verified_at IS NULL
+       AND baseline_json IS NULL
+       AND NOT EXISTS (SELECT 1 FROM growth_action_outcomes o
+                        WHERE o.action_id = growth_actions.id)
+       AND julianday(created_at) < julianday(?2)";
 
-    crate::brain_feed::feed_for_project(
-        pool,
-        crate::brain_feed::FeedSource::Growth,
-        crate::brain_feed::feed_key("growth_action", &action.id, "suggested"),
-        project_id,
-        format!(
-            "Growth action suggested: '{}' — {}",
-            seed.title, seed.recommendation
-        ),
+/// The suggestions a review starting at `before` would replace — the same
+/// predicate [`supersede_untouched`] writes under, read without writing.
+///
+/// A review uses it to keep these rows out of the "do NOT restate" board it
+/// shows the model and checks restatements against: they are about to be
+/// replaced, and treating them as live work is exactly how stale advice
+/// blocked fresh advice on the same problem. The panel uses it to say how
+/// many suggestions a Review will replace before the owner presses it.
+pub async fn untouched(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    before: &str,
+) -> anyhow::Result<Vec<GrowthActionRow>> {
+    Ok(
+        sqlx::query_as::<_, GrowthActionRow>(sqlx::AssertSqlSafe(format!(
+            // `UNTOUCHED` is a fixed literal in this file; ids and dates are bound.
+            "SELECT * FROM growth_actions WHERE project_id = ?1 AND {UNTOUCHED} ORDER BY id DESC"
+        )))
+        .bind(project_id)
+        .bind(before)
+        .fetch_all(pool)
+        .await?,
     )
-    .await;
+}
 
-    Ok(action)
+async fn supersede_in(
+    conn: &mut SqliteConnection,
+    project_id: &str,
+    review_id: &str,
+    before: &str,
+    now: &str,
+) -> anyhow::Result<Vec<GrowthActionRow>> {
+    Ok(
+        sqlx::query_as::<_, GrowthActionRow>(sqlx::AssertSqlSafe(format!(
+            // `UNTOUCHED` is a fixed literal in this file; ids and dates are bound.
+            "UPDATE growth_actions
+            SET status = 'superseded', superseded_at = ?3, superseded_by = ?4
+          WHERE project_id = ?1 AND {UNTOUCHED}
+          RETURNING *"
+        )))
+        .bind(project_id)
+        .bind(before)
+        .bind(now)
+        .bind(review_id)
+        .fetch_all(&mut *conn)
+        .await?,
+    )
+}
+
+/// Move every untouched suggestion on this project to `superseded`, stamped
+/// with the review that replaced it. Returns the rows it moved.
+///
+/// Nothing is deleted: a superseded row keeps its text, its category and its
+/// prediction, and the panel lists it under "Previous reviews". What changes is
+/// that it leaves [`board`], so it stops blocking fresh advice, and that its
+/// text is released for re-proposal by [`upsert_suggested`].
+///
+/// A review should not call this on its own — it would empty the board before
+/// knowing it has anything to replace it with. [`swap_in_review`] does the
+/// supersede and the new rows in one transaction, and only once generation has
+/// produced something. This is the primitive, exposed so the guard can be
+/// tested without a generator.
+pub async fn supersede_untouched(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    review_id: &str,
+    before: &str,
+) -> anyhow::Result<Vec<GrowthActionRow>> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let moved = {
+        let mut tx = pool.begin().await?;
+        let moved = supersede_in(&mut tx, project_id, review_id, before, &now).await?;
+        tx.commit().await?;
+        moved
+    };
+    feed_superseded(pool, project_id, review_id, &moved).await;
+    Ok(moved)
+}
+
+/// Tell agent memory the old advice is no longer current.
+///
+/// Written under the SAME key as the action's "suggested" note, so it replaces
+/// it: an agent that remembers "suggested: rewrite the homepage hero" from
+/// August would otherwise go on treating it as the current recommendation.
+/// After the commit, never inside it — `brain_feed` is best-effort and must
+/// not be able to roll a review back.
+async fn feed_superseded(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    review_id: &str,
+    rows: &[GrowthActionRow],
+) {
+    let today = crate::brain_feed::today();
+    for row in rows {
+        crate::brain_feed::feed_for_project(
+            pool,
+            crate::brain_feed::FeedSource::Growth,
+            crate::brain_feed::feed_key("growth_action", &row.id, "suggested"),
+            project_id,
+            format!(
+                "Growth action superseded on {today} by review {review_id} — no longer current \
+                 advice: '{}'",
+                row.title
+            ),
+        )
+        .await;
+    }
+}
+
+/// What a review's swap did.
+#[derive(Debug, Clone, Default)]
+pub struct ReviewSwap {
+    /// The untouched suggestions it replaced.
+    pub superseded: Vec<GrowthActionRow>,
+    /// The rows behind each seed, in seed order, as they stand after the swap.
+    /// A seed whose text matched protected work comes back as that row,
+    /// unchanged; the caller decides what that means.
+    pub rows: Vec<GrowthActionRow>,
+}
+
+/// Replace a review's untouched suggestions with its fresh ones, atomically.
+///
+/// Supersede first, then upsert, in ONE transaction:
+///
+///  * first, so a fresh seed whose text equals an untouched suggestion finds a
+///    `superseded` row and resurrects it with a fresh `created_at` and this
+///    review's id, instead of refreshing the old row in place and then being
+///    superseded along with it;
+///  * one transaction, so a crash or a failed insert can never leave the
+///    owner with the old advice gone and nothing in its place — a wipe that
+///    leaves an empty board because something failed halfway is worse than
+///    the staleness it was fixing.
+///
+/// The caller must only reach this when generation SUCCEEDED and produced at
+/// least one seed. An empty `seeds` is refused rather than treated as "replace
+/// everything with nothing".
+pub async fn swap_in_review(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    review_id: &str,
+    before: &str,
+    seeds: &[ActionSeed],
+) -> anyhow::Result<ReviewSwap> {
+    if seeds.is_empty() {
+        anyhow::bail!("a review with nothing to propose must not replace anything");
+    }
+    let now = chrono::Utc::now().to_rfc3339();
+    let (superseded, fingerprints) = {
+        let mut tx = pool.begin().await?;
+        let superseded = supersede_in(&mut tx, project_id, review_id, before, &now).await?;
+        let mut fingerprints = Vec::with_capacity(seeds.len());
+        for seed in seeds {
+            fingerprints.push(upsert_in(&mut tx, project_id, seed, Some(review_id), &now).await?);
+        }
+        tx.commit().await?;
+        (superseded, fingerprints)
+    };
+
+    let mut rows = Vec::with_capacity(fingerprints.len());
+    for fp in &fingerprints {
+        if let Some(row) = get_by_fingerprint(pool, project_id, fp).await? {
+            rows.push(row);
+        }
+    }
+    feed_superseded(pool, project_id, review_id, &superseded).await;
+    for row in rows
+        .iter()
+        .filter(|row| row.review_id.as_deref() == Some(review_id))
+    {
+        feed_suggested(pool, project_id, row).await;
+    }
+    Ok(ReviewSwap { superseded, rows })
 }
 
 pub async fn get_by_fingerprint(
@@ -426,7 +719,11 @@ pub async fn list_for_project(
 }
 
 /// Everything on this project's board — every action that has not been
-/// archived, newest first.
+/// archived or superseded, newest first.
+///
+/// Superseded rows are off it for the same reason archived ones are: the board
+/// is what blocks re-proposal, and a suggestion a review has replaced must not
+/// go on blocking the fresh advice that replaced it.
 ///
 /// One function serves two callers on purpose: this is what the generator is
 /// SHOWN, and it is the set a freshly proposed action is CHECKED against
@@ -447,7 +744,7 @@ pub async fn list_for_project(
 pub async fn board(pool: &Pool<Sqlite>, project_id: &str) -> anyhow::Result<Vec<GrowthActionRow>> {
     Ok(sqlx::query_as::<_, GrowthActionRow>(
         "SELECT * FROM growth_actions
-          WHERE project_id = ?1 AND status <> 'archived'
+          WHERE project_id = ?1 AND status NOT IN ('archived', 'superseded')
           ORDER BY id DESC",
     )
     .bind(project_id)
@@ -483,26 +780,76 @@ pub fn render_board(rows: &[GrowthActionRow]) -> Option<String> {
         rows.len()
     );
     for row in &rows[..shown] {
-        let phrase = match row.status.as_str() {
-            STATUS_SUGGESTED => "suggested, not started",
-            STATUS_DONE => "marked done, awaiting verification",
-            STATUS_VERIFIED => "verified, being measured",
-            STATUS_MEASURING => "being measured",
-            STATUS_JUDGED => "measured, verdict recorded",
-            STATUS_DISMISSED => "dismissed — already in the repo or refused",
-            other => other,
-        };
-        let predicts = match (row.target_metric.as_deref(), row.target_dir.as_deref()) {
-            (Some(metric), Some(dir)) => format!(", predicts {metric} {dir}"),
-            _ => String::new(),
-        };
+        let phrase = status_phrase(row);
         out.push_str(&format!(
-            "- \"{}\" ({}) — {phrase}{predicts}\n",
+            "- \"{}\" ({}) — {phrase}{}\n",
             row.title,
             row.category.as_deref().unwrap_or("uncategorised"),
+            predicts(row),
         ));
     }
     out.push_str("If the only strong moves left are already here, return fewer actions or none.\n");
+    Some(out)
+}
+
+/// What a board line tells the model about a row's state.
+///
+/// The two dismissals are split because they ask opposite things of the model:
+/// advice the owner refused must not come back, while a change the Steward
+/// found in the repo has SHIPPED and is context, not a refusal. A dismissal
+/// recorded before `dismissed_reason` existed cannot be told apart, and says so.
+fn status_phrase(row: &GrowthActionRow) -> &str {
+    match row.status.as_str() {
+        STATUS_SUGGESTED => "suggested, not started",
+        STATUS_IN_PROGRESS => "in progress — the owner is acting on it",
+        STATUS_DONE => "marked done, awaiting verification",
+        STATUS_VERIFIED => "verified, being measured",
+        STATUS_MEASURING => "being measured",
+        STATUS_JUDGED => "measured, verdict recorded",
+        STATUS_DISMISSED => match row.dismissed_reason.as_deref() {
+            Some(DISMISSED_BY_USER) => "refused by the owner — do not propose it again",
+            Some(DISMISSED_ALREADY_PRESENT) => "already shipped — the Steward found it in the repo",
+            _ => "dismissed — already in the repo or refused",
+        },
+        other => other,
+    }
+}
+
+fn predicts(row: &GrowthActionRow) -> String {
+    match (row.target_metric.as_deref(), row.target_dir.as_deref()) {
+        (Some(metric), Some(dir)) => format!(", predicts {metric} {dir}"),
+        _ => String::new(),
+    }
+}
+
+/// The suggestions this review is about to replace, as the prompt sees them.
+/// `None` when there are none.
+///
+/// Deliberately NOT part of [`render_board`]'s "do NOT restate" list. Those
+/// rows are what made fresh advice impossible: a stale "rewrite the homepage
+/// hero" from August forbade a fresh "rewrite the homepage hero, bounce is now
+/// 57%". They are shown so the model knows what came before, with the one
+/// condition under which repeating one is right — the fresh figures still
+/// support it — and an instruction to cite those figures rather than the old.
+pub fn render_previous_suggestions(rows: &[GrowthActionRow]) -> Option<String> {
+    if rows.is_empty() {
+        return None;
+    }
+    let shown = rows.len().min(BOARD_PROMPT_ROWS);
+    let mut out = format!(
+        "Previously suggested and never started ({}). This review REPLACES them — they are not \
+         live work. Re-propose one only if the fresh data above still supports it, and cite the \
+         fresh figures, not the old ones:\n",
+        rows.len()
+    );
+    for row in &rows[..shown] {
+        out.push_str(&format!(
+            "- \"{}\" ({}){}\n",
+            row.title,
+            row.category.as_deref().unwrap_or("uncategorised"),
+            predicts(row),
+        ));
+    }
     Some(out)
 }
 
@@ -512,6 +859,11 @@ pub fn render_board(rows: &[GrowthActionRow]) -> Option<String> {
 /// `target_metric`/`target_dir` are typed rather than strings so an unmeasurable
 /// target cannot reach the row: pre-registration that accepts anything is not
 /// pre-registration.
+///
+/// A move to `in_progress` stamps `started_at` (first time only), which is what
+/// protects a started action from a later review's supersede. A move to
+/// `dismissed` through here is the OWNER's dismissal; the Steward's goes
+/// through [`dismiss_as_already_present`] so the two stay distinguishable.
 pub async fn set_status(
     pool: &Pool<Sqlite>,
     project_id: &str,
@@ -519,16 +871,68 @@ pub async fn set_status(
     status: &str,
     target: Option<(TargetMetric, TargetDir)>,
 ) -> anyhow::Result<Option<GrowthActionRow>> {
+    set_status_inner(
+        pool,
+        project_id,
+        action_id,
+        status,
+        target,
+        DISMISSED_BY_USER,
+    )
+    .await
+}
+
+/// The Steward's dismissal: the change is already in the project's repo.
+///
+/// Recorded as [`DISMISSED_ALREADY_PRESENT`] rather than as the owner's "no",
+/// because the generator must read it as "this shipped", not "this was
+/// refused" — before the reason was recorded both rendered identically.
+pub async fn dismiss_as_already_present(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    action_id: &str,
+) -> anyhow::Result<Option<GrowthActionRow>> {
+    set_status_inner(
+        pool,
+        project_id,
+        action_id,
+        STATUS_DISMISSED,
+        None,
+        DISMISSED_ALREADY_PRESENT,
+    )
+    .await
+}
+
+async fn set_status_inner(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    action_id: &str,
+    status: &str,
+    target: Option<(TargetMetric, TargetDir)>,
+    dismissed_reason: &str,
+) -> anyhow::Result<Option<GrowthActionRow>> {
     if !STATUSES.contains(&status) {
         anyhow::bail!("unknown growth action status \"{status}\"");
     }
+    let now = chrono::Utc::now().to_rfc3339();
     // coalesce, not overwrite: re-marking an action done must not silently drop
     // a pre-registration made earlier.
+    //
+    // `started_at` is coalesced for the same reason: re-sending an action that
+    // is already in progress must not move the moment it was first started.
+    // The dismissal reason is written on a dismissal, kept through an archive
+    // (filing a dismissed card away does not change who refused it), and
+    // cleared by any other move — a row that left `dismissed` is not refused.
     sqlx::query(
         "UPDATE growth_actions
-            SET status        = ?3,
-                target_metric = coalesce(?4, target_metric),
-                target_dir    = coalesce(?5, target_dir)
+            SET status           = ?3,
+                target_metric    = coalesce(?4, target_metric),
+                target_dir       = coalesce(?5, target_dir),
+                started_at       = CASE WHEN ?3 = 'in_progress'
+                                        THEN coalesce(started_at, ?6) ELSE started_at END,
+                dismissed_reason = CASE WHEN ?3 = 'dismissed' THEN ?7
+                                        WHEN ?3 = 'archived' THEN dismissed_reason
+                                        ELSE NULL END
           WHERE project_id = ?1 AND id = ?2",
     )
     .bind(project_id)
@@ -536,6 +940,8 @@ pub async fn set_status(
     .bind(status)
     .bind(target.map(|(m, _)| m.as_str()))
     .bind(target.map(|(_, d)| d.as_str()))
+    .bind(&now)
+    .bind(dismissed_reason)
     .execute(pool)
     .await?;
     let row = get(pool, project_id, action_id).await?;
@@ -894,6 +1300,168 @@ pub fn render_learning(rows: &[(GrowthActionRow, OutcomeRow)]) -> Option<String>
          experiments. Do not suppress a whole category over one result.\n",
     );
     Some(out)
+}
+
+// ── Reviews ──────────────────────────────────────────────────────────────────
+
+/// One press of Review, as recorded. See `growth_reviews` in spectral_schema.rs.
+#[derive(Debug, Clone, Default, FromRow, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GrowthReviewRow {
+    pub id: String,
+    pub project_id: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    /// The analytics window the review read, RFC3339.
+    pub window_start: Option<String>,
+    pub window_end: Option<String>,
+    /// The newest analytics event the review could see, after its fresh pull.
+    /// The honest "as of" for everything it said — the review's own time is
+    /// not, when the relay had not been drained for a day.
+    pub data_through: Option<String>,
+    /// drained | not_configured | failed | timed_out.
+    pub drain_status: Option<String>,
+    /// What went wrong with the pull, or how much it brought in.
+    pub drain_detail: Option<String>,
+    pub model: Option<String>,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    /// See [`REVIEW_OK`] and its siblings.
+    pub outcome: String,
+    pub reason: Option<String>,
+    pub superseded_count: i64,
+    pub minted_count: i64,
+    /// Phase 2's deterministic diagnosis. NULL until that exists.
+    pub diagnosis_json: Option<String>,
+}
+
+/// What a review knows before it reads the board.
+#[derive(Debug, Clone, Copy)]
+pub struct ReviewStart<'a> {
+    pub project_id: &'a str,
+    pub started_at: &'a str,
+    pub window_start: &'a str,
+    pub window_end: &'a str,
+    pub data_through: Option<&'a str>,
+    pub drain_status: &'a str,
+    pub drain_detail: Option<&'a str>,
+}
+
+/// Open a review's record, `running`, and return its id.
+///
+/// Written at the START rather than the end so every row the review then
+/// touches can carry its id — and so a review that dies halfway leaves a
+/// `running` row behind as evidence it was attempted, rather than nothing.
+pub async fn start_review_record(
+    pool: &Pool<Sqlite>,
+    start: &ReviewStart<'_>,
+) -> anyhow::Result<String> {
+    let id = uuid::Uuid::now_v7().to_string();
+    sqlx::query(
+        "INSERT INTO growth_reviews
+            (id, project_id, started_at, window_start, window_end, data_through,
+             drain_status, drain_detail, outcome)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    )
+    .bind(&id)
+    .bind(start.project_id)
+    .bind(start.started_at)
+    .bind(start.window_start)
+    .bind(start.window_end)
+    .bind(start.data_through)
+    .bind(start.drain_status)
+    .bind(start.drain_detail)
+    .bind(REVIEW_RUNNING)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// How a review ended.
+#[derive(Debug, Clone, Default)]
+pub struct ReviewFinish {
+    pub outcome: String,
+    pub reason: Option<String>,
+    pub model: Option<String>,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    pub superseded_count: usize,
+    pub minted_count: usize,
+}
+
+pub async fn finish_review_record(
+    pool: &Pool<Sqlite>,
+    review_id: &str,
+    finish: &ReviewFinish,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE growth_reviews
+            SET finished_at      = ?2,
+                outcome          = ?3,
+                reason           = ?4,
+                model            = ?5,
+                input_tokens     = ?6,
+                output_tokens    = ?7,
+                superseded_count = ?8,
+                minted_count     = ?9
+          WHERE id = ?1",
+    )
+    .bind(review_id)
+    .bind(chrono::Utc::now().to_rfc3339())
+    .bind(&finish.outcome)
+    .bind(finish.reason.as_deref())
+    .bind(finish.model.as_deref())
+    .bind(finish.input_tokens)
+    .bind(finish.output_tokens)
+    .bind(finish.superseded_count as i64)
+    .bind(finish.minted_count as i64)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The most recent review that FINISHED. A `running` row is either the review
+/// in flight right now — which the panel already reports from memory — or one
+/// a crash interrupted, and neither describes the board the owner is reading.
+pub async fn last_finished_review(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+) -> anyhow::Result<Option<GrowthReviewRow>> {
+    Ok(sqlx::query_as::<_, GrowthReviewRow>(
+        "SELECT * FROM growth_reviews
+          WHERE project_id = ?1 AND finished_at IS NOT NULL
+          ORDER BY started_at DESC, id DESC
+          LIMIT 1",
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// Every review recorded for a project, newest first — for resolving the data
+/// window of each card and naming the review that replaced each superseded one.
+pub async fn reviews_for_project(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+) -> anyhow::Result<Vec<GrowthReviewRow>> {
+    Ok(sqlx::query_as::<_, GrowthReviewRow>(
+        "SELECT * FROM growth_reviews WHERE project_id = ?1 ORDER BY started_at DESC, id DESC",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+pub async fn get_review(
+    pool: &Pool<Sqlite>,
+    review_id: &str,
+) -> anyhow::Result<Option<GrowthReviewRow>> {
+    Ok(
+        sqlx::query_as::<_, GrowthReviewRow>("SELECT * FROM growth_reviews WHERE id = ?1")
+            .bind(review_id)
+            .fetch_optional(pool)
+            .await?,
+    )
 }
 
 // NOT IMPLEMENTED HERE: the proposal's "Grading itself" section (calibration of
@@ -1319,6 +1887,7 @@ mod tests {
             verified_commit: None,
             verified_detail: None,
             created_at: "2026-08-14T00:00:00Z".into(),
+            ..Default::default()
         }
     }
 
@@ -1483,7 +2052,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_board_is_every_action_that_is_not_archived() {
+    async fn the_board_is_every_action_that_is_not_archived_or_superseded() {
         let pool = pool().await;
         for &status in STATUSES {
             let row = upsert_suggested(&pool, "p1", &seed(status, "r"))
@@ -1500,8 +2069,10 @@ mod tests {
             .map(|r| r.title)
             .collect();
         assert!(!titles.contains(&STATUS_ARCHIVED.to_string()));
+        assert!(!titles.contains(&STATUS_SUPERSEDED.to_string()));
         for status in [
             STATUS_SUGGESTED,
+            STATUS_IN_PROGRESS,
             STATUS_DISMISSED,
             STATUS_DONE,
             STATUS_VERIFIED,
@@ -1725,6 +2296,514 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(updated.status, STATUS_ARCHIVED);
+    }
+
+    // ── Review = fresh reassessment (phase 1) ────────────────────────────────
+
+    /// A moment after every row a test seeds: what a review starting "now"
+    /// would use as its boundary.
+    fn later() -> String {
+        (chrono::Utc::now() + chrono::Duration::seconds(5)).to_rfc3339()
+    }
+
+    async fn status_of(pool: &Pool<Sqlite>, id: &str) -> String {
+        get(pool, "p1", id).await.unwrap().unwrap().status
+    }
+
+    /// The guard, against every state a row can be in. Only a plain
+    /// suggestion nobody touched is replaced; everything the owner acted on,
+    /// everything the outcome loop has a stake in, and everything refused
+    /// survives a review untouched.
+    #[tokio::test]
+    async fn supersede_untouched_moves_only_plain_suggestions() {
+        let pool = pool().await;
+        let plain = upsert_suggested(&pool, "p1", &seed("plain", "r0"))
+            .await
+            .unwrap();
+
+        // Every other status, set the way the app sets it.
+        let mut protected = Vec::new();
+        for status in [
+            STATUS_IN_PROGRESS,
+            STATUS_DISMISSED,
+            STATUS_DONE,
+            STATUS_VERIFIED,
+            STATUS_MEASURING,
+            STATUS_JUDGED,
+            STATUS_ARCHIVED,
+        ] {
+            let row = upsert_suggested(&pool, "p1", &seed(status, &format!("r-{status}")))
+                .await
+                .unwrap();
+            set_status(&pool, "p1", &row.id, status, None)
+                .await
+                .unwrap();
+            protected.push((row.id, status.to_string()));
+        }
+        // The Steward's dismissal is a dismissal too.
+        let shipped = upsert_suggested(&pool, "p1", &seed("shipped", "r-shipped"))
+            .await
+            .unwrap();
+        dismiss_as_already_present(&pool, "p1", &shipped.id)
+            .await
+            .unwrap();
+        protected.push((shipped.id, STATUS_DISMISSED.to_string()));
+
+        // Started, then moved back to `suggested` by hand: `started_at` is
+        // what protects it, not the status.
+        let started = upsert_suggested(&pool, "p1", &seed("started", "r-started"))
+            .await
+            .unwrap();
+        set_status(&pool, "p1", &started.id, STATUS_IN_PROGRESS, None)
+            .await
+            .unwrap();
+        set_status(&pool, "p1", &started.id, STATUS_SUGGESTED, None)
+            .await
+            .unwrap();
+        protected.push((started.id, STATUS_SUGGESTED.to_string()));
+
+        // Another project's untouched suggestion is not this review's to replace.
+        let elsewhere = upsert_suggested(&pool, "p2", &seed("elsewhere", "r-p2"))
+            .await
+            .unwrap();
+
+        let before = later();
+        let moved = supersede_untouched(&pool, "p1", "review-1", &before)
+            .await
+            .unwrap();
+        assert_eq!(
+            moved.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec![plain.id.as_str()],
+            "only the plain suggestion is replaced"
+        );
+        let row = get(&pool, "p1", &plain.id).await.unwrap().unwrap();
+        assert_eq!(row.status, STATUS_SUPERSEDED);
+        assert_eq!(row.superseded_by.as_deref(), Some("review-1"));
+        assert!(row.superseded_at.is_some());
+        for (id, status) in &protected {
+            assert_eq!(&status_of(&pool, id).await, status, "{status} must survive");
+        }
+        assert_eq!(
+            get(&pool, "p2", &elsewhere.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            STATUS_SUGGESTED
+        );
+        // Nothing is deleted.
+        assert_eq!(list_for_project(&pool, "p1").await.unwrap().len(), 10);
+    }
+
+    /// The outcome loop's half of the guard, pinned on rows that are
+    /// `suggested` by status but carry a pivot, a baseline or a verdict — the
+    /// shapes a reopen or a manual status flip can leave behind.
+    #[tokio::test]
+    async fn superseding_never_touches_a_row_with_verified_at_or_a_baseline() {
+        let pool = pool().await;
+        let pivot = upsert_suggested(&pool, "p1", &seed("pivot", "r1"))
+            .await
+            .unwrap();
+        let frozen = upsert_suggested(&pool, "p1", &seed("frozen", "r2"))
+            .await
+            .unwrap();
+        let judged = upsert_suggested(&pool, "p1", &seed("judged", "r3"))
+            .await
+            .unwrap();
+        sqlx::query("UPDATE growth_actions SET verified_at = '2026-08-12T00:00:00Z' WHERE id = ?1")
+            .bind(&pivot.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE growth_actions SET baseline_json = '{}' WHERE id = ?1")
+            .bind(&frozen.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        write_outcome(&pool, &judged.id, 7, "inconclusive", None).await;
+        for id in [&pivot.id, &frozen.id, &judged.id] {
+            assert_eq!(status_of(&pool, id).await, STATUS_SUGGESTED);
+        }
+
+        let moved = supersede_untouched(&pool, "p1", "review-1", &later())
+            .await
+            .unwrap();
+        assert!(moved.is_empty(), "{moved:?}");
+        for id in [&pivot.id, &frozen.id, &judged.id] {
+            assert_eq!(status_of(&pool, id).await, STATUS_SUGGESTED);
+        }
+    }
+
+    /// A suggestion made after the review began is not one it may replace —
+    /// the boundary is the review's own start.
+    #[tokio::test]
+    async fn a_suggestion_newer_than_the_review_is_not_replaced() {
+        let pool = pool().await;
+        let before = (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339();
+        let row = upsert_suggested(&pool, "p1", &seed("fresh", "r"))
+            .await
+            .unwrap();
+        assert!(supersede_untouched(&pool, "p1", "review-1", &before)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(status_of(&pool, &row.id).await, STATUS_SUGGESTED);
+    }
+
+    /// `untouched` is what the review shows the model as "previously
+    /// suggested" and what the panel counts for its confirmation. It has to
+    /// name exactly the rows the supersede then moves, or the prompt, the
+    /// count and the write would describe three different sets.
+    #[tokio::test]
+    async fn untouched_names_exactly_what_supersede_moves() {
+        let pool = pool().await;
+        for title in ["a", "b"] {
+            upsert_suggested(&pool, "p1", &seed(title, title))
+                .await
+                .unwrap();
+        }
+        let started = upsert_suggested(&pool, "p1", &seed("c", "c"))
+            .await
+            .unwrap();
+        set_status(&pool, "p1", &started.id, STATUS_IN_PROGRESS, None)
+            .await
+            .unwrap();
+        let before = later();
+        let mut listed: Vec<String> = untouched(&pool, "p1", &before)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        let mut moved: Vec<String> = supersede_untouched(&pool, "p1", "review-1", &before)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        listed.sort();
+        moved.sort();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed, moved);
+        assert!(untouched(&pool, "p1", &before).await.unwrap().is_empty());
+    }
+
+    /// Fresh data can propose the same fix again, and it must come back as a
+    /// fresh suggestion: new `created_at` (the window the verify strategies
+    /// search for commits in), the new review's id, and no trace of having
+    /// been replaced. Without the resurrection `UNIQUE(project_id,
+    /// fingerprint)` would absorb it and the card would silently not appear.
+    #[tokio::test]
+    async fn a_superseded_action_can_be_re_proposed_with_a_fresh_created_at() {
+        let pool = pool().await;
+        let old = upsert_suggested(&pool, "p1", &seed("Rewrite the hero", "r1"))
+            .await
+            .unwrap();
+        sqlx::query("UPDATE growth_actions SET created_at = '2026-08-21T11:13:00Z' WHERE id = ?1")
+            .bind(&old.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        supersede_untouched(&pool, "p1", "review-1", &later())
+            .await
+            .unwrap();
+
+        let swap = swap_in_review(
+            &pool,
+            "p1",
+            "review-2",
+            &later(),
+            &[seed("Rewrite the hero", "r1")],
+        )
+        .await
+        .unwrap();
+        let again = &swap.rows[0];
+        assert_eq!(again.id, old.id, "one piece of advice is one row");
+        assert_eq!(again.status, STATUS_SUGGESTED);
+        assert_eq!(again.review_id.as_deref(), Some("review-2"));
+        assert_ne!(again.created_at, "2026-08-21T11:13:00Z");
+        assert!(again.superseded_at.is_none());
+        assert!(again.superseded_by.is_none());
+    }
+
+    /// The point of superseding, from the guard's side: a replaced suggestion
+    /// is off the board, so a fresh reword of it is no longer a "restatement"
+    /// of anything live.
+    #[tokio::test]
+    async fn board_excludes_superseded_rows_so_old_text_cannot_block_fresh_advice() {
+        let pool = pool().await;
+        upsert_suggested(
+            &pool,
+            "p1",
+            &seed(
+                "Expand the Canadian grocery stores post",
+                "Expand and interlink the /blog/canadian-grocery-stores post with an FAQ section \
+                 and schema.org FAQPage markup",
+            ),
+        )
+        .await
+        .unwrap();
+        let title = "Grow the grocery-stores blog post";
+        let recommendation = "Add an FAQ section and FAQPage structured data to \
+                              /blog/canadian-grocery-stores and interlink it";
+        assert!(restates(title, recommendation, &board(&pool, "p1").await.unwrap()).is_some());
+
+        supersede_untouched(&pool, "p1", "review-1", &later())
+            .await
+            .unwrap();
+        let open = board(&pool, "p1").await.unwrap();
+        assert!(open.is_empty(), "a superseded row is off the board");
+        assert!(restates(title, recommendation, &open).is_none());
+        assert_eq!(
+            list_for_project(&pool, "p1").await.unwrap().len(),
+            1,
+            "superseding is not deletion"
+        );
+    }
+
+    /// The swap is all-or-nothing, and it refuses to replace advice with
+    /// nothing at all.
+    #[tokio::test]
+    async fn a_swap_replaces_and_mints_in_one_step_and_never_with_nothing() {
+        let pool = pool().await;
+        let stale = upsert_suggested(&pool, "p1", &seed("stale", "r-stale"))
+            .await
+            .unwrap();
+        let started = upsert_suggested(&pool, "p1", &seed("started", "r-started"))
+            .await
+            .unwrap();
+        set_status(&pool, "p1", &started.id, STATUS_IN_PROGRESS, None)
+            .await
+            .unwrap();
+
+        assert!(swap_in_review(&pool, "p1", "review-0", &later(), &[])
+            .await
+            .is_err());
+        assert_eq!(status_of(&pool, &stale.id).await, STATUS_SUGGESTED);
+
+        let swap = swap_in_review(
+            &pool,
+            "p1",
+            "review-1",
+            &later(),
+            &[seed("fresh", "r-fresh")],
+        )
+        .await
+        .unwrap();
+        assert_eq!(swap.superseded.len(), 1);
+        assert_eq!(swap.superseded[0].id, stale.id);
+        assert_eq!(swap.rows.len(), 1);
+        assert_eq!(swap.rows[0].title, "fresh");
+        assert_eq!(swap.rows[0].review_id.as_deref(), Some("review-1"));
+        assert_eq!(status_of(&pool, &started.id).await, STATUS_IN_PROGRESS);
+        let titles: Vec<String> = board(&pool, "p1")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.title)
+            .collect();
+        assert_eq!(titles, vec!["fresh", "started"]);
+    }
+
+    /// Starting is recorded once, and survives every later move — it is what
+    /// keeps a started action out of a review's reach.
+    #[tokio::test]
+    async fn starting_an_action_records_when_and_keeps_it() {
+        let pool = pool().await;
+        let row = upsert_suggested(&pool, "p1", &seed("t", "r"))
+            .await
+            .unwrap();
+        assert!(row.started_at.is_none());
+        let started = set_status(&pool, "p1", &row.id, STATUS_IN_PROGRESS, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let first = started.started_at.clone().expect("started_at is stamped");
+        let again = set_status(&pool, "p1", &row.id, STATUS_IN_PROGRESS, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(again.started_at.as_deref(), Some(first.as_str()));
+        let done = set_status(
+            &pool,
+            "p1",
+            &row.id,
+            STATUS_DONE,
+            Some((TargetMetric::Sessions, TargetDir::Up)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(done.started_at.as_deref(), Some(first.as_str()));
+    }
+
+    /// The owner's "no" and the Steward's "already shipped" are recorded
+    /// apart, and the generator is told them apart.
+    #[tokio::test]
+    async fn steward_and_user_dismissals_are_distinguished() {
+        let pool = pool().await;
+        let refused = upsert_suggested(&pool, "p1", &seed("refused", "r1"))
+            .await
+            .unwrap();
+        let shipped = upsert_suggested(&pool, "p1", &seed("shipped", "r2"))
+            .await
+            .unwrap();
+        let refused = set_status(&pool, "p1", &refused.id, STATUS_DISMISSED, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let shipped = dismiss_as_already_present(&pool, "p1", &shipped.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(refused.dismissed_reason.as_deref(), Some(DISMISSED_BY_USER));
+        assert_eq!(
+            shipped.dismissed_reason.as_deref(),
+            Some(DISMISSED_ALREADY_PRESENT)
+        );
+
+        let text = render_board(&[refused.clone(), shipped.clone()]).unwrap();
+        assert!(
+            text.contains("\"refused\" (seo) — refused by the owner"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\"shipped\" (seo) — already shipped"),
+            "{text}"
+        );
+
+        // Filing a dismissed card away keeps who dismissed it; any other move
+        // clears it.
+        let archived = set_status(&pool, "p1", &refused.id, STATUS_ARCHIVED, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            archived.dismissed_reason.as_deref(),
+            Some(DISMISSED_BY_USER)
+        );
+        let reopened = set_status(&pool, "p1", &shipped.id, STATUS_SUGGESTED, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(reopened.dismissed_reason.is_none());
+    }
+
+    #[test]
+    fn previous_suggestions_render_as_replaceable_not_as_forbidden() {
+        assert!(render_previous_suggestions(&[]).is_none());
+        let mut row = grocery_board_row();
+        row.status = STATUS_SUGGESTED.into();
+        row.target_metric = Some("bounce_rate".into());
+        row.target_dir = Some("down".into());
+        let text = render_previous_suggestions(std::slice::from_ref(&row)).unwrap();
+        assert!(
+            text.contains("Expand the Canadian grocery stores post"),
+            "{text}"
+        );
+        assert!(text.contains("REPLACES"), "{text}");
+        assert!(text.contains("cite the fresh figures"), "{text}");
+        assert!(text.contains("bounce_rate down"), "{text}");
+        assert!(!text.contains("Do NOT restate"), "{text}");
+    }
+
+    /// The review record: written `running` at the start, finished with what
+    /// it did, and only a finished one is reported as the last review.
+    #[tokio::test]
+    async fn a_review_record_is_opened_then_finished() {
+        let pool = pool().await;
+        assert!(last_finished_review(&pool, "p1").await.unwrap().is_none());
+        let id = start_review_record(
+            &pool,
+            &ReviewStart {
+                project_id: "p1",
+                started_at: "2026-11-09T14:00:00+00:00",
+                window_start: "2026-10-10T14:00:00+00:00",
+                window_end: "2026-11-09T14:00:00+00:00",
+                data_through: Some("2026-11-09T13:58:00.000Z"),
+                drain_status: "drained",
+                drain_detail: Some("pulled 12 new event(s)"),
+            },
+        )
+        .await
+        .unwrap();
+        let running = get_review(&pool, &id).await.unwrap().unwrap();
+        assert_eq!(running.outcome, REVIEW_RUNNING);
+        assert!(
+            last_finished_review(&pool, "p1").await.unwrap().is_none(),
+            "a running review does not describe the board"
+        );
+
+        finish_review_record(
+            &pool,
+            &id,
+            &ReviewFinish {
+                outcome: REVIEW_OK.into(),
+                superseded_count: 8,
+                minted_count: 3,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let last = last_finished_review(&pool, "p1").await.unwrap().unwrap();
+        assert_eq!(last.id, id);
+        assert_eq!(last.outcome, REVIEW_OK);
+        assert_eq!(last.superseded_count, 8);
+        assert_eq!(last.minted_count, 3);
+        assert_eq!(
+            last.data_through.as_deref(),
+            Some("2026-11-09T13:58:00.000Z")
+        );
+        assert!(last.finished_at.is_some());
+        assert!(last.diagnosis_json.is_none(), "phase 2 fills this");
+    }
+
+    /// An install whose `growth_actions` predates the review columns gets them
+    /// on boot, and the row type reads it.
+    #[tokio::test]
+    async fn apply_schema_adds_the_review_columns_on_an_old_table() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE growth_actions (
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                title TEXT NOT NULL, recommendation TEXT NOT NULL, category TEXT,
+                artifact_kind TEXT, artifact TEXT, target_metric TEXT, target_dir TEXT,
+                baseline_json TEXT, status TEXT NOT NULL, verified_by TEXT, verified_at TEXT,
+                verified_commit TEXT, verified_detail TEXT, created_at TEXT NOT NULL,
+                UNIQUE(project_id, fingerprint)
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO growth_actions
+             (id, project_id, fingerprint, title, recommendation, status, created_at)
+             VALUES ('act-1','p1','fp-1','Add FAQ','Ship FAQ schema','suggested',
+                     '2026-08-11T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        apply_growth_actions_schema(&pool).await.unwrap();
+        apply_growth_actions_schema(&pool).await.unwrap();
+
+        let rows = list_for_project(&pool, "p1").await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].review_id.is_none());
+        assert!(rows[0].started_at.is_none());
+        assert!(rows[0].dismissed_reason.is_none());
+        // A legacy August row is exactly what a first review replaces.
+        let moved = supersede_untouched(&pool, "p1", "review-1", &later())
+            .await
+            .unwrap();
+        assert_eq!(moved.len(), 1);
     }
 
     async fn write_outcome(
