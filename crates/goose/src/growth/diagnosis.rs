@@ -16,7 +16,7 @@
 //! Every function is pure. The SQL that fills [`DiagnosisInput`] lives in the
 //! daemon (`growth_diagnosis.rs`); everything here is unit-tested on fixtures.
 
-use super::goal::{GoalKind, FAILURE_WORDS};
+use super::goal::{is_machine_event, GoalKind, FAILURE_WORDS};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -72,6 +72,39 @@ pub const FAILURE_RATE_FLOOR: f64 = 0.05;
 /// How many entry pages, sources and funnels a diagnosis carries.
 pub const MAX_ENTRY_FINDINGS: usize = 5;
 pub const MAX_FUNNELS: usize = 3;
+
+// ── Snippet v3 signals ──────────────────────────────────────────────────────
+
+/// Core Web Vitals thresholds at the 75th percentile, (good up to, poor
+/// above): web.dev, unchanged 2024–2026 (playbook PERF section,
+/// `SRC-WEBDEV-VITALS`).
+pub const LCP_MS: (f64, f64) = (2500.0, 4000.0);
+pub const INP_MS: (f64, f64) = (200.0, 500.0);
+pub const CLS: (f64, f64) = (0.1, 0.25);
+/// Page loads before a page's p75 is read at all. The PERF plays ask for
+/// ≥100; 30 matches the segment floor, and every finding says whether its
+/// interval clears the threshold. Heuristic.
+pub const MIN_VITALS_LOADS: i64 = 30;
+/// A page visit with less active time than this is not engaged: GA4's
+/// engaged-session bar, and where exits concentrate (NN/g, `SRC-LIU-DWELL-2010`).
+pub const ENGAGED_MS: f64 = 10_000.0;
+/// Visits before a page's engagement is read.
+pub const MIN_ENGAGEMENT_VISITS: i64 = 30;
+/// A median scroll depth under this means most visitors never see the lower
+/// half of the page (UX-SCANNABLE-CONTENT trigger).
+pub const LOW_SCROLL_PCT: f64 = 50.0;
+/// Key pages whose engagement is read: the most-visited.
+pub const ENGAGEMENT_KEY_PAGES: usize = 5;
+/// JS errors on a page are reported from this many affected sessions and
+/// this share of the page's sessions. Heuristic (UX-JS-ERRORS-FUNNEL).
+pub const MIN_ERROR_SESSIONS: i64 = 5;
+pub const ERROR_SESSION_SHARE: f64 = 0.02;
+/// A rage/dead-click hot spot: an element hit in ≥10 sessions and ≥2% of the
+/// sessions viewing its page (UX-FRUSTRATION-SIGNALS trigger).
+pub const FRUSTRATION_MIN_SESSIONS: i64 = 10;
+pub const FRUSTRATION_SHARE: f64 = 0.02;
+/// How many page-level findings each v3 signal contributes.
+pub const MAX_TELEMETRY_FINDINGS: usize = 3;
 
 /// Two-sided 95% normal quantile.
 const Z: f64 = 1.959_964;
@@ -235,6 +268,73 @@ pub struct GoalRef {
     pub kind: GoalKind,
 }
 
+/// Web-vitals samples, one per document load that reported: for one page, or
+/// site-wide (`scope` = `all`, or a device class).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VitalsSamples {
+    pub scope: String,
+    pub lcp_ms: Vec<f64>,
+    pub inp_ms: Vec<f64>,
+    pub cls: Vec<f64>,
+}
+
+impl VitalsSamples {
+    /// Loads that reported at least one metric (the largest metric's count).
+    pub fn loads(&self) -> i64 {
+        self.lcp_ms.len().max(self.inp_ms.len()).max(self.cls.len()) as i64
+    }
+}
+
+/// One page's engagement events: active time and max scroll per visit.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EngagementPage {
+    pub path: String,
+    pub active_ms: Vec<f64>,
+    pub scroll: Vec<f64>,
+}
+
+/// JS errors on one page, against the sessions that viewed it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ErrorPage {
+    pub path: String,
+    /// Sessions that viewed the page, and how many of them converted.
+    pub sessions: i64,
+    pub converted: i64,
+    /// Sessions with at least one `js_error` on the page, and how many of
+    /// them converted.
+    pub error_sessions: i64,
+    pub error_converted: i64,
+    /// `js_error` events.
+    pub errors: i64,
+    /// The most frequent message (scrubbed at collect time).
+    pub top_message: Option<String>,
+}
+
+/// One element where rage or dead clicks cluster.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FrustrationRow {
+    pub path: String,
+    /// `rage_click` or `dead_click`.
+    pub kind: String,
+    /// Tag plus aria-label or data-* attribute; never page text.
+    pub element: String,
+    pub sessions: i64,
+    pub clicks: i64,
+    /// Sessions that viewed the page.
+    pub page_sessions: i64,
+}
+
+/// What snippet v3 reported in the window. The daemon passes `None` when no
+/// v3 snippet reported at all (no `engagement` or `web_vitals` event).
+#[derive(Debug, Clone, Default)]
+pub struct Telemetry {
+    pub vitals_pages: Vec<VitalsSamples>,
+    pub vitals_site: Vec<VitalsSamples>,
+    pub engagement: Vec<EngagementPage>,
+    pub errors: Vec<ErrorPage>,
+    pub frustration: Vec<FrustrationRow>,
+}
+
 /// Everything the daemon's queries gathered for one diagnosis.
 #[derive(Debug, Clone, Default)]
 pub struct DiagnosisInput {
@@ -268,6 +368,10 @@ pub struct DiagnosisInput {
     pub users: Vec<UserActivity>,
     /// Event names called in the repo's code (`permagent.event(...)`).
     pub code_events: Vec<String>,
+    /// Snippet v3's signals; `None` when no v3 snippet reported.
+    pub telemetry: Option<Telemetry>,
+    /// The site opted into rage/dead clicks (a per-site setting).
+    pub frustration_opt_in: bool,
 }
 
 // ── Output ──────────────────────────────────────────────────────────────────
@@ -474,6 +578,31 @@ pub fn count_mde(n: i64) -> Option<f64> {
     Some(hi)
 }
 
+/// The 75th percentile by nearest rank, with a distribution-free 95%
+/// interval from the binomial order statistics: `(p75, low, high)`. Field
+/// vitals are skewed, so no normal approximation of the value itself.
+/// `None` without a finite sample.
+pub fn p75(samples: &[f64]) -> Option<(f64, f64, f64)> {
+    let mut v: Vec<f64> = samples.iter().copied().filter(|x| x.is_finite()).collect();
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let n = v.len() as f64;
+    // A 1-based rank, clamped into the sample.
+    let at = |rank: f64| -> f64 {
+        let i = (rank.clamp(1.0, n) as usize).saturating_sub(1);
+        v.get(i).copied().unwrap_or(0.0)
+    };
+    let centre = 0.75 * n;
+    let half = Z * (n * 0.75 * 0.25).sqrt();
+    Some((
+        at(centre.ceil()),
+        at((centre - half).floor()),
+        at((centre + half).ceil()),
+    ))
+}
+
 fn median(values: &mut [f64]) -> Option<f64> {
     if values.is_empty() {
         return None;
@@ -583,6 +712,9 @@ pub fn detect_funnels(events: &[EventRow], goal: Option<&str>) -> Vec<DetectedFu
         .collect();
     let mut by_stem: BTreeMap<String, BTreeMap<i64, (&str, i64)>> = BTreeMap::new();
     for event in events {
+        if is_machine_event(&event.name) {
+            continue;
+        }
         let words = super::goal::tokens(&event.name);
         if words.len() < 2 || words.iter().any(|w| FAILURE_WORDS.contains(&w.as_str())) {
             continue;
@@ -711,6 +843,10 @@ pub fn pair_failures(events: &[EventRow]) -> Vec<FailurePair> {
     }
     let mut out = Vec::new();
     for event in events {
+        // Snippet v3's `js_error` has its own page-level finding.
+        if is_machine_event(&event.name) {
+            continue;
+        }
         let words = super::goal::tokens(&event.name);
         if !words.iter().any(|w| FAILURE_WORDS.contains(&w.as_str())) {
             continue;
@@ -966,6 +1102,498 @@ fn worst_segment(
     best
 }
 
+/// "do not overlap — a real gap" / "overlap — within noise at this n".
+fn gap_verdict(a: Option<(f64, f64)>, b: Option<(f64, f64)>) -> (bool, &'static str) {
+    match (a, b) {
+        (Some((alo, ahi)), Some((blo, bhi))) if ahi < blo || bhi < alo => (
+            true,
+            "the 95% intervals do not overlap, so the gap is significant",
+        ),
+        (Some(_), Some(_)) => (
+            false,
+            "the 95% intervals overlap, so the gap is within noise at this n",
+        ),
+        _ => (false, "too few sessions to compare"),
+    }
+}
+
+fn device_mix(b: &mut Builder, devices: &[SegmentRow], has_goal: bool) {
+    let total: i64 = devices.iter().map(|d| d.sessions).sum();
+    if total < MIN_SEGMENT_ENTRANTS {
+        b.omitted += usize::from(total > 0);
+        return;
+    }
+    let metric = |d: &SegmentRow| if has_goal { d.converted } else { d.bounced };
+    let what = if has_goal { "converts" } else { "bounces" };
+    let mut rows: Vec<&SegmentRow> = devices.iter().collect();
+    rows.sort_by(|a, b| b.sessions.cmp(&a.sessions).then(a.key.cmp(&b.key)));
+    let parts = rows
+        .iter()
+        .copied()
+        .map(|d| {
+            let (lo, hi) = wilson(metric(d), d.sessions).unwrap_or((0.0, 0.0));
+            format!(
+                "{} {} ({} of sessions) {what} {} (95% {})",
+                d.key,
+                fmt_count(d.sessions),
+                fmt_pct(d.sessions as f64 / total as f64),
+                fmt_pct(metric(d) as f64 / d.sessions.max(1) as f64),
+                fmt_interval(lo, hi)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let find = |key: &str| {
+        devices
+            .iter()
+            .find(|d| d.key == key && d.sessions >= MIN_SEGMENT_ENTRANTS)
+    };
+    let (mobile_worse, verdict) = match (find("mobile"), find("desktop")) {
+        (Some(m), Some(d)) => {
+            let (significant, words) =
+                gap_verdict(wilson(metric(m), m.sessions), wilson(metric(d), d.sessions));
+            let m_rate = metric(m) as f64 / m.sessions as f64;
+            let d_rate = metric(d) as f64 / d.sessions as f64;
+            let worse = if has_goal {
+                m_rate < d_rate
+            } else {
+                m_rate > d_rate
+            };
+            (significant && worse, format!("Mobile vs desktop: {words}."))
+        }
+        _ => (
+            false,
+            format!(
+                "Mobile and desktop cannot be compared: one has fewer than \
+                 {MIN_SEGMENT_ENTRANTS} sessions."
+            ),
+        ),
+    };
+    let mut f = finding(
+        "D-DEVICE-mix",
+        if has_goal {
+            Bucket::Conversion
+        } else {
+            Bucket::Traffic
+        },
+        format!("How each device {what}"),
+        format!(
+            "By the device class of each session's landing page (n = {} sessions with a \
+             device): {parts}. {verdict}",
+            fmt_count(total)
+        ),
+    );
+    if mobile_worse {
+        f.plays = plays(&["CRO-MOBILE-GAP", "UX-TOUCH-TARGETS"]);
+    }
+    f.reach = Some(total);
+    b.push(true, f);
+}
+
+/// One Core Web Vital: its name, thresholds, display and the plays that fix it.
+struct Vital {
+    name: &'static str,
+    limits: (f64, f64),
+    unit: fn(f64) -> String,
+    plays: &'static [&'static str],
+}
+
+fn fmt_seconds(ms: f64) -> String {
+    format!("{:.1} s", ms / 1000.0)
+}
+
+fn fmt_millis(ms: f64) -> String {
+    format!("{ms:.0} ms")
+}
+
+fn fmt_shift(cls: f64) -> String {
+    format!("{cls:.2}")
+}
+
+const VITALS: [Vital; 3] = [
+    Vital {
+        name: "LCP",
+        limits: LCP_MS,
+        unit: fmt_seconds,
+        plays: &["PERF-LCP-TRIAGE", "PERF-LCP-IMAGE-PRIORITY"],
+    },
+    Vital {
+        name: "INP",
+        limits: INP_MS,
+        unit: fmt_millis,
+        plays: &["PERF-INP-THIRD-PARTY"],
+    },
+    Vital {
+        name: "CLS",
+        limits: CLS,
+        unit: fmt_shift,
+        plays: &["PERF-CLS-RESERVE-SPACE"],
+    },
+];
+
+fn vital_samples(v: &VitalsSamples, i: usize) -> &[f64] {
+    match i {
+        0 => &v.lcp_ms,
+        1 => &v.inp_ms,
+        _ => &v.cls,
+    }
+}
+
+fn rating(value: f64, (good, poor): (f64, f64)) -> &'static str {
+    if value <= good {
+        "good"
+    } else if value <= poor {
+        "needs improvement"
+    } else {
+        "poor"
+    }
+}
+
+fn vitals_findings(b: &mut Builder, t: &Telemetry) {
+    // Site-wide, and by device: the summary every page finding sits in.
+    if let Some(all) = t.vitals_site.iter().find(|v| v.scope == "all") {
+        let metrics: Vec<String> = VITALS
+            .iter()
+            .enumerate()
+            .filter_map(|(i, vital)| {
+                let samples = vital_samples(all, i);
+                let (value, _, _) = p75(samples)?;
+                Some(format!(
+                    "{} {} ({}, n={})",
+                    vital.name,
+                    (vital.unit)(value),
+                    rating(value, vital.limits),
+                    fmt_count(samples.len() as i64)
+                ))
+            })
+            .collect();
+        if all.loads() >= MIN_VITALS_LOADS && !metrics.is_empty() {
+            let devices: Vec<String> = t
+                .vitals_site
+                .iter()
+                .filter(|v| v.scope != "all" && v.loads() >= MIN_VITALS_LOADS)
+                .map(|v| {
+                    let parts: Vec<String> = VITALS
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, vital)| {
+                            let (value, _, _) = p75(vital_samples(v, i))?;
+                            Some(format!("{} {}", vital.name, (vital.unit)(value)))
+                        })
+                        .collect();
+                    format!(
+                        "{} {} (n={})",
+                        v.scope,
+                        parts.join(" · "),
+                        fmt_count(v.loads())
+                    )
+                })
+                .collect();
+            let mut f = finding(
+                "D-VITALS-site",
+                Bucket::Conversion,
+                "Core Web Vitals at the 75th percentile",
+                format!(
+                    "Site-wide over {} page loads: {}.{} Good is LCP ≤ 2.5 s, INP ≤ 200 ms and \
+                     CLS ≤ 0.1 at p75.",
+                    fmt_count(all.loads()),
+                    metrics.join(", "),
+                    if devices.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" By device: {}.", devices.join("; "))
+                    }
+                ),
+            );
+            f.reach = Some(all.loads());
+            b.push(true, f);
+        } else if all.loads() > 0 {
+            b.omitted += 1;
+        }
+    }
+
+    // Pages whose p75 misses "good", busiest first.
+    let mut pages: Vec<&VitalsSamples> = t.vitals_pages.iter().collect();
+    pages.sort_by(|a, b| b.loads().cmp(&a.loads()).then(a.scope.cmp(&b.scope)));
+    let mut shown = 0usize;
+    for page in pages {
+        let mut failing: Vec<(&Vital, f64, &'static str, String)> = Vec::new();
+        for (i, vital) in VITALS.iter().enumerate() {
+            let samples = vital_samples(page, i);
+            let n = samples.len() as i64;
+            let Some((value, lo, hi)) = p75(samples) else {
+                continue;
+            };
+            if n < MIN_VITALS_LOADS || value <= vital.limits.0 {
+                continue;
+            }
+            let verdict = if lo > vital.limits.0 {
+                "clearly over the good line (significant)"
+            } else {
+                "the interval still reaches good, so not yet significant"
+            };
+            failing.push((
+                vital,
+                value,
+                rating(value, vital.limits),
+                format!(
+                    "{} p75 {} over {} loads — {} (good ≤ {}, poor > {}); 95% interval {}–{}, {}",
+                    vital.name,
+                    (vital.unit)(value),
+                    fmt_count(n),
+                    rating(value, vital.limits),
+                    (vital.unit)(vital.limits.0),
+                    (vital.unit)(vital.limits.1),
+                    (vital.unit)(lo),
+                    (vital.unit)(hi),
+                    verdict
+                ),
+            ));
+        }
+        if failing.is_empty() {
+            continue;
+        }
+        let poor = failing.iter().any(|(_, _, r, _)| *r == "poor");
+        let names = failing
+            .iter()
+            .map(|(v, _, _, _)| v.name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut f = finding(
+            format!("D-CWV-{}", slug(&page.scope)),
+            Bucket::Conversion,
+            format!(
+                "Core Web Vitals {} on {} ({names})",
+                if poor { "poor" } else { "need improvement" },
+                page.scope
+            ),
+            format!(
+                "On {}: {}.",
+                page.scope,
+                failing
+                    .iter()
+                    .map(|(_, _, _, d)| d.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+        );
+        let mut ids: Vec<&str> = Vec::new();
+        for (vital, _, _, _) in &failing {
+            for &id in vital.plays {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        f.plays = plays(&ids);
+        f.reach = Some(page.loads());
+        shown += 1;
+        b.push(shown <= MAX_TELEMETRY_FINDINGS, f);
+    }
+}
+
+fn error_findings(b: &mut Builder, t: &Telemetry, has_goal: bool) {
+    let mut pages: Vec<&ErrorPage> = t.errors.iter().collect();
+    pages.sort_by(|a, b| {
+        b.error_sessions
+            .cmp(&a.error_sessions)
+            .then(a.path.cmp(&b.path))
+    });
+    let mut shown = 0usize;
+    for page in pages {
+        if page.error_sessions <= 0 {
+            continue;
+        }
+        let sessions = page.sessions.max(page.error_sessions);
+        let share = page.error_sessions as f64 / sessions as f64;
+        let (lo, hi) = wilson(page.error_sessions, sessions).unwrap_or((0.0, 0.0));
+        let message = page
+            .top_message
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .map(|m| format!("; most often `{}`", m.replace('`', "'")))
+            .unwrap_or_default();
+        let rest_n = sessions - page.error_sessions;
+        let rest_k = (page.converted - page.error_converted).max(0);
+        let err_rate = page.error_converted as f64 / page.error_sessions as f64;
+        let rest_rate = rate(rest_k, rest_n);
+        let converts_less = has_goal && rest_rate.is_some_and(|r| err_rate < r);
+        let conversion = match (has_goal, rest_rate) {
+            (false, _) => " Conversion cannot be compared without a goal event.".to_string(),
+            (true, None) => " Every session on the page hit an error, so there is nothing to \
+                             compare their conversion with."
+                .to_string(),
+            (true, Some(r)) => {
+                let (_, words) = gap_verdict(
+                    wilson(page.error_converted, page.error_sessions),
+                    wilson(rest_k, rest_n),
+                );
+                format!(
+                    " Those sessions converted {} vs {} for the page's other {} sessions; {words}.",
+                    fmt_pct(err_rate),
+                    fmt_pct(r),
+                    fmt_count(rest_n)
+                )
+            }
+        };
+        let mut f = finding(
+            format!("D-JSERR-{}", slug(&page.path)),
+            Bucket::Conversion,
+            format!(
+                "JS errors on {} in {} of sessions{}",
+                page.path,
+                fmt_pct(share),
+                if converts_less {
+                    ", and those sessions convert less"
+                } else {
+                    ""
+                }
+            ),
+            format!(
+                "{} of {} sessions that viewed {} hit a JS error ({}, 95% {}; {} errors{message}).\
+                 {conversion}",
+                fmt_count(page.error_sessions),
+                fmt_count(sessions),
+                page.path,
+                fmt_pct(share),
+                fmt_interval(lo, hi),
+                fmt_count(page.errors)
+            ),
+        );
+        f.plays = plays(&["UX-JS-ERRORS-FUNNEL", "QUAL-SESSION-REPLAY"]);
+        if converts_less {
+            f.opportunity = rest_rate.map(|r| page.error_sessions as f64 * (r - err_rate));
+        }
+        f.reach = Some(page.error_sessions);
+        let material = page.error_sessions >= MIN_ERROR_SESSIONS && share >= ERROR_SESSION_SHARE;
+        if material {
+            shown += 1;
+        }
+        b.push(material && shown <= MAX_TELEMETRY_FINDINGS, f);
+    }
+}
+
+fn engagement_findings(b: &mut Builder, t: &Telemetry) {
+    let mut pages: Vec<&EngagementPage> = t.engagement.iter().collect();
+    pages.sort_by(|a, b| {
+        b.active_ms
+            .len()
+            .cmp(&a.active_ms.len())
+            .then(a.path.cmp(&b.path))
+    });
+    let mut shown = 0usize;
+    for page in pages.into_iter().take(ENGAGEMENT_KEY_PAGES) {
+        let visits = page.active_ms.len() as i64;
+        if visits < MIN_ENGAGEMENT_VISITS {
+            b.omitted += usize::from(visits > 0);
+            continue;
+        }
+        let short = page.active_ms.iter().filter(|ms| **ms < ENGAGED_MS).count() as i64;
+        let short_share = short as f64 / visits as f64;
+        let (lo, hi) = wilson(short, visits).unwrap_or((0.0, 0.0));
+        let median_active = median(&mut page.active_ms.clone()).unwrap_or(0.0);
+        let median_scroll = median(&mut page.scroll.clone());
+        let low_time = short_share > 0.5;
+        let low_scroll = median_scroll.is_some_and(|m| m < LOW_SCROLL_PCT);
+        let time_verdict = if lo > 0.5 {
+            "significantly more than half"
+        } else if low_time {
+            "more than half, though not significantly at this n"
+        } else {
+            "under half"
+        };
+        let scroll_part = match median_scroll {
+            Some(m) if m < LOW_SCROLL_PCT => format!(
+                "; median scroll depth {m:.0}%, so most visitors never reach the lower half"
+            ),
+            Some(m) => format!("; median scroll depth {m:.0}%"),
+            None => String::new(),
+        };
+        let mut f = finding(
+            format!("D-ENGAGE-{}", slug(&page.path)),
+            Bucket::Conversion,
+            format!("Low engagement on {}", page.path),
+            format!(
+                "Of {} visits to {} in 28 days, {} had under 10 s of active time ({}, 95% {} — \
+                 {time_verdict}); median active time {:.0} s{scroll_part}.",
+                fmt_count(visits),
+                page.path,
+                fmt_count(short),
+                fmt_pct(short_share),
+                fmt_interval(lo, hi),
+                median_active / 1000.0
+            ),
+        );
+        f.plays = plays(&["UX-SCANNABLE-CONTENT", "CRO-VALUE-PROP", "UX-FIRST-SCREEN"]);
+        f.reach = Some(visits);
+        let material = low_time || low_scroll;
+        if material {
+            shown += 1;
+        }
+        b.push(material && shown <= MAX_TELEMETRY_FINDINGS, f);
+    }
+}
+
+fn frustration_findings(b: &mut Builder, t: &Telemetry) {
+    let mut rows: Vec<&FrustrationRow> = t.frustration.iter().collect();
+    rows.sort_by(|a, b| {
+        b.sessions
+            .cmp(&a.sessions)
+            .then(a.path.cmp(&b.path))
+            .then(a.element.cmp(&b.element))
+    });
+    let mut shown = 0usize;
+    for row in rows {
+        if row.sessions <= 0 {
+            continue;
+        }
+        let page_sessions = row.page_sessions.max(row.sessions);
+        let share = row.sessions as f64 / page_sessions as f64;
+        let (lo, hi) = wilson(row.sessions, page_sessions).unwrap_or((0.0, 0.0));
+        let rage = row.kind == "rage_click";
+        let material = row.sessions >= FRUSTRATION_MIN_SESSIONS && share >= FRUSTRATION_SHARE;
+        if material {
+            shown += 1;
+        }
+        let element = row.element.replace('`', "'");
+        let mut f = finding(
+            format!("D-FRUST-{}", shown.max(1)),
+            Bucket::Conversion,
+            format!(
+                "{} clicks on `{element}` ({})",
+                if rage { "Rage" } else { "Dead" },
+                row.path
+            ),
+            format!(
+                "{} sessions ({} of {} that viewed {}, 95% {}) {} `{element}` — {} clicks; {}.",
+                fmt_count(row.sessions),
+                fmt_pct(share),
+                fmt_count(page_sessions),
+                row.path,
+                fmt_interval(lo, hi),
+                if rage {
+                    "rage-clicked (3+ clicks within 1 s)"
+                } else {
+                    "clicked, with nothing happening within 1 s, on"
+                },
+                fmt_count(row.clicks),
+                if lo >= FRUSTRATION_SHARE {
+                    "clearly above the 2% hot-spot bar (significant)"
+                } else {
+                    "not yet significantly above the 2% hot-spot bar"
+                }
+            ),
+        );
+        f.plays = if rage {
+            plays(&["UX-FRUSTRATION-SIGNALS", "UX-TOUCH-TARGETS"])
+        } else {
+            plays(&["UX-FRUSTRATION-SIGNALS", "CRO-PRIMARY-CTA"])
+        };
+        f.reach = Some(row.sessions);
+        b.push(material && shown <= MAX_TELEMETRY_FINDINGS, f);
+    }
+}
+
 /// Compute the diagnosis.
 pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
     let mut b = Builder {
@@ -1139,10 +1767,64 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
                 "D-GATE-device",
                 Bucket::Measurement,
                 "Device class not collected yet",
-                "Mobile and desktop cannot be compared: the device class is not collected yet \
-                 (it arrives with the next analytics snippet). No device figure here is a guess.",
+                "Mobile and desktop cannot be compared: the device class is not collected yet — \
+                 no session in the window carries one. It is read from the user agent at collect \
+                 time; a relay site gets it by re-running the v3 install brief (its drain rows \
+                 carry `device`). No device figure here is a guess.",
             ),
         );
+    }
+
+    // Snippet v3 signals (§7.7). Not collected is said, never guessed.
+    match &input.telemetry {
+        None if sessions > 0 => {
+            let mut f = finding(
+                "D-GATE-v3",
+                Bucket::Measurement,
+                "Not collected: install snippet v3",
+                format!(
+                    "Core Web Vitals, JS errors and engagement time are not collected: no page \
+                     reported them in 28 days. They arrive with analytics snippet v3{} — until \
+                     then page speed, breakage and engagement on key pages cannot be diagnosed.",
+                    if input.frustration_opt_in {
+                        ", as do the rage and dead clicks this site has opted into"
+                    } else {
+                        ""
+                    }
+                ),
+            );
+            f.plays = plays(&["MEAS-RUM-WEB-VITALS", "MEAS-ERROR-AND-FRUSTRATION-CAPTURE"]);
+            f.reach = Some(sessions);
+            b.push(true, f);
+        }
+        Some(t) if sessions > 0 => {
+            if t.vitals_site.iter().all(|v| v.loads() == 0) {
+                let mut f = finding(
+                    "D-GATE-vitals",
+                    Bucket::Measurement,
+                    "Core Web Vitals not received",
+                    "Snippet v3 is live, but no page load reported Core Web Vitals in 28 days — \
+                     the snippet may have been altered, or the visitors' browsers cannot measure \
+                     them. Page speed cannot be diagnosed until they arrive.",
+                );
+                f.plays = plays(&["MEAS-RUM-WEB-VITALS"]);
+                f.reach = Some(sessions);
+                b.push(true, f);
+            }
+            if !input.frustration_opt_in {
+                let mut f = finding(
+                    "D-GATE-frustration",
+                    Bucket::Measurement,
+                    "Rage and dead clicks are off",
+                    "Not collected: rage and dead clicks are an opt-in, off for this site. Turn \
+                     them on in the analytics settings and re-copy the snippet to find the \
+                     elements people click in frustration.",
+                );
+                f.plays = plays(&["MEAS-ERROR-AND-FRUSTRATION-CAPTURE"]);
+                b.push(true, f);
+            }
+        }
+        _ => {}
     }
 
     let seen: BTreeSet<&str> = input.events.iter().map(|e| e.name.as_str()).collect();
@@ -1465,6 +2147,12 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
         b.push(material, f);
     }
 
+    // The device split itself, with its n and whether mobile and desktop
+    // differ beyond noise (A.5; CRO-MOBILE-GAP).
+    if let Some(devices) = &input.devices {
+        device_mix(&mut b, devices, goal.is_some());
+    }
+
     // Segment gaps on the goal (A.5): device when collected, country always.
     let mut segment_gap: Option<String> = None;
     let segment_sets: Vec<(&str, &[SegmentRow])> = {
@@ -1567,6 +2255,15 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
                 b.push(pair.failed >= FAILURE_MIN_COUNT, f);
             }
         }
+    }
+
+    // Snippet v3: page speed, breakage, engagement and frustration on key
+    // pages (§7.7, playbook PERF-* / UX-*).
+    if let Some(t) = &input.telemetry {
+        vitals_findings(&mut b, t);
+        error_findings(&mut b, t, goal.is_some());
+        engagement_findings(&mut b, t);
+        frustration_findings(&mut b, t);
     }
 
     // ── Retention ───────────────────────────────────────────────────────────
@@ -2493,5 +3190,347 @@ mod tests {
         let json = serde_json::to_string(&d).unwrap();
         let back: Diagnosis = serde_json::from_str(&json).unwrap();
         assert_eq!(back, d);
+    }
+    // ── Snippet v3 signals ──────────────────────────────────────────────────
+
+    #[test]
+    fn p75_is_nearest_rank_with_an_order_statistic_interval() {
+        let samples: Vec<f64> = (1..=100).map(f64::from).collect();
+        assert_eq!(p75(&samples), Some((75.0, 66.0, 84.0)));
+        assert_eq!(p75(&[5.0]), Some((5.0, 5.0, 5.0)));
+        assert_eq!(p75(&[]), None);
+        assert_eq!(p75(&[f64::NAN]), None);
+    }
+
+    fn row(key: &str, sessions: i64, converted: i64) -> SegmentRow {
+        SegmentRow {
+            key: key.into(),
+            sessions,
+            bounced: sessions / 2,
+            converted,
+        }
+    }
+
+    #[test]
+    fn the_device_split_states_its_n_and_whether_the_gap_is_significant() {
+        let mut input = base();
+        input.goal = goal("signup_completed", GoalKind::Signup);
+        input.current.converted = 52;
+        input.devices = Some(vec![row("mobile", 1200, 12), row("desktop", 800, 40)]);
+        let d = diagnose(&input);
+        let mix = d
+            .finding("D-DEVICE-mix")
+            .expect("the split is always stated");
+        assert_eq!(mix.bucket, Bucket::Conversion);
+        assert!(mix.detail.contains("n = 2,000"), "{}", mix.detail);
+        assert!(mix
+            .detail
+            .contains("mobile 1,200 (60% of sessions) converts 1.0%"));
+        assert!(mix.detail.contains("gap is significant"), "{}", mix.detail);
+        assert!(mix.plays.contains(&"CRO-MOBILE-GAP".to_string()));
+        assert_eq!(mix.reach, Some(2000));
+
+        input.devices = Some(vec![row("mobile", 100, 3), row("desktop", 100, 4)]);
+        let d = diagnose(&input);
+        let mix = d.finding("D-DEVICE-mix").unwrap();
+        assert!(mix.detail.contains("within noise"), "{}", mix.detail);
+        assert!(mix.plays.is_empty());
+
+        // Collected but too few to read: counted, not shown; and no gate.
+        input.devices = Some(vec![row("mobile", 10, 0)]);
+        let d = diagnose(&input);
+        assert!(d.finding("D-DEVICE-mix").is_none());
+        assert!(d.finding("D-GATE-device").is_none());
+    }
+
+    #[test]
+    fn v3_signals_not_collected_are_gates_that_say_install_snippet_v3() {
+        let mut input = base();
+        input.telemetry = None;
+        let d = diagnose(&input);
+        let gate = d.finding("D-GATE-v3").expect("not collected is said");
+        assert_eq!(gate.bucket, Bucket::Measurement);
+        assert!(!gate.blocking);
+        assert!(gate.title.contains("install snippet v3"));
+        assert!(gate
+            .detail
+            .contains("Core Web Vitals, JS errors and engagement time"));
+        assert!(gate.plays.contains(&"MEAS-RUM-WEB-VITALS".to_string()));
+        assert!(!gate.detail.contains("rage"));
+        input.frustration_opt_in = true;
+        assert!(diagnose(&input)
+            .finding("D-GATE-v3")
+            .unwrap()
+            .detail
+            .contains("rage and dead clicks this site has opted into"));
+        assert!(d.finding("D-GATE-frustration").is_none(), "v3 covers it");
+
+        // v3 live, but no vitals and rage/dead clicks not opted into.
+        input.frustration_opt_in = false;
+        input.telemetry = Some(Telemetry::default());
+        let d = diagnose(&input);
+        assert!(d.finding("D-GATE-v3").is_none());
+        assert!(d.finding("D-GATE-vitals").is_some());
+        let off = d.finding("D-GATE-frustration").unwrap();
+        assert!(off.detail.starts_with("Not collected"), "{}", off.detail);
+        input.frustration_opt_in = true;
+        assert!(diagnose(&input).finding("D-GATE-frustration").is_none());
+    }
+
+    fn vitals(scope: &str, lcp: Vec<f64>, inp: Vec<f64>, cls: Vec<f64>) -> VitalsSamples {
+        VitalsSamples {
+            scope: scope.into(),
+            lcp_ms: lcp,
+            inp_ms: inp,
+            cls,
+        }
+    }
+
+    #[test]
+    fn poor_web_vitals_on_a_page_are_a_finding_with_n_and_significance() {
+        let mut input = base();
+        let slow: Vec<f64> = (0..200).map(|i| 3800.0 + f64::from(i) * 5.0).collect();
+        let fine: Vec<f64> = (0..200).map(|i| 900.0 + f64::from(i)).collect();
+        let shifty: Vec<f64> = [vec![0.05; 40], vec![0.12; 20]].concat();
+        input.telemetry = Some(Telemetry {
+            vitals_site: vec![
+                vitals(
+                    "all",
+                    [slow.clone(), fine.clone()].concat(),
+                    vec![120.0; 300],
+                    vec![0.02; 400],
+                ),
+                vitals("mobile", slow.clone(), vec![150.0; 150], vec![0.02; 200]),
+            ],
+            vitals_pages: vec![
+                vitals("/pricing", slow.clone(), vec![150.0; 40], vec![0.01; 40]),
+                vitals("/", fine.clone(), vec![90.0; 100], shifty),
+                vitals("/rare", vec![9000.0; 10], vec![], vec![]),
+            ],
+            ..Default::default()
+        });
+        input.frustration_opt_in = true;
+        let d = diagnose(&input);
+
+        let site = d.finding("D-VITALS-site").expect("the site-wide p75s");
+        assert!(
+            site.detail.contains("Site-wide over 400 page loads"),
+            "{}",
+            site.detail
+        );
+        assert!(
+            site.detail.contains("By device: mobile LCP"),
+            "{}",
+            site.detail
+        );
+
+        let pricing = d.finding("D-CWV-pricing").expect("slow LCP on /pricing");
+        assert_eq!(pricing.bucket, Bucket::Conversion);
+        assert!(
+            pricing.title.contains("poor on /pricing (LCP)"),
+            "{}",
+            pricing.title
+        );
+        assert!(
+            pricing.detail.contains("over 200 loads"),
+            "{}",
+            pricing.detail
+        );
+        assert!(
+            pricing.detail.contains("(significant)"),
+            "{}",
+            pricing.detail
+        );
+        assert!(pricing.plays.contains(&"PERF-LCP-TRIAGE".to_string()));
+        assert_eq!(pricing.reach, Some(200));
+
+        // CLS p75 0.12 over 60 loads: needs improvement, but the interval
+        // reaches good, so it says it is not yet significant.
+        let home = d.finding("D-CWV-root").expect("layout shift on /");
+        assert!(
+            home.title.contains("need improvement on / (CLS)"),
+            "{}",
+            home.title
+        );
+        assert!(
+            home.detail.contains("not yet significant"),
+            "{}",
+            home.detail
+        );
+        assert!(home.plays.contains(&"PERF-CLS-RESERVE-SPACE".to_string()));
+        assert!(d.finding("D-CWV-rare").is_none(), "10 loads is too few");
+        assert!(d.finding("D-GATE-vitals").is_none());
+    }
+
+    fn error_page(sessions: i64, converted: i64, err: i64, err_conv: i64) -> ErrorPage {
+        ErrorPage {
+            path: "/checkout".into(),
+            sessions,
+            converted,
+            error_sessions: err,
+            error_converted: err_conv,
+            errors: err * 2,
+            top_message: Some("Cannot read properties of undefined (reading 'map')".into()),
+        }
+    }
+
+    #[test]
+    fn js_errors_on_a_page_whose_sessions_convert_less_are_a_finding() {
+        let mut input = base();
+        input.goal = goal("order_completed", GoalKind::Purchase);
+        input.current.converted = 90;
+        input.telemetry = Some(Telemetry {
+            errors: vec![
+                error_page(500, 40, 100, 0),
+                ErrorPage {
+                    path: "/about".into(),
+                    ..error_page(300, 3, 2, 0)
+                },
+            ],
+            ..Default::default()
+        });
+        let d = diagnose(&input);
+        let f = d.finding("D-JSERR-checkout").expect("errors on checkout");
+        assert_eq!(
+            f.title,
+            "JS errors on /checkout in 20% of sessions, and those sessions convert less"
+        );
+        assert!(f.detail.contains("100 of 500 sessions"), "{}", f.detail);
+        assert!(f.detail.contains("0.0% vs 10%"), "{}", f.detail);
+        assert!(f.detail.contains("gap is significant"), "{}", f.detail);
+        assert!(f.detail.contains("`Cannot read properties"), "{}", f.detail);
+        assert!(f.plays.contains(&"UX-JS-ERRORS-FUNNEL".to_string()));
+        assert!((f.opportunity.unwrap() - 10.0).abs() < 1e-9, "100 × 10%");
+        assert!(
+            d.finding("D-JSERR-about").is_none(),
+            "2 sessions is under the floor"
+        );
+
+        // Without a goal the share is still reported, the comparison is not.
+        input.goal = None;
+        let d = diagnose(&input);
+        let f = d.finding("D-JSERR-checkout").unwrap();
+        assert!(!f.title.contains("convert less"));
+        assert!(f.detail.contains("without a goal event"), "{}", f.detail);
+    }
+
+    #[test]
+    fn low_engagement_on_a_key_page_states_its_n_and_significance() {
+        let mut input = base();
+        let mut active: Vec<f64> = vec![4_000.0; 70];
+        active.extend(vec![60_000.0; 30]);
+        input.telemetry = Some(Telemetry {
+            engagement: vec![
+                EngagementPage {
+                    path: "/blog/launch".into(),
+                    active_ms: active,
+                    scroll: vec![30.0; 100],
+                },
+                EngagementPage {
+                    path: "/docs".into(),
+                    active_ms: vec![90_000.0; 80],
+                    scroll: vec![85.0; 80],
+                },
+            ],
+            ..Default::default()
+        });
+        let d = diagnose(&input);
+        let f = d.finding("D-ENGAGE-blog-launch").expect("short visits");
+        assert_eq!(f.title, "Low engagement on /blog/launch");
+        assert!(f.detail.contains("Of 100 visits"), "{}", f.detail);
+        assert!(f.detail.contains("70 had under 10 s"), "{}", f.detail);
+        assert!(
+            f.detail.contains("significantly more than half"),
+            "{}",
+            f.detail
+        );
+        assert!(f.detail.contains("median scroll depth 30%"), "{}", f.detail);
+        assert!(f.plays.contains(&"UX-SCANNABLE-CONTENT".to_string()));
+        assert!(
+            d.finding("D-ENGAGE-docs").is_none(),
+            "an engaged page is not a finding"
+        );
+    }
+
+    #[test]
+    fn frustration_hot_spots_need_ten_sessions_and_two_percent_of_the_page() {
+        let mut input = base();
+        input.frustration_opt_in = true;
+        input.telemetry = Some(Telemetry {
+            frustration: vec![
+                FrustrationRow {
+                    path: "/checkout".into(),
+                    kind: "rage_click".into(),
+                    element: "button[aria-label=\"Apply coupon\"]".into(),
+                    sessions: 14,
+                    clicks: 52,
+                    page_sessions: 400,
+                },
+                FrustrationRow {
+                    path: "/checkout".into(),
+                    kind: "dead_click".into(),
+                    element: "div[data-testid=\"total\"]".into(),
+                    sessions: 10,
+                    clicks: 11,
+                    page_sessions: 400,
+                },
+                FrustrationRow {
+                    path: "/".into(),
+                    kind: "dead_click".into(),
+                    element: "img[data-testid=\"hero\"]".into(),
+                    sessions: 5,
+                    clicks: 6,
+                    page_sessions: 2000,
+                },
+            ],
+            ..Default::default()
+        });
+        let d = diagnose(&input);
+        let f = d.finding("D-FRUST-1").expect("the coupon button");
+        assert_eq!(
+            f.title,
+            "Rage clicks on `button[aria-label=\"Apply coupon\"]` (/checkout)"
+        );
+        assert!(
+            f.detail.contains("14 sessions (3.5% of 400"),
+            "{}",
+            f.detail
+        );
+        assert!(f.detail.contains("52 clicks"), "{}", f.detail);
+        assert!(
+            f.detail.contains("clearly above the 2% hot-spot bar"),
+            "{}",
+            f.detail
+        );
+        assert!(f.plays.contains(&"UX-FRUSTRATION-SIGNALS".to_string()));
+        let dead = d.finding("D-FRUST-2").expect("the total, at the floor");
+        assert!(dead.title.starts_with("Dead clicks on"), "{}", dead.title);
+        assert!(
+            dead.detail.contains("not yet significantly"),
+            "{}",
+            dead.detail
+        );
+        assert!(dead.plays.contains(&"CRO-PRIMARY-CTA".to_string()));
+        assert!(
+            d.findings.iter().all(|f| !f.title.contains("hero")),
+            "5 sessions is under the floor"
+        );
+        assert!(d.finding("D-GATE-frustration").is_none());
+    }
+
+    #[test]
+    fn snippet_telemetry_never_pairs_as_a_failure_or_forms_a_funnel() {
+        let mut input = base();
+        input.events = vec![
+            ev("js_error", 40, 90),
+            ev("engagement", 2000, 5000),
+            ev("web_vitals", 1500, 1600),
+            ev("rage_click", 20, 30),
+            ev("dead_click", 20, 30),
+        ];
+        let d = diagnose(&input);
+        assert!(d.findings.iter().all(|f| !f.key.starts_with("D-FAIL-")));
+        assert!(pair_failures(&input.events).is_empty());
+        assert!(detect_funnels(&input.events, None).is_empty());
     }
 }

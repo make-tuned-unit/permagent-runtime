@@ -1843,10 +1843,19 @@ async fn first_party_stats(
         .unwrap_or_default(),
     );
 
+    // The site's own events. Snippet v3's telemetry (one engagement and one
+    // web_vitals event per page) would otherwise fill the whole list; Grow's
+    // diagnosis reads it instead.
+    let telemetry = classify::TELEMETRY_EVENTS
+        .iter()
+        .map(|n| format!("'{n}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
     let top_events = named(
         sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(format!(
             "SELECT coalesce(name, '(unnamed)'), count(*) FROM analytics_events
              WHERE project_id = ?1 AND kind = 'event'
+               AND coalesce(name, '') NOT IN ({telemetry})
                AND created_at >= datetime('now', ?2){bot_filter}
              GROUP BY name ORDER BY count(*) DESC LIMIT 10"
         )))
@@ -1937,6 +1946,9 @@ struct VerifyResponse {
     verified: bool,
     checks: Vec<verify::Check>,
     summary: String,
+    /// What a passing install should still hear: a v2 snippet that works but
+    /// collects none of v3's signals, or opt-ins not yet deployed.
+    notes: Vec<String>,
 }
 
 /// Run the install checks against a DEPLOYED origin.
@@ -2137,10 +2149,10 @@ async fn verify_install(
         drain_result,
         wrong_key_status,
         bot_row,
-        &SnippetOptions::of(&config).baked(),
     );
+    let notes = verify::snippet_notes(&html_by_route, &SnippetOptions::of(&config).baked());
     let verified = verify::verdict(&checks);
-    let summary = verify::summarize(&checks);
+    let summary = verify::summarize_with_notes(&checks, &notes);
     tracing::info!(
         target: "permagentd::analytics",
         project = %project.name, %verified, "install verification run"
@@ -2149,6 +2161,7 @@ async fn verify_install(
         verified,
         checks,
         summary,
+        notes,
     }))
 }
 

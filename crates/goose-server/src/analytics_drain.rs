@@ -1105,6 +1105,8 @@ mod tests {
             last_drain_at: None,
             last_error: None,
             relay_latest_id: None,
+            frustration_clicks: false,
+            identify: false,
         };
         let relay_url = format!("{}/api/permagent-analytics/drain", server.uri());
         drain_project(
@@ -1236,6 +1238,8 @@ mod tests {
             last_drain_at: None,
             last_error: None,
             relay_latest_id: None,
+            frustration_clicks: false,
+            identify: false,
         };
         let url = format!("{}/api/permagent-analytics/drain", server.uri());
 
@@ -1316,6 +1320,8 @@ mod tests {
             last_drain_at: None,
             last_error: None,
             relay_latest_id: None,
+            frustration_clicks: false,
+            identify: false,
         };
         // The URL EXACTLY as it was stored for Evntally — cursor params and all.
         let url = format!(
@@ -1400,6 +1406,8 @@ mod tests {
             last_drain_at: None,
             last_error: None,
             relay_latest_id: None,
+            frustration_clicks: false,
+            identify: false,
         };
         let url = format!("{}/api/permagent-analytics/drain", server.uri());
 
@@ -1466,6 +1474,8 @@ mod tests {
             last_drain_at: None,
             last_error: None,
             relay_latest_id: None,
+            frustration_clicks: false,
+            identify: false,
         };
         let err = drain_project(&pool, "p1", None, &server.uri(), "WRONG", &mut state)
             .await
