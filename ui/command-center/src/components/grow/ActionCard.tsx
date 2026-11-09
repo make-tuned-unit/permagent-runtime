@@ -28,6 +28,7 @@ import { CARD_INNER_R, CARD_PAD, CARD_R } from './growGeometry';
 import { ActionVerify } from './ActionVerify';
 import { ACTION_TITLE_CLAMP, displayActionTitle } from './growthResults';
 import { TrackingRail } from './TrackingRail';
+import { dataWindowLabel, startedLabel } from './reviewFreshness';
 
 /**
  * One action, on the board or on the archived shelf.
@@ -177,6 +178,18 @@ export function ActionCard({
       .finally(() => setMoving(null));
   }, [project.id, actionId, onChanged]);
 
+  /** The owner has STARTED this suggestion. Recorded on the server because a
+   *  reassessment replaces untouched suggestions, and work the owner is acting
+   *  on must survive it. Only an explicit act counts: Send and Start do;
+   *  copying the prompt does not (owner decision, 2026-11-09). Only a plain
+   *  suggestion is moved — re-sending a card already in progress, done or
+   *  further along must not drag it back. */
+  const isSuggestion = identity?.status === 'suggested';
+  const markStarted = useCallback(() => {
+    if (!actionId || !isSuggestion) return;
+    move('in_progress');
+  }, [actionId, isSuggestion, move]);
+
   const sendToAgent = useCallback(() => {
     const agent = codingAgentById(agentId);
     if (!agent || !project.rootPath) return;
@@ -194,12 +207,15 @@ export function ActionCard({
       followUpInput: cursorPromptArg ? undefined : directive,
       growthAction: actionId ? { projectId: project.id, actionId } : undefined,
     });
+    // The launch is queued whether or not Build can be opened from here, so
+    // pressing Send is the owner starting this action either way.
+    markStarted();
     const opened = navigateToTool('build');
     if (!opened) {
       setMoveError('Open the Build workspace to send this to a coding agent.');
     }
     setSending(false);
-  }, [agentId, project.rootPath, project.slug, project.id, directive, actionId, setPendingTerminalLaunch]);
+  }, [agentId, project.rootPath, project.slug, project.id, directive, actionId, setPendingTerminalLaunch, markStarted]);
 
   const tint = categoryColor(action.category, colors);
   const transfer = action.transfer ?? null;
@@ -227,6 +243,17 @@ export function ActionCard({
    *  review. That is exactly what happened here: the 2026-08-19 review restated
    *  the 2026-08-14 funnel action. */
   const canDismiss = lane === 'actions' && !!actionId;
+  const canStart = lane === 'actions' && isSuggestion && !!actionId;
+  /** How old the advice is, always on screen: the data it was drawn from, and
+   *  when the owner started it. Hidden behind "Review action" it would not do
+   *  its job, which is to stop an August card passing for a November one. */
+  const freshness = [
+    dataWindowLabel(identity),
+    startedLabel(identity),
+    identity?.status === 'dismissed' && identity.dismissedReason === 'already_present'
+      ? 'Dismissed: already in your repo'
+      : null,
+  ].filter(Boolean).join(' · ');
 
   // `smallButton` survives only for the coding-agent <select>, which borrows
   // the same chrome and is not a button; the buttons take the custom
@@ -286,6 +313,18 @@ export function ActionCard({
           </Tooltip>
         )}
       </div>
+
+      {freshness && (
+        <div
+          data-testid="action-data-window"
+          style={{
+            fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono,
+            marginBottom: space.sm,
+          }}
+        >
+          {freshness}
+        </div>
+      )}
 
       <Button colors={colors} variant="ghost" aria-expanded={expanded} aria-controls={detailId}
         onClick={() => setExpanded(value => !value)}>{expanded ? 'Hide details' : readOnly ? 'View record' : 'Review action'}</Button>
@@ -447,6 +486,21 @@ export function ActionCard({
           )}
           <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
             Files it away. It keeps being measured and keeps teaching the agent.
+          </span>
+        </div>
+      )}
+      {canStart && (
+        <div style={{ marginTop: space.md, display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+          <Button
+            colors={colors}
+            onClick={markStarted}
+            disabled={!!moving}
+            pending={moving === 'in_progress'}
+            style={smallBtn}
+          >{moving === 'in_progress' ? 'Starting…' : 'Start'}</Button>
+          <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
+            Marks it in progress, so a reassessment keeps it. Sending it to an agent does the
+            same; copying the prompt does not.
           </span>
         </div>
       )}

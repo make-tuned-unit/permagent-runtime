@@ -195,10 +195,15 @@ export interface ActionOutcome {
  */
 export interface ActionIdentity {
   id: string;
-  /** suggested | dismissed | done | verified | measuring | judged | archived.
+  /** suggested | in_progress | dismissed | done | verified | measuring | judged
+   *  | archived | superseded.
    *  `archived` is the user's shelf: the action leaves the active board but
    *  keeps being measured while it still owes a window, and keeps feeding the
-   *  agent's learning (store.rs `board`, `pending_measurement`). */
+   *  agent's learning (store.rs `board`, `pending_measurement`).
+   *  `in_progress` is a suggestion the owner started (Send or Start — never
+   *  Copy); it survives a reassessment. `superseded` is an untouched
+   *  suggestion a later review replaced; it is listed under Previous reviews,
+   *  never deleted. */
   status: string;
   /** pageviews | sessions | aeo_visits | bounce_rate */
   targetMetric: string | null;
@@ -223,6 +228,60 @@ export interface ActionIdentity {
    *  stored baseline no longer parses (the backend sends nothing rather than a
    *  zero, which would read as "there was no traffic before the change"). */
   baseline?: BaselineView | null;
+  /** When the action was suggested (or re-suggested after a review replaced
+   *  it). Shown because its absence let August advice pass for current. */
+  createdAt?: string;
+  /** The review that minted it. Absent on actions from before reviews were
+   *  recorded. */
+  reviewId?: string | null;
+  /** The analytics it was drawn from. Absent when there is no review record —
+   *  the card then names the day it was suggested instead of a window. */
+  dataWindow?: DataWindow | null;
+  /** When the owner started it. Present whatever the status is now. */
+  startedAt?: string | null;
+  supersededAt?: string | null;
+  /** The review that replaced it. */
+  supersededBy?: string | null;
+  /** user | already_present — who dismissed it. */
+  dismissedReason?: string | null;
+}
+
+/** The analytics a review read. Mirrors `DataWindow` in
+ *  routes/growth_actions.rs. RFC-3339 instants. `dataThrough` — the newest
+ *  event the review could see — can sit well before `end` (a relay that could
+ *  not be drained), and is the honest "as of" for the advice. */
+export interface DataWindow {
+  start: string;
+  end: string;
+  dataThrough?: string | null;
+}
+
+/** The last review that finished. Mirrors `ReviewView` in
+ *  routes/growth_actions.rs. */
+export interface ReviewSummary {
+  id: string;
+  startedAt: string;
+  finishedAt: string | null;
+  windowStart: string | null;
+  windowEnd: string | null;
+  dataThrough: string | null;
+  /** drained | not_configured | failed | timed_out */
+  drainStatus: string | null;
+  drainDetail: string | null;
+  /** ok | empty | failed | not_ready. Only `ok` replaced anything. */
+  outcome: string;
+  reason: string | null;
+  supersededCount: number;
+  mintedCount: number;
+}
+
+/** The untouched suggestions one review replaced. Mirrors `SupersededGroup`. */
+export interface SupersededGroup {
+  /** The review that replaced them. */
+  reviewId: string;
+  replacedAt: string | null;
+  dataThrough?: string | null;
+  actions: GrowthAction[];
 }
 
 /** One window of the frozen baseline. Mirrors `BaselineWindow` in
@@ -370,4 +429,14 @@ export interface GrowthActionsData {
   generating: boolean;
   /** When the running review started (RFC3339). Absent when none is. */
   generationStartedAt?: string | null;
+  /** The last review that finished: when, over what data, whether the fresh
+   *  pull worked, and what it did to the board. Absent until one is recorded. */
+  lastReview?: ReviewSummary | null;
+  /** Suggestions a review replaced, grouped by that review, newest first. */
+  superseded?: SupersededGroup[];
+  /** Every superseded action, including groups beyond those sent. */
+  supersededTotal?: number;
+  /** How many suggestions the next review would replace. The Review button's
+   *  confirmation names this number. */
+  untouchedSuggestions?: number;
 }

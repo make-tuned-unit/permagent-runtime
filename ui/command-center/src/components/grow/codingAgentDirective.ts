@@ -24,7 +24,37 @@ export interface DirectiveAction {
     id?: string | null;
     targetMetric?: string | null;
     targetDir?: string | null;
+    /** When the action was suggested. */
+    createdAt?: string | null;
+    /** The analytics window it was drawn from, when the review recorded one. */
+    dataWindow?: { start: string; end: string; dataThrough?: string | null } | null;
   } | null;
+}
+
+/** `2026-11-09`, the UTC day of an RFC-3339 instant, or `null`. ISO rather than
+ *  "Nov 9" because a coding agent reads this with no calendar context, and a
+ *  date without a year is exactly how August figures passed as current. */
+function isoDay(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const at = new Date(iso);
+  return Number.isNaN(at.getTime()) ? null : at.toISOString().slice(0, 10);
+}
+
+/** The line that dates the evidence. A coding agent was handed August figures
+ *  as if they were current; this says how old they are and asks for a check. */
+export function evidenceWindowLine(identity: DirectiveAction['identity']): string | null {
+  const check = 'Check these figures are still current before acting on them.';
+  const suggested = isoDay(identity?.createdAt);
+  const window = identity?.dataWindow ?? null;
+  const start = isoDay(window?.start);
+  const end = isoDay(window?.dataThrough ?? window?.end);
+  if (start && end) {
+    return `Evidence window: ${start} to ${end} (UTC)${suggested ? `, suggested ${suggested}` : ''}. ${check}`;
+  }
+  if (suggested) {
+    return `Evidence date: suggested ${suggested}; the data window was not recorded. ${check}`;
+  }
+  return null;
 }
 
 export function codingAgentDirective(args: {
@@ -64,9 +94,11 @@ export function codingAgentDirective(args: {
   lines.push(action.title.trim() || 'Untitled growth action');
   lines.push(`Category: ${category}`);
   lines.push('');
-  if (action.evidence?.trim()) {
+  const dated = evidenceWindowLine(action.identity);
+  if (action.evidence?.trim() || dated) {
     lines.push('## Why (from this project\'s analytics)');
-    lines.push(action.evidence.trim());
+    if (action.evidence?.trim()) lines.push(action.evidence.trim());
+    if (dated) lines.push(dated);
     lines.push('');
   }
   lines.push('## What to do');

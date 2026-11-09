@@ -124,8 +124,8 @@ export function ActionVerify({
     return (
       <div style={rule}>
         <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
-          This action has no saved record yet, so it can’t be verified. Run “Review again” to
-          save it.
+          This action has no saved record yet, so it can’t be verified. Run “Reassess with
+          fresh data” to save it.
         </span>
       </div>
     );

@@ -30,6 +30,9 @@ import { ActionCard } from './ActionCard';
 import { GrowthInboxSection } from './GrowthInbox';
 import type { GrowthActionsData, GrowthInboxData, LoadState } from './growTypes';
 import { GENERATION_POLL_MS, VERDICT_POLL_MS } from './growPolling';
+import {
+  dataThroughLabel, drainNote, formatDay, reassessConfirmCopy, reviewOutcomeLine,
+} from './reviewFreshness';
 
 /** When the loading line admits the read is slow. */
 export const SLOW_LOAD_MS = 4000;
@@ -95,6 +98,10 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
    */
   const [pending, setPending] = useState(false);
   const busyGenerating = pending || serverGenerating;
+  /** The inline two-step before a reassessment that will replace suggestions.
+   *  Replaced suggestions are kept (Previous reviews), so this is the
+   *  recoverable tier: a confirmation on the row, not a modal. */
+  const [confirming, setConfirming] = useState(false);
 
   /** `silent` keeps the current cards on screen while re-reading. The poll
    *  below runs every few seconds during a review; dropping the board to
@@ -131,6 +138,7 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
   // takes over from it as soon as the reply lands.
   const generate = useCallback((id: string) => {
     if (busyGenerating) return;
+    setConfirming(false);
     setPending(true);
     apiFetch<GrowthActionsData>(
       `/api/projects/${encodeURIComponent(id)}/growth-actions/generate`,
@@ -205,6 +213,22 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
   const droppedNoTarget = actions?.droppedForNoTarget ?? 0;
   const droppedPresent = actions?.droppedAsAlreadyPresent ?? 0;
   const onChanged = useCallback(() => loadActions(project.id), [loadActions, project.id]);
+  const lastReview = actions?.lastReview ?? null;
+  const superseded = actions?.superseded ?? [];
+  const supersededShown = superseded.reduce((n, g) => n + g.actions.length, 0);
+  const supersededTotal = Math.max(actions?.supersededTotal ?? 0, supersededShown);
+  const untouched = actions?.untouchedSuggestions ?? 0;
+  const throughLabel = dataThroughLabel(lastReview);
+  const outcomeLine = reviewOutcomeLine(lastReview);
+  const pullNote = drainNote(lastReview);
+  /** Press Review. When it would replace suggestions, say so first: the owner
+   *  asked for stale advice to be wiped, and a wipe should never be a
+   *  surprise. With nothing to replace there is nothing to confirm. */
+  const requestReview = useCallback(() => {
+    if (busyGenerating) return;
+    if (untouched > 0) setConfirming(true);
+    else generate(project.id);
+  }, [busyGenerating, untouched, generate, project.id]);
 
   const actionGroups = groupActionsByCategory(actions?.actions ?? []);
   const [categoryTab, setCategoryTab] = useState<string | null>(null);
@@ -239,7 +263,18 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
             From your analytics
           </h3>
           <div style={{ flex: 1 }} />
-          {actions?.generatedAt && (
+          {/* What the advice is AS OF — the newest event the last review could
+              see, not the moment it ran. The review time used to stand here,
+              and moved to "today" even when the review added nothing. A
+              board from before reviews were recorded falls back to it. */}
+          {throughLabel ? (
+            <span
+              data-testid="actions-data-through"
+              style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}
+            >
+              {throughLabel}
+            </span>
+          ) : actions?.generatedAt && (
             <span style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>
               {new Date(actions.generatedAt).toLocaleString()}
             </span>
@@ -258,8 +293,8 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
               spinner is now the primitive's own `.pa-spin` element. */}
           <Button
             colors={colors}
-            onClick={() => generate(project.id)}
-            disabled={busyGenerating}
+            onClick={requestReview}
+            disabled={busyGenerating || confirming}
             pending={busyGenerating}
             style={{
               '--pa-btn-bg': colors.surface,
@@ -274,9 +309,44 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
           >
             {busyGenerating
               ? 'Reviewing your analytics…'
-              : hasActions ? 'Review again' : 'Review my analytics'}
+              : hasActions || lastReview ? 'Reassess with fresh data' : 'Review my analytics'}
           </Button>
         </div>
+
+        {confirming && !busyGenerating && (
+          <div
+            role="group"
+            aria-label="Confirm reassessment"
+            data-testid="reassess-confirm"
+            style={{
+              display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap',
+              fontSize: textSize.micro, color: colors.textMuted, marginBottom: space.lg,
+              background: colors.bgDeeper, border: `1px solid ${colors.border}`,
+              borderRadius: CARD_R, padding: CARD_PAD,
+            }}
+          >
+            <span style={{ flex: '1 1 260px' }}>{reassessConfirmCopy(untouched)}</span>
+            <Button colors={colors} variant="primary" onClick={() => generate(project.id)}>
+              Replace and reassess
+            </Button>
+            <Button colors={colors} variant="ghost" onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+          </div>
+        )}
+
+        {/* What the last reassessment did, and whether its data was fresh. A
+            review that failed or found nothing replaced nothing — said here
+            even when the board is full, because an unchanged board after a
+            press reads as a review that never ran. */}
+        {!busyGenerating && (outcomeLine || pullNote) && (
+          <div
+            data-testid="actions-last-review"
+            style={{ fontSize: textSize.micro, color: colors.textDim, marginBottom: space.lg }}
+          >
+            {[outcomeLine, pullNote].filter(Boolean).join(' ')}
+          </div>
+        )}
 
         {/* Said out loud, because the one thing the user could not tell before
             was whether anything was still happening. The review runs on the
@@ -288,8 +358,9 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
           }}>
             <FiLoader size={11} className="pa-spin" aria-hidden />
             <span>
-              Your agent is reading the last {actions?.periodDays ?? 30} days. This keeps running
-              if you leave the tab — come back and the new actions will be here.
+              Pulling fresh analytics, then your agent reads the last {actions?.periodDays ?? 30}{' '}
+              days. This keeps running if you leave the tab — come back and the new actions will
+              be here.
             </span>
           </div>
         )}
@@ -451,6 +522,50 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
                   onChanged={onChanged}
                 />
               ))}
+            </div>
+          </details>
+        )}
+
+        {/* Suggestions a reassessment replaced. Collapsed, because they are no
+            longer advice — the data moved on — but kept, because the owner
+            asked for stale advice to be wiped, not for its history to vanish.
+            Grouped by the review that replaced them. */}
+        {supersededTotal > 0 && (
+          <details style={{ marginTop: space.xl }} data-testid="previous-reviews">
+            <summary className={SUMMARY_CLASS} style={growLabel(colors)}>
+              Previous reviews ({supersededTotal})
+            </summary>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: space.lg, marginTop: space.lg }}>
+              <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
+                Suggestions a later reassessment replaced. Nothing here was started; if fresh
+                data supports one again, a reassessment brings it back.
+              </span>
+              {superseded.map((group) => (
+                <div key={group.reviewId} style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
+                  <span style={{ fontSize: textSize.micro, color: colors.textMuted, fontFamily: font.mono }}>
+                    {`Replaced ${formatDay(group.replacedAt) ?? ''}`.trim()}
+                    {group.dataThrough && formatDay(group.dataThrough)
+                      ? ` by a reassessment of data through ${formatDay(group.dataThrough)}`
+                      : ''}
+                    {` (${group.actions.length})`}
+                  </span>
+                  {group.actions.map((a, i) => (
+                    <ActionCard
+                      key={a.identity?.id ?? `superseded-${a.title}-${i}`}
+                      project={project}
+                      action={a}
+                      colors={colors}
+                      lane="shelf"
+                      onChanged={onChanged}
+                    />
+                  ))}
+                </div>
+              ))}
+              {supersededTotal > supersededShown && (
+                <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
+                  And {supersededTotal - supersededShown} from earlier reviews.
+                </span>
+              )}
             </div>
           </details>
         )}

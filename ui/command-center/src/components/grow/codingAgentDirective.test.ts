@@ -78,6 +78,56 @@ describe('codingAgentDirective', () => {
   });
 });
 
+describe('codingAgentDirective evidence date', () => {
+  // A coding agent was handed August figures as if they were current
+  // (the Grocery Savers harness task, 2026-10-28). The directive now dates
+  // the evidence and asks for a check.
+  it('names the evidence window and when the action was suggested', () => {
+    const text = codingAgentDirective({
+      projectName: 'GrocerySaver',
+      action: {
+        title: 'Cut the signup form',
+        recommendation: 'Two fields.',
+        evidence: '88 signup views, 39 completions',
+        identity: {
+          id: 'act-1',
+          createdAt: '2026-11-09T14:01:00Z',
+          dataWindow: {
+            start: '2026-10-10T14:00:00Z',
+            end: '2026-11-09T14:00:00Z',
+            dataThrough: '2026-11-08T23:59:00Z',
+          },
+        },
+      },
+    });
+    expect(text).toContain(
+      'Evidence window: 2026-10-10 to 2026-11-08 (UTC), suggested 2026-11-09. '
+      + 'Check these figures are still current before acting on them.',
+    );
+    expect(text.indexOf('88 signup views')).toBeLessThan(text.indexOf('Evidence window'));
+  });
+
+  it('dates a legacy action by when it was suggested', () => {
+    const text = codingAgentDirective({
+      projectName: 'GrocerySaver',
+      action: {
+        title: 'Rewrite the hero',
+        recommendation: 'Do it.',
+        identity: { id: 'act-2', createdAt: '2026-08-21T11:13:00Z' },
+      },
+    });
+    expect(text).toContain('Evidence date: suggested 2026-08-21; the data window was not recorded.');
+  });
+
+  it('adds nothing when it has no date to give', () => {
+    const text = codingAgentDirective({
+      projectName: 'GrocerySaver',
+      action: { title: 'Fix it', recommendation: 'Do it.' },
+    });
+    expect(text).not.toContain('Evidence');
+  });
+});
+
 describe('codingAgentDirective project slug', () => {
   const action = { title: 'Fix the funnel', recommendation: 'Do it.' };
   it('names the Permagent project slug so project tools get it, not the path', () => {
