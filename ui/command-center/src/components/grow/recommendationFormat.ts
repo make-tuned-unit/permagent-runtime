@@ -165,3 +165,15 @@ export function bucketLabel(bucket: string | null | undefined): string | null {
   if (!bucket) return null;
   return BUCKET_LABELS[bucket] ?? bucket;
 }
+
+const QUESTION_LABELS: Record<string, string> = {
+  drop_off: 'Where users drop off',
+  conversion: 'Why conversion is where it is',
+  user_issues: 'What users run into',
+  stickiness: 'What limits stickiness',
+};
+
+/** The heading for one of the analyst's answers to the owner's four questions. */
+export function questionLabel(question: string): string {
+  return QUESTION_LABELS[question] ?? question.replace(/_/g, ' ');
+}

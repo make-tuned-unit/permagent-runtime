@@ -34,7 +34,9 @@ import { GENERATION_POLL_MS, VERDICT_POLL_MS } from './growPolling';
 import {
   dataThroughLabel, drainNote, formatDay, reassessConfirmCopy, reviewOutcomeLine,
 } from './reviewFreshness';
-import { councilHeaderLine, modelLine, spendLine, validationDropLine } from './recommendationFormat';
+import {
+  councilHeaderLine, modelLine, questionLabel, spendLine, validationDropLine,
+} from './recommendationFormat';
 
 /** When the loading line admits the read is slow. */
 export const SLOW_LOAD_MS = 4000;
@@ -230,6 +232,7 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
   const fallbackNote = lastReview?.modelFallback ?? null;
   const councilNote = councilHeaderLine(lastReview);
   const validationNote = validationDropLine(lastReview);
+  const analysis = lastReview?.analysis ?? [];
   /** Press Review. When it would replace suggestions, say so first: the owner
    *  asked for stale advice to be wiped, and a wipe should never be a
    *  surprise. With nothing to replace there is nothing to confirm. */
@@ -377,6 +380,35 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
               </span>
             )}
             {councilNote && <span data-testid="actions-council">{councilNote}</span>}
+          </div>
+        )}
+
+        {/* The analyst's answers to the owner's four questions — where users
+            drop off, why conversion is where it is, what they run into, what
+            limits stickiness — written before any action, each resting on
+            the diagnosis keys it cites. */}
+        {!busyGenerating && analysis.length > 0 && (
+          <div
+            data-testid="actions-analysis"
+            style={{
+              display: 'flex', flexDirection: 'column', gap: space.sm, marginBottom: space.lg,
+              background: colors.bgDeeper, border: `1px solid ${colors.border}`,
+              borderRadius: CARD_R, padding: CARD_PAD,
+            }}
+          >
+            {analysis.map((note, i) => (
+              <div key={`${note.question}-${i}`} style={{ fontSize: textSize.micro, lineHeight: 1.5 }}>
+                <div style={growLabel(colors)}>{questionLabel(note.question)}</div>
+                <div style={{ color: colors.textMuted }}>
+                  {note.answer}
+                  {note.refs.length > 0 && (
+                    <span style={{ fontFamily: font.mono, color: colors.textDim }}>
+                      {' '}[{note.refs.join(', ')}]
+                    </span>
+                  )}
+                </div>
+              </div>
+            ))}
           </div>
         )}
 

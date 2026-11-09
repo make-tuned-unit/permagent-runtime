@@ -687,6 +687,10 @@ describe('how the review was run', () => {
         modelFallback: 'The Grow analyst model anthropic/claude-opus-5-5 was not used (anthropic is not connected), so this review ran on your main model openai/gpt-6-mini instead.',
         spendUsd: 0.2412, capUsd: 1,
         council: { status: 'not_debated', reason: 'the $0.10 left of this review’s cap cannot seat two members and a chair' },
+        analysis: [
+          { question: 'drop_off', answer: 'Signup step 2 loses 70% of those who start it.', refs: ['D-FUNNEL-signup-2'] },
+          { question: 'stickiness', answer: 'Not measurable without a user_id.', refs: [] },
+        ],
       },
     }));
     await render(<GrowActions project={project} colors={colors} />);
@@ -695,7 +699,11 @@ describe('how the review was run', () => {
     expect(container.querySelector('[data-testid="actions-model-fallback"]')?.textContent)
       .toContain('anthropic is not connected');
     expect(container.querySelector('[data-testid="actions-council"]')?.textContent)
-      .toBe('Not debated by the Council: the $0.10 left of this review’s cap cannot seat two members and a chair.');
+      .toBe('Not debated by the Council: the $0.10 left of this review’s cap cannot seat two members and a chair.');    // The analyst's answers to the four questions, before any action.
+    const analysis = container.querySelector('[data-testid="actions-analysis"]')?.textContent ?? '';
+    expect(analysis).toContain('Where users drop off');
+    expect(analysis).toContain('Signup step 2 loses 70% of those who start it. [D-FUNNEL-signup-2]');
+    expect(analysis).toContain('What limits stickiness');
   });
 
   it('says a review stopped at its cap replaced nothing, and why validation dropped advice', async () => {
