@@ -464,7 +464,7 @@ pub fn fmt_count(n: i64) -> String {
     let digits = n.unsigned_abs().to_string();
     let mut out = String::new();
     for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(ch);
@@ -705,10 +705,10 @@ pub fn pair_failures(events: &[EventRow]) -> Vec<FailurePair> {
         };
         let attempt = siblings
             .iter()
-            .find(|e| is(**e, ATTEMPT_WORDS) && !failure_sibling(**e));
+            .find(|e| is(e, ATTEMPT_WORDS) && !failure_sibling(e));
         let success = siblings
             .iter()
-            .find(|e| is(**e, SUCCESS_WORDS) && !failure_sibling(**e));
+            .find(|e| is(e, SUCCESS_WORDS) && !failure_sibling(e));
         let bare = by_name.get(stem.as_str()).filter(|e| e.name != event.name);
         let (base_event, base, base_count) = if let Some(a) = attempt {
             (Some(a.name.clone()), FailureBase::Attempts, a.count)
