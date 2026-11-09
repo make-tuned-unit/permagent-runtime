@@ -1690,4 +1690,59 @@ pub(crate) mod tests {
         assert_eq!(clip_at_word("alpha beta gamma", 12), "alpha beta…");
         assert_eq!(clip_at_word("short", 12), "short");
     }
+
+    /// Phase 4: a plan's scope is readable by the sweep whichever form the
+    /// model wrote it in, and a plan with an event metric pre-registers it —
+    /// the goal event standing in when a conversion plan names none.
+    #[test]
+    fn a_plan_carries_a_readable_scope_and_tracks_its_event_metric() {
+        let d = fixture();
+        let events = BTreeSet::from([
+            "signup_complete".to_string(),
+            "checkout_started".to_string(),
+            "order_completed".to_string(),
+        ]);
+        let (_, recs, report) = parse_reply(
+            &reply(vec![
+                rec(
+                    serde_json::json!({"title": "Blog intros", "measurementPlan": {
+                    "metric": "bounce_rate", "dir": "down", "scope": "entry:/blog/*"}}),
+                ),
+                rec(
+                    serde_json::json!({"title": "Checkout step", "measurementPlan": {
+                    "metric": "funnel_step_rate:checkout_started>order_completed", "dir": "up",
+                    "scope": {"pathPrefix": "/checkout/"}}}),
+                ),
+                rec(serde_json::json!({"title": "Goal", "measurementPlan": {
+                    "metric": "conversion_rate", "dir": "up"}})),
+            ]),
+            &ctx(&d, &events),
+        );
+        assert_eq!(recs.len(), 3, "{:?}", report.notes);
+
+        let blog = &recs[0].measurement;
+        let scope = blog.scope_spec.as_ref().unwrap();
+        assert_eq!(scope.path.as_deref(), Some("/blog/*"));
+        assert!(scope.entry);
+        let detail = recs[0].detail(&d);
+        assert!(detail.target_scope.as_deref().unwrap().contains("/blog/*"));
+
+        let checkout = &recs[1].measurement;
+        assert_eq!(checkout.from_event.as_deref(), Some("checkout_started"));
+        assert_eq!(checkout.to_event.as_deref(), Some("order_completed"));
+        assert_eq!(
+            checkout.tracked_metric.as_deref(),
+            Some("funnel_step_rate:checkout_started>order_completed")
+        );
+        let cs = checkout.scope_spec.as_ref().unwrap();
+        assert_eq!(cs.path.as_deref(), Some("/checkout/*"));
+        assert!(!cs.entry);
+
+        let goal = &recs[2].measurement;
+        assert_eq!(goal.event.as_deref(), Some("signup_complete"));
+        assert_eq!(
+            goal.tracked_metric.as_deref(),
+            Some("conversion_rate:signup_complete")
+        );
+    }
 }
