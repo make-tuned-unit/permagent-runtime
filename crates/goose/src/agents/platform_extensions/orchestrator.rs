@@ -87289,14 +87289,14 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
 
     // ── X3 + X4 (DAG X): landing by the deterministic acceptance filter ─────
 
+    /// Single-owner, unverified, the reviewer requests changes with findings,
+    /// no dispatch room (no headless policy): nothing lands, the attempt parks
+    /// as `review_requested_changes` with the findings, and no repair round is
+    /// marked. (Before 2026-11-08 step 2 it parked as `unverified_not_landable`.)
     #[tokio::test]
-    #[serial_test::serial(routing_env)]
+    #[serial_test::serial(headless_dispatch_policy, routing_env)]
     async fn single_owner_unverified_candidate_is_reviewed_and_parks_below_the_bar() {
-        // User ruling 2026-10-19: single-owner mode follows the same rule as every
-        // other mode. The reviewer round now runs (it used to be skipped here),
-        // and a candidate scored below the bar with no escalation lands nothing:
-        // the attempt fails as `unverified_not_landable`, which is not execution
-        // evidence, so it parks instead of spending the single-owner escalation.
+        let _policy = take_headless_dispatch_policy_for_test();
         let _pipeline = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
         let _legacy = ModeGuard::set(AcceptanceMode::Legacy);
         let _score = acceptance_wiring::stub_reviewer_score(
@@ -87314,6 +87314,76 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert_eq!(acceptance["score"], 0.0, "{acceptance}");
         assert!(meta["acceptance_landing"].is_null(), "{meta}");
         assert!(meta["acceptance_escalation_requested"].is_null());
+        assert_eq!(
+            meta[single_owner::FAILURE_KEY]["kind"],
+            single_owner::REVIEW_REPAIR_KIND
+        );
+        let summary = meta[single_owner::FAILURE_KEY]["summary"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            summary.contains("the reviewer would reject this"),
+            "{summary}"
+        );
+        assert!(meta[single_owner::REVIEW_REPAIR_KEY].is_null(), "{meta}");
+        assert_eq!(state_binding_of(&pool, &card.id).await, "failed");
+    }
+
+    /// Step 2 (2026-11-08): with a headless dispatch policy (room to
+    /// re-dispatch), the rejected candidate's goal goes back to the same
+    /// worker once, with the reviewer's findings in the single-owner brief.
+    #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy, routing_env)]
+    async fn single_owner_rejected_candidate_gets_the_review_repair_round() {
+        let _policy = take_headless_dispatch_policy_for_test();
+        install_headless_dispatch_policy_config(HeadlessDispatchPolicyConfig {
+            pipeline_mode: PipelineMode::SingleOwner,
+            coordinator_session_id: "coord-session-1".to_string(),
+            restrict_ranked_selection_to_internal_engine: false,
+            auto_land: true,
+        });
+        let _pipeline = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
+        let _legacy = ModeGuard::set(AcceptanceMode::Legacy);
+        let _score = acceptance_wiring::stub_reviewer_score(
+            Some(0.0),
+            vec!["[SPEC] the fourth entry post has no summary table".into()],
+        );
+        let (repo, head, pool, card, decision) = x4_fixture("single-owner-repair").await;
+        let trunk_before = git_v1(repo.path(), &["rev-parse", "HEAD"]);
+        auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
+        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), trunk_before);
+        assert_ne!(trunk_before, head, "nothing landed");
+        assert_eq!(state_binding_of(&pool, &card.id).await, "ready");
+        let meta = x4_meta(&pool, &card.id).await;
+        assert_eq!(
+            meta[single_owner::FAILURE_KEY]["kind"],
+            single_owner::REVIEW_REPAIR_KIND
+        );
+        assert!(!meta[single_owner::REVIEW_REPAIR_KEY].is_null(), "{meta}");
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        assert!(single_owner::may_dispatch(&card.metadata_json, false));
+        let brief = single_owner::brief(&card);
+        assert!(
+            brief.contains("the fourth entry post has no summary table"),
+            "{brief}"
+        );
+    }
+
+    /// An UNCERTAIN final review is not a concrete request for changes: it
+    /// keeps the old single-owner path (`unverified_not_landable`).
+    #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy, routing_env)]
+    async fn single_owner_uncertain_candidate_is_not_a_repair_round() {
+        let _policy = take_headless_dispatch_policy_for_test();
+        let _pipeline = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
+        let _legacy = ModeGuard::set(AcceptanceMode::Legacy);
+        let _score = acceptance_wiring::stub_reviewer_score(
+            Some(0.5),
+            vec!["not sure the loop bound is right".into()],
+        );
+        let (_repo, _head, pool, card, decision) = x4_fixture("single-owner-uncertain").await;
+        auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
+        let meta = x4_meta(&pool, &card.id).await;
         assert_eq!(
             meta[single_owner::FAILURE_KEY]["kind"],
             "unverified_not_landable"
