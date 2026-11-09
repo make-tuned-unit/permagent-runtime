@@ -827,6 +827,9 @@ async fn the_growth_action_lifecycle_holds_through_the_router() {
         roster: permagent::council::grow::Roster::default(),
     }));
 
+    // A review replaces only suggestions created BEFORE it started; make sure
+    // the clock has moved past the seeded one.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let board_uri = format!("/api/projects/{}/growth-actions", reviewed.id);
     let resp = app
         .clone()

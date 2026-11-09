@@ -19,7 +19,6 @@
 //! spend a model call every time, and so the actions are stable enough to act
 //! on rather than reshuffling on every render.
 
-use crate::routes::analytics_attribution as attribution;
 use crate::routes::analytics_verify::Check;
 use crate::routes::growth_verify;
 use crate::state::AppState;
@@ -35,7 +34,7 @@ use permagent::council::grow::{self as council_grow, ConsultOutcome};
 use permagent::growth::analyst;
 use permagent::growth::diagnosis::{self as growth_diagnosis_core, Diagnosis};
 use permagent::growth::goal::{self as growth_goal, GrowthGoal};
-use permagent::growth::metrics::{self as growth_metrics, TargetDir, TargetMetric};
+use permagent::growth::metrics::{TargetDir, TargetMetric};
 use permagent::growth::playbook;
 use permagent::growth::pooled;
 use permagent::growth::power::Confounder;
@@ -2427,7 +2426,7 @@ struct AnalysisContext<'a> {
     diagnosis_text: &'a str,
     in_flight: &'a [growth_store::GrowthActionRow],
     replaceable: &'a [growth_store::GrowthActionRow],
-    dismissed_before: &'a [growth_store::GrowthActionRow],
+    dismissed_before: &'a [growth_verify::DismissedPresence],
     route: &'a analyst::AnalystRoute,
 }
 
