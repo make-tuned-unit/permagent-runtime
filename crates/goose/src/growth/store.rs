@@ -1420,6 +1420,22 @@ pub async fn finish_review_record(
     Ok(())
 }
 
+/// Store a review's deterministic diagnosis (phase 2). Written separately from
+/// the start and finish records because it is computed between them, after
+/// the fresh pull and before the model call.
+pub async fn set_review_diagnosis(
+    pool: &Pool<Sqlite>,
+    review_id: &str,
+    diagnosis_json: &str,
+) -> anyhow::Result<()> {
+    sqlx::query("UPDATE growth_reviews SET diagnosis_json = ?2 WHERE id = ?1")
+        .bind(review_id)
+        .bind(diagnosis_json)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// The most recent review that FINISHED. A `running` row is either the review
 /// in flight right now — which the panel already reports from memory — or one
 /// a crash interrupted, and neither describes the board the owner is reading.
@@ -2756,7 +2772,19 @@ mod tests {
             Some("2026-11-09T13:58:00.000Z")
         );
         assert!(last.finished_at.is_some());
-        assert!(last.diagnosis_json.is_none(), "phase 2 fills this");
+        assert!(last.diagnosis_json.is_none(), "nothing stored yet");
+        set_review_diagnosis(&pool, &id, r#"{"version":1}"#)
+            .await
+            .unwrap();
+        assert_eq!(
+            get_review(&pool, &id)
+                .await
+                .unwrap()
+                .unwrap()
+                .diagnosis_json
+                .as_deref(),
+            Some(r#"{"version":1}"#)
+        );
     }
 
     /// An install whose `growth_actions` predates the review columns gets them

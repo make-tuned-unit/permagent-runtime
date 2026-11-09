@@ -25,6 +25,12 @@
 //! The word "caused" is never used in a rationale — this is a before/after with
 //! an honesty gate, not an experiment (proposal "Non-goals").
 
+/// The deterministic diagnosis a review reads before any model does: the
+/// playbook's measurement gate, bottleneck rules and funnel-math sizing, as
+/// pure functions over what the daemon's queries gathered.
+pub mod diagnosis;
+/// The site's primary conversion goal, inferred from its own events and code.
+pub mod goal;
 pub mod metrics;
 /// Cross-project pooled learning. It is what rescues the low-traffic projects:
 /// one action on one small site is underpowered forever, while the same
