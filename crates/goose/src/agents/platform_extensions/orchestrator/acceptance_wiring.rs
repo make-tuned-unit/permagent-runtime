@@ -2089,13 +2089,14 @@ pub(super) async fn settle_single_owner_attempt(
         .await;
     }
     if let Plan::Withheld { chosen, why } = &plan {
-        return single_owner::fail_attempt(
-            pool,
-            &fresh,
-            single_owner::Failure::UnverifiedNotLandable,
-            &[al::withheld_reason(&chosen.acceptance, *why)],
-        )
-        .await;
+        // Step 2: a concrete REQUEST_CHANGES gets the review repair round here
+        // too. This is the path every settled single-owner attempt takes
+        // (trial 4, GS-1 2026-11-09: five checkable findings were filed as
+        // `unverified_not_landable` and the round never ran).
+        let reason = al::withheld_reason(&chosen.acceptance, *why);
+        let (failure, facts) =
+            single_owner::withheld_failure(&chosen.acceptance, *why, &fresh.metadata_json, &reason);
+        return single_owner::fail_attempt(pool, &fresh, failure, &facts).await;
     }
     goal_transition::advance_goal_checked(
         pool,

@@ -87369,6 +87369,48 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         );
     }
 
+    /// Trial 4 (GS-1, 2026-11-09): the settle path every finished single-owner
+    /// attempt takes had its own withheld branch, which filed a concrete
+    /// REQUEST_CHANGES as `unverified_not_landable`, so the repair round never
+    /// ran. It now gets the round too.
+    #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy, routing_env)]
+    async fn single_owner_settle_path_gives_a_rejected_candidate_the_repair_round() {
+        let _policy = take_headless_dispatch_policy_for_test();
+        install_headless_dispatch_policy_config(HeadlessDispatchPolicyConfig {
+            pipeline_mode: PipelineMode::SingleOwner,
+            coordinator_session_id: "coord-session-1".to_string(),
+            restrict_ranked_selection_to_internal_engine: false,
+            auto_land: true,
+        });
+        let _pipeline = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
+        let _legacy = ModeGuard::set(AcceptanceMode::Legacy);
+        let _score = acceptance_wiring::stub_reviewer_score(
+            Some(0.0),
+            vec![
+                "[TEST_INTEGRITY] the summary-table test returns early for posts without one"
+                    .into(),
+            ],
+        );
+        let (repo, head, pool, card, _decision) = x4_fixture("single-owner-settle-repair").await;
+        let trunk_before = git_v1(repo.path(), &["rev-parse", "HEAD"]);
+        acceptance_wiring::settle_single_owner_attempt(&pool, &card, true)
+            .await
+            .unwrap();
+        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), trunk_before);
+        assert_ne!(trunk_before, head, "nothing landed");
+        let meta = x4_meta(&pool, &card.id).await;
+        assert_eq!(
+            meta[single_owner::FAILURE_KEY]["kind"],
+            single_owner::REVIEW_REPAIR_KIND,
+            "{meta}"
+        );
+        assert!(!meta[single_owner::REVIEW_REPAIR_KEY].is_null(), "{meta}");
+        assert_eq!(state_binding_of(&pool, &card.id).await, "ready");
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        assert!(single_owner::brief(&card).contains("returns early for posts without one"));
+    }
+
     /// An UNCERTAIN final review is not a concrete request for changes: it
     /// keeps the old single-owner path (`unverified_not_landable`).
     #[tokio::test]
