@@ -112,27 +112,32 @@ pub struct SnippetSeen {
 /// sets `window.permagent.v`; older copies do not, and lack the double-load,
 /// bfcache, prerender, same-host-referrer and query-string guards.
 pub fn inspect_snippet_version(html: &str) -> Result<SnippetSeen, String> {
-    let Some(at) = html.find("window.permagent.v") else {
+    const MARK: &str = "window.permagent.v";
+    if !html.contains(MARK) {
         return Err(
             "the site runs an older snippet without `window.permagent.v`. Re-run the install \
              brief: the current snippet guards double loads, bfcache and prerender, drops \
              same-host referrers and filters the query string in the browser."
                 .to_string(),
         );
-    };
-    // `window.permagent.v = 3;` — read the digits after the `=`, tolerating
-    // reformatting. `find` returns a char boundary, so `get` cannot split one.
-    let tail = html.get(at + "window.permagent.v".len()..).unwrap_or("");
-    let version = tail
-        .trim_start()
-        .strip_prefix('=')
-        .map(|rest| {
-            rest.trim_start()
-                .chars()
-                .take_while(|c| c.is_ascii_digit())
-                .collect::<String>()
-        })
-        .and_then(|digits| digits.parse::<u32>().ok());
+    }
+    // The first mention is the re-entry guard (`… && window.permagent.v)
+    // return;`), so read every mention and take the first assignment:
+    // `window.permagent.v = 3;`, tolerating reformatting but not `==`.
+    // `match_indices` yields char boundaries, so `get` cannot split one.
+    let version = html.match_indices(MARK).find_map(|(at, _)| {
+        let rest = html.get(at + MARK.len()..)?.trim_start();
+        let rest = rest.strip_prefix('=')?;
+        if rest.starts_with('=') {
+            return None;
+        }
+        rest.trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse::<u32>()
+            .ok()
+    });
     let options = html.find("\"pa-opts:").and_then(|i| {
         let rest = html.get(i + "\"pa-opts:".len()..)?;
         let end = rest.find('"')?;
@@ -506,7 +511,8 @@ mod tests {
     use super::*;
 
     fn html_with_snippet() -> String {
-        format!("<html><head><script>window.permagent.v = 2;var E=\"{COLLECT_PATH}\";</script></head></html>")
+        // The guard comes first, as in every real snippet.
+        format!("<html><head><script>if (window.permagent && window.permagent.v) return;window.permagent.v = 2;var E=\"{COLLECT_PATH}\";</script></head></html>")
     }
 
     #[test]
@@ -764,7 +770,8 @@ mod tests {
     }
     fn v3_page(options: &str) -> String {
         format!(
-            "<html><head><script>(function(){{window.permagent.v = 3;var E=\"{COLLECT_PATH}\";\
+            "<html><head><script>(function(){{if (window.permagent && window.permagent.v) return;\
+             window.permagent.v = 3;var E=\"{COLLECT_PATH}\";\
              var O = \"pa-opts:{options}\";}})()</script></head></html>"
         )
     }
@@ -799,6 +806,13 @@ mod tests {
                 .unwrap()
                 .version,
             None
+        );
+        // A comparison is not the assignment.
+        assert_eq!(
+            inspect_snippet_version("if (window.permagent.v === 3) {} window.permagent.v = 2;")
+                .unwrap()
+                .version,
+            Some(2)
         );
     }
 
