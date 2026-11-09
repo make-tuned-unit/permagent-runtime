@@ -267,42 +267,76 @@ mod tests {
     #[serial_test::serial(routing_env, receipts_global_registry)]
     async fn current_first_post_admits_later_turns_and_unscoped_calls() {
         let _restore = crate::cost_router::derived::RoutingCacheTestGuard::new();
-        let (host, posts, _metadata_posts, server) = fake_server().await;
-        let expected = crate::cost_router::inventory::decision_generation();
-        let (results, guard) = with_first_request_guard(Some(expected), async {
-            let first_client =
-                ApiClient::with_timeout(host.clone(), AuthMethod::NoAuth, Duration::from_secs(5))
+        // The decision generation is process-wide, and any other test's config
+        // write bumps it (`derived::invalidate_derived_role_map` ->
+        // `inventory::mark_stale`) without sharing this test's serial keys. A
+        // first POST refused because such a bump landed between reading
+        // `expected` and sending is that race, not a guard bug: retry with a
+        // fresh generation. A refusal while `expected` is still current fails
+        // exactly as before.
+        let mut attempt = 0;
+        let (host, posts, server) = loop {
+            attempt += 1;
+            let (host, posts, _metadata_posts, server) = fake_server().await;
+            let expected = crate::cost_router::inventory::decision_generation();
+            let ((results, current_at_first), guard) =
+                with_first_request_guard(Some(expected), async {
+                    let first_client = ApiClient::with_timeout(
+                        host.clone(),
+                        AuthMethod::NoAuth,
+                        Duration::from_secs(5),
+                    )
                     .unwrap();
-            let first =
-                crate::cost_router::authorized_attempts::with_active_provider_attempt(1, async {
-                    first_client
-                        .request(None, "inference")
-                        .response_post(&json!({"model": "fixture"}))
-                        .await
+                    let first =
+                        crate::cost_router::authorized_attempts::with_active_provider_attempt(
+                            1,
+                            async {
+                                first_client
+                                    .request(None, "inference")
+                                    .response_post(&json!({"model": "fixture"}))
+                                    .await
+                            },
+                        )
+                        .await;
+                    let current_at_first =
+                        crate::cost_router::inventory::decision_generation() == expected;
+                    crate::cost_router::inventory::mark_stale();
+                    let later_client = ApiClient::with_timeout(
+                        host.clone(),
+                        AuthMethod::NoAuth,
+                        Duration::from_secs(5),
+                    )
+                    .unwrap();
+                    let later =
+                        crate::cost_router::authorized_attempts::with_active_provider_attempt(
+                            2,
+                            async {
+                                later_client
+                                    .request(None, "inference")
+                                    .response_post(&json!({"model": "fixture"}))
+                                    .await
+                            },
+                        )
+                        .await;
+                    ((first, later), current_at_first)
                 })
                 .await;
-            crate::cost_router::inventory::mark_stale();
-            let later_client =
-                ApiClient::with_timeout(host.clone(), AuthMethod::NoAuth, Duration::from_secs(5))
-                    .unwrap();
-            let later =
-                crate::cost_router::authorized_attempts::with_active_provider_attempt(2, async {
-                    later_client
-                        .request(None, "inference")
-                        .response_post(&json!({"model": "fixture"}))
-                        .await
-                })
-                .await;
-            (first, later)
-        })
-        .await;
-        assert!(results.0.is_ok());
-        assert!(
-            results.1.is_ok(),
-            "later turns on an admitted route stay allowed"
-        );
-        assert!(!guard.unwrap().was_refused_before_send());
-        assert_eq!(posts.load(AtomicOrdering::SeqCst), 2);
+            if results.0.is_err() && !current_at_first && attempt < 5 {
+                server.abort();
+                continue;
+            }
+            assert!(
+                results.0.is_ok(),
+                "a current generation admits the first POST (attempt {attempt})"
+            );
+            assert!(
+                results.1.is_ok(),
+                "later turns on an admitted route stay allowed"
+            );
+            assert!(!guard.unwrap().was_refused_before_send());
+            assert_eq!(posts.load(AtomicOrdering::SeqCst), 2);
+            break (host, posts, server);
+        };
 
         let client =
             ApiClient::with_timeout(host, AuthMethod::NoAuth, Duration::from_secs(5)).unwrap();
