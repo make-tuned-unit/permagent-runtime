@@ -743,6 +743,9 @@ pub async fn resume_single_owner(
             serde_json::json!(session_id),
         );
         obj.insert("budget_task_id".into(), serde_json::json!(budget_task_id));
+        // A capture taken inside the settle carries its once-per-attempt
+        // marker; the restored goal settles that attempt afresh.
+        obj.remove(single_owner::SETTLED_SESSION_KEY);
         obj.insert(
             "restored_from_checkpoint".into(),
             serde_json::json!({

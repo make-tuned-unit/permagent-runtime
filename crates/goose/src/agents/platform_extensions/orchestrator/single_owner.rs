@@ -202,6 +202,146 @@ pub(super) fn escalation_reason(meta: &serde_json::Value) -> Option<&str> {
     }
 }
 
+// ── One settlement per attempt (trial 6, GS-1, 2026-11-09) ─────────────────
+//
+// The settle of attempt `20261109_2` requested the review repair round and
+// left the goal Ready. The redispatch did not start it, the drain went idle,
+// and its end-of-drain park claimed the Ready goal because it held a tip
+// (`handle_goal_timeout_for`, `RunTimeLimit`) and re-planned over the already
+// judged tip (`settle_unlanded_tips` → `salvage_by_filter`): a second paid
+// review of the same commit, whose withheld branch found the repair round
+// already used and parked the goal. An attempt is now settled once.
+
+/// The worker session whose attempt was settled (written when its settlement
+/// starts). Its tip is never judged again in the single-owner pipeline; the
+/// next attempt has its own session.
+pub(super) const SETTLED_SESSION_KEY: &str = "single_owner_settled_session";
+
+/// Whether `session`'s attempt was already settled.
+pub(super) fn attempt_settled(meta: &serde_json::Value, session: &str) -> bool {
+    !session.is_empty()
+        && meta
+            .get(SETTLED_SESSION_KEY)
+            .and_then(serde_json::Value::as_str)
+            == Some(session)
+}
+
+/// Whether the card's current attempt (its `worker_session_id`) was already
+/// settled.
+pub(super) fn current_attempt_settled(meta: &serde_json::Value) -> bool {
+    meta.get("worker_session_id")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|session| attempt_settled(meta, session))
+}
+
+/// Cards whose single-owner settlement runs in this process right now.
+static SETTLING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+/// RAII: `card_id`'s settlement runs while this lives. Two callers can never
+/// both pass the per-attempt check before either has recorded it.
+pub(super) struct SettleGuard(String);
+
+impl SettleGuard {
+    /// `None` when another settlement of the card is already running.
+    pub(super) fn begin(card_id: &str) -> Option<Self> {
+        let mut running = SETTLING.lock().unwrap_or_else(|e| e.into_inner());
+        running
+            .insert(card_id.to_string())
+            .then(|| Self(card_id.to_string()))
+    }
+}
+
+impl Drop for SettleGuard {
+    fn drop(&mut self) {
+        let mut running = SETTLING.lock().unwrap_or_else(|e| e.into_inner());
+        running.remove(&self.0);
+    }
+}
+
+/// Under the [`SettleGuard`]: claim the settlement of the card's current
+/// attempt. `Ok(Some(session))` when this caller settles it (the marker is
+/// written); `Ok(None)` when there is nothing to settle: the goal already left
+/// the attempt (Ready, Failed, Complete, Cancelled, Triage), or this attempt
+/// was settled before.
+pub(super) async fn claim_settlement(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card_id: &str,
+) -> Result<Option<String>, String> {
+    let state = goal_state_for_card(pool, card_id).await?;
+    if !matches!(state, GoalState::InProgress | GoalState::Review) {
+        tracing::info!(
+            target: "permagentd::brain",
+            goal_id = %card_id,
+            state = ?state,
+            "single_owner: the goal already left its attempt; not settling it again"
+        );
+        return Ok(None);
+    }
+    let card = cards::get_card(pool, card_id)
+        .await?
+        .ok_or("goal disappeared")?;
+    let session = card
+        .metadata_json
+        .get("worker_session_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if attempt_settled(&card.metadata_json, &session) {
+        tracing::info!(
+            target: "permagentd::brain",
+            goal_id = %card_id,
+            session = %session,
+            "single_owner: this attempt was already settled; not settling it again"
+        );
+        return Ok(None);
+    }
+    if !session.is_empty() {
+        let marker = session.clone();
+        // A failed write only loses the protection against a later caller;
+        // it never stops this settlement.
+        if let Err(e) = persist_card_meta(pool, card_id, move |m| {
+            m.insert(SETTLED_SESSION_KEY.to_string(), serde_json::json!(marker));
+        })
+        .await
+        {
+            tracing::warn!(
+                target: "permagentd::brain",
+                goal_id = %card_id,
+                "single_owner: could not record the attempt's settlement marker: {e}"
+            );
+        }
+    }
+    Ok(Some(session))
+}
+
+/// After a settlement that failed without moving the goal: clear its marker,
+/// so a later path may still settle the attempt. Best-effort.
+pub(super) async fn release_settlement(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card_id: &str,
+    session: &str,
+) {
+    if session.is_empty()
+        || !matches!(
+            goal_state_for_card(pool, card_id).await,
+            Ok(GoalState::InProgress | GoalState::Review)
+        )
+    {
+        return;
+    }
+    let owned = session.to_string();
+    let _ = persist_card_meta(pool, card_id, move |m| {
+        if m.get(SETTLED_SESSION_KEY)
+            .and_then(serde_json::Value::as_str)
+            == Some(owned.as_str())
+        {
+            m.remove(SETTLED_SESSION_KEY);
+        }
+    })
+    .await;
+}
+
 /// The line a worker ends its final message with when every part of its goal
 /// is already met in the code (`NO_CHANGE_NEEDED: <evidence>`).
 pub(super) const NO_CHANGE_MARKER: &str = "NO_CHANGE_NEEDED";

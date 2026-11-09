@@ -26116,10 +26116,15 @@ async fn handle_goal_timeout_stopping_worker(
         // any attempt tip is claimed and falls through to the judging below,
         // so the run never reports it failed with its tips unjudged (b28:
         // pylint-6386, sphinx-7748/8035/9320).
+        // Trial 6 (GS-1, 2026-11-09): a single-owner goal whose current
+        // attempt was already settled is Ready for its next attempt (the
+        // review repair round, an escalation); its tip was judged. Claiming
+        // it here re-judged that tip and parked the goal.
         let holds_a_tip = super::acceptance_landing::filters_mode()
             && headless_dispatch_policy_config().is_some_and(|c| c.auto_land)
             && park != goal_transition::TimeoutPark::AttemptBound
             && !goal_completion_in_flight(card_id)
+            && !(single_owner_mode() && single_owner::current_attempt_settled(&card.metadata_json))
             && best_attempt_tip(&attempt_tips_from_meta(&card.metadata_json)).is_some();
         if holds_a_tip
             && goal_transition::advance_goal_checked(
@@ -27651,6 +27656,10 @@ pub(crate) fn run_scoped_ready_goals(
 /// toward the loop's idle exit. Only then may a never-dispatched card of
 /// this run get its [`DrainDispatchKind::FirstDispatch`].
 #[allow(clippy::too_many_arguments)]
+/// Card key: why the drain's last re-dispatch of the goal did not start it
+/// (`{error, kind, recorded_at}`), for the post-run record.
+pub(crate) const DRAIN_REDISPATCH_REFUSED_METADATA_KEY: &str = "drain_redispatch_refused";
+
 async fn redispatch_ready_goals(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     coordinator_session_id: &str,
@@ -27811,13 +27820,29 @@ async fn redispatch_ready_goals(
                     );
                 }
                 Err(e) => {
-                    tracing::debug!(
+                    // Trial 6 (GS-1, 2026-11-09): a requested single-owner
+                    // repair round was not started and the reason was only
+                    // logged at debug. Say it, and keep it on the card.
+                    tracing::warn!(
                         target: "permagentd::brain",
                         goal_id = %card_id,
                         project_id = %project_id,
                         kind = ?kind,
                         "drain re-dispatch did not start goal: {e}"
                     );
+                    let _ = cards::merge_card_metadata(
+                        pool,
+                        &card_id,
+                        serde_json::json!({
+                            DRAIN_REDISPATCH_REFUSED_METADATA_KEY: {
+                                "error": e.chars().take(600).collect::<String>(),
+                                "kind": format!("{kind:?}"),
+                                "recorded_at": chrono::Utc::now().to_rfc3339(),
+                            }
+                        }),
+                        false,
+                    )
+                    .await;
                     // Lane R26b item 1: do not silently drop a refusal
                     // that is actually the goal's own attempt/token/wall
                     // cap — audit it and give it one honest salvage-or-
@@ -29921,6 +29946,15 @@ pub async fn run_end_salvage_sweep(
         // (Review/Held/Failed/Cancelled/Triage) — leave it exactly where it
         // is.
         if !matches!(state.as_deref(), Some("in_progress") | Some("ready")) {
+            continue;
+        }
+        // Trial 6 (GS-1, 2026-11-09): a single-owner goal Ready after its
+        // attempt was settled waits for its next attempt; its tip was judged,
+        // and claiming it here would only re-judge it (or leave it claimed).
+        if single_owner_mode()
+            && state.as_deref() == Some("ready")
+            && single_owner::current_attempt_settled(&card.metadata_json)
+        {
             continue;
         }
 
@@ -88557,6 +88591,216 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             );
             assert_ne!(state_binding_of(&pool, &card.id).await, "complete");
         }
+    }
+
+    // ── One settlement per attempt (trial 6, GS-1, 2026-11-09) ───────────
+
+    const SETTLE_ONCE_FINDING: &str = "[SPEC] the fourth entry post has no summary table";
+
+    /// The goal waits for its review repair round: Ready, the repair marked,
+    /// the repair failure kind recorded.
+    async fn assert_awaiting_repair(pool: &sqlx::Pool<sqlx::Sqlite>, card_id: &str) {
+        assert_eq!(state_binding_of(pool, card_id).await, "ready");
+        let meta = x4_meta(pool, card_id).await;
+        assert_eq!(
+            meta[single_owner::REVIEW_REPAIR_KEY],
+            serde_json::json!({"round": 1}),
+            "{meta}"
+        );
+        assert_eq!(
+            meta[single_owner::FAILURE_KEY]["kind"],
+            single_owner::REVIEW_REPAIR_KIND,
+            "{meta}"
+        );
+    }
+
+    /// Settling the same single-owner attempt twice judges it once: the second
+    /// call finds the goal already Ready for its repair round and leaves it so
+    /// (it used to re-review the same tip and park the goal).
+    #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy, routing_env)]
+    async fn single_owner_attempt_is_settled_once() {
+        let _policy = take_headless_dispatch_policy_for_test();
+        no_change_policy();
+        let _pipeline = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
+        let _legacy = ModeGuard::set(AcceptanceMode::Legacy);
+        let _score =
+            acceptance_wiring::stub_reviewer_score(Some(0.0), vec![SETTLE_ONCE_FINDING.into()]);
+        let (_repo, _head, pool, card, _decision) = x4_fixture("single-owner-settle-once").await;
+        let session = card.metadata_json["worker_session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        acceptance_wiring::settle_single_owner_attempt(&pool, &card, true)
+            .await
+            .unwrap();
+        assert_eq!(acceptance_wiring::reviewer_score_calls(), 1);
+        assert_awaiting_repair(&pool, &card.id).await;
+        assert_eq!(
+            x4_meta(&pool, &card.id).await[single_owner::SETTLED_SESSION_KEY],
+            session
+        );
+        // The same attempt again, from a second caller's stale copy.
+        acceptance_wiring::settle_single_owner_attempt(&pool, &card, true)
+            .await
+            .unwrap();
+        assert_eq!(acceptance_wiring::reviewer_score_calls(), 1, "judged once");
+        assert_awaiting_repair(&pool, &card.id).await;
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        assert!(single_owner::may_dispatch(&card.metadata_json, false));
+    }
+
+    /// The per-attempt marker and the per-card guard each stop a second
+    /// settlement before anything is judged.
+    #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy, routing_env)]
+    async fn a_settled_or_settling_attempt_is_not_judged_again() {
+        let _policy = take_headless_dispatch_policy_for_test();
+        no_change_policy();
+        let _pipeline = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
+        let _legacy = ModeGuard::set(AcceptanceMode::Legacy);
+        let _score =
+            acceptance_wiring::stub_reviewer_score(Some(0.0), vec![SETTLE_ONCE_FINDING.into()]);
+        let (_repo, _head, pool, card, _decision) = x4_fixture("single-owner-settling").await;
+        // Another settlement of this goal is running.
+        let running = single_owner::SettleGuard::begin(&card.id).expect("first guard");
+        assert!(single_owner::SettleGuard::begin(&card.id).is_none());
+        acceptance_wiring::settle_single_owner_attempt(&pool, &card, true)
+            .await
+            .unwrap();
+        assert_eq!(acceptance_wiring::reviewer_score_calls(), 0);
+        drop(running);
+        // This worker session's attempt was settled before (the goal still in
+        // its attempt's state, as a caller racing the first one sees it).
+        let session = card.metadata_json["worker_session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        persist_card_meta(&pool, &card.id, |m| {
+            m.insert(
+                single_owner::SETTLED_SESSION_KEY.into(),
+                serde_json::json!(session),
+            );
+        })
+        .await
+        .unwrap();
+        acceptance_wiring::settle_single_owner_attempt(&pool, &card, true)
+            .await
+            .unwrap();
+        assert_eq!(acceptance_wiring::reviewer_score_calls(), 0);
+        let meta = x4_meta(&pool, &card.id).await;
+        assert!(meta[single_owner::FAILURE_KEY].is_null(), "{meta}");
+        assert_eq!(state_binding_of(&pool, &card.id).await, "review");
+        // A new attempt (another worker session) is settled as usual.
+        let next = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        let mut other = next.metadata_json.clone();
+        other["worker_session_id"] = serde_json::json!("a-later-attempt");
+        assert!(!single_owner::current_attempt_settled(&other));
+        assert!(single_owner::current_attempt_settled(&next.metadata_json));
+    }
+
+    /// Trial 6's second judgement: after the settle requested the repair
+    /// round, the end-of-drain park (`RunTimeLimit`) claimed the Ready goal
+    /// because it held a tip, re-planned over the judged tip and parked the
+    /// goal. Neither that park nor the re-plan judges a settled attempt now;
+    /// the goal stays Ready for its repair round, which the drain's sweep
+    /// selects.
+    #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy, routing_env)]
+    async fn a_settled_attempt_waiting_for_its_repair_round_is_not_re_judged_at_run_end() {
+        let _policy = take_headless_dispatch_policy_for_test();
+        no_change_policy();
+        let _pipeline = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
+        let _mode = ModeGuard::set(AcceptanceMode::Filters);
+        let _score =
+            acceptance_wiring::stub_reviewer_score(Some(0.0), vec![SETTLE_ONCE_FINDING.into()]);
+        let run_id = "single-owner-run-end";
+        let (_repo, head, pool, card, _decision) = x4_fixture(run_id).await;
+        let session = card.metadata_json["worker_session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        x4_merge(
+            &pool,
+            &card.id,
+            serde_json::json!({
+                ATTEMPT_TIPS_METADATA_KEY: [{
+                    "session_id": session,
+                    "branch": format!("goal/{run_id}"),
+                    "commit": head,
+                    "standing": "checkpoint_with_diff",
+                }],
+            }),
+        )
+        .await;
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        acceptance_wiring::settle_single_owner_attempt(&pool, &card, true)
+            .await
+            .unwrap();
+        assert_eq!(acceptance_wiring::reviewer_score_calls(), 1);
+        assert_awaiting_repair(&pool, &card.id).await;
+
+        // The drain's end-of-drain park of a Ready goal holding a tip.
+        handle_goal_timeout_for(
+            &pool,
+            &card.id,
+            &card.project_id,
+            60,
+            None,
+            Some("coord-session-1"),
+            goal_transition::TimeoutPark::RunTimeLimit,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            acceptance_wiring::reviewer_score_calls(),
+            1,
+            "not re-judged"
+        );
+        assert_awaiting_repair(&pool, &card.id).await;
+
+        // The run-end re-plan over the recorded candidates.
+        let ready = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        match settle_unlanded_tips(&pool, &ready, "run-end sweep", Some("coord-session-1")).await {
+            Some(SalvageOutcome::NotSalvaged { note }) => {
+                assert!(note.contains("already settled"), "{note}")
+            }
+            other => panic!("the settled attempt must not be judged again: {other:?}"),
+        }
+        assert_eq!(
+            acceptance_wiring::reviewer_score_calls(),
+            1,
+            "not re-judged"
+        );
+        assert_awaiting_repair(&pool, &card.id).await;
+
+        // What the drain does next: its stranded-tip net has nothing to judge,
+        // and its re-dispatch sweep selects the goal for the repair round.
+        let ready = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        assert!(!acceptance_wiring::has_unjudged_best_tip(&pool, &ready).await);
+        assert!(single_owner::may_dispatch(&ready.metadata_json, false));
+        let awaited: std::collections::HashSet<String> = [ready.id.clone()].into();
+        assert!(
+            run_scoped_ready_goals(std::slice::from_ref(&ready), &awaited, "coord-session-1")
+                .contains(&ready.id)
+        );
+        let candidate = DrainCandidate {
+            card_id: ready.id.clone(),
+            continuation_pending: headless_unblock_continuation_pending(&ready.metadata_json),
+            send_back_pending: review_send_back_continuation_pending(&ready.metadata_json)
+                || acceptance_escalation_pending(&ready.metadata_json),
+            never_dispatched: false,
+        };
+        assert_eq!(
+            next_drain_dispatches(
+                &[candidate],
+                &std::collections::HashSet::new(),
+                &DrainSweepLedger::default(),
+                DEFAULT_HEADLESS_MAX_REDISPATCH,
+                false,
+            ),
+            vec![(ready.id.clone(), DrainDispatchKind::Budgeted)]
+        );
     }
 
     //

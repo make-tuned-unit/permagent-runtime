@@ -2064,7 +2064,36 @@ async fn plan_landing(
 
 /// Settle every completed single-owner attempt, including a stalled worker's
 /// checkpoint. Do not enter hold/review/continuation recovery on this path.
+///
+/// Once per attempt (trial 6, GS-1, 2026-11-09): under a per-card guard, a
+/// goal that already left the attempt (Ready, Failed, ...) or whose current
+/// worker session was already settled ([`single_owner::SETTLED_SESSION_KEY`])
+/// returns at once, so a second caller never judges the same tip again.
 pub(super) async fn settle_single_owner_attempt(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card: &cards::Card,
+    auto_land_allowed: bool,
+) -> Result<(), String> {
+    let Some(_settling) = single_owner::SettleGuard::begin(&card.id) else {
+        tracing::info!(
+            target: "permagentd::brain",
+            goal_id = %card.id,
+            "single_owner: another settlement of this goal is running; not settling it twice"
+        );
+        return Ok(());
+    };
+    let Some(session) = single_owner::claim_settlement(pool, &card.id).await? else {
+        return Ok(());
+    };
+    let settled = settle_claimed_single_owner_attempt(pool, card, auto_land_allowed).await;
+    if settled.is_err() {
+        single_owner::release_settlement(pool, &card.id, &session).await;
+    }
+    settled
+}
+
+/// [`settle_single_owner_attempt`]'s body, once the attempt is claimed.
+async fn settle_claimed_single_owner_attempt(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     card: &cards::Card,
     auto_land_allowed: bool,
@@ -3338,6 +3367,32 @@ async fn salvage_by_filter_at(
     let fresh = fresh_card(pool, &card.id)
         .await
         .unwrap_or_else(|| card.clone());
+    // Trial 6 (GS-1, 2026-11-09): in the single-owner pipeline an attempt is
+    // settled once. A run-end or park path that re-plans over a tip whose
+    // attempt was already settled would pay for a second review of the same
+    // commit and, on its withheld branch, park a goal waiting for its repair
+    // round.
+    if single_owner_mode() {
+        let attempt = session.clone().or_else(|| {
+            fresh
+                .metadata_json
+                .get("worker_session_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        });
+        if let Some(attempt) = attempt
+            .as_deref()
+            .filter(|attempt| single_owner::attempt_settled(&fresh.metadata_json, attempt))
+        {
+            let note = format!(
+                "single_owner: attempt {attempt} was already settled; its tip {} is not judged \
+                 again ({verify_note})",
+                short(&sha)
+            );
+            tracing::info!(target: "permagentd::brain", goal_id = %card.id, "{note}");
+            return SalvageOutcome::NotSalvaged { note };
+        }
+    }
     let context = goal_diff_context(pool, &fresh, &dir, false).await;
     let Some((diff, _source)) = measure_goal_diff_at(
         &dir,
