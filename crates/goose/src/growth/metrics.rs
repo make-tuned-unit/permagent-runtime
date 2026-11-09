@@ -1665,6 +1665,12 @@ mod tests {
             ],
         )
         .await;
+        // The schema now adds `device` (snippet v3); drop it to stand for a
+        // database that schema has not reached yet.
+        sqlx::query("ALTER TABLE analytics_events DROP COLUMN device")
+            .execute(&pool)
+            .await
+            .unwrap();
         let mobile = MetricScope::parse("device:mobile");
         // No silent fallback to the whole site.
         assert!(load_window(
@@ -1684,7 +1690,7 @@ mod tests {
                 .contains("device")
         );
 
-        // Phase 5 adds the column; once it exists the scope applies.
+        // Once the column exists (snippet v3), the scope applies.
         sqlx::query("ALTER TABLE analytics_events ADD COLUMN device TEXT")
             .execute(&pool)
             .await
