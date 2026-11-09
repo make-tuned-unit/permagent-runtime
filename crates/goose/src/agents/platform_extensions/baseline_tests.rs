@@ -1055,6 +1055,13 @@ struct RunResult {
     end: RunEnd,
 }
 
+impl RunResult {
+    /// The command ran to an exit (its output is its own, not a harness note).
+    fn end_is_exit(&self) -> bool {
+        matches!(self.end, RunEnd::Exited)
+    }
+}
+
 /// Run `command` through `sh -c` in `cwd` with `env` on top of the inherited
 /// environment and the per-run bytecode isolation verify gives every check.
 async fn run_command(
@@ -4351,6 +4358,200 @@ async fn js_touched_with_deadline(
     Some(out)
 }
 
+// --- step 2b: checks an UNCERTAIN reviewer asked for --------------------------
+
+/// Most checks one evidence round runs.
+pub const REVIEW_EVIDENCE_MAX_CHECKS: usize = 3;
+/// Longest one check may run.
+pub const REVIEW_EVIDENCE_CHECK_SECS: u64 = 120;
+/// Most characters of one check's output the reviewer is shown (the tail).
+const REVIEW_EVIDENCE_OUTPUT_CHARS: usize = 3_000;
+
+/// One check a reviewer asked the harness to run, and what came of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EvidenceRun {
+    /// What the reviewer said the check would show.
+    pub what: String,
+    pub command: String,
+    /// `exit <code>`, `timed out after <n>s`, `stopped: <why>`,
+    /// `refused: <why>` or `not run: <why>`.
+    pub outcome: String,
+    /// The tail of its combined output; empty when it did not run.
+    pub output: String,
+}
+
+impl EvidenceRun {
+    fn not_run(what: &str, command: &str, outcome: String) -> Self {
+        Self {
+            what: what.to_string(),
+            command: command.to_string(),
+            outcome,
+            output: String::new(),
+        }
+    }
+
+    /// Whether the command ran to an exit.
+    pub fn ran(&self) -> bool {
+        self.outcome.starts_with("exit ")
+    }
+}
+
+/// Step 2b (Astra 2026-11-08: "UNCERTAIN: collect the identified missing
+/// evidence once; if unresolved, escalate"): run the checks an UNCERTAIN
+/// reviewer named (`(what, command)` pairs, at most
+/// [`REVIEW_EVIDENCE_MAX_CHECKS`]) on a throwaway detached checkout of `head`.
+///
+/// - **Environment:** the worker tree's prepared environment, its generated
+///   files and `node_modules` views ([`mirror_generated`]), the checkout
+///   first on `PYTHONPATH`.
+/// - **Limits:** each check runs under the kernel network sandbox with
+///   [`REVIEW_EVIDENCE_CHECK_SECS`], and all of them before `deadline`.
+/// - **Refusals:** a check `write_jail::review_evidence_refusal` refuses is
+///   recorded and never run.
+/// - **Isolation:** the worker's tree is never touched, and the checkout is
+///   removed on every path.
+/// - **No sandbox on this platform:** nothing runs.
+pub async fn run_review_evidence(
+    worktree: &Path,
+    head: &str,
+    requests: &[(String, String)],
+    deadline: Instant,
+) -> Vec<EvidenceRun> {
+    let requests = &requests[..requests.len().min(REVIEW_EVIDENCE_MAX_CHECKS)];
+    let none_run = |why: &str| -> Vec<EvidenceRun> {
+        requests
+            .iter()
+            .map(|(what, command)| EvidenceRun::not_run(what, command, format!("not run: {why}")))
+            .collect()
+    };
+    if requests.is_empty() {
+        return Vec::new();
+    }
+    let Some(sandbox) = super::developer::shell::network_sandbox_launcher() else {
+        return none_run("this platform has no network sandbox to run it under");
+    };
+    let scratch = match tempfile::Builder::new()
+        .prefix("permagent-review-evidence-")
+        .tempdir()
+    {
+        Ok(scratch) => scratch,
+        Err(error) => return none_run(&format!("no scratch directory: {error}")),
+    };
+    let dest = scratch.path().join("candidate");
+    if let Err(error) = add_detached(worktree, &dest, head).await {
+        remove_detached(worktree, &dest).await;
+        return none_run(&format!("the candidate could not be checked out: {error}"));
+    }
+    let kind = if has_python_project_marker(&dest) {
+        RunnerKind::Pytest
+    } else {
+        RunnerKind::Other
+    };
+    let mut env = run_env(&dest, worktree, kind);
+    env.push(("PERMAGENT_EVIDENCE_SANDBOX".into(), sandbox.into()));
+    env.push((
+        "PERMAGENT_EVIDENCE_PROFILE".into(),
+        super::developer::shell::NETWORK_FENCE_PROFILE.into(),
+    ));
+    let mut runs = Vec::with_capacity(requests.len());
+    for (what, command) in requests {
+        if let Some(why) =
+            crate::security::write_jail::review_evidence_refusal(command, &dest, worktree)
+        {
+            runs.push(EvidenceRun::not_run(
+                what,
+                command,
+                format!("refused: {why}"),
+            ));
+            continue;
+        }
+        let secs = deadline
+            .saturating_duration_since(Instant::now())
+            .as_secs()
+            .min(REVIEW_EVIDENCE_CHECK_SECS);
+        if secs == 0 {
+            runs.push(EvidenceRun::not_run(
+                what,
+                command,
+                "not run: no review time was left".into(),
+            ));
+            continue;
+        }
+        let mut env = env.clone();
+        env.push(("PERMAGENT_EVIDENCE_COMMAND".into(), command.clone()));
+        // The command travels in the environment, so no quoting can break
+        // out of the sandboxed shell.
+        let run = run_command(
+            r#"exec "$PERMAGENT_EVIDENCE_SANDBOX" -p "$PERMAGENT_EVIDENCE_PROFILE" /bin/sh -c "$PERMAGENT_EVIDENCE_COMMAND""#,
+            &dest,
+            &env,
+            secs,
+        )
+        .await;
+        let outcome = match &run.end {
+            RunEnd::Exited => match run.exit {
+                Some(code) => format!("exit {code}"),
+                None => "stopped: ended by a signal".to_string(),
+            },
+            RunEnd::TimedOut if run.output.is_empty() => format!("timed out after {secs}s"),
+            RunEnd::TimedOut => format!("stopped: {}", run.output.lines().next().unwrap_or("")),
+            RunEnd::SpawnError(error) => format!("not run: {error}"),
+        };
+        let output = if run.end_is_exit() {
+            output_tail(
+                &ANSI_RE.replace_all(&run.output, ""),
+                REVIEW_EVIDENCE_OUTPUT_CHARS,
+            )
+        } else {
+            String::new()
+        };
+        runs.push(EvidenceRun {
+            what: what.clone(),
+            command: command.clone(),
+            outcome,
+            output,
+        });
+    }
+    remove_detached(worktree, &dest).await;
+    runs
+}
+
+/// The last `max_chars` characters of `text`, marked when cut.
+fn output_tail(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.trim_end().to_string();
+    }
+    let tail: String = text.chars().skip(count - max_chars).collect();
+    format!(
+        "[… {} earlier characters cut]\n{}",
+        count - max_chars,
+        tail.trim_end()
+    )
+}
+
+/// The `REQUESTED_EVIDENCE` section body for the reviewer: each check, how it
+/// ended and its output, stated as the harness's own run.
+pub fn render_review_evidence(runs: &[EvidenceRun]) -> String {
+    let mut out = String::from(
+        "The harness ran these checks itself, once, on a throwaway checkout of the exact \
+         candidate under review, with no network. Outputs are the commands' own.\n",
+    );
+    for (index, run) in runs.iter().enumerate() {
+        out.push_str(&format!(
+            "\nCHECK {n}: {what}\n$ {command}\nRESULT: {outcome}\n",
+            n = index + 1,
+            what = run.what,
+            command = run.command,
+            outcome = run.outcome,
+        ));
+        if !run.output.is_empty() {
+            out.push_str(&format!("OUTPUT:\n{}\n", run.output));
+        }
+    }
+    out
+}
+
 #[cfg(unix)]
 fn link_dir(target: &Path, link: &Path) {
     let _ = std::os::unix::fs::symlink(target, link);
@@ -6672,6 +6873,76 @@ exit $failed
         assert!(js.newly_failing().comparable);
         assert!(js.newly_failing().new.is_empty());
         assert!(js.reason.starts_with("base not run"), "{}", js.reason);
+    }
+
+    /// Step 2b: the checks an UNCERTAIN reviewer asked for run on a throwaway
+    /// checkout of the exact candidate commit (not the worker's dirty tree),
+    /// what they write stays there, a refused check never runs, the exit code
+    /// is reported as it is, and nothing runs once the review time is spent.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn step2b_review_evidence_runs_on_a_throwaway_checkout_of_the_candidate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["config", "user.email", "t@t.t"]);
+        git(&repo, &["config", "user.name", "t"]);
+        std::fs::write(repo.join("value.txt"), "SEED\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "seed"]);
+        std::fs::write(repo.join("value.txt"), "CANDIDATE\n").unwrap();
+        git(&repo, &["commit", "-q", "-am", "candidate"]);
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+        // The worker's tree moved on after the reviewed commit.
+        std::fs::write(repo.join("value.txt"), "DIRTY\n").unwrap();
+        let ask = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(w, c)| (w.to_string(), c.to_string()))
+                .collect()
+        };
+        let later = Instant::now() + Duration::from_secs(60);
+        let runs = run_review_evidence(
+            &repo,
+            &head,
+            &ask(&[
+                ("the candidate's value", "cat value.txt"),
+                (
+                    "a write stays in the copy",
+                    "echo made > created.txt && cat created.txt",
+                ),
+                ("the upstream fix", "curl -sSL https://example.com/fix.diff"),
+                ("a fourth check is dropped", "true"),
+            ]),
+            later,
+        )
+        .await;
+        assert_eq!(runs.len(), REVIEW_EVIDENCE_MAX_CHECKS);
+        assert_eq!(runs[0].outcome, "exit 0", "{runs:?}");
+        assert_eq!(runs[0].output, "CANDIDATE");
+        assert!(runs[0].ran());
+        assert_eq!(runs[1].outcome, "exit 0", "{runs:?}");
+        assert_eq!(runs[1].output, "made");
+        assert!(!repo.join("created.txt").exists());
+        assert!(runs[2].outcome.starts_with("refused:"), "{runs:?}");
+        assert!(runs[2].outcome.contains("curl"));
+        assert!(runs[2].output.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("value.txt")).unwrap(),
+            "DIRTY\n"
+        );
+        assert!(!git(&repo, &["worktree", "list"]).contains("permagent-review-evidence-"));
+        let failed =
+            run_review_evidence(&repo, &head, &ask(&[("it fails", "exit 3")]), later).await;
+        assert_eq!(failed[0].outcome, "exit 3");
+        let late =
+            run_review_evidence(&repo, &head, &ask(&[("too late", "true")]), Instant::now()).await;
+        assert_eq!(late[0].outcome, "not run: no review time was left");
+        let text = render_review_evidence(&runs);
+        assert!(text.contains("CHECK 1: the candidate's value\n$ cat value.txt\nRESULT: exit 0"));
+        assert!(text.contains("OUTPUT:\nCANDIDATE"));
+        assert!(text.contains("RESULT: refused:"));
     }
 
     #[tokio::test]

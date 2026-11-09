@@ -1256,35 +1256,42 @@ fn flag_matches(arg: &str, flag: &str) -> bool {
     arg == flag || (flag.starts_with("--") && arg.starts_with(&format!("{flag}=")))
 }
 
+/// The command one shell segment runs: the index of its command word, its
+/// normalised base name and its arguments. `VAR=value` prefixes and plain
+/// wrappers (`env`, `nohup`, …) are skipped, and `python3 -m pip …` is pip.
+/// `None` for a segment with no command word.
+fn segment_command(words: &[String]) -> Option<(usize, String, &[String])> {
+    let mut start = 0;
+    while let Some(word) = words.get(start) {
+        let is_assignment = word
+            .split_once('=')
+            .is_some_and(|(name, _)| !name.is_empty() && !name.starts_with('-'));
+        if is_assignment || COMMAND_WRAPPERS.contains(&command_base_name(word)) {
+            start += 1;
+        } else {
+            break;
+        }
+    }
+    let first = words.get(start)?;
+    let mut base = normalized_command(command_base_name(first)).to_string();
+    let mut args: &[String] = &words[start + 1..];
+    if is_python_interpreter(&base) && args.first().map(String::as_str) == Some("-m") {
+        if let Some(module) = args.get(1) {
+            base = normalized_command(module).to_string();
+            args = &args[2..];
+        }
+    }
+    Some((start, base, args))
+}
+
 /// K2: the first host-install form in `command`, if any. Public so the
 /// bootstrap (`worktree_env`) holds its own planned commands to the same rules.
 pub fn host_install_violation(command: &str) -> Option<HostInstallDenial> {
     for segment in segments(tokenize(command)) {
         let words = &segment.words;
-        // Skip `VAR=value` prefixes and plain wrappers (`env`, `nohup`, …).
-        let mut start = 0;
-        while let Some(word) = words.get(start) {
-            let is_assignment = word
-                .split_once('=')
-                .is_some_and(|(name, _)| !name.is_empty() && !name.starts_with('-'));
-            if is_assignment || COMMAND_WRAPPERS.contains(&command_base_name(word)) {
-                start += 1;
-            } else {
-                break;
-            }
-        }
-        let Some(first) = words.get(start) else {
+        let Some((start, base, args)) = segment_command(words) else {
             continue;
         };
-        let mut base = normalized_command(command_base_name(first)).to_string();
-        let mut args: &[String] = &words[start + 1..];
-        // `python3 -m pip …` is pip.
-        if is_python_interpreter(&base) && args.first().map(String::as_str) == Some("-m") {
-            if let Some(module) = args.get(1) {
-                base = normalized_command(module).to_string();
-                args = &args[2..];
-            }
-        }
         let operands: Vec<&str> = args
             .iter()
             .map(String::as_str)
@@ -1516,6 +1523,155 @@ pub fn read_fence_violation(
         }
     }
     None
+}
+
+// ── Step 2b: checks a reviewer asks the harness to run ─────────────────────
+//
+// A goal reviewer has no tools. When its verdict is UNCERTAIN because nothing
+// it was shown proves the change works, it may name up to three checks; the
+// harness runs them once, on a throwaway checkout of the candidate under the
+// kernel network sandbox, and asks it again with their output. The command
+// comes from a model that read repository text, so it is held to stricter
+// rules than a worker's shell, on every run, product or benchmark: no path
+// outside the checkout, the worker's environment, system toolchain dirs and
+// PATH (unlike a worker's read fence, temp dirs are NOT allowed: benchmark
+// runs keep their logs there), no package installs, no network clients and
+// no git operation that reaches a remote or changes configuration. Like the
+// read fence this is a structural check over the command text; the kernel
+// network sandbox the checks run under is the hard guarantee for network.
+
+/// Commands an evidence check may not run: network clients, privilege and
+/// desktop automation.
+const EVIDENCE_REFUSED_COMMANDS: &[&str] = &[
+    "curl",
+    "wget",
+    "ssh",
+    "scp",
+    "sftp",
+    "rsync",
+    "nc",
+    "ncat",
+    "netcat",
+    "telnet",
+    "ftp",
+    "gh",
+    "sudo",
+    "su",
+    "doas",
+    "open",
+    "osascript",
+    "security",
+];
+
+/// Git subcommands an evidence check may not run.
+const EVIDENCE_REFUSED_GIT: &[&str] = &[
+    "fetch",
+    "pull",
+    "push",
+    "clone",
+    "remote",
+    "ls-remote",
+    "submodule",
+    "config",
+    "credential",
+];
+
+/// Package managers and the subcommands of theirs that install or fetch.
+const EVIDENCE_INSTALL_FORMS: &[(&[&str], &[&str])] = &[
+    (
+        &["npm", "pnpm", "yarn", "bun"],
+        &[
+            "install", "i", "ci", "add", "update", "upgrade", "link", "dlx",
+        ],
+    ),
+    (
+        &["pip", "uv", "poetry", "pipenv", "conda", "mamba", "pipx"],
+        &["install", "add", "sync", "download", "lock", "update"],
+    ),
+    (&["cargo"], &["install", "add", "update", "fetch"]),
+    (&["go"], &["get", "install", "mod"]),
+    (&["gem", "bundle"], &["install", "update", "add"]),
+    (&["brew", "apt", "apt-get", "yum", "dnf", "port"], &[]),
+];
+
+/// Why the check `command` an UNCERTAIN reviewer asked for may not run in
+/// `checkout` (a detached checkout of the candidate made from `worktree`,
+/// whose prepared environment it borrows), or `None` when it may. See the
+/// section note above.
+pub fn review_evidence_refusal(command: &str, checkout: &Path, worktree: &Path) -> Option<String> {
+    if command.trim().is_empty() {
+        return Some("the command is empty".to_string());
+    }
+    if let Some(denial) = host_install_violation(command) {
+        return Some(format!("it installs software ({})", denial.rule_id));
+    }
+    for segment in segments(tokenize(command)) {
+        let Some((_, base, args)) = segment_command(&segment.words) else {
+            continue;
+        };
+        if EVIDENCE_REFUSED_COMMANDS.contains(&base.as_str()) {
+            return Some(format!("`{base}` reaches the network or the host"));
+        }
+        let operand = first_operand(&base, args);
+        if base == "git" && EVIDENCE_REFUSED_GIT.contains(&operand) {
+            return Some(format!(
+                "`git {operand}` reaches a remote or changes git settings"
+            ));
+        }
+        let installs = EVIDENCE_INSTALL_FORMS
+            .iter()
+            .any(|(commands, subcommands)| {
+                commands.contains(&base.as_str())
+                    && (subcommands.is_empty() || subcommands.contains(&operand))
+            });
+        if installs {
+            return Some(format!("`{base} {operand}` installs or fetches packages"));
+        }
+    }
+    read_fence_violation(
+        command,
+        checkout,
+        &evidence_allowed_roots(checkout, worktree),
+    )
+    .map(|denied| {
+        format!(
+            "`{}` resolves to {}, outside the candidate checkout",
+            denied.raw,
+            denied.resolved.display()
+        )
+    })
+}
+
+/// The first operand of `base`'s arguments; for git, past the global options
+/// that take a value (`git -C dir pull` is `pull`).
+fn first_operand<'a>(base: &str, args: &'a [String]) -> &'a str {
+    let mut words = args.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        if base == "git" && matches!(word, "-C" | "-c" | "--git-dir" | "--work-tree") {
+            words.next();
+            continue;
+        }
+        if !word.starts_with('-') {
+            return word;
+        }
+    }
+    ""
+}
+
+/// What an evidence check may name ([`review_evidence_refusal`]): the
+/// checkout, the worker's environment dir, system toolchain dirs and every
+/// absolute `PATH` entry. No temp dirs, no operator allowlist.
+fn evidence_allowed_roots(checkout: &Path, worktree: &Path) -> Vec<PathBuf> {
+    use crate::agents::platform_extensions::worktree_env::{worker_env_dir_for, EnvLayout};
+    let mut roots = vec![checkout.to_path_buf()];
+    if let Some(dir) = worker_env_dir_for(&EnvLayout::from_state_root(), worktree) {
+        roots.push(dir);
+    }
+    roots.extend(READ_FENCE_SYSTEM_ROOTS.iter().map(PathBuf::from));
+    if let Some(path) = std::env::var_os("PATH") {
+        roots.extend(std::env::split_paths(&path).filter(|p| p.is_absolute()));
+    }
+    roots
 }
 
 /// The refusal text for a read-fence denial, in the Y4c shape: who refuses,
@@ -2967,5 +3123,57 @@ mod tests {
             "this run keeps the worker inside its checkout; paths outside it are not available"
         ));
         assert!(reason.contains("/srv/x"));
+    }
+
+    /// Step 2b: a check an UNCERTAIN reviewer asks for runs only when it
+    /// stays in the candidate checkout, installs nothing and reaches no
+    /// network or remote; temp dirs are outside, unlike a worker's fence.
+    #[test]
+    fn step2b_review_evidence_checks_are_held_to_the_strict_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let worktree = tmp.path().join("wt");
+        let checkout = tmp.path().join("checkout");
+        std::fs::create_dir_all(checkout.join("src")).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        for allowed in [
+            "python -c \"import pkg; print(pkg.f(2))\"",
+            "npx vitest run src/a.test.ts",
+            "python -m pytest tests/test_a.py -k round",
+            "PYTHONHASHSEED=0 python3 -m pytest tests",
+            "cat src/a.py",
+            "npm run build",
+            "npm test",
+            "cd src && node -e \"console.log(1)\"",
+            "git log -1 --stat",
+            "cargo test -p x",
+            "go test ./...",
+        ] {
+            assert_eq!(
+                review_evidence_refusal(allowed, &checkout, &worktree),
+                None,
+                "{allowed}"
+            );
+        }
+        for (refused, says) in [
+            ("", "empty"),
+            ("curl -sSL https://example.com/fix.diff", "curl"),
+            ("git fetch origin", "git fetch"),
+            ("git -C . pull", "git pull"),
+            ("pip install requests", "install"),
+            ("python3 -m pip install x", "install"),
+            ("npm install", "npm install"),
+            ("cd src && npm ci", "npm ci"),
+            ("brew list", "brew"),
+            ("sudo ls", "sudo"),
+            (
+                "cat /tmp/other-run/answers.json",
+                "outside the candidate checkout",
+            ),
+            ("ls ../../..", "outside the candidate checkout"),
+        ] {
+            let why = review_evidence_refusal(refused, &checkout, &worktree)
+                .unwrap_or_else(|| panic!("`{refused}` must be refused"));
+            assert!(why.contains(says), "`{refused}`: {why}");
+        }
     }
 }

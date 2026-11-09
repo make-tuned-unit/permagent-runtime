@@ -305,7 +305,31 @@ pub struct ReviewOutcome {
     /// one.
     #[serde(default)]
     pub expected_behaviour_checked: Option<ExpectedBehaviourChecked>,
+    /// Step 2b: the checks an UNCERTAIN reviewer asked the harness to run
+    /// (`EVIDENCE_NEEDED` lines), at most [`MAX_EVIDENCE_REQUESTS`].
+    #[serde(default)]
+    pub evidence_requests: Vec<EvidenceRequest>,
 }
+
+/// Step 2b (Astra 2026-11-08: "UNCERTAIN: collect the identified missing
+/// evidence once; if unresolved, escalate"): one check a reviewer, which has
+/// no tools, asks the harness to run so it can decide. Parsed from an
+/// `EVIDENCE_NEEDED <what it would show> | <one shell command>` line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceRequest {
+    /// What the reviewer says the check would show.
+    pub what: String,
+    /// The command, run from the candidate checkout's root.
+    pub command: String,
+}
+
+/// Most `EVIDENCE_NEEDED` lines read from one reply; later ones are dropped.
+pub const MAX_EVIDENCE_REQUESTS: usize = 3;
+/// The label of the step 2b line.
+pub const EVIDENCE_NEEDED_LABEL: &str = "EVIDENCE_NEEDED";
+/// The data section that carries the harness's runs of those checks back to
+/// the reviewer.
+pub const REQUESTED_EVIDENCE_SECTION: &str = "REQUESTED_EVIDENCE";
 
 /// AG4 (b7/b6 forensics): the reviewer's answer to "which assertion in the
 /// diff checks the behaviour the issue expects". Four reviewers approved
@@ -766,6 +790,7 @@ fn parse_verdict_value(value: &str) -> Option<Verdict> {
 /// - `EXPECTED_BEHAVIOUR_CHECKED: <expected behaviour> — <assertion in the diff, or NONE>` (AG4)
 /// - `FINDING <LENS> | <summary> | <concrete failing input or path>`
 /// - `CALLSITE <symbol> | <file:line> | UPDATED|UNAFFECTED|MISSED | <note>` (E7)
+/// - `EVIDENCE_NEEDED <what it would show> | <one shell command>` (step 2b)
 pub fn parse_review(raw: &str) -> ReviewOutcome {
     let (outcome, problem) = parse_review_with_problem(raw);
     if let Some(problem) = problem {
@@ -790,6 +815,7 @@ pub fn parse_review_with_problem(raw: &str) -> (ReviewOutcome, Option<ReviewPars
     let mut findings: Vec<ReviewFinding> = Vec::new();
     let mut call_sites: Vec<CallSiteVerdict> = Vec::new();
     let mut expected_behaviour_checked: Option<ExpectedBehaviourChecked> = None;
+    let mut evidence_requests: Vec<EvidenceRequest> = Vec::new();
 
     let visible = strip_reasoning_blocks(raw);
     for line in visible.lines() {
@@ -820,6 +846,12 @@ pub fn parse_review_with_problem(raw: &str) -> (ReviewOutcome, Option<ReviewPars
             if let Some(f) = parse_finding(rest) {
                 findings.push(f);
             }
+        } else if let Some(rest) = trimmed.strip_prefix(EVIDENCE_NEEDED_LABEL) {
+            if evidence_requests.len() < MAX_EVIDENCE_REQUESTS {
+                if let Some(request) = parse_evidence_request(rest) {
+                    evidence_requests.push(request);
+                }
+            }
         }
     }
 
@@ -835,9 +867,21 @@ pub fn parse_review_with_problem(raw: &str) -> (ReviewOutcome, Option<ReviewPars
             findings,
             call_sites,
             expected_behaviour_checked,
+            evidence_requests,
         },
         problem,
     )
+}
+
+/// The tail of an `EVIDENCE_NEEDED <what> | <command>` line (an optional `:`
+/// after the label, backticks around the command). `None` when either part
+/// is empty.
+fn parse_evidence_request(rest: &str) -> Option<EvidenceRequest> {
+    let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '*' | '_'));
+    let (what, command) = rest.split_once('|')?;
+    let what = undecorate(what).to_string();
+    let command = command.trim().trim_matches('`').trim().to_string();
+    (!what.is_empty() && !command.is_empty()).then_some(EvidenceRequest { what, command })
 }
 
 /// Parse the tail of a `FINDING <LENS> | <summary> | <evidence>` line. Returns
@@ -1747,6 +1791,7 @@ Rules:
 - VERIFICATION: if BEGIN_VERIFICATION shows only smoke checks (compile, parse, import, lint, type-check), no bound verify run, or acceptance criteria that did not run, nothing has shown that the changed behaviour works. Do not APPROVE on the strength of that verification, and never on checks you were told will run later. Answer UNCERTAIN when the diff and the sections do not let you confirm the behaviour yourself. The harness enforces this: an APPROVE over such verification is recorded as UNCERTAIN.
 - ISSUE BEHAVIOUR: if the task section carries "Issue expected behaviour", a check the worker wrote is worth only what it asserts. Find the assertion or command IN THE DIFF that checks that expected behaviour at the entry points the issue names, and quote it in the EXPECTED_BEHAVIOUR_CHECKED line. If none does, write NONE there; an APPROVE with NONE is recorded as UNCERTAIN. A check that asserts the worker's own reading of the issue, or calls an internal helper instead of what the issue calls, is NONE.
 - SCOPE: every hunk of the diff must trace to a sentence of the issue. Name each hunk that does not (an option, a branch, a behaviour the issue never asks for) in a FINDING SPEC line whose claim starts with `SCOPE:`, citing its file:line.
+- EVIDENCE: you cannot run anything, but the harness can, once. When your verdict is UNCERTAIN because nothing you were shown proves the changed behaviour works, add up to 3 EVIDENCE_NEEDED lines, each naming what it would show and ONE shell command that shows it, run from the repository root of a throwaway copy of the candidate: a test file or test name, a `python -c` or `node -e` one-liner calling the changed code, a build. No network, no package installs, no paths outside the repository, under 2 minutes each. The harness runs them and asks you again with their output in a BEGIN_REQUESTED_EVIDENCE section. Those outputs are the harness's own runs, not the author's claims: judge with them, and if they still do not settle it, answer UNCERTAIN.
 
 Output EXACTLY this block and nothing else:
 
@@ -1755,6 +1800,7 @@ CHECKED: <one line naming what you actually examined>
 EXPECTED_BEHAVIOUR_CHECKED: <the issue's expected behaviour in one line> — <the assertion or command in the diff that checks it, or NONE> (only when the task section carries "Issue expected behaviour"; otherwise omit this line)
 FINDING <LENS> | <file:line or symbol it concerns> | <one-line claim> | <the input that fails, or the file:line that should have changed>
 CALLSITE <symbol> | <file>[:line] | UPDATED|UNAFFECTED|MISSED | <one-line note>
+EVIDENCE_NEEDED <what it would show> | <one shell command> (only with UNCERTAIN; at most 3)
 
 Emit one FINDING line per concrete problem (zero for APPROVE). <LENS> is one of CORRECTNESS, SECURITY, PERFORMANCE, SPEC, TEST_INTEGRITY, CALL_SITE_COMPLETENESS. Emit one CALLSITE line per changed symbol per FILE named in a BEGIN_CALL_SITES section, when that section is present and lists any — the line number is optional and one line covers every site listed for that file (zero CALLSITE lines when the section is absent, empty, or says no signature changes were detected)."#;
 
@@ -3928,6 +3974,7 @@ mod tests {
             findings,
             call_sites: Vec::new(),
             expected_behaviour_checked: None,
+            evidence_requests: Vec::new(),
         }
     }
 
@@ -4714,6 +4761,7 @@ mod tests {
             findings: Vec::new(),
             call_sites,
             expected_behaviour_checked: None,
+            evidence_requests: Vec::new(),
         }
     }
 
@@ -6390,5 +6438,46 @@ diff --git a/tests/test_ext_autodoc.py b/tests/test_ext_autodoc.py\n\
                 SecondOpinionDecision::Skip(why)
             );
         }
+    }
+
+    /// Step 2b: an UNCERTAIN reviewer's `EVIDENCE_NEEDED` lines are read
+    /// whatever the decoration, at most three, and a line missing either
+    /// part is dropped.
+    #[test]
+    fn step2b_evidence_requests_are_parsed_from_an_uncertain_reply() {
+        let raw = "VERDICT: UNCERTAIN\n\
+                   CHECKED: the diff of src/compare.tsx\n\
+                   EVIDENCE_NEEDED the table renders above the fold | `npx vitest run src/Compare.test.tsx`\n\
+                   - **EVIDENCE_NEEDED:** the helper rounds half up | python -c \"from pkg import r; print(r(2.5))\"\n\
+                   EVIDENCE_NEEDED no command here |\n\
+                   EVIDENCE_NEEDED | ls\n\
+                   EVIDENCE_NEEDED the build passes | npm run build\n\
+                   EVIDENCE_NEEDED one too many | npm test\n";
+        let outcome = parse_review(raw);
+        assert_eq!(outcome.verdict, Verdict::Uncertain);
+        assert_eq!(
+            outcome.evidence_requests,
+            vec![
+                EvidenceRequest {
+                    what: "the table renders above the fold".into(),
+                    command: "npx vitest run src/Compare.test.tsx".into(),
+                },
+                EvidenceRequest {
+                    what: "the helper rounds half up".into(),
+                    command: "python -c \"from pkg import r; print(r(2.5))\"".into(),
+                },
+                EvidenceRequest {
+                    what: "the build passes".into(),
+                    command: "npm run build".into(),
+                },
+            ]
+        );
+        assert!(parse_review("VERDICT: APPROVE\nCHECKED: x")
+            .evidence_requests
+            .is_empty());
+        // The prompt asks for them, and says what comes back.
+        assert!(REVIEW_SYSTEM_PROMPT
+            .contains("EVIDENCE_NEEDED <what it would show> | <one shell command>"));
+        assert!(REVIEW_SYSTEM_PROMPT.contains("BEGIN_REQUESTED_EVIDENCE"));
     }
 }

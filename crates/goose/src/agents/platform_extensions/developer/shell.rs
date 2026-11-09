@@ -861,6 +861,14 @@ pub(crate) fn network_fence_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// The kernel network sandbox launcher this platform has (macOS
+/// `sandbox-exec`, run with [`NETWORK_FENCE_PROFILE`]), whatever the fence
+/// setting. Step 2b's review evidence checks always run under it.
+pub(crate) fn network_sandbox_launcher() -> Option<&'static str> {
+    (cfg!(target_os = "macos") && std::path::Path::new(SANDBOX_EXEC).exists())
+        .then_some(SANDBOX_EXEC)
+}
+
 /// The sandbox launcher to wrap a child in, when the fence applies: the fence
 /// is on, the child runs inside a goal worktree, and the platform has one.
 fn network_fence_wrapper(working_dir: Option<&std::path::Path>) -> Option<&'static str> {
@@ -874,8 +882,8 @@ fn network_fence_wrapper_for(in_goal_worktree: bool, enabled: bool) -> Option<&'
     if !(enabled && in_goal_worktree) {
         return None;
     }
-    if cfg!(target_os = "macos") && std::path::Path::new(SANDBOX_EXEC).exists() {
-        return Some(SANDBOX_EXEC);
+    if let Some(sandbox) = network_sandbox_launcher() {
+        return Some(sandbox);
     }
     static WARNED: std::sync::Once = std::sync::Once::new();
     WARNED.call_once(|| {

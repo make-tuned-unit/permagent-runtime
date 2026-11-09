@@ -41561,6 +41561,7 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
     } else {
         Vec::new()
     };
+    let evidence = ReviewEvidenceSlot::default();
     let call = ReviewCallContext {
         card_id: &card.id,
         prompt: &prompt,
@@ -41574,6 +41575,7 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
         call_timeout,
         budget: &budget,
         ebc_sources: &ebc_sources,
+        evidence: &evidence,
     };
     // User ruling 2026-11-08: an inconclusive review escalates for every goal
     // kind. An unverified salvage used to stop at its first reviewer because
@@ -41699,6 +41701,7 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
             call_timeout: call_ref.call_timeout,
             budget: call_ref.budget,
             ebc_sources: call_ref.ebc_sources,
+            evidence: call_ref.evidence,
         };
         let base = crate::cost_router::review_gate::SecondOpinionFacts {
             enabled: true,
@@ -42020,7 +42023,37 @@ struct ReviewCallContext<'a> {
     /// diff's test hunks: the verification record's check commands and
     /// sources, and the issue reproducer record.
     ebc_sources: &'a [String],
+    /// Step 2b: the review run's one evidence round.
+    evidence: &'a ReviewEvidenceSlot,
 }
+
+/// Step 2b: the one evidence round a review run gets. Holds the rendered
+/// `REQUESTED_EVIDENCE` section once the harness has run the checks an
+/// UNCERTAIN reviewer asked for; every later reviewer of the run is shown it.
+#[derive(Default)]
+struct ReviewEvidenceSlot(std::sync::Mutex<Option<String>>);
+
+impl ReviewEvidenceSlot {
+    fn section(&self) -> Option<String> {
+        self.0.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    fn used(&self) -> bool {
+        self.section().is_some()
+    }
+
+    fn fill(&self, body: String) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = Some(body);
+        }
+    }
+}
+
+/// Step 2b: time kept back from the checks for the reviewer's second look and
+/// one escalation at typical latency.
+const REVIEW_EVIDENCE_RESERVE_SECS: u64 = 180;
+/// Step 2b: most time one evidence round's checks may take together.
+const REVIEW_EVIDENCE_ROUND_MAX_SECS: u64 = 240;
 
 /// What one reviewer's call produced: a round (including an errored or
 /// unparseable one), or a provider failure the caller routes to its own
@@ -42050,6 +42083,154 @@ enum ReviewerCallResult {
 /// served (`reviewer_requested`, `reviewer_served`,
 /// `reviewer_served_as_requested`), read from the call itself.
 async fn obtain_reviewer_round(
+    ctx: &ReviewCallContext<'_>,
+    provider: &str,
+    model: &str,
+    addendum: Option<&str>,
+) -> ReviewerCallResult {
+    let first = obtain_reviewer_round_once(ctx, provider, model, addendum).await;
+    with_one_evidence_round(
+        first,
+        ctx.evidence,
+        ctx.budget.remaining(),
+        |requests, deadline| async move {
+            super::baseline_tests::run_review_evidence(
+                ctx.context_dir,
+                ctx.reviewed_head,
+                &requests,
+                deadline,
+            )
+            .await
+        },
+        || obtain_reviewer_round_once(ctx, provider, model, addendum),
+    )
+    .await
+}
+
+/// Step 2b (Astra 2026-11-08: "UNCERTAIN: collect the identified missing
+/// evidence once; if unresolved, escalate"). A reviewer has no tools, so an
+/// UNCERTAIN often means only that nothing it was shown proves the change
+/// works. When its reply names checks (`EVIDENCE_NEEDED`) and the review run
+/// has not had its evidence round yet:
+///
+/// 1. `collect` runs them (on a throwaway checkout of the reviewed commit,
+///    [`super::baseline_tests::run_review_evidence`]), within what the review
+///    budget (`remaining`) leaves after [`REVIEW_EVIDENCE_RESERVE_SECS`] and at
+///    most [`REVIEW_EVIDENCE_ROUND_MAX_SECS`];
+/// 2. `slot` keeps the rendered outputs, so this reviewer's second look and
+///    every later reviewer of the run see them;
+/// 3. `ask_again` asks the same reviewer once more, and its round stands. The
+///    record keeps the first verdict and the checks (`evidence_round`).
+///
+/// Anything else, or no time for the checks, returns `first` unchanged (with
+/// a note when time was the reason); a re-ask that fails keeps the first
+/// UNCERTAIN. Generic over `collect` and `ask_again` so tests stand in for
+/// the runner and the reviewer.
+async fn with_one_evidence_round<C, CFut, A, AFut>(
+    first: ReviewerCallResult,
+    slot: &ReviewEvidenceSlot,
+    remaining: std::time::Duration,
+    collect: C,
+    ask_again: A,
+) -> ReviewerCallResult
+where
+    C: FnOnce(Vec<(String, String)>, std::time::Instant) -> CFut,
+    CFut: std::future::Future<Output = Vec<super::baseline_tests::EvidenceRun>>,
+    A: FnOnce() -> AFut,
+    AFut: std::future::Future<Output = ReviewerCallResult>,
+{
+    let ReviewerCallResult::Round(mut first) = first else {
+        return first;
+    };
+    let ReviewRound::Uncertain { reason } = &first.round else {
+        return ReviewerCallResult::Round(first);
+    };
+    let requests = evidence_requests_in(first.notes.as_ref());
+    if requests.is_empty() || slot.used() {
+        return ReviewerCallResult::Round(first);
+    }
+    let first_reason = reason.clone();
+    let for_checks = remaining
+        .saturating_sub(std::time::Duration::from_secs(REVIEW_EVIDENCE_RESERVE_SECS))
+        .min(std::time::Duration::from_secs(
+            REVIEW_EVIDENCE_ROUND_MAX_SECS,
+        ));
+    if for_checks.as_secs() < REVIEWER_GATE_MIN_USEFUL_BUDGET_SECS {
+        add_round_note(
+            &mut first,
+            "evidence_round",
+            serde_json::json!({
+                "skipped": "too little review time was left to run the checks",
+                "remaining_secs": remaining.as_secs(),
+            }),
+        );
+        return ReviewerCallResult::Round(first);
+    }
+    let asked = requests.len();
+    let runs = collect(requests, std::time::Instant::now() + for_checks).await;
+    slot.fill(super::baseline_tests::render_review_evidence(&runs));
+    let record = serde_json::json!({
+        "first_verdict": "UNCERTAIN",
+        "first_reason": first_reason,
+        "first_reviewer": format!("{}/{}", first.provider, first.model),
+        "checks_asked": asked,
+        "checks_ran": runs.iter().filter(|run| run.ran()).count(),
+        "checks": runs,
+    });
+    tracing::info!(
+        target: "permagentd::brain",
+        reviewer = %format!("{}/{}", first.provider, first.model),
+        checks_asked = asked,
+        checks_ran = runs.iter().filter(|run| run.ran()).count(),
+        "review evidence round: ran the checks an UNCERTAIN reviewer asked for; asking it again",
+    );
+    match ask_again().await {
+        ReviewerCallResult::Round(mut second) => {
+            second.attempts = second.attempts.saturating_add(first.attempts);
+            add_round_note(&mut second, "evidence_round", record);
+            ReviewerCallResult::Round(second)
+        }
+        ReviewerCallResult::Unavailable(why) | ReviewerCallResult::Other(why) => {
+            let mut record = record;
+            record["second_look_failed"] = serde_json::json!(why);
+            add_round_note(&mut first, "evidence_round", record);
+            ReviewerCallResult::Round(first)
+        }
+    }
+}
+
+/// The `(what, command)` checks a round's notes carry (`evidence_requests`).
+fn evidence_requests_in(notes: Option<&serde_json::Value>) -> Vec<(String, String)> {
+    notes
+        .and_then(|notes| notes.get("evidence_requests"))
+        .and_then(serde_json::Value::as_array)
+        .map(|requests| {
+            requests
+                .iter()
+                .filter_map(|request| {
+                    Some((
+                        request.get("what")?.as_str()?.to_string(),
+                        request.get("command")?.as_str()?.to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Add `key` to a round's notes.
+fn add_round_note(attempt: &mut ReviewAttempt, key: &str, value: serde_json::Value) {
+    let mut notes = match attempt.notes.take() {
+        Some(serde_json::Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    notes.insert(key.to_string(), value);
+    attempt.notes = Some(serde_json::Value::Object(notes));
+}
+
+/// One reviewer call of [`obtain_reviewer_round`], journalled as its own
+/// `Review` step.
+async fn obtain_reviewer_round_once(
     ctx: &ReviewCallContext<'_>,
     provider: &str,
     model: &str,
@@ -42160,6 +42341,15 @@ async fn obtain_reviewer_round_inner(
         }
         None => ctx.prompt.to_string(),
     };
+    // Step 2b: once the run's evidence round has run, every reviewer sees it.
+    let prompt = match ctx.evidence.section() {
+        Some(body) => review_gate::with_review_data_section(
+            &prompt,
+            review_gate::REQUESTED_EVIDENCE_SECTION,
+            &body,
+        ),
+        None => prompt,
+    };
     let attempt =
         |round: ReviewRound, attempts: u32, notes: Option<serde_json::Value>| ReviewAttempt {
             round,
@@ -42245,6 +42435,14 @@ async fn obtain_reviewer_round_inner(
                 review_gate::EBC_UNTRACEABLE_KEY.to_string(),
                 serde_json::json!(named),
             );
+        }
+    }
+    // Step 2b: the checks an UNCERTAIN reviewer asked for, for
+    // `with_one_evidence_round`.
+    if matches!(round, ReviewRound::Uncertain { .. }) {
+        let requests = crate::cost_router::parse_review(&text).evidence_requests;
+        if !requests.is_empty() {
+            notes.insert("evidence_requests".to_string(), serde_json::json!(requests));
         }
     }
     let mut reliability = ReviewerReplyOutcome::Reliable;
@@ -86276,6 +86474,199 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             message: Message::assistant().with_text(text),
             attempts: 1,
         }
+    }
+
+    fn step2b_uncertain_attempt(notes: Option<serde_json::Value>) -> ReviewAttempt {
+        ReviewAttempt {
+            round: ReviewRound::Uncertain {
+                reason: "review verdict is UNCERTAIN".to_string(),
+            },
+            provider: "vendor-a".to_string(),
+            model: "small-1".to_string(),
+            attempts: 1,
+            notes,
+        }
+    }
+
+    fn step2b_requests() -> serde_json::Value {
+        serde_json::json!({"evidence_requests": [
+            {"what": "the helper rounds half up", "command": "python -c 'print(1)'"},
+            {"what": "the table renders", "command": "npx vitest run src/T.test.tsx"},
+        ]})
+    }
+
+    fn step2b_run(what: &str, outcome: &str, output: &str) -> super::baseline_tests::EvidenceRun {
+        super::baseline_tests::EvidenceRun {
+            what: what.to_string(),
+            command: "x".to_string(),
+            outcome: outcome.to_string(),
+            output: output.to_string(),
+        }
+    }
+
+    /// Step 2b: an UNCERTAIN reviewer that names checks gets them run once,
+    /// within the review budget, and is asked again; its second round stands,
+    /// the record keeps the first verdict and the checks, and the run's slot
+    /// carries the outputs to every later reviewer.
+    #[tokio::test]
+    async fn step2b_an_uncertain_reviewer_gets_its_checks_run_and_is_asked_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let slot = ReviewEvidenceSlot::default();
+        let asked = AtomicUsize::new(0);
+        let collected = std::sync::Mutex::new(Vec::new());
+        let result = with_one_evidence_round(
+            ReviewerCallResult::Round(step2b_uncertain_attempt(Some(step2b_requests()))),
+            &slot,
+            std::time::Duration::from_secs(540),
+            |requests, deadline| {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                assert!(left <= std::time::Duration::from_secs(REVIEW_EVIDENCE_ROUND_MAX_SECS));
+                assert!(left > std::time::Duration::from_secs(200), "{left:?}");
+                *collected.lock().unwrap() = requests;
+                async {
+                    vec![
+                        step2b_run("the helper rounds half up", "exit 0", "3"),
+                        step2b_run("the table renders", "refused: `npx` x", ""),
+                    ]
+                }
+            },
+            || {
+                asked.fetch_add(1, Ordering::SeqCst);
+                async {
+                    ReviewerCallResult::Round(ReviewAttempt {
+                        round: ReviewRound::Approved {
+                            checked: "the rounding output 3".to_string(),
+                        },
+                        provider: "vendor-a".to_string(),
+                        model: "small-1".to_string(),
+                        attempts: 1,
+                        notes: None,
+                    })
+                }
+            },
+        )
+        .await;
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            collected.lock().unwrap()[0],
+            (
+                "the helper rounds half up".to_string(),
+                "python -c 'print(1)'".to_string()
+            )
+        );
+        let ReviewerCallResult::Round(round) = result else {
+            panic!("a round");
+        };
+        assert!(matches!(round.round, ReviewRound::Approved { .. }));
+        assert_eq!(round.attempts, 2);
+        let record = &round.notes.as_ref().unwrap()["evidence_round"];
+        assert_eq!(record["first_verdict"], "UNCERTAIN");
+        assert_eq!(record["first_reviewer"], "vendor-a/small-1");
+        assert_eq!(record["checks_asked"], 2);
+        assert_eq!(record["checks_ran"], 1);
+        assert_eq!(record["checks"][1]["outcome"], "refused: `npx` x");
+        let section = slot.section().expect("the run keeps the evidence");
+        assert!(
+            section.contains("CHECK 1: the helper rounds half up"),
+            "{section}"
+        );
+        assert!(section.contains("RESULT: refused:"), "{section}");
+
+        // Once per run: a later UNCERTAIN with checks is not run again.
+        let again = with_one_evidence_round(
+            ReviewerCallResult::Round(step2b_uncertain_attempt(Some(step2b_requests()))),
+            &slot,
+            std::time::Duration::from_secs(540),
+            |_, _| async { panic!("the run already had its evidence round") },
+            || async { panic!("no second look") },
+        )
+        .await;
+        assert!(matches!(
+            again,
+            ReviewerCallResult::Round(ReviewAttempt {
+                round: ReviewRound::Uncertain { .. },
+                ..
+            })
+        ));
+    }
+
+    /// Step 2b: no checks named, another verdict, too little budget, or a
+    /// second look that fails: the first round stands (with a note where the
+    /// round was cut short).
+    #[tokio::test]
+    async fn step2b_the_first_round_stands_when_no_evidence_round_can_help() {
+        let never_collect = |_: Vec<(String, String)>, _: std::time::Instant| async {
+            panic!("no checks should run")
+        };
+        let never_ask = || async { panic!("no second look") };
+        let roomy = std::time::Duration::from_secs(540);
+        // No EVIDENCE_NEEDED lines.
+        let slot = ReviewEvidenceSlot::default();
+        let plain = with_one_evidence_round(
+            ReviewerCallResult::Round(step2b_uncertain_attempt(None)),
+            &slot,
+            roomy,
+            never_collect,
+            never_ask,
+        )
+        .await;
+        assert!(matches!(&plain, ReviewerCallResult::Round(a) if a.notes.is_none()));
+        assert!(!slot.used());
+        // A verdict that is not UNCERTAIN.
+        let mut approved = step2b_uncertain_attempt(Some(step2b_requests()));
+        approved.round = ReviewRound::Approved {
+            checked: "x".to_string(),
+        };
+        let kept = with_one_evidence_round(
+            ReviewerCallResult::Round(approved),
+            &slot,
+            roomy,
+            never_collect,
+            never_ask,
+        )
+        .await;
+        assert!(matches!(
+            kept,
+            ReviewerCallResult::Round(ReviewAttempt {
+                round: ReviewRound::Approved { .. },
+                ..
+            })
+        ));
+        // Too little review time left for the checks after the reserve.
+        let tight = with_one_evidence_round(
+            ReviewerCallResult::Round(step2b_uncertain_attempt(Some(step2b_requests()))),
+            &slot,
+            std::time::Duration::from_secs(REVIEW_EVIDENCE_RESERVE_SECS + 10),
+            never_collect,
+            never_ask,
+        )
+        .await;
+        let ReviewerCallResult::Round(tight) = tight else {
+            panic!("a round");
+        };
+        assert!(matches!(tight.round, ReviewRound::Uncertain { .. }));
+        assert!(tight.notes.as_ref().unwrap()["evidence_round"]["skipped"]
+            .as_str()
+            .unwrap()
+            .contains("too little review time"));
+        assert!(!slot.used());
+        // The second look cannot be had: the first UNCERTAIN stands, with the checks.
+        let failed = with_one_evidence_round(
+            ReviewerCallResult::Round(step2b_uncertain_attempt(Some(step2b_requests()))),
+            &slot,
+            roomy,
+            |_, _| async { vec![step2b_run("w", "exit 1", "boom")] },
+            || async { ReviewerCallResult::Unavailable("billing".to_string()) },
+        )
+        .await;
+        let ReviewerCallResult::Round(failed) = failed else {
+            panic!("a round");
+        };
+        assert!(matches!(failed.round, ReviewRound::Uncertain { .. }));
+        let record = &failed.notes.as_ref().unwrap()["evidence_round"];
+        assert_eq!(record["second_look_failed"], "billing");
+        assert_eq!(record["checks"][0]["output"], "boom");
+        assert!(slot.used());
     }
 
     /// O1: a reply with no verdict (tool-call markup, prose, empty) is
