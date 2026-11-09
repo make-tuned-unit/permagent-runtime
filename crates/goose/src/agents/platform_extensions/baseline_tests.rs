@@ -2509,18 +2509,24 @@ async fn add_detached(worktree: &Path, dest: &Path, commit: &str) -> Result<(), 
 /// H8: the worker's bootstrap-generated, git-ignored files (a setuptools_scm
 /// `_version.py`, in-place compiled extensions) copied into the seed checkout
 /// `dest`, so it imports like the worker's tree
-/// ([`worktree_env::mirror_generated_files`]).
+/// ([`worktree_env::mirror_generated_files`]); and a view of each installed
+/// `node_modules`, so a Node run there finds its packages
+/// ([`worktree_env::link_dependency_dirs`]).
 async fn mirror_generated(worktree: &Path, dest: &Path) {
     let (from, to) = (worktree.to_path_buf(), dest.to_path_buf());
-    let copied =
-        tokio::task::spawn_blocking(move || worktree_env::mirror_generated_files(&from, &to))
-            .await
-            .unwrap_or(0);
-    if copied > 0 {
+    let (copied, views) = tokio::task::spawn_blocking(move || {
+        (
+            worktree_env::mirror_generated_files(&from, &to),
+            worktree_env::link_dependency_dirs(&from, &to),
+        )
+    })
+    .await
+    .unwrap_or((0, 0));
+    if copied > 0 || views > 0 {
         tracing::debug!(
             target: "permagentd::brain",
             dest = %dest.display(),
-            "mirrored {copied} generated file(s) into the seed checkout"
+            "mirrored {copied} generated file(s) and {views} node_modules view(s) into the seed checkout"
         );
     }
 }

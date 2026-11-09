@@ -4980,7 +4980,33 @@ fn mirror_dir(from: &Path, to: &Path, rel: &Path, budget: &mut MirrorBudget) {
 /// symlinks, and is bounded by [`MIRROR_MAX_FILES`] / [`MIRROR_MAX_BYTES`].
 /// Returns how many files were copied. Blocking.
 pub fn mirror_generated_files(from: &Path, to: &Path) -> usize {
-    let Ok(output) = std::process::Command::new("git")
+    let Some(entries) = ignored_entries(from) else {
+        return 0;
+    };
+    let mut budget = MirrorBudget { files: 0, bytes: 0 };
+    for rel in &entries {
+        if budget.spent() {
+            break;
+        }
+        // Inside a skipped directory at any depth (a nested listing).
+        if within_skipped_dir(from, rel) {
+            continue;
+        }
+        match fs::symlink_metadata(from.join(rel)) {
+            Ok(meta) if meta.file_type().is_dir() => mirror_dir(from, to, rel, &mut budget),
+            Ok(meta) if meta.file_type().is_file() => mirror_file(from, to, rel, &mut budget),
+            _ => {}
+        }
+    }
+    budget.files
+}
+
+/// The git-ignored entries of `from` (`git ls-files --others --ignored
+/// --exclude-standard --directory`: a wholly ignored directory is one entry),
+/// sorted, as plain relative paths without the trailing `/`. `None` when git
+/// cannot list them.
+fn ignored_entries(from: &Path) -> Option<Vec<PathBuf>> {
+    let output = std::process::Command::new("git")
         .arg("-C")
         .arg(from)
         .args([
@@ -4994,44 +5020,177 @@ pub fn mirror_generated_files(from: &Path, to: &Path) -> usize {
         ])
         .stdin(Stdio::null())
         .output()
-    else {
-        return 0;
-    };
+        .ok()?;
     if !output.status.success() {
-        return 0;
+        return None;
     }
     let listing = String::from_utf8_lossy(&output.stdout).into_owned();
     let mut entries: Vec<&str> = listing.split('\0').filter(|e| !e.is_empty()).collect();
     entries.sort_unstable();
-    let mut budget = MirrorBudget { files: 0, bytes: 0 };
-    for entry in entries {
-        if budget.spent() {
+    Some(
+        entries
+            .into_iter()
+            .map(|entry| PathBuf::from(entry.trim_end_matches('/')))
+            .filter(|rel| {
+                rel.components().next().is_some()
+                    && rel
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+            })
+            .collect(),
+    )
+}
+
+/// Whether `rel` (relative to `from`) is, or is inside, a directory the
+/// mirror skips ([`mirror_skips_dir`]), at any depth.
+fn within_skipped_dir(from: &Path, rel: &Path) -> bool {
+    let mut walked = from.to_path_buf();
+    rel.components().any(|component| {
+        walked.push(component);
+        walked.is_dir() && mirror_skips_dir(&component.as_os_str().to_string_lossy(), &walked)
+    })
+}
+
+// ── Installed Node packages for a sibling checkout ─────────────────────────
+
+/// At most this many `node_modules` directories get a view in one checkout.
+pub const DEPENDENCY_VIEWS_MAX: usize = 16;
+/// At most this many links are made across one checkout's views.
+const DEPENDENCY_VIEW_LINKS_MAX: usize = 20_000;
+
+/// Node finds a package by walking up from the importing file to a
+/// `node_modules` directory, so a checkout of the seed outside the worker's
+/// worktree finds none. On GS-1 (2026-11-08, an npm workspace) the dispatch
+/// baseline `npm run test` failed in 0 s on "cannot import `vite`", and the
+/// goal had no regression check. Python needs nothing like this: its run
+/// borrows the worker's virtualenv through the environment.
+///
+/// Every git-ignored `node_modules` directory of `from` (the worker's
+/// worktree, where the bootstrap installed it), at the root or in a
+/// workspace package that `to` also has, gets a view at the same place in
+/// `to`: a real directory of links to its entries, one level into `@scope`
+/// directories. A link that resolves into `from` outside any `node_modules`
+/// (a workspace's link to one of its own packages, `node_modules/web ->
+/// ../web`) is pointed at that package in `to` when `to` has it. Otherwise a
+/// cross-package import would load the worker's edited code into the
+/// measurement of the seed.
+///
+/// Never overwrites anything in `to` (a committed `node_modules` is used as
+/// it is) and never writes into `from`. What a test run creates at a view's
+/// top (`.vite`, `.cache`) lands in `to`. A view holds only directories and
+/// links, so removing the checkout (`git worktree remove`, `remove_dir_all`,
+/// neither follows a link) never reaches the worker's packages. Bounded by
+/// [`DEPENDENCY_VIEWS_MAX`] views. Returns how many views were made. Blocking.
+#[cfg(unix)]
+pub fn link_dependency_dirs(from: &Path, to: &Path) -> usize {
+    let Some(entries) = ignored_entries(from) else {
+        return 0;
+    };
+    let Ok(root) = fs::canonicalize(from) else {
+        return 0;
+    };
+    let mut links = 0usize;
+    let mut views = 0usize;
+    for rel in &entries {
+        if views >= DEPENDENCY_VIEWS_MAX || links >= DEPENDENCY_VIEW_LINKS_MAX {
             break;
         }
-        let rel = Path::new(entry.trim_end_matches('/'));
-        if rel.is_absolute()
-            || rel
-                .components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        if rel.file_name().is_none_or(|name| name != "node_modules") {
+            continue;
+        }
+        let parent = rel.parent().unwrap_or_else(|| Path::new(""));
+        if within_skipped_dir(from, parent) {
+            continue;
+        }
+        let (source, dest) = (from.join(rel), to.join(rel));
+        let Ok(meta) = fs::symlink_metadata(&source) else {
+            continue;
+        };
+        // The package directory must exist in the seed, and nothing may be
+        // in the way.
+        if fs::symlink_metadata(&dest).is_ok()
+            || !fs::symlink_metadata(to.join(parent)).is_ok_and(|m| m.is_dir())
         {
             continue;
         }
-        // Inside a skipped directory at any depth (a nested listing).
-        let mut walked = from.to_path_buf();
-        let skipped = rel.components().any(|component| {
-            walked.push(component);
-            walked.is_dir() && mirror_skips_dir(&component.as_os_str().to_string_lossy(), &walked)
-        });
-        if skipped {
+        if meta.file_type().is_symlink() {
+            if std::os::unix::fs::symlink(&source, &dest).is_ok() {
+                views += 1;
+                links += 1;
+            }
             continue;
         }
-        match fs::symlink_metadata(from.join(rel)) {
-            Ok(meta) if meta.file_type().is_dir() => mirror_dir(from, to, rel, &mut budget),
-            Ok(meta) if meta.file_type().is_file() => mirror_file(from, to, rel, &mut budget),
-            _ => {}
+        if !meta.is_dir() || fs::create_dir(&dest).is_err() {
+            continue;
+        }
+        fill_dependency_view(&source, &dest, &root, to, true, &mut links);
+        views += 1;
+    }
+    views
+}
+
+#[cfg(not(unix))]
+pub fn link_dependency_dirs(_from: &Path, _to: &Path) -> usize {
+    0
+}
+
+/// Link each entry of the `source` directory into `dest`
+/// ([`link_dependency_dirs`]). `top`: `source` is a `node_modules` itself,
+/// whose `@scope` directories are opened one level.
+#[cfg(unix)]
+fn fill_dependency_view(
+    source: &Path,
+    dest: &Path,
+    root: &Path,
+    to: &Path,
+    top: bool,
+    links: &mut usize,
+) {
+    let Ok(entries) = fs::read_dir(source) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        if *links >= DEPENDENCY_VIEW_LINKS_MAX {
+            return;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let name = entry.file_name();
+        let (from_entry, to_entry) = (entry.path(), dest.join(&name));
+        if top && kind.is_dir() && name.to_string_lossy().starts_with('@') {
+            if fs::create_dir(&to_entry).is_ok() {
+                fill_dependency_view(&from_entry, &to_entry, root, to, false, links);
+            }
+            continue;
+        }
+        let target = if kind.is_symlink() {
+            workspace_package_in_seed(&from_entry, root, to).unwrap_or(from_entry)
+        } else {
+            from_entry
+        };
+        if std::os::unix::fs::symlink(&target, &to_entry).is_ok() {
+            *links += 1;
         }
     }
-    budget.files
+}
+
+/// Where the `link` in a worker's `node_modules` should point in the seed
+/// checkout `to`: the same package there when the link resolves into the
+/// worker's tree (`root`, canonical) outside any `node_modules`, i.e. to one
+/// of the workspace's own packages, and `to` has that package. `None`
+/// otherwise: the link is kept pointing at the worker's install.
+#[cfg(unix)]
+fn workspace_package_in_seed(link: &Path, root: &Path, to: &Path) -> Option<PathBuf> {
+    let resolved = fs::canonicalize(link).ok()?;
+    let rel = resolved.strip_prefix(root).ok()?;
+    if rel.components().any(|c| c.as_os_str() == "node_modules") {
+        return None;
+    }
+    let package = to.join(rel);
+    fs::symlink_metadata(&package)
+        .is_ok_and(|m| m.is_dir())
+        .then_some(package)
 }
 
 /// Q2b: output saying a package manager installed the packages but held
@@ -6575,6 +6734,118 @@ mod tests {
         assert!(String::from_utf8_lossy(&status.stdout).trim().is_empty());
         // A second pass copies nothing (never overwrites).
         assert_eq!(mirror_generated_files(&worker, &seed), 0);
+    }
+
+    /// GS-1 (2026-11-08): an npm workspace's seed checkout gets a view of each
+    /// installed `node_modules`, so `npm run test` there finds its packages,
+    /// while a workspace link resolves to the seed's own package, never to the
+    /// worker's edits. Removing the checkout leaves the worker's install whole.
+    #[cfg(unix)]
+    #[test]
+    fn seed_checkout_gets_node_modules_views_with_workspace_links_into_the_seed() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let worker = tmp.path().join("worker");
+        for dir in ["frontend/src", "backend"] {
+            fs::create_dir_all(worker.join(dir)).unwrap();
+        }
+        h8_git(&worker, &["init", "-q"]);
+        h8_git(&worker, &["config", "user.email", "t@t.t"]);
+        h8_git(&worker, &["config", "user.name", "t"]);
+        fs::write(worker.join(".gitignore"), "node_modules/\n").unwrap();
+        fs::write(
+            worker.join("package.json"),
+            r#"{"workspaces": ["frontend", "backend"]}"#,
+        )
+        .unwrap();
+        fs::write(worker.join("frontend/package.json"), "{}").unwrap();
+        fs::write(worker.join("frontend/src/a.js"), "x").unwrap();
+        fs::write(worker.join("backend/package.json"), "{}").unwrap();
+        fs::write(worker.join("backend/index.js"), "SEED\n").unwrap();
+        h8_git(&worker, &["add", "-A"]);
+        h8_git(&worker, &["commit", "-q", "-m", "seed"]);
+        // What the bootstrap installed: hoisted packages, a scope, the bin
+        // links, the workspace's links to its own packages, and a package
+        // that stayed in one workspace.
+        let modules = worker.join("node_modules");
+        fs::create_dir_all(modules.join("vite")).unwrap();
+        fs::write(modules.join("vite/index.js"), "VITE\n").unwrap();
+        fs::create_dir_all(modules.join("@types/node")).unwrap();
+        fs::write(modules.join("@types/node/index.d.ts"), "TYPES\n").unwrap();
+        fs::create_dir_all(modules.join(".bin")).unwrap();
+        symlink("../vite/index.js", modules.join(".bin/vite")).unwrap();
+        symlink("../backend", modules.join("app-backend")).unwrap();
+        fs::create_dir_all(worker.join("frontend/node_modules/vitest")).unwrap();
+        fs::write(
+            worker.join("frontend/node_modules/vitest/index.js"),
+            "VITEST\n",
+        )
+        .unwrap();
+        // The worker's edit, and a workspace package the seed does not have.
+        fs::write(worker.join("backend/index.js"), "EDITED\n").unwrap();
+        fs::create_dir_all(worker.join("tools")).unwrap();
+        fs::write(worker.join("tools/package.json"), "{}").unwrap();
+        symlink("../tools", modules.join("app-tools")).unwrap();
+
+        let seed = tmp.path().join("seed");
+        h8_git(
+            &worker,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                seed.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        assert_eq!(link_dependency_dirs(&worker, &seed), 2);
+        let view = seed.join("node_modules");
+        assert!(fs::symlink_metadata(&view).unwrap().is_dir());
+        let read = |rel: &str| fs::read_to_string(seed.join(rel)).unwrap();
+        assert_eq!(read("node_modules/vite/index.js"), "VITE\n");
+        assert_eq!(read("node_modules/@types/node/index.d.ts"), "TYPES\n");
+        assert!(fs::symlink_metadata(view.join("@types")).unwrap().is_dir());
+        assert_eq!(read("node_modules/.bin/vite"), "VITE\n");
+        assert_eq!(read("frontend/node_modules/vitest/index.js"), "VITEST\n");
+        // The workspace link reaches the seed's package, not the worker's edit.
+        assert_eq!(read("node_modules/app-backend/index.js"), "SEED\n");
+        assert_eq!(
+            fs::canonicalize(view.join("app-backend")).unwrap(),
+            fs::canonicalize(seed.join("backend")).unwrap()
+        );
+        // A package only the worker has stays the worker's.
+        assert!(view.join("app-tools/package.json").is_file());
+        // The views are ignored: the seed checkout stays clean.
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&seed)
+            .args(["status", "--porcelain"])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&status.stdout).trim().is_empty());
+        // A cache a run writes at the view's top stays in the seed.
+        fs::create_dir(view.join(".vite")).unwrap();
+        assert!(!modules.join(".vite").exists());
+        // A second pass changes nothing.
+        assert_eq!(link_dependency_dirs(&worker, &seed), 0);
+        // Removing the checkout never reaches the worker's install.
+        h8_git(
+            &worker,
+            &["worktree", "remove", "--force", seed.to_str().unwrap()],
+        );
+        assert!(!seed.exists());
+        assert_eq!(
+            fs::read_to_string(modules.join("vite/index.js")).unwrap(),
+            "VITE\n"
+        );
+        assert!(modules.join("@types/node/index.d.ts").is_file());
+        assert!(worker
+            .join("frontend/node_modules/vitest/index.js")
+            .is_file());
+        assert_eq!(
+            fs::read_to_string(worker.join("backend/index.js")).unwrap(),
+            "EDITED\n"
+        );
     }
 
     /// Records every command; never installs anything.
