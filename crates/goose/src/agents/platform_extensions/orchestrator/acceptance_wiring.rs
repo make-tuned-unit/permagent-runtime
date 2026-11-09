@@ -2350,7 +2350,8 @@ async fn file_at_commit(dir: &std::path::Path, commit: &str, path: &str) -> Opti
     command
         .arg("-C")
         .arg(dir)
-        .args(["show", &format!("{commit}:{path}")])
+        .arg("show")
+        .arg(format!("{commit}:{path}"))
         .kill_on_drop(true);
     let output = tokio::time::timeout(std::time::Duration::from_secs(20), command.output())
         .await

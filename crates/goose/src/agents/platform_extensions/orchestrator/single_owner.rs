@@ -418,7 +418,7 @@ fn marker_rest(line: &str) -> Option<&str> {
     let rest = line
         .trim_start_matches(is_decoration)
         .strip_prefix(NO_CHANGE_MARKER)?;
-    let rest = rest.trim_start_matches(|c: char| matches!(c, '*' | '`' | '_') || c == ' ');
+    let rest = rest.trim_start_matches(['*', '`', '_', ' ']);
     let mut chars = rest.chars();
     match chars.next() {
         Some(':' | '-' | '—' | '–') => {}
@@ -476,9 +476,7 @@ pub(super) fn citations_in(text: &str) -> Vec<Citation> {
     });
     for token in tokens {
         // Trailing sentence punctuation only: a leading `./` is part of the path.
-        let token = token
-            .trim_matches('|')
-            .trim_end_matches(|c: char| matches!(c, '.' | ':'));
+        let token = token.trim_matches('|').trim_end_matches(['.', ':']);
         if token.contains("://") {
             continue;
         }
