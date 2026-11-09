@@ -278,6 +278,189 @@ export interface ReviewSummary {
   bottleneck?: DiagnosisBucket | null;
   /** The deterministic diagnosis the review read. */
   diagnosis?: Diagnosis | null;
+  /** `provider/model` the analyst actually ran on. */
+  model?: string | null;
+  /** Why that is not the configured analyst model, when it is not. Shown,
+   *  never silent: a cheaper model standing in is something the owner sees. */
+  modelFallback?: string | null;
+  /** Spend across the analyst and the Council, USD. */
+  spendUsd?: number | null;
+  /** The per-review cap it was held to, USD. */
+  capUsd?: number | null;
+  /** One line per model call. */
+  spend?: CallSpend[];
+  /** Whether the Council sat, who, and what it ruled. */
+  council?: CouncilOutcome | null;
+  /** The analyst's answers to the four questions, before any action. */
+  analysis?: DiagnosisNote[];
+  /** What validation dropped and flagged, and what ranking batched. */
+  validation?: ValidationSummary | null;
+}
+
+// ── Phase 3: the analyst, its validation, the cap and the Council ──────────
+// Mirrors `growth::recommendation`, `growth::spend` and `council::grow`.
+
+/** One model call a review made. */
+export interface CallSpend {
+  /** analyst | round1 | round2 | chair */
+  role: string;
+  provider: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  heldUsd: number;
+  /** ok | failed (charged at its worst case) */
+  status: string;
+  estimatedPrice?: boolean;
+}
+
+export interface Dissent {
+  model: string;
+  claim: string;
+}
+
+/** The chair's ruling on one candidate. */
+export interface CouncilRuling {
+  id: string;
+  /** keep | modify | drop */
+  verdict: string;
+  title?: string | null;
+  change?: string | null;
+  reason: string;
+  dissent: Dissent[];
+}
+
+/** What the Council did with a review. */
+export interface CouncilOutcome {
+  /** debated | not_debated | failed */
+  status: string;
+  reason?: string | null;
+  headline?: string;
+  consensus?: string[];
+  seats?: { provider: string; model: string; round1: string; round2?: string | null; error?: string | null }[];
+  leftOut?: string[];
+  chair?: string | null;
+  rulings?: CouncilRuling[];
+  /** Candidates the Council did not agree on. */
+  dropped?: CouncilRuling[];
+}
+
+/** The analyst's answer to one of the owner's four questions. */
+export interface DiagnosisNote {
+  /** drop_off | conversion | user_issues | stickiness */
+  question: string;
+  answer: string;
+  refs: string[];
+}
+
+export interface ValidationSummary {
+  parsed: boolean;
+  proposed: number;
+  kept: number;
+  droppedMalformed: number;
+  droppedBadEvidence: number;
+  droppedBadCitation: number;
+  droppedNoMeasurement: number;
+  refsRemoved: number;
+  flaggedInconclusive: number;
+  notes: string[];
+  batched: number;
+  overCap: number;
+}
+
+/** A diagnosis finding as a card cites it. */
+export interface EvidenceRef {
+  key: string;
+  title: string;
+  detail: string;
+}
+
+export interface SourceLink {
+  key: string;
+  title: string;
+  url?: string | null;
+}
+
+/** A playbook play an action follows. */
+export interface PlaybookRef {
+  id: string;
+  /** Why the analyst says it applies here. */
+  claim: string;
+  title: string;
+  grade: string;
+  sources: SourceLink[];
+}
+
+/** The server's score and what went into it. */
+export interface ImpactDetail {
+  reach?: number | null;
+  liftLow?: number | null;
+  liftHigh?: number | null;
+  score?: number | null;
+  leverage: string[];
+  leverageScore: number;
+  /** needle_moving | worthwhile | minor */
+  class: string;
+  confidenceFactor?: number | null;
+  measurability?: number | null;
+}
+
+export interface MeasurementPlanView {
+  /** pageviews | sessions | aeo_visits | bounce_rate | conversion_rate |
+   *  funnel_step_rate | retention_d7 | event_count | qualitative */
+  metric: string;
+  event?: string | null;
+  fromEvent?: string | null;
+  toEvent?: string | null;
+  scope?: string | null;
+  /** up | down */
+  dir?: string | null;
+  baseline?: { value: number; denominator?: number | null; window?: string | null; source?: string | null } | null;
+  target?: number | null;
+  windows: number[];
+  guardrail?: { metric: string; event?: string | null; mustNot: string; defaulted?: boolean } | null;
+  proxy?: { metric: string; dir: string } | null;
+  qualitativeCheck?: string | null;
+  powerKey?: string | null;
+  mdeRel?: number | null;
+  detectable?: boolean | null;
+  likelyInconclusive?: boolean;
+  /** What the outcome sweep pre-registers today. */
+  trackedMetric?: string | null;
+  trackedDir?: string | null;
+  notes: string[];
+}
+
+export interface InstrumentationItem {
+  event: string;
+  properties: string[];
+  when?: string | null;
+  /** client | server */
+  side?: string | null;
+  /** Already arriving in this project's analytics. */
+  collected: boolean;
+}
+
+/** What the Council did with one action. */
+export interface CouncilVerdict {
+  /** agreed | modified | not_debated */
+  status: string;
+  reason?: string | null;
+  dissent: Dissent[];
+  seats: number;
+  /** The analyst's title, when the Council changed it. */
+  originalTitle?: string | null;
+}
+
+/** One minor fix inside the quick-wins card. */
+export interface QuickWin {
+  title: string;
+  change: string;
+  bucket: string;
+  diagnosisRefs: string[];
+  playbookRefs: string[];
+  score: number;
 }
 
 // ── The deterministic diagnosis (growth::diagnosis, phase 2) ────────────────
@@ -299,6 +482,8 @@ export interface DiagnosisFinding {
   opportunity: number | null;
   /** A failed measurement gate that blocks what comes after it. */
   blocking: boolean;
+  /** Sessions (or identified users) per 28 days the finding concerns. */
+  reach?: number | null;
 }
 
 export interface DiagnosisBottleneck {
@@ -478,6 +663,27 @@ export interface GrowthAction {
    *  worse than no badge. */
   transfer?: TransferNote | null;
   identity?: ActionIdentity | null;
+  // Phase 3 — absent on every action minted before it.
+  /** traffic | conversion | retention | measurement */
+  bucket?: string | null;
+  /** S | M | L */
+  effort?: string | null;
+  hypothesis?: string | null;
+  /** Reach × lift in plain numbers. */
+  whyItMoves?: string | null;
+  impactDetail?: ImpactDetail | null;
+  /** The diagnosis findings it rests on. */
+  evidenceRefs?: EvidenceRef[];
+  /** The research plays it follows. */
+  playbookRefs?: PlaybookRef[];
+  measurementPlan?: MeasurementPlanView | null;
+  /** The events it needs, and which already arrive. */
+  instrumentation?: InstrumentationItem[];
+  council?: CouncilVerdict | null;
+  /** Set on the one quick-wins card: the minor fixes it batches. */
+  quickWins?: QuickWin[];
+  /** What validation repaired or flagged. */
+  flags?: string[];
 }
 
 export interface GrowthActionsData {
@@ -512,6 +718,10 @@ export interface GrowthActionsData {
    *  this project's repo. Surfaced because a silent dismiss looks like Review
    *  did nothing. */
   droppedAsAlreadyPresent: number;
+  /** Recommendations the last review's validation dropped: evidence keys that
+   *  do not exist, plays the playbook does not hold, no measurement plan.
+   *  The breakdown is `lastReview.validation`. */
+  droppedByValidation?: number;
   /** A review is running on the server right now.
    *
    *  Server truth, and that is the whole point. The spinner used to be a

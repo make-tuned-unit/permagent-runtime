@@ -29,6 +29,8 @@ import { ActionVerify } from './ActionVerify';
 import { ACTION_TITLE_CLAMP, displayActionTitle } from './growthResults';
 import { TrackingRail } from './TrackingRail';
 import { dataWindowLabel, startedLabel } from './reviewFreshness';
+import { ActionRecommendation } from './ActionRecommendation';
+import { bucketLabel, councilLine } from './recommendationFormat';
 
 /**
  * One action, on the board or on the archived shelf.
@@ -281,6 +283,18 @@ export function ActionCard({
             borderRadius: radius.pill, padding: `1px ${space.sm}px`, flexShrink: 0,
           }}>{action.category}</span>
         )}
+        {/* The diagnosis bucket it serves — traffic, activation/conversion,
+            retention or measurement — so a board shows at a glance that the
+            bottleneck got the most actions and every other bucket its own. */}
+        {bucketLabel(action.bucket) && (
+          <span
+            data-testid="action-bucket"
+            style={{
+              ...growLabel(colors), border: `1px solid ${colors.border}`,
+              borderRadius: radius.pill, padding: `1px ${space.sm}px`, flexShrink: 0,
+            }}
+          >{bucketLabel(action.bucket)}</span>
+        )}
         <span style={{
           ...ACTION_TITLE_CLAMP,
           minWidth: 0,
@@ -309,6 +323,7 @@ export function ActionCard({
               style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, flexShrink: 0, cursor: 'help' }}
             >
               {action.impact} impact · {action.confidence} confidence
+              {action.effort ? ` · effort ${action.effort}` : ''}
             </span>
           </Tooltip>
         )}
@@ -323,6 +338,21 @@ export function ActionCard({
           }}
         >
           {freshness}
+        </div>
+      )}
+
+      {/* The Council's verdict is on the card face, not behind "Review
+          action": whether advice was debated and agreed — or not debated, and
+          why — is part of what the card claims. */}
+      {councilLine(action.council) && (
+        <div
+          data-testid="action-council"
+          style={{
+            fontSize: textSize.micro, marginBottom: space.sm,
+            color: action.council?.status === 'not_debated' ? colors.textDim : colors.textMuted,
+          }}
+        >
+          {councilLine(action.council)}
         </div>
       )}
 
@@ -385,6 +415,8 @@ export function ActionCard({
           {action.steps.map((step, si) => <li key={si}>{step}</li>)}
         </ol>
       )}
+
+      <ActionRecommendation action={action} colors={colors} />
 
       {/* Always a coding-agent prompt, even when the generator stored a bare
           post. Copying the raw artifact is how SEO work landed in chat as a

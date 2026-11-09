@@ -72,6 +72,8 @@ export function reviewOutcomeLine(review: ReviewSummary | null | undefined): str
       return `The reassessment on ${day} found nothing to replace your board with${why ? ` — ${why}` : ''}`;
     case 'not_ready':
       return `The reassessment on ${day} did not run${why ? ` — ${why}` : ''}`;
+    case 'cap':
+      return `The reassessment on ${day} stopped at its spending cap${why ? ` — ${why}` : ''}`;
     default:
       return null;
   }

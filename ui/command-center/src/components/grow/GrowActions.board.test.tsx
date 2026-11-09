@@ -553,6 +553,175 @@ describe('the suggestions that were dropped', () => {
   });
 });
 
+// ── Phase 3: what each action rests on, and how the review was run ──────────
+
+/** A phase-3 action as `board_action` sends it. */
+function analysed(over: Record<string, unknown> = {}, identity: Identity = {}) {
+  return action({
+    title: 'Fix the broken signup form',
+    category: 'conversion',
+    bucket: 'conversion',
+    effort: 'S',
+    impact: 'high',
+    confidence: 'high',
+    hypothesis: 'People who try to sign up hit an error and leave.',
+    whyItMoves: '300 sessions a month reach the form; fixing a broken step has the highest prior.',
+    impactDetail: { score: 42, leverage: ['removes_blocker'], leverageScore: 5, class: 'needle_moving' },
+    evidenceRefs: [{
+      key: 'D-FUNNEL-signup-2',
+      title: 'Biggest drop in the signup funnel',
+      detail: 'Of 300 sessions at signup_view, 90 reached signup_submit.',
+    }],
+    playbookRefs: [{
+      id: 'CRO-FORM-VALIDATION',
+      claim: 'errors next to the field',
+      title: 'Validate on blur, put errors next to the field, never clear the user’s input',
+      grade: 'C',
+      sources: [{ key: 'SRC-BAYMARD-INLINE-VALIDATION-2024', title: 'Baymard, inline form validation', url: 'https://baymard.com/blog/inline-form-validation' }],
+    }],
+    measurementPlan: {
+      metric: 'funnel_step_rate', fromEvent: 'signup_view', toEvent: 'signup_submit', dir: 'up',
+      windows: [14, 28], detectable: false, likelyInconclusive: true, mdeRel: 0.4,
+      guardrail: { metric: 'conversion_rate', event: 'signup_complete', mustNot: 'fall' },
+      notes: [],
+    },
+    instrumentation: [{ event: 'signup_submit', properties: ['error'], side: 'client', collected: false }],
+    council: {
+      status: 'agreed', reason: 'fix what is broken first', seats: 3,
+      dissent: [{ model: 'anthropic/claude-sonnet-5', claim: 'measure it first' }],
+    },
+    ...over,
+  }, { id: 'act-analysed', ...identity });
+}
+
+describe('what each action rests on', () => {
+  it('shows the bucket, the evidence, the research, the plan, the tracking and the Council', async () => {
+    routeTo(payload({ actions: [analysed()] }));
+    await render(<GrowActions project={project} colors={colors} />);
+
+    expect(container.querySelector('[data-testid="action-bucket"]')?.textContent)
+      .toBe('Activation / conversion');
+    expect(container.querySelector('[data-testid="action-council"]')?.textContent)
+      .toBe('Agreed by the Council (3 seats): fix what is broken first');
+    const text = container.textContent ?? '';
+    // The D-key renders readably: its title and figures first, the key as a reference.
+    expect(text).toContain('Biggest drop in the signup funnel');
+    expect(text).toContain('[D-FUNNEL-signup-2]');
+    // The play by its title and grade, with a real source link.
+    expect(text).toContain('Validate on blur, put errors next to the field');
+    expect(text).toContain('grade C');
+    const link = container.querySelector<HTMLAnchorElement>('[data-testid="action-playbook-refs"] a');
+    expect(link?.href).toBe('https://baymard.com/blog/inline-form-validation');
+    expect(link?.rel).toContain('noopener');
+    // The plan, honest about this traffic.
+    expect(text).toContain('Measures the step signup_view → signup_submit, up, over 14 and 28 days.');
+    expect(text).toContain('Guardrail: conversion rate (signup_complete) must not fall.');
+    expect(text).toContain('Likely inconclusive at this traffic');
+    // The events it needs, and that the prompt adds them.
+    expect(text).toContain('signup_submit (error), client-side · not collected yet');
+    expect(text).toContain('The prompt below adds the missing events');
+    // Dissent is kept, named.
+    expect(container.querySelector('[data-testid="action-council-dissent"]')?.textContent)
+      .toContain('anthropic/claude-sonnet-5: measure it first');
+    expect(text).toContain('effort S');
+  });
+
+  it('says plainly when an action was not debated by the Council', async () => {
+    routeTo(payload({
+      actions: [analysed({
+        council: {
+          status: 'not_debated', seats: 0, dissent: [],
+          reason: 'Not debated by the Council: the Council is off (turn on council_enabled under Settings → Features).',
+        },
+      })],
+    }));
+    await render(<GrowActions project={project} colors={colors} />);
+    expect(container.querySelector('[data-testid="action-council"]')?.textContent)
+      .toContain('Not debated by the Council: the Council is off');
+  });
+
+  it('renders a card from before phase 3 with none of the new sections', async () => {
+    routeTo(payload());
+    await render(<GrowActions project={project} colors={colors} />);
+    expect(container.querySelector('[data-testid="action-bucket"]')).toBeNull();
+    expect(container.querySelector('[data-testid="action-council"]')).toBeNull();
+    expect(container.querySelector('[data-testid="action-measurement-plan"]')).toBeNull();
+  });
+
+  it('groups the quick wins into one collapsible group, out of the category tabs', async () => {
+    routeTo(payload({
+      actions: [
+        analysed(),
+        analysed({
+          title: 'Quick wins: 2 small fixes in one pass',
+          category: 'conversion',
+          quickWins: [
+            { title: 'Label the email field', change: 'Add a visible label', bucket: 'conversion', diagnosisRefs: [], playbookRefs: [], score: 1 },
+            { title: 'Fix the footer 404', change: 'Redirect /help', bucket: 'conversion', diagnosisRefs: [], playbookRefs: [], score: 1 },
+          ],
+        }, { id: 'act-quick' }),
+      ],
+    }));
+    await render(<GrowActions project={project} colors={colors} />);
+    const group = container.querySelector<HTMLDetailsElement>('[data-testid="quick-wins"]');
+    expect(group, 'a collapsible quick-wins group').toBeTruthy();
+    expect(group?.open).toBe(false);
+    expect(group?.querySelector('summary')?.textContent).toContain('Quick wins (2 small fixes, one change)');
+    expect(group?.textContent).toContain('Label the email field');
+    expect(group?.textContent).toContain('Fix the footer 404');
+    // Only the needle-moving action is in the tabs.
+    const tab = container.querySelector('[role="tab"]');
+    expect(tab?.textContent).toContain('(1)');
+  });
+});
+
+describe('how the review was run', () => {
+  it('names the model, any fallback, the spend against the cap and the Council', async () => {
+    routeTo(payload({
+      lastReview: {
+        id: 'r1', startedAt: '2026-11-09T10:00:00Z', finishedAt: '2026-11-09T10:03:00Z',
+        windowStart: '2026-10-12T10:00:00Z', windowEnd: '2026-11-09T10:00:00Z',
+        dataThrough: '2026-11-09T09:58:00Z', drainStatus: 'drained', drainDetail: null,
+        outcome: 'ok', reason: null, supersededCount: 3, mintedCount: 2,
+        model: 'openai/gpt-6-mini',
+        modelFallback: 'The Grow analyst model anthropic/claude-opus-5-5 was not used (anthropic is not connected), so this review ran on your main model openai/gpt-6-mini instead.',
+        spendUsd: 0.2412, capUsd: 1,
+        council: { status: 'not_debated', reason: 'the $0.10 left of this review’s cap cannot seat two members and a chair' },
+      },
+    }));
+    await render(<GrowActions project={project} colors={colors} />);
+    const meta = container.querySelector('[data-testid="actions-review-meta"]')?.textContent ?? '';
+    expect(meta).toContain('Analyst: openai/gpt-6-mini · Spent $0.24 of the $1.00 cap');
+    expect(container.querySelector('[data-testid="actions-model-fallback"]')?.textContent)
+      .toContain('anthropic is not connected');
+    expect(container.querySelector('[data-testid="actions-council"]')?.textContent)
+      .toBe('Not debated by the Council: the $0.10 left of this review’s cap cannot seat two members and a chair.');
+  });
+
+  it('says a review stopped at its cap replaced nothing, and why validation dropped advice', async () => {
+    routeTo(payload({
+      droppedByValidation: 3,
+      lastReview: {
+        id: 'r2', startedAt: '2026-11-09T10:00:00Z', finishedAt: '2026-11-09T10:00:01Z',
+        windowStart: null, windowEnd: null, dataThrough: null, drainStatus: null, drainDetail: null,
+        outcome: 'cap', reason: 'This review stopped before calling the analyst.', supersededCount: 0, mintedCount: 0,
+        spendUsd: 0, capUsd: 0.05,
+        validation: {
+          parsed: true, proposed: 4, kept: 1, droppedMalformed: 0, droppedBadEvidence: 1,
+          droppedBadCitation: 2, droppedNoMeasurement: 0, refsRemoved: 0, flaggedInconclusive: 0,
+          notes: [], batched: 0, overCap: 0,
+        },
+      },
+    }));
+    await render(<GrowActions project={project} colors={colors} />);
+    const text = container.textContent ?? '';
+    expect(text).toContain('stopped at its spending cap');
+    expect(text).toContain('Spent $0.00 of the $0.05 cap');
+    expect(text).toContain('Last review dropped 3 suggestion(s)');
+    expect(text).toContain('1 cited no diagnosis finding that exists, 2 cited no play the playbook holds');
+  });
+});
+
 // ── Tracking: what we changed, and whether it worked ─────────────────────────
 //
 // The user, 2026-08-19: "once a verified action was taken it should disappear

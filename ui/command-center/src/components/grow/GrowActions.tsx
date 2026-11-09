@@ -34,6 +34,7 @@ import { GENERATION_POLL_MS, VERDICT_POLL_MS } from './growPolling';
 import {
   dataThroughLabel, drainNote, formatDay, reassessConfirmCopy, reviewOutcomeLine,
 } from './reviewFreshness';
+import { councilHeaderLine, modelLine, spendLine, validationDropLine } from './recommendationFormat';
 
 /** When the loading line admits the read is slow. */
 export const SLOW_LOAD_MS = 4000;
@@ -213,6 +214,7 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
   const droppedRestated = actions?.droppedAsRestatement ?? 0;
   const droppedNoTarget = actions?.droppedForNoTarget ?? 0;
   const droppedPresent = actions?.droppedAsAlreadyPresent ?? 0;
+  const droppedValidation = actions?.droppedByValidation ?? 0;
   const onChanged = useCallback(() => loadActions(project.id), [loadActions, project.id]);
   const lastReview = actions?.lastReview ?? null;
   const superseded = actions?.superseded ?? [];
@@ -222,6 +224,12 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
   const throughLabel = dataThroughLabel(lastReview);
   const outcomeLine = reviewOutcomeLine(lastReview);
   const pullNote = drainNote(lastReview);
+  /** Which model ran, what it cost against the cap, and whether the Council
+   *  sat — the owner's three conditions on a review, on screen every time. */
+  const reviewMeta = [modelLine(lastReview), spendLine(lastReview)].filter(Boolean).join(' · ');
+  const fallbackNote = lastReview?.modelFallback ?? null;
+  const councilNote = councilHeaderLine(lastReview);
+  const validationNote = validationDropLine(lastReview);
   /** Press Review. When it would replace suggestions, say so first: the owner
    *  asked for stale advice to be wiped, and a wipe should never be a
    *  surprise. With nothing to replace there is nothing to confirm. */
@@ -231,7 +239,12 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
     else generate(project.id);
   }, [busyGenerating, untouched, generate, project.id]);
 
-  const actionGroups = groupActionsByCategory(actions?.actions ?? []);
+  // The quick-wins card is one collapsible group of its own, below the board,
+  // not a peer of the needle-moving actions in the category tabs.
+  const quickWinCards = (actions?.actions ?? []).filter((a) => (a.quickWins?.length ?? 0) > 0);
+  const actionGroups = groupActionsByCategory(
+    (actions?.actions ?? []).filter((a) => (a.quickWins?.length ?? 0) === 0),
+  );
   const [categoryTab, setCategoryTab] = useState<string | null>(null);
   const [focusCategory, setFocusCategory] = useState<string | null>(null);
   const groupKeys = actionGroups.map((g) => g.key).join(',');
@@ -346,6 +359,24 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
             style={{ fontSize: textSize.micro, color: colors.textDim, marginBottom: space.lg }}
           >
             {[outcomeLine, pullNote].filter(Boolean).join(' ')}
+          </div>
+        )}
+        {!busyGenerating && (reviewMeta || councilNote || fallbackNote) && (
+          <div
+            data-testid="actions-review-meta"
+            style={{
+              display: 'flex', flexDirection: 'column', gap: space.xs / 2,
+              fontSize: textSize.micro, color: colors.textDim, marginTop: -space.md, marginBottom: space.lg,
+            }}
+          >
+            {reviewMeta && <span style={{ fontFamily: font.mono }}>{reviewMeta}</span>}
+            {/* A cheaper model standing in is never silent. */}
+            {fallbackNote && (
+              <span data-testid="actions-model-fallback" style={{ color: colors.warning }}>
+                {fallbackNote}
+              </span>
+            )}
+            {councilNote && <span data-testid="actions-council">{councilNote}</span>}
           </div>
         )}
 
@@ -480,6 +511,31 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
             />
           ))}
         </div>
+
+        {quickWinCards.length > 0 && (
+          <details data-testid="quick-wins" style={{ marginTop: space.lg }}>
+            <summary className={SUMMARY_CLASS} style={growLabel(colors)}>
+              Quick wins ({quickWinCards.reduce((n, a) => n + (a.quickWins?.length ?? 0), 0)} small
+              fixes, one change)
+            </summary>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: space.lg, marginTop: space.lg }}>
+              <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
+                Minor on their own, so batched: one prompt, one measurement, and no separate
+                experiments to confound the bigger changes above.
+              </span>
+              {quickWinCards.map((a, i) => (
+                <ActionCard
+                  key={a.identity?.id ?? `quick-${a.title}-${i}`}
+                  project={project}
+                  action={a}
+                  colors={colors}
+                  lane="actions"
+                  onChanged={onChanged}
+                />
+              ))}
+            </div>
+          </details>
+        )}
 
         {/* Completed — what we shipped, and whether it worked.
 
@@ -619,16 +675,22 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
             outright. Counting them out loud is what keeps that auditable; a
             drop nobody is told about is indistinguishable from a model that had
             less to say. */}
-        {(droppedRestated > 0 || droppedNoTarget > 0 || droppedPresent > 0) && (
+        {(droppedRestated > 0 || droppedNoTarget > 0 || droppedPresent > 0 || droppedValidation > 0) && (
           <div style={{ fontSize: textSize.micro, color: colors.textDim, marginTop: space.sm }}>
-            Last review dropped {droppedRestated + droppedNoTarget + droppedPresent} suggestion(s):{' '}
+            Last review dropped{' '}
+            {droppedRestated + Math.max(droppedNoTarget, droppedValidation) + droppedPresent}{' '}
+            suggestion(s):{' '}
             {[
               droppedRestated > 0
                 ? `${droppedRestated} restated something already on your board`
                 : null,
-              droppedNoTarget > 0
-                ? `${droppedNoTarget} made no measurable prediction`
-                : null,
+              // The validation count includes the no-plan drops; a board from
+              // before it existed only has the latter.
+              validationNote && droppedValidation > 0
+                ? validationNote
+                : droppedNoTarget > 0
+                  ? `${droppedNoTarget} made no measurable prediction`
+                  : null,
               droppedPresent > 0
                 ? `${droppedPresent} already in the repo`
                 : null,
