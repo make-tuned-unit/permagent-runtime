@@ -27394,6 +27394,10 @@ pub(crate) enum DrainDispatchKind {
     ReviewSendBack,
 }
 
+/// Card key: why the drain's last re-dispatch of the goal did not start it
+/// (`{error, kind, recorded_at}`), for the post-run record.
+pub(crate) const DRAIN_REDISPATCH_REFUSED_METADATA_KEY: &str = "drain_redispatch_refused";
+
 /// What the drain's sweep has already spent in this drain, per card.
 #[derive(Debug, Default)]
 pub(crate) struct DrainSweepLedger {
@@ -27656,10 +27660,6 @@ pub(crate) fn run_scoped_ready_goals(
 /// toward the loop's idle exit. Only then may a never-dispatched card of
 /// this run get its [`DrainDispatchKind::FirstDispatch`].
 #[allow(clippy::too_many_arguments)]
-/// Card key: why the drain's last re-dispatch of the goal did not start it
-/// (`{error, kind, recorded_at}`), for the post-run record.
-pub(crate) const DRAIN_REDISPATCH_REFUSED_METADATA_KEY: &str = "drain_redispatch_refused";
-
 async fn redispatch_ready_goals(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     coordinator_session_id: &str,
