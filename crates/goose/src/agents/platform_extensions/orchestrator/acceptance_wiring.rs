@@ -579,6 +579,30 @@ async fn record_change_consumers(
 struct Scored {
     score: Option<f64>,
     findings: Vec<String>,
+    /// Step 2c: `findings` are a final UNCERTAIN's host-checked findings
+    /// ([`CandidateAcceptance::findings_checked`]).
+    findings_checked: bool,
+}
+
+/// Step 2c: the deciding (last) UNCERTAIN round's own findings that the host
+/// checked and found supported (`uncertain_findings` on its review record),
+/// or none. Only the deciding round counts: when the strongest reviewer to
+/// look named no checkable problem, earlier rounds' findings do not earn the
+/// repair round. Pure.
+fn deciding_uncertain_findings(reviews: &[serde_json::Value]) -> Vec<String> {
+    reviews
+        .iter()
+        .rev()
+        .find(|review| review.get("outcome").and_then(|v| v.as_str()) == Some("uncertain"))
+        .and_then(|review| review.get(super::UNCERTAIN_FINDINGS_KEY))
+        .and_then(|v| v.as_array())
+        .map(|lines| {
+            lines
+                .iter()
+                .filter_map(|line| line.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -631,7 +655,18 @@ async fn score_candidate(
     {
         if let Some((score, findings)) = SCORE_STUB.with(|stub| stub.borrow().clone()) {
             SCORE_STUB_CALLS.with(|calls| calls.set(calls.get() + 1));
-            return Scored { score, findings };
+            // A stubbed UNCERTAIN's findings count as host-checked when they
+            // carry the host's mark, as the real ones do.
+            let findings_checked = score == Some(al::REVIEW_SCORE_UNCERTAIN)
+                && !findings.is_empty()
+                && findings
+                    .iter()
+                    .all(|f| f.contains(crate::cost_router::review_gate::HOST_CHECK_MARK));
+            return Scored {
+                score,
+                findings,
+                findings_checked,
+            };
         }
     }
     let verified_with = current
@@ -687,6 +722,17 @@ async fn score_candidate(
             findings = review_findings_for_worker(std::slice::from_ref(reason));
         }
     }
+    // Step 2c (user ruling 2026-11-09): a final UNCERTAIN carries the deciding
+    // reviewer's own host-checked findings instead of the bare outcome line,
+    // so the worker's one repair round can address them.
+    let mut findings_checked = false;
+    if score == Some(al::REVIEW_SCORE_UNCERTAIN) {
+        let checked = deciding_uncertain_findings(&run.reviews);
+        if !checked.is_empty() {
+            findings = review_findings_for_worker(&checked);
+            findings_checked = true;
+        }
+    }
     // G1: the score this round came to. Its cost is on the `Review` lines of
     // the rounds themselves (`obtain_reviewer_round`), not repeated here.
     super::super::step_journal::record(
@@ -711,7 +757,11 @@ async fn score_candidate(
     if let Some((head, update)) = candidate_log_update_for_review(&record) {
         record_candidate_log(pool, &card.id, None, Some(head.as_str()), update).await;
     }
-    Scored { score, findings }
+    Scored {
+        score,
+        findings,
+        findings_checked,
+    }
 }
 
 // ── the issue critic (lane C) ───────────────────────────────────────────────
@@ -1466,6 +1516,10 @@ async fn give_winner_reviewer_evidence(
             .as_ref()
             .map(|a| a.findings.clone())
             .unwrap_or_default();
+        acceptance.findings_checked = sibling
+            .acceptance
+            .as_ref()
+            .is_some_and(|a| a.findings_checked);
         format!("agreement:{}", sibling.tip)
     } else if acceptance.score.is_none() {
         // A checkout and diff for the winner's tip, as the earlier-tip judging
@@ -1514,6 +1568,7 @@ async fn give_winner_reviewer_evidence(
         .await;
         acceptance.score = scored.score;
         acceptance.findings = scored.findings;
+        acceptance.findings_checked = scored.findings_checked;
         tracing::info!(
             target: "permagentd::brain",
             goal_id = %card.id,
@@ -1827,6 +1882,7 @@ async fn plan_landing(
         .await;
         acceptance.score = scored.score;
         acceptance.findings = scored.findings;
+        acceptance.findings_checked = scored.findings_checked;
         record_acceptance(
             pool,
             card_id,
@@ -3579,5 +3635,28 @@ mod tests {
     fn x4_short_is_total() {
         assert_eq!(short("abcdef1234"), "abcdef1");
         assert_eq!(short("abc"), "abc");
+    }
+
+    /// Step 2c: only the deciding (last) UNCERTAIN round's host-checked
+    /// findings count.
+    #[test]
+    fn step2c_deciding_uncertain_findings_come_from_the_last_uncertain_round() {
+        let key = super::super::UNCERTAIN_FINDINGS_KEY;
+        let reviews = vec![
+            serde_json::json!({"round": 1, "outcome": "uncertain", key: ["[SPEC] a:1: early (x) [host check: ok]"]}),
+            serde_json::json!({"round": 2, "outcome": "errored"}),
+            serde_json::json!({"round": 3, "outcome": "uncertain", key: ["[CORRECTNESS] b:2: late (y) [host check: ok]"]}),
+        ];
+        assert_eq!(
+            deciding_uncertain_findings(&reviews),
+            vec!["[CORRECTNESS] b:2: late (y) [host check: ok]".to_string()]
+        );
+        // The strongest reviewer named nothing checkable: no repair round.
+        let mut silent = reviews.clone();
+        silent[2] = serde_json::json!({"round": 3, "outcome": "uncertain"});
+        assert!(deciding_uncertain_findings(&silent).is_empty());
+        assert!(deciding_uncertain_findings(&[]).is_empty());
+        let approved = vec![serde_json::json!({"outcome": "approved"})];
+        assert!(deciding_uncertain_findings(&approved).is_empty());
     }
 }

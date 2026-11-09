@@ -2812,12 +2812,16 @@ impl FindingCheck {
     /// with its own evidence and what the host confirmed.
     pub fn worker_line(&self) -> String {
         format!(
-            "{} [host check: {}]",
+            "{}{HOST_CHECK_MARK}{}]",
             self.finding.render_line(),
             self.host_evidence
         )
     }
 }
+
+/// What [`FindingCheck::worker_line`] puts between a finding and the host's
+/// evidence for it.
+pub const HOST_CHECK_MARK: &str = " [host check: ";
 
 /// A `path[:line]` a finding cites.
 #[derive(Debug, Clone, PartialEq, Eq)]

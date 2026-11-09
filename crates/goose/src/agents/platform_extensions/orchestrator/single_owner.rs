@@ -159,11 +159,20 @@ pub(super) fn withheld_failure(
     meta: &serde_json::Value,
     reason: &str,
 ) -> (Failure, Vec<String>) {
-    use super::super::acceptance_landing::{WithholdReason, REVIEW_SCORE_REQUEST_CHANGES};
-    let request_changes = why == WithholdReason::ReviewedBelowBar
-        && acceptance.score == Some(REVIEW_SCORE_REQUEST_CHANGES)
-        && !acceptance.findings.is_empty()
-        && repair_available(meta);
+    use super::super::acceptance_landing::{
+        WithholdReason, REVIEW_SCORE_REQUEST_CHANGES, REVIEW_SCORE_UNCERTAIN,
+    };
+    // Step 2c (user ruling 2026-11-09): a final UNCERTAIN whose findings the
+    // host checked and found supported is as concrete as a REQUEST_CHANGES.
+    let concrete = match acceptance.score {
+        Some(score) if score == REVIEW_SCORE_REQUEST_CHANGES => !acceptance.findings.is_empty(),
+        Some(score) if score == REVIEW_SCORE_UNCERTAIN => {
+            acceptance.findings_checked && !acceptance.findings.is_empty()
+        }
+        _ => false,
+    };
+    let request_changes =
+        why == WithholdReason::ReviewedBelowBar && concrete && repair_available(meta);
     if request_changes {
         (
             Failure::ReviewRequestedChanges,
@@ -206,8 +215,9 @@ pub(super) fn brief(card: &cards::Card) -> String {
         .and_then(serde_json::Value::as_str)
     {
         Some(summary) if kind == Some(REVIEW_REPAIR_KIND) => format!(
-            "{issue}\n\nThe independent review of your previous attempt requested changes. \
-             Check each finding against the full files, not only the diff. Fix every finding \
+            "{issue}\n\nThe independent review of your previous attempt did not approve it: it \
+             found the problems below. Check each finding against the full files, not only the \
+             diff. Fix every finding \
              that holds; if a finding is wrong, leave that code as it is and say why, with the \
              evidence, in your final message. Then verify and commit as before.\n\nReview \
              findings:\n{summary}"
@@ -525,10 +535,38 @@ mod tests {
         assert_eq!(failure, Failure::ReviewRequestedChanges);
         assert_eq!(facts, vec!["- [SPEC] the fourth post has no summary table"]);
 
+        // An UNCERTAIN's findings earn the round only when the host checked
+        // them (step 2c); unchecked doubts do not.
         let uncertain = CandidateAcceptance {
             score: Some(0.5),
             ..rejected.clone()
         };
+        let checked_uncertain = CandidateAcceptance {
+            findings_checked: true,
+            ..uncertain.clone()
+        };
+        let (failure, facts) = withheld_failure(
+            &checked_uncertain,
+            WithholdReason::ReviewedBelowBar,
+            &first,
+            "withheld",
+        );
+        assert_eq!(failure, Failure::ReviewRequestedChanges);
+        assert_eq!(facts, vec!["- [SPEC] the fourth post has no summary table"]);
+        let unchecked_but_flagged_empty = CandidateAcceptance {
+            findings: vec![],
+            ..checked_uncertain.clone()
+        };
+        assert_eq!(
+            withheld_failure(
+                &unchecked_but_flagged_empty,
+                WithholdReason::ReviewedBelowBar,
+                &first,
+                "withheld"
+            )
+            .0,
+            Failure::UnverifiedNotLandable
+        );
         let no_findings = CandidateAcceptance {
             findings: vec![],
             ..rejected.clone()

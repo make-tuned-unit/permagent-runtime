@@ -276,6 +276,13 @@ pub struct CandidateAcceptance {
     /// which reads as none.
     pub critic_uncovered: Vec<String>,
     pub critic_extra: Vec<String>,
+    /// Step 2c (user ruling 2026-11-09): `findings` are the deciding UNCERTAIN
+    /// reviewer's own, each checked by the host against the reviewed commit
+    /// and supported, so they are concrete enough for the worker's one repair
+    /// round. A REQUEST_CHANGES round's findings are always host-checked;
+    /// this marks the UNCERTAIN case. Absent in an older log entry, which
+    /// reads as false.
+    pub findings_checked: bool,
 }
 
 impl CandidateAcceptance {
@@ -310,6 +317,7 @@ impl CandidateAcceptance {
             penalties: verdict.penalties.iter().map(|p| p.to_string()).collect(),
             critic_uncovered: Vec::new(),
             critic_extra: Vec::new(),
+            findings_checked: false,
         }
     }
 
@@ -338,6 +346,7 @@ impl CandidateAcceptance {
             "penalties": self.penalties,
             "critic_uncovered": self.critic_uncovered,
             "critic_extra": self.critic_extra,
+            "findings_checked": self.findings_checked,
         })
     }
 
@@ -385,6 +394,10 @@ impl CandidateAcceptance {
             penalties: strings("penalties"),
             critic_uncovered: strings("critic_uncovered"),
             critic_extra: strings("critic_extra"),
+            findings_checked: value
+                .get("findings_checked")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
         })
     }
 }

@@ -42049,6 +42049,10 @@ impl ReviewEvidenceSlot {
     }
 }
 
+/// Step 2c: the review-record key holding an UNCERTAIN round's own findings
+/// that the host checked and found supported.
+pub(crate) const UNCERTAIN_FINDINGS_KEY: &str = "uncertain_findings";
+
 /// Step 2b: time kept back from the checks for the reviewer's second look and
 /// one escalation at typical latency.
 const REVIEW_EVIDENCE_RESERVE_SECS: u64 = 180;
@@ -42437,12 +42441,42 @@ async fn obtain_reviewer_round_inner(
             );
         }
     }
-    // Step 2b: the checks an UNCERTAIN reviewer asked for, for
-    // `with_one_evidence_round`.
     if matches!(round, ReviewRound::Uncertain { .. }) {
-        let requests = crate::cost_router::parse_review(&text).evidence_requests;
-        if !requests.is_empty() {
-            notes.insert("evidence_requests".to_string(), serde_json::json!(requests));
+        let outcome = crate::cost_router::parse_review(&text);
+        // Step 2b: the checks it asked for, for `with_one_evidence_round`.
+        if !outcome.evidence_requests.is_empty() {
+            notes.insert(
+                "evidence_requests".to_string(),
+                serde_json::json!(outcome.evidence_requests),
+            );
+        }
+        // Step 2c: its own findings, checked by the host like a
+        // REQUEST_CHANGES round's. The supported ones earn the worker's one
+        // repair round when this round decides the review.
+        let grounded = outcome.grounded_findings();
+        if !grounded.is_empty() {
+            let mut facts =
+                gather_finding_tree_facts(ctx.context_dir, ctx.reviewed_head, &grounded).await;
+            facts.record_tokens = review_gate::record_tokens(ctx.ebc_sources);
+            let checks = review_gate::check_findings(&grounded, ctx.diff, &facts);
+            let supported: Vec<String> = checks
+                .iter()
+                .filter(|c| c.status == review_gate::FindingStatus::Supported)
+                .map(review_gate::FindingCheck::worker_line)
+                .collect();
+            notes.insert(
+                "finding_checks".to_string(),
+                serde_json::json!(checks
+                    .iter()
+                    .map(review_gate::FindingCheck::to_json)
+                    .collect::<Vec<_>>()),
+            );
+            if !supported.is_empty() {
+                notes.insert(
+                    UNCERTAIN_FINDINGS_KEY.to_string(),
+                    serde_json::json!(supported),
+                );
+            }
         }
     }
     let mut reliability = ReviewerReplyOutcome::Reliable;
@@ -87806,6 +87840,47 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert!(single_owner::brief(&card).contains("returns early for posts without one"));
     }
 
+    /// Step 2c (user ruling 2026-11-09, trial 5b): a final UNCERTAIN whose
+    /// findings the host checked and found supported gets the worker's one
+    /// repair round, like a REQUEST_CHANGES.
+    #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy, routing_env)]
+    async fn single_owner_uncertain_with_checked_findings_gets_the_repair_round() {
+        let _policy = take_headless_dispatch_policy_for_test();
+        install_headless_dispatch_policy_config(HeadlessDispatchPolicyConfig {
+            pipeline_mode: PipelineMode::SingleOwner,
+            coordinator_session_id: "coord-session-1".to_string(),
+            restrict_ranked_selection_to_internal_engine: false,
+            auto_land: true,
+        });
+        let _pipeline = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
+        let _legacy = ModeGuard::set(AcceptanceMode::Legacy);
+        let _score = acceptance_wiring::stub_reviewer_score(
+            Some(0.5),
+            vec![format!(
+                "[CORRECTNESS] src/blog.tsx:62: the lifted table now precedes its lead-in \
+                 (any post with a lead paragraph){}the cited line exists]",
+                crate::cost_router::review_gate::HOST_CHECK_MARK
+            )],
+        );
+        let (_repo, _head, pool, card, _decision) =
+            x4_fixture("single-owner-uncertain-checked").await;
+        acceptance_wiring::settle_single_owner_attempt(&pool, &card, true)
+            .await
+            .unwrap();
+        let meta = x4_meta(&pool, &card.id).await;
+        assert_eq!(
+            meta[single_owner::FAILURE_KEY]["kind"],
+            single_owner::REVIEW_REPAIR_KIND,
+            "{meta}"
+        );
+        assert_eq!(state_binding_of(&pool, &card.id).await, "ready");
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        let brief = single_owner::brief(&card);
+        assert!(brief.contains("did not approve it"), "{brief}");
+        assert!(brief.contains("precedes its lead-in"), "{brief}");
+    }
+
     /// An UNCERTAIN final review is not a concrete request for changes: it
     /// keeps the old single-owner path (`unverified_not_landable`).
     #[tokio::test]
@@ -87952,7 +88027,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert!(!pending.metadata_json[single_owner::REVIEW_REPAIR_KEY].is_null());
         assert!(single_owner::may_dispatch(&pending.metadata_json, false));
         let brief = single_owner::brief(&pending);
-        assert!(brief.contains("requested changes"), "{brief}");
+        assert!(brief.contains("did not approve it"), "{brief}");
         assert!(
             brief.contains("Check each finding against the full files"),
             "{brief}"
