@@ -4680,6 +4680,10 @@ pub async fn apply_analytics_events_schema(pool: &Pool<Sqlite>) -> Result<()> {
     //   PII in. Campaign attribution is impossible without it.
     // country   — resolved at collect time and stored alone; the IP is never
     //   persisted, so the no-IP guarantee holds.
+    // device    — `mobile` / `tablet` / `desktop`, classified from the user
+    //   agent at collect time (or reported by a relay); the user agent itself
+    //   is never stored. NULL on rows from before it existed, so a reader must
+    //   treat "no device anywhere in the window" as not collected, not as zero.
     for (column, ddl) in [
         ("properties", "properties TEXT"),
         ("is_bot", "is_bot INTEGER NOT NULL DEFAULT 0"),
@@ -4688,6 +4692,7 @@ pub async fn apply_analytics_events_schema(pool: &Pool<Sqlite>) -> Result<()> {
         ("utm_medium", "utm_medium TEXT"),
         ("utm_campaign", "utm_campaign TEXT"),
         ("country", "country TEXT"),
+        ("device", "device TEXT"),
     ] {
         // `column`/`ddl` come only from the fixed literal array above.
         let present: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(

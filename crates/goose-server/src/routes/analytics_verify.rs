@@ -16,7 +16,7 @@
 //! HTML, inspects the CSP, posts a real beacon, and exercises the drain with a
 //! correct and an incorrect key.
 
-use crate::routes::first_party_analytics::{COLLECT_PATH, DRAIN_PATH};
+use crate::routes::first_party_analytics::{COLLECT_PATH, DRAIN_PATH, SNIPPET_VERSION};
 use serde::Serialize;
 
 /// One assertion's outcome. `detail` always explains a failure in terms of what
@@ -28,6 +28,10 @@ pub struct Check {
     pub label: &'static str,
     pub passed: bool,
     pub detail: String,
+    /// Something a passing check still wants said — an older snippet that
+    /// works, or opt-ins the deployed copy does not carry yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl Check {
@@ -37,6 +41,7 @@ impl Check {
             label,
             passed: true,
             detail: detail.into(),
+            note: None,
         }
     }
     fn fail(id: &'static str, label: &'static str, detail: impl Into<String>) -> Self {
@@ -45,7 +50,12 @@ impl Check {
             label,
             passed: false,
             detail: detail.into(),
+            note: None,
         }
+    }
+    fn with_note(mut self, note: Option<String>) -> Self {
+        self.note = note;
+        self
     }
 }
 
@@ -98,20 +108,56 @@ pub fn inspect_html(html: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Is the served snippet the current (versioned) one? The current snippet sets
-/// `window.permagent.v`; older copies do not, and lack the double-load, bfcache,
-/// prerender, same-host-referrer and query-string guards.
-pub fn inspect_snippet_version(html: &str) -> Result<(), String> {
-    if html.contains("window.permagent.v") {
-        Ok(())
-    } else {
-        Err(
+/// What a served page says about its snippet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnippetSeen {
+    /// `window.permagent.v = N`; `None` when the literal is there but the
+    /// number could not be read (a reformatted copy).
+    pub version: Option<u32>,
+    /// The baked opt-ins (`"pa-opts:…"`), v3 and later.
+    pub options: Option<String>,
+}
+
+/// Is the served snippet a versioned one, and which? Every versioned snippet
+/// sets `window.permagent.v`; older copies do not, and lack the double-load,
+/// bfcache, prerender, same-host-referrer and query-string guards.
+pub fn inspect_snippet_version(html: &str) -> Result<SnippetSeen, String> {
+    let Some(at) = html.find("window.permagent.v") else {
+        return Err(
             "the site runs an older snippet without `window.permagent.v`. Re-run the install \
              brief: the current snippet guards double loads, bfcache and prerender, drops \
              same-host referrers and filters the query string in the browser."
                 .to_string(),
-        )
-    }
+        );
+    };
+    // `window.permagent.v = 3;` — read the digits after the `=`, tolerating
+    // reformatting. `find` returns a char boundary, so `get` cannot split one.
+    let tail = html.get(at + "window.permagent.v".len()..).unwrap_or("");
+    let version = tail
+        .trim_start()
+        .strip_prefix('=')
+        .map(|rest| {
+            rest.trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+        })
+        .and_then(|digits| digits.parse::<u32>().ok());
+    let options = html.find("\"pa-opts:").and_then(|i| {
+        let rest = html.get(i + "\"pa-opts:".len()..)?;
+        let end = rest.find('"')?;
+        rest.get(..end)
+            .map(|o| o.chars().take(64).collect::<String>())
+    });
+    Ok(SnippetSeen { version, options })
+}
+
+fn opts_set(baked: &str) -> std::collections::BTreeSet<&str> {
+    baked
+        .split(',')
+        .map(str::trim)
+        .filter(|o| !o.is_empty())
+        .collect()
 }
 
 /// Would this CSP block an inline script?
@@ -222,6 +268,9 @@ pub fn summarize(checks: &[Check]) -> String {
         if !c.passed {
             out.push_str("\n      ");
             out.push_str(&c.detail);
+        } else if let Some(note) = &c.note {
+            out.push_str("\n      note: ");
+            out.push_str(note);
         }
         out.push('\n');
     }
@@ -235,6 +284,10 @@ pub fn summarize(checks: &[Check]) -> String {
 
 /// Build the check list from raw observations. Pure, so the whole decision
 /// table is testable without a network.
+///
+/// `expected_options` is the project's baked opt-in string (`frustration`,
+/// `identify`, both, or empty): a v3 copy without them still verifies, with a
+/// note that the owner's choice has not reached the site yet.
 #[allow(clippy::too_many_arguments)]
 pub fn build_checks(
     html_by_route: &[(String, Result<String, String>)],
@@ -244,6 +297,7 @@ pub fn build_checks(
     drain: Option<(u16, bool)>,
     wrong_key_status: Option<u16>,
     bot_row: Option<Option<bool>>,
+    expected_options: &str,
 ) -> Vec<Check> {
     let mut checks = Vec::new();
 
@@ -329,29 +383,72 @@ pub fn build_checks(
         None => Check::fail("drain_auth", "Drain rejects a wrong key", "not attempted"),
     });
 
-    // Every fetched page must carry the current, versioned snippet.
+    // Every fetched page must carry a versioned snippet. v2 still works and
+    // passes; it just collects none of what v3 adds, and the note says so.
     let mut version_ok = true;
     let mut version_detail = String::new();
+    let mut oldest: Option<u32> = None;
+    let mut seen_options: Option<String> = None;
     for (route, html) in html_by_route {
         if let Ok(body) = html {
-            if let Err(e) = inspect_snippet_version(body) {
-                version_ok = false;
-                version_detail.push_str(&format!("{route}: {e} "));
+            match inspect_snippet_version(body) {
+                Ok(seen) => {
+                    let v = seen.version.unwrap_or(0);
+                    oldest = Some(oldest.map_or(v, |o| o.min(v)));
+                    if seen_options.is_none() {
+                        seen_options = seen.options;
+                    }
+                }
+                Err(e) => {
+                    version_ok = false;
+                    version_detail.push_str(&format!("{route}: {e} "));
+                }
             }
         }
     }
-    checks.push(if version_ok {
-        Check::pass(
-            "snippet_version",
-            "Served snippet is the current version",
-            "window.permagent.v present",
-        )
-    } else {
+    checks.push(if !version_ok {
         Check::fail(
             "snippet_version",
             "Served snippet is the current version",
             version_detail,
         )
+    } else if oldest.is_some_and(|v| v >= SNIPPET_VERSION) {
+        let want = opts_set(expected_options);
+        let have = seen_options.as_deref().map(opts_set).unwrap_or_default();
+        let note = (want != have).then(|| {
+            let list = |set: &std::collections::BTreeSet<&str>| {
+                if set.is_empty() {
+                    "none".to_string()
+                } else {
+                    set.iter().copied().collect::<Vec<_>>().join(", ")
+                }
+            };
+            format!(
+                "the deployed snippet's opt-ins ({}) differ from this site's settings ({}). \
+                 Re-copy the snippet (or re-run the install brief) and redeploy for the change \
+                 to take effect.",
+                list(&have),
+                list(&want)
+            )
+        });
+        Check::pass(
+            "snippet_version",
+            "Served snippet is the current version (v3)",
+            format!("window.permagent.v = {SNIPPET_VERSION}"),
+        )
+        .with_note(note)
+    } else {
+        Check::pass(
+            "snippet_version",
+            "Served snippet is versioned (v2); snippet v3 is available",
+            "window.permagent.v present",
+        )
+        .with_note(Some(
+            "v2 counts pageviews and events correctly, but collects none of what v3 adds: \
+             device class, viewport, Core Web Vitals, JS errors and engagement time, which Grow's \
+             diagnosis reads. Re-run the install brief to upgrade it in place."
+                .to_string(),
+        ))
     });
 
     checks.push(match bot_row {
@@ -523,6 +620,7 @@ mod tests {
             Some((200, true)),
             Some(401),
             Some(Some(true)),
+            "",
         );
         assert!(verdict(&checks), "{}", summarize(&checks));
     }
@@ -542,6 +640,7 @@ mod tests {
             Some((401, false)),
             Some(401),
             Some(Some(true)),
+            "",
         );
         assert!(!verdict(&checks));
         let summary = summarize(&checks);
@@ -562,6 +661,7 @@ mod tests {
             Some((200, true)),
             Some(401),
             Some(Some(true)),
+            "",
         );
         // Passes the assertions it could make, but says so.
         let snippet = checks.iter().find(|c| c.id == "snippet").unwrap();
@@ -587,6 +687,7 @@ mod tests {
             Some((200, true)),
             Some(401),
             bot_row,
+            "",
         )
     }
 
@@ -642,5 +743,109 @@ mod tests {
     #[test]
     fn an_empty_check_list_is_never_a_pass() {
         assert!(!verdict(&[]));
+    }
+    fn v3_page(options: &str) -> String {
+        format!(
+            "<html><head><script>(function(){{window.permagent.v = 3;var E=\"{COLLECT_PATH}\";\
+             var O = \"pa-opts:{options}\";}})()</script></head></html>"
+        )
+    }
+
+    fn version_check(checks: &[Check]) -> &Check {
+        checks.iter().find(|c| c.id == "snippet_version").unwrap()
+    }
+
+    #[test]
+    fn the_served_version_and_opt_ins_are_read_from_the_page() {
+        let seen = inspect_snippet_version(&v3_page("frustration,identify")).unwrap();
+        assert_eq!(seen.version, Some(3));
+        assert_eq!(seen.options.as_deref(), Some("frustration,identify"));
+        let seen = inspect_snippet_version(&html_with_snippet()).unwrap();
+        assert_eq!(seen.version, Some(2));
+        assert_eq!(seen.options, None);
+        // Reformatted by a minifier, and a copy whose number cannot be read.
+        assert_eq!(
+            inspect_snippet_version("<script>window.permagent.v=3;</script>")
+                .unwrap()
+                .version,
+            Some(3)
+        );
+        assert_eq!(
+            inspect_snippet_version("<p>window.permagent.v is é</p>")
+                .unwrap()
+                .version,
+            None
+        );
+        assert_eq!(
+            inspect_snippet_version("window.permagent.v = ")
+                .unwrap()
+                .version,
+            None
+        );
+    }
+
+    #[test]
+    fn a_v3_install_with_matching_opt_ins_verifies_without_a_note() {
+        let pages = vec![
+            ("/".into(), Ok(v3_page("frustration"))),
+            ("/about".into(), Ok(v3_page("frustration"))),
+        ];
+        let checks = build_checks(
+            &pages,
+            None,
+            Some(202),
+            Some(1),
+            Some((200, true)),
+            Some(401),
+            Some(Some(true)),
+            "frustration",
+        );
+        assert!(verdict(&checks), "{}", summarize(&checks));
+        let c = version_check(&checks);
+        assert!(c.label.contains("v3"), "{}", c.label);
+        assert_eq!(c.note, None);
+    }
+
+    #[test]
+    fn a_v2_install_still_verifies_and_says_v3_is_available() {
+        let checks = checks_with(&good_pages(), Some(Some(true)));
+        assert!(verdict(&checks), "{}", summarize(&checks));
+        let c = version_check(&checks);
+        assert!(c.label.contains("v2") && c.label.contains("v3 is available"));
+        let summary = summarize(&checks);
+        assert!(summary.contains("note: v2 counts pageviews"), "{summary}");
+        assert!(summary.contains("Core Web Vitals"), "{summary}");
+    }
+
+    #[test]
+    fn opt_ins_the_deployed_copy_lacks_are_noted_not_failed() {
+        let pages = vec![
+            ("/".into(), Ok(v3_page(""))),
+            ("/about".into(), Ok(v3_page(""))),
+        ];
+        let checks = build_checks(
+            &pages,
+            None,
+            Some(202),
+            Some(1),
+            Some((200, true)),
+            Some(401),
+            Some(Some(true)),
+            "identify",
+        );
+        assert!(verdict(&checks));
+        let note = version_check(&checks).note.clone().unwrap();
+        assert!(
+            note.contains("(none)") && note.contains("(identify)"),
+            "{note}"
+        );
+        assert!(note.contains("Re-copy the snippet"), "{note}");
+        // A v3 page next to a v2 page reads as the older of the two.
+        let mixed = vec![
+            ("/".into(), Ok(v3_page(""))),
+            ("/about".into(), Ok(html_with_snippet())),
+        ];
+        let checks = checks_with(&mixed, Some(Some(true)));
+        assert!(version_check(&checks).label.contains("v2"));
     }
 }
