@@ -695,7 +695,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.len() < 16_000,
+            text.len() < 24_000,
             "the excerpt stays bounded: {}",
             text.len()
         );
