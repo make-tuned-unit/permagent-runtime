@@ -27,6 +27,7 @@ import { CARD_PAD, CARD_R } from './growGeometry';
 import { WINDOW_DAYS } from './growthWindows';
 import { ErrorState, SkeletonCards } from './GrowStateBlocks';
 import { ActionCard } from './ActionCard';
+import { DiagnosisPanel } from './DiagnosisPanel';
 import { GrowthInboxSection } from './GrowthInbox';
 import type { GrowthActionsData, GrowthInboxData, LoadState } from './growTypes';
 import { GENERATION_POLL_MS, VERDICT_POLL_MS } from './growPolling';
@@ -363,6 +364,18 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
               be here.
             </span>
           </div>
+        )}
+
+        {/* The evidence the last review read, beside the advice it produced,
+            so every card can be checked against the numbers. */}
+        {!busyGenerating && lastReview?.diagnosis && (
+          <DiagnosisPanel
+            projectId={project.id}
+            diagnosis={lastReview.diagnosis}
+            goal={actions?.goal}
+            colors={colors}
+            onChanged={onChanged}
+          />
         )}
 
         {/* The placeholders SAY what they are. Two blank boxes beside

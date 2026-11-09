@@ -273,6 +273,100 @@ export interface ReviewSummary {
   reason: string | null;
   supersededCount: number;
   mintedCount: number;
+  /** The bottleneck bucket the review's diagnosis named. Absent when it found
+   *  no single constraint, or for a review recorded before diagnoses. */
+  bottleneck?: DiagnosisBucket | null;
+  /** The deterministic diagnosis the review read. */
+  diagnosis?: Diagnosis | null;
+}
+
+// ── The deterministic diagnosis (growth::diagnosis, phase 2) ────────────────
+// Computed from the site's analytics with no model involved; every finding
+// carries a stable `D-*` key that recommendations cite.
+
+/** The playbook's Part A buckets. */
+export type DiagnosisBucket = 'traffic' | 'conversion' | 'retention' | 'measurement';
+
+export interface DiagnosisFinding {
+  key: string;
+  bucket: DiagnosisBucket;
+  title: string;
+  /** One sentence carrying the figures it rests on. */
+  detail: string;
+  /** Playbook play IDs the finding routes to. */
+  plays: string[];
+  /** Absolute size (sessions or conversions per 28 days), when sized. */
+  opportunity: number | null;
+  /** A failed measurement gate that blocks what comes after it. */
+  blocking: boolean;
+}
+
+export interface DiagnosisBottleneck {
+  /** `null` only when no single constraint was found. */
+  bucket: DiagnosisBucket | null;
+  /** The playbook rule that named it, e.g. `R4_conversion_concentrated`. */
+  rule: string;
+  summary: string;
+  evidence: string[];
+  secondary: DiagnosisBucket[];
+}
+
+/** The smallest change a metric could show at this traffic, 28 vs 28 days. */
+export interface DiagnosisPowerFloor {
+  key: string;
+  metric: string;
+  scope: string;
+  n: number;
+  baseline: number;
+  /** Relative MDE; `null` when nothing is detectable at this volume. */
+  mdeRel: number | null;
+}
+
+export interface Diagnosis {
+  version: number;
+  windowStart: string;
+  windowEnd: string;
+  priorStart: string;
+  dataThrough: string | null;
+  sessions: number;
+  priorSessions: number;
+  goal: {
+    event: string | null;
+    source: string | null;
+    confidence: string | null;
+    conversions: number;
+  };
+  bottleneck: DiagnosisBottleneck;
+  findings: DiagnosisFinding[];
+  power: DiagnosisPowerFloor[];
+  /** Findings below materiality, counted rather than shown. */
+  omitted: number;
+}
+
+/** An event the goal could be. */
+export interface GoalOption {
+  event: string;
+  sessions: number;
+  /** Named like an outcome (a signup, purchase, lead…). */
+  goalLike: boolean;
+}
+
+/** The site's primary conversion goal. Mirrors `GoalView`. */
+export interface GrowthGoalView {
+  /** `null` when nothing plausible exists — conversion is then not diagnosed. */
+  event: string | null;
+  /** inferred | owner */
+  source: string;
+  /** high | medium | low | none */
+  confidence: string;
+  alternatives: GoalOption[];
+  inferredAt: string;
+}
+
+/** GET/POST /api/projects/:id/growth-goal. */
+export interface GoalResponse {
+  goal: GrowthGoalView | null;
+  candidates: GoalOption[];
 }
 
 /** The untouched suggestions one review replaced. Mirrors `SupersededGroup`. */
@@ -439,4 +533,6 @@ export interface GrowthActionsData {
   /** How many suggestions the next review would replace. The Review button's
    *  confirmation names this number. */
   untouchedSuggestions?: number;
+  /** The site's goal: inferred by Grow, overridable, never a blocking step. */
+  goal?: GrowthGoalView | null;
 }
