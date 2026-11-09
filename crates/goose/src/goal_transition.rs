@@ -128,6 +128,10 @@ pub const PROTECTED_GOAL_METADATA_KEYS: &[&str] = &[
     // the goal with nothing to land instead of parking it. Protected so a
     // worker cannot forge one and complete a goal it never verified.
     crate::cost_router::hold_done::ALREADY_SATISFIED_METADATA_KEY,
+    // 2026-11-09: the record of a reviewer-verified "no change needed"
+    // completion (reviewer, reasoning, evidence). It names the goal's basis in
+    // the run summary. Protected so a worker cannot forge its own verification.
+    crate::agents::platform_extensions::acceptance_landing::VERIFIED_NO_CHANGE_METADATA_KEY,
     // Lane R66a: how many times an independent review sent this goal back
     // to its worker, and when. The count bounds the send-back to once per
     // goal and the stamp gives the drain its one continuation, so a worker
@@ -976,7 +980,9 @@ pub(crate) async fn rollback_failed_approval_landing(
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
     let goal = read_goal_tx(&mut tx, card_id).await?;
     if goal.card_type != "goal"
-        || state_binding_of_column_tx(&mut tx, &goal.column_id).await?.as_deref()
+        || state_binding_of_column_tx(&mut tx, &goal.column_id)
+            .await?
+            .as_deref()
             != Some("complete")
     {
         return Ok(false);
@@ -989,9 +995,10 @@ pub(crate) async fn rollback_failed_approval_landing(
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;
-    if latest.as_ref().is_none_or(|(id, outcome)| {
-        id != approval_decision_id || outcome != "transition:approve"
-    }) {
+    if latest
+        .as_ref()
+        .is_none_or(|(id, outcome)| id != approval_decision_id || outcome != "transition:approve")
+    {
         return Ok(false);
     }
     let landing = goal
@@ -1023,7 +1030,10 @@ pub(crate) async fn rollback_failed_approval_landing(
     let failed_col = goal_column_id_tx(&mut tx, &goal.project_id, "failed").await?;
     let position = next_position_tx(&mut tx, &failed_col).await?;
     sqlx::query("UPDATE cards SET metadata_json = ?, column_id = ?, position = ? WHERE id = ?")
-        .bind(serde_json::to_string(&serde_json::Value::Object(meta)).map_err(|e| GuardError::Db(e.to_string()))?)
+        .bind(
+            serde_json::to_string(&serde_json::Value::Object(meta))
+                .map_err(|e| GuardError::Db(e.to_string()))?,
+        )
         .bind(&failed_col)
         .bind(position)
         .bind(card_id)
@@ -2301,8 +2311,8 @@ pub async fn exhaust_and_park_with_cause(
     cause: Option<decisions::UnblockCause>,
 ) -> Result<String, String> {
     // Dedupe: one open unblock decision per goal.
-    let decision_id =
-        match decisions::find_open_decision_for_goal(pool, card_id, "unblock").await? {
+    let decision_id = match decisions::find_open_decision_for_goal(pool, card_id, "unblock").await?
+    {
         Some(existing) => existing.id,
         None => {
             let (spent, cap) = exhaustion.spent_and_cap();
@@ -3521,21 +3531,29 @@ mod tests {
         }
         let pool = test_pool().await;
         let goal = approved_goal(&pool).await;
-        assert!(!rollback_failed_approval_landing(&pool, &goal.id, "approval-other", "refused")
-            .await
-            .unwrap());
+        assert!(
+            !rollback_failed_approval_landing(&pool, &goal.id, "approval-other", "refused")
+                .await
+                .unwrap()
+        );
         assert_eq!(state_of(&pool, &goal.id).await, "complete");
-        assert!(decisions::find_open_decision_for_goal(&pool, &goal.id, "unblock")
-            .await
-            .unwrap()
-            .is_none());
-        assert!(rollback_failed_approval_landing(&pool, &goal.id, "approval-1", "refused")
-            .await
-            .unwrap());
+        assert!(
+            decisions::find_open_decision_for_goal(&pool, &goal.id, "unblock")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            rollback_failed_approval_landing(&pool, &goal.id, "approval-1", "refused")
+                .await
+                .unwrap()
+        );
         assert_eq!(state_of(&pool, &goal.id).await, "failed");
-        assert!(!rollback_failed_approval_landing(&pool, &goal.id, "approval-1", "late")
-            .await
-            .unwrap());
+        assert!(
+            !rollback_failed_approval_landing(&pool, &goal.id, "approval-1", "late")
+                .await
+                .unwrap()
+        );
 
         let landed = approved_goal(&pool).await;
         sqlx::query(
@@ -3547,9 +3565,11 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        assert!(!rollback_failed_approval_landing(&pool, &landed.id, "approval-1", "late")
-            .await
-            .unwrap());
+        assert!(
+            !rollback_failed_approval_landing(&pool, &landed.id, "approval-1", "late")
+                .await
+                .unwrap()
+        );
         assert_eq!(state_of(&pool, &landed.id).await, "complete");
 
         let later = approved_goal(&pool).await;
@@ -3566,15 +3586,19 @@ mod tests {
         .await
         .unwrap();
         tx.commit().await.unwrap();
-        assert!(!rollback_failed_approval_landing(&pool, &later.id, "approval-1", "stale")
-            .await
-            .unwrap());
+        assert!(
+            !rollback_failed_approval_landing(&pool, &later.id, "approval-1", "stale")
+                .await
+                .unwrap()
+        );
         assert_eq!(state_of(&pool, &later.id).await, "complete");
 
         let cancelled = goal_in_state(&pool, "cancelled", 1).await;
-        assert!(!rollback_failed_approval_landing(&pool, &cancelled.id, "approval-1", "late")
-            .await
-            .unwrap());
+        assert!(
+            !rollback_failed_approval_landing(&pool, &cancelled.id, "approval-1", "late")
+                .await
+                .unwrap()
+        );
         assert_eq!(state_of(&pool, &cancelled.id).await, "cancelled");
     }
 

@@ -675,7 +675,11 @@ pub(crate) const SINGLE_OWNER_BEST_OF_ENV: &str = "PERMAGENT_SINGLE_OWNER_BEST_O
 /// pipeline never; in single-owner unless [`SINGLE_OWNER_BEST_OF_ENV`] is `1`.
 fn best_of_blocked_by_pipeline() -> bool {
     single_owner_mode()
-        && std::env::var(SINGLE_OWNER_BEST_OF_ENV).ok().as_deref().map(str::trim) != Some("1")
+        && std::env::var(SINGLE_OWNER_BEST_OF_ENV)
+            .ok()
+            .as_deref()
+            .map(str::trim)
+            != Some("1")
 }
 
 #[cfg(test)]
@@ -11772,7 +11776,14 @@ pub(crate) async fn dispatch_goal_fn(
             return Err(error);
         }
     };
-    record_served_model(&pool, card_id, &session_id, served_model.as_ref(), "primary").await;
+    record_served_model(
+        &pool,
+        card_id,
+        &session_id,
+        served_model.as_ref(),
+        "primary",
+    )
+    .await;
 
     // If this dispatch future is dropped while persisting its claim, the
     // newly gated internal worker must not remain parked forever. Disarm only
@@ -33690,7 +33701,10 @@ pub(crate) async fn record_served_model(
             .cloned()
             .unwrap_or_default();
         list.push(entry.clone());
-        meta.insert(SERVED_MODELS_METADATA_KEY.to_string(), serde_json::Value::Array(list));
+        meta.insert(
+            SERVED_MODELS_METADATA_KEY.to_string(),
+            serde_json::Value::Array(list),
+        );
     })
     .await
     {
@@ -38553,7 +38567,11 @@ fn review_kind_timeout(kind: &GoalReviewKind<'_>) -> std::time::Duration {
         GoalReviewKind::Salvage { .. } => {
             std::time::Duration::from_secs(REVIEWER_GATE_SALVAGE_TIMEOUT_SECS)
         }
-        GoalReviewKind::Verified { .. } => reviewer_gate_timeout_from_env(),
+        // A no-change approval completes the goal unattended, like a verified
+        // goal's approval lands it.
+        GoalReviewKind::Verified { .. } | GoalReviewKind::NoChange { .. } => {
+            reviewer_gate_timeout_from_env()
+        }
     }
 }
 
@@ -40880,6 +40898,24 @@ fn goal_review_task_spec(
     Ok(spec)
 }
 
+/// The task spec of a no-change review: [`goal_review_task_spec`]'s salvage
+/// shape and the full task contract, without the issue's expected-behaviour
+/// section. That section requires an `EXPECTED_BEHAVIOUR_CHECKED` line quoting
+/// an assertion in the diff, and with no diff its `NONE` would read every
+/// approval as UNCERTAIN; the no-change rules ask for file:line evidence
+/// instead.
+fn no_change_review_task_spec(
+    title: &str,
+    criteria: &[String],
+    metadata: &serde_json::Value,
+) -> Result<String, String> {
+    let mut spec = format!("{}\n\n{}", title, criteria.join("\n"));
+    if let Some(contract) = reviewer_task_contract_block(metadata)? {
+        spec.push_str(&contract);
+    }
+    Ok(spec)
+}
+
 /// Lane R65a: the verification a verified goal's reviewer may be shown — the
 /// worker session's last genuine verify pass with no edit after it
 /// ([`credited_verification_observation_after_last_edit`]), and only while the goal's
@@ -41207,13 +41243,25 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
     // where the change lives (another ecosystem than the changed one, or its
     // environment bootstrap failed) is dropped with its reason, and the
     // reviewer is told it is not unmet.
-    let (criteria, dropped_criteria) = drop_unrunnable_review_criteria(card, criteria, &diff);
-    let task_spec = match goal_review_task_spec(
-        &card.title,
-        &criteria,
-        &card.metadata_json,
-        matches!(kind, GoalReviewKind::Salvage { .. }),
-    ) {
+    // A no-change review has no changed ecosystem to drop criteria by: every
+    // criterion is something the unchanged tree must already meet.
+    let (criteria, dropped_criteria) = if matches!(kind, GoalReviewKind::NoChange { .. }) {
+        (criteria, Vec::new())
+    } else {
+        drop_unrunnable_review_criteria(card, criteria, &diff)
+    };
+    let task_spec = match kind {
+        GoalReviewKind::NoChange { .. } => {
+            no_change_review_task_spec(&card.title, &criteria, &card.metadata_json)
+        }
+        _ => goal_review_task_spec(
+            &card.title,
+            &criteria,
+            &card.metadata_json,
+            matches!(kind, GoalReviewKind::Salvage { .. }),
+        ),
+    };
+    let task_spec = match task_spec {
         Ok(spec) => spec,
         Err(reason) => return GoalReviewRun::single(ReviewerGateOutcome::Refused { reason }),
     };
@@ -41424,6 +41472,7 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
             },
             verification.as_ref(),
         ),
+        GoalReviewKind::NoChange { .. } => (NO_CHANGE_VERIFY_OUTPUT_LEAD.to_string(), None),
     };
     // Lane R62e (A61 miss 1): give the reviewer the callee definitions and
     // E7 call sites the diff alone does not show (gathered above, before the
@@ -41508,6 +41557,14 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
         ),
         None => prompt,
     };
+    // 2026-11-09: a no-change review carries the claim (data) and its own
+    // rules (instructions); the system prompt is the ordinary reviewer's.
+    let prompt = match kind {
+        GoalReviewKind::NoChange { claim } => {
+            crate::cost_router::review_gate::no_change_review_prompt(&prompt, claim)
+        }
+        _ => prompt,
+    };
     // Lane V1: the verdict binding, applied to the finished review below.
     let verification_binding = if is_verified_review {
         goal_review_verification_binding(verification)
@@ -41580,10 +41637,13 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
     // User ruling 2026-11-08: an inconclusive review escalates for every goal
     // kind. An unverified salvage used to stop at its first reviewer because
     // an UNCERTAIN score let it land anyway; under the confident landing
-    // policy it lands only on an APPROVE, so it gets the ladder too.
+    // policy it lands only on an APPROVE, so it gets the ladder too. So does a
+    // no-change claim (2026-11-09): only an APPROVE completes it.
     let escalate_uncertain = matches!(
         kind,
-        GoalReviewKind::Verified { .. } | GoalReviewKind::Salvage { .. }
+        GoalReviewKind::Verified { .. }
+            | GoalReviewKind::Salvage { .. }
+            | GoalReviewKind::NoChange { .. }
     );
     // Astra (2026-11-08): at most two reviewer escalations per goal, and a
     // review repair round does not reset them.
@@ -43107,7 +43167,18 @@ enum GoalReviewKind<'a> {
     Verified {
         verification: Option<GoalReviewVerification>,
     },
+    /// 2026-11-09: a worker made no change and claimed (`NO_CHANGE_NEEDED`)
+    /// that the goal is already met. The diff is empty by design; `claim` is
+    /// the rendered `BEGIN_NO_CHANGE_CLAIM` body (the claim and the harness's
+    /// excerpts of the lines it cites). An APPROVE completes the goal with
+    /// nothing landed (`acceptance_wiring::settle_single_owner_attempt`).
+    NoChange { claim: &'a str },
 }
+
+/// The verify slot's lead for a no-change review.
+const NO_CHANGE_VERIFY_OUTPUT_LEAD: &str =
+    "no automated checks ran, and there is no change to check: the author made no edits and \
+     claims the task is already met at the reviewed commit (see BEGIN_NO_CHANGE_CLAIM)";
 
 /// One reviewer's judgement of a goal diff, after the deterministic gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88085,8 +88156,13 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     }
 
     #[tokio::test]
+    // The brief carries the no-change rule only under a product headless
+    // policy with auto-land on; hold the slot empty so another test's policy
+    // cannot add it here.
+    #[serial_test::serial(headless_dispatch_policy)]
     async fn single_owner_brief_preserves_issue_and_uses_only_execution_facts() {
         use super::super::acceptance_landing::CandidateAcceptance;
+        let _policy = take_headless_dispatch_policy_for_test();
         let pool = test_pool().await;
         let mut card = setup_goal_in_state(&pool, "in_progress", 1).await;
         let issue = "  Original issue\n\tkeep whitespace and unicode: λ\n";
@@ -88118,6 +88194,369 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert!(brief.starts_with(issue));
         assert!(brief.contains("reproducer: snippet still fails"));
         assert!(!brief.contains("reviewer prose"));
+    }
+
+    // ── No-change verification (2026-11-09) ──────────────────────────────
+
+    /// The product headless policy the no-change tests run under.
+    fn no_change_policy() {
+        install_headless_dispatch_policy_config(HeadlessDispatchPolicyConfig {
+            pipeline_mode: PipelineMode::SingleOwner,
+            coordinator_session_id: "coord-session-1".to_string(),
+            restrict_ranked_selection_to_internal_engine: false,
+            auto_land: true,
+        });
+    }
+
+    /// The process env of the run: `unattended` is the eval driver's
+    /// best-effort switch and `read_fence` its benchmark-protocol fence; the
+    /// other benchmark switch and the product kill switch are unset.
+    fn no_change_env(
+        unattended: Option<&'static str>,
+        read_fence: Option<&'static str>,
+    ) -> env_lock::EnvGuard<'static> {
+        env_lock::lock_env([
+            (
+                super::super::acceptance_landing::UNATTENDED_BEST_EFFORT_ENV,
+                unattended,
+            ),
+            (
+                crate::security::write_jail::WORKER_READ_FENCE_KEY,
+                read_fence,
+            ),
+            (
+                crate::agents::platform_extensions::developer::shell::WORKER_NETWORK_FENCE_KEY,
+                None,
+            ),
+            (
+                super::super::acceptance_landing::NO_CHANGE_VERIFICATION_KEY,
+                None,
+            ),
+        ])
+    }
+
+    const NO_CHANGE_ISSUE: &str = "Set RATE to 200 in src/rates.ts.";
+
+    /// A single-owner goal InProgress whose attempt changed nothing: its
+    /// worktree (named after its worker session, as every goal worktree is)
+    /// sits at the trunk's own commit, and the worker's last message is
+    /// `final_message`.
+    async fn no_change_fixture(
+        run_id: &str,
+        final_message: &str,
+    ) -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        String,
+        sqlx::Pool<sqlx::Sqlite>,
+        cards::Card,
+    ) {
+        let (tmp, repo, worktree, baseline) = b0_repo_with_goal_worktree(run_id);
+        let pool = test_pool().await;
+        sqlx::query("UPDATE projects SET root_path = ? WHERE id = ?")
+            .bind(repo.to_string_lossy().as_ref())
+            .bind(crate::projects::PERSONAL_PROJECT_ID)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let card = setup_goal_in_state(&pool, "in_progress", 1).await;
+        sqlx::query("INSERT INTO sessions (id, working_dir) VALUES (?, ?)")
+            .bind(run_id)
+            .bind(worktree.to_string_lossy().as_ref())
+            .execute(&pool)
+            .await
+            .unwrap();
+        stamp_worker_session(&pool, &card.id, run_id).await;
+        cards::set_goal_dispatch_evidence(
+            &pool,
+            &card.id,
+            serde_json::json!({
+                "worktree_path": worktree.to_string_lossy(),
+                "baseline_commit": baseline,
+                "head_commit": baseline,
+                "commits": [],
+                "files_changed": 0,
+                "insertions": 0,
+                "deletions": 0,
+                "diffstat": "",
+                "worker_summary": "Done.",
+            }),
+        )
+        .await
+        .unwrap();
+        append_tool_message(
+            &pool,
+            run_id,
+            "assistant",
+            crate::conversation::message::MessageContent::text(final_message),
+        )
+        .await;
+        persist_card_meta(&pool, &card.id, |m| {
+            m.insert("pipeline_mode".into(), serde_json::json!("single_owner"));
+            m.insert("single_owner_attempts".into(), serde_json::json!(1));
+            m.insert(
+                TASK_CONTRACT_METADATA_KEY.into(),
+                serde_json::json!({ "text": NO_CHANGE_ISSUE }),
+            );
+        })
+        .await
+        .unwrap();
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        (tmp, repo, baseline, pool, card)
+    }
+
+    const NO_CHANGE_CLAIM_MESSAGE: &str = "I read src/rates.ts: RATE is already 200.\n\n\
+        NO_CHANGE_NEEDED: RATE is 200 at src/rates.ts:1";
+
+    /// Empty diff + `NO_CHANGE_NEEDED` + a final APPROVE: the goal completes
+    /// as `verified_no_change`, nothing is merged, and the reviewer, its
+    /// reasoning and the evidence are on the card.
+    #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy, routing_env)]
+    async fn no_change_claim_approved_completes_the_goal_with_nothing_landed() {
+        let _policy = take_headless_dispatch_policy_for_test();
+        no_change_policy();
+        let _env = no_change_env(None, None);
+        let _pipeline = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
+        let (_tmp, repo, baseline, pool, card) =
+            no_change_fixture("no-change-approved", NO_CHANGE_CLAIM_MESSAGE).await;
+        assert!(single_owner::brief(&card).contains(single_owner::NO_CHANGE_BRIEF));
+        acceptance_wiring::settle_single_owner_attempt(&pool, &card, true)
+            .await
+            .unwrap();
+        assert_eq!(acceptance_wiring::reviewer_score_calls(), 1);
+        assert_eq!(state_binding_of(&pool, &card.id).await, "complete");
+        assert_eq!(
+            git_v1(&repo, &["rev-parse", "HEAD"]),
+            baseline,
+            "nothing merged"
+        );
+        let meta = x4_meta(&pool, &card.id).await;
+        let record = &meta[super::super::acceptance_landing::VERIFIED_NO_CHANGE_METADATA_KEY];
+        assert_eq!(record["basis"], "verified_no_change", "{meta}");
+        assert_eq!(record["reviewer"], "stub/reviewer");
+        assert!(record["checked"].as_str().is_some_and(|c| !c.is_empty()));
+        assert_eq!(record["citations"], serde_json::json!(["src/rates.ts:1"]));
+        assert!(record["claim"]
+            .as_str()
+            .is_some_and(|c| c.contains("src/rates.ts:1")));
+        assert!(!record["reviews"].as_array().unwrap().is_empty());
+        assert_eq!(record["reviewed_head"], baseline);
+        assert!(meta[single_owner::FAILURE_KEY].is_null(), "{meta}");
+        assert!(
+            meta["acceptance_landing"].is_null(),
+            "not a landing: {meta}"
+        );
+        assert!(
+            meta.pointer("/dispatch_evidence/landing").is_none(),
+            "no landing outcome is claimed: {meta}"
+        );
+        assert_eq!(
+            meta.pointer("/dispatch_evidence/verdict/basis"),
+            Some(&serde_json::json!("verified_no_change"))
+        );
+        assert_eq!(
+            super::super::acceptance_landing::summary_basis_text(&meta).as_deref(),
+            Some("verified_no_change")
+        );
+    }
+
+    /// Empty diff + `NO_CHANGE_NEEDED` + REQUEST_CHANGES: the no-diff failure,
+    /// with the reviewer's findings in the retry brief.
+    #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy, routing_env)]
+    async fn no_change_claim_rejected_is_a_no_diff_failure_with_the_findings() {
+        let _policy = take_headless_dispatch_policy_for_test();
+        no_change_policy();
+        let _env = no_change_env(None, None);
+        let _pipeline = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
+        let _score = acceptance_wiring::stub_reviewer_score(
+            Some(0.0),
+            vec!["[SPEC] src/rates.ts:1 | the goal also asks for a RATE_LIMIT export".into()],
+        );
+        let (_tmp, repo, baseline, pool, card) =
+            no_change_fixture("no-change-rejected", NO_CHANGE_CLAIM_MESSAGE).await;
+        acceptance_wiring::settle_single_owner_attempt(&pool, &card, true)
+            .await
+            .unwrap();
+        assert_eq!(acceptance_wiring::reviewer_score_calls(), 1);
+        assert_ne!(state_binding_of(&pool, &card.id).await, "complete");
+        assert_eq!(git_v1(&repo, &["rev-parse", "HEAD"]), baseline);
+        let meta = x4_meta(&pool, &card.id).await;
+        assert_eq!(
+            meta[single_owner::FAILURE_KEY]["kind"],
+            "no_candidate_diff",
+            "{meta}"
+        );
+        let summary = meta[single_owner::FAILURE_KEY]["summary"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            summary.starts_with(
+                "The completed attempt produced no candidate diff against the goal base."
+            ),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("did not confirm the goal is already met"),
+            "{summary}"
+        );
+        assert!(summary.contains("RATE_LIMIT export"), "{summary}");
+        assert!(meta[super::super::acceptance_landing::VERIFIED_NO_CHANGE_METADATA_KEY].is_null());
+        assert_eq!(meta["no_change_review"]["outcome"], "not_confirmed");
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        let brief = single_owner::brief(&card);
+        assert!(brief.starts_with(NO_CHANGE_ISSUE), "{brief}");
+        assert!(
+            brief.contains("did not confirm the goal is already met"),
+            "{brief}"
+        );
+        assert!(brief.contains("RATE_LIMIT export"), "{brief}");
+    }
+
+    /// Empty diff, no marker: exactly today's no-diff failure; the reviewer is
+    /// never asked.
+    #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy, routing_env)]
+    async fn no_change_without_the_marker_is_the_unchanged_no_diff_failure() {
+        let _policy = take_headless_dispatch_policy_for_test();
+        no_change_policy();
+        let _env = no_change_env(None, None);
+        let _pipeline = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
+        let (_tmp, _repo, _baseline, pool, card) = no_change_fixture(
+            "no-change-unmarked",
+            "I looked around and RATE is already 200.",
+        )
+        .await;
+        acceptance_wiring::settle_single_owner_attempt(&pool, &card, true)
+            .await
+            .unwrap();
+        assert_eq!(acceptance_wiring::reviewer_score_calls(), 0);
+        let meta = x4_meta(&pool, &card.id).await;
+        assert_eq!(meta[single_owner::FAILURE_KEY]["kind"], "no_candidate_diff");
+        assert_eq!(
+            meta[single_owner::FAILURE_KEY]["summary"],
+            "The completed attempt produced no candidate diff against the goal base."
+        );
+        assert!(meta["no_change_review"].is_null());
+        assert!(meta[super::super::acceptance_landing::VERIFIED_NO_CHANGE_METADATA_KEY].is_null());
+        assert_ne!(state_binding_of(&pool, &card.id).await, "complete");
+    }
+
+    /// A marker that cites no file:line is not reviewed; the retry brief says
+    /// why.
+    #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy, routing_env)]
+    async fn no_change_claim_without_citations_is_not_reviewed() {
+        let _policy = take_headless_dispatch_policy_for_test();
+        no_change_policy();
+        let _env = no_change_env(None, None);
+        let _pipeline = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
+        let (_tmp, _repo, _baseline, pool, card) = no_change_fixture(
+            "no-change-uncited",
+            "NO_CHANGE_NEEDED: everything is already there",
+        )
+        .await;
+        acceptance_wiring::settle_single_owner_attempt(&pool, &card, true)
+            .await
+            .unwrap();
+        assert_eq!(acceptance_wiring::reviewer_score_calls(), 0);
+        let meta = x4_meta(&pool, &card.id).await;
+        assert_eq!(meta[single_owner::FAILURE_KEY]["kind"], "no_candidate_diff");
+        assert!(meta[single_owner::FAILURE_KEY]["summary"]
+            .as_str()
+            .is_some_and(|s| s.contains("cited no file:line evidence")));
+        assert_eq!(meta["no_change_review"]["outcome"], "not_reviewed");
+    }
+
+    /// A non-empty diff with the marker: the marker is ignored and the
+    /// ordinary review decides (here the step 2 repair round).
+    #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy, routing_env)]
+    async fn no_change_marker_on_a_real_change_is_ignored() {
+        let _policy = take_headless_dispatch_policy_for_test();
+        no_change_policy();
+        let _env = no_change_env(None, None);
+        let _pipeline = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
+        let _legacy = ModeGuard::set(AcceptanceMode::Legacy);
+        let _score = acceptance_wiring::stub_reviewer_score(
+            Some(0.0),
+            vec!["[SPEC] the fourth entry post has no summary table".into()],
+        );
+        let (repo, head, pool, card, _decision) = x4_fixture("no-change-real-diff").await;
+        let session = card.metadata_json["worker_session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        append_tool_message(
+            &pool,
+            &session,
+            "assistant",
+            crate::conversation::message::MessageContent::text(
+                "NO_CHANGE_NEEDED: already done at src/lib.rs:1",
+            ),
+        )
+        .await;
+        let trunk_before = git_v1(repo.path(), &["rev-parse", "HEAD"]);
+        acceptance_wiring::settle_single_owner_attempt(&pool, &card, true)
+            .await
+            .unwrap();
+        assert!(
+            acceptance_wiring::reviewer_score_calls() >= 1,
+            "the ordinary review ran"
+        );
+        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), trunk_before);
+        assert_ne!(trunk_before, head);
+        let meta = x4_meta(&pool, &card.id).await;
+        assert_eq!(
+            meta[single_owner::FAILURE_KEY]["kind"],
+            single_owner::REVIEW_REPAIR_KIND,
+            "{meta}"
+        );
+        assert_eq!(x4_entry(&meta, &head)["acceptance"]["score"], 0.0, "{meta}");
+        assert!(meta["no_change_review"].is_null(), "{meta}");
+        assert!(meta[super::super::acceptance_landing::VERIFIED_NO_CHANGE_METADATA_KEY].is_null());
+    }
+
+    /// Benchmark runs are unaffected: under benchmark submission (the eval
+    /// driver's best-effort switch) or benchmark protocol (its read fence) a
+    /// no-op stays the no-diff failure even with the marker and an APPROVE on
+    /// offer, the reviewer is never asked, and the brief is the task alone.
+    #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy, routing_env)]
+    async fn no_change_verification_never_runs_in_a_benchmark() {
+        let _policy = take_headless_dispatch_policy_for_test();
+        no_change_policy();
+        let _pipeline = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
+        for (run_id, unattended, read_fence) in [
+            ("no-change-bench-submission", Some("1"), None),
+            ("no-change-bench-fence", Some("0"), Some("1")),
+        ] {
+            let _env = no_change_env(unattended, read_fence);
+            let _score = acceptance_wiring::stub_reviewer_score(Some(1.0), vec![]);
+            let (_tmp, repo, baseline, pool, card) =
+                no_change_fixture(run_id, NO_CHANGE_CLAIM_MESSAGE).await;
+            assert_eq!(single_owner::brief(&card), NO_CHANGE_ISSUE, "{run_id}");
+            acceptance_wiring::settle_single_owner_attempt(&pool, &card, true)
+                .await
+                .unwrap();
+            assert_eq!(acceptance_wiring::reviewer_score_calls(), 0, "{run_id}");
+            assert_eq!(git_v1(&repo, &["rev-parse", "HEAD"]), baseline);
+            let meta = x4_meta(&pool, &card.id).await;
+            assert_eq!(
+                meta[single_owner::FAILURE_KEY]["summary"],
+                "The completed attempt produced no candidate diff against the goal base.",
+                "{run_id}"
+            );
+            assert!(meta["no_change_review"].is_null(), "{run_id}");
+            assert!(
+                meta[super::super::acceptance_landing::VERIFIED_NO_CHANGE_METADATA_KEY].is_null()
+            );
+            assert_ne!(state_binding_of(&pool, &card.id).await, "complete");
+        }
     }
 
     //

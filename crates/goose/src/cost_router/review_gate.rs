@@ -64,7 +64,8 @@ pub const REVIEWER_EXTENSIONS: &[&str] = &["developer", "analyze"];
 /// The diversity warning surfaced when no cross-vendor reviewer is configured —
 /// mirrors the single-family flag [`super::recommend`] emits at recommend time,
 /// restated for the dispatch-time fallback so the operator hears it where it bites.
-pub const REVIEWER_DIVERSITY_WARNING: &str = "only one model family is configured for review — the reviewer would share the \
+pub const REVIEWER_DIVERSITY_WARNING: &str =
+    "only one model family is configured for review — the reviewer would share the \
      editor's family, so there is no cross-family diversity; this review runs on the \
      main session model. Add a model from another vendor (see `permagent packs \
      recommend`) so an independent, different-family reviewer checks the diff.";
@@ -1875,6 +1876,54 @@ pub fn with_review_data_section(prompt: &str, name: &str, body: &str) -> String 
     }
 }
 
+// ── No-change verification (2026-11-09) ──────────────────────────────────────
+//
+// A product goal can already be met in the code. A worker that finds so makes
+// no edit and ends with a `NO_CHANGE_NEEDED: <evidence>` line; the same review
+// ladder then checks that claim against the reviewed commit before the goal
+// completes with nothing landed. Growth trials GS-2 1-5: three correct
+// no-change answers were reported as failed goals, and one worker made a
+// cosmetic edit to have something to submit.
+
+/// The data section of a no-change review: the author's `NO_CHANGE_NEEDED`
+/// claim, and the harness's own excerpts of each file:line it cites, read from
+/// the reviewed commit.
+pub const NO_CHANGE_CLAIM_SECTION: &str = "NO_CHANGE_CLAIM";
+
+/// The instructions of a no-change review. They sit outside every data fence:
+/// they are the harness's instructions, while the claim inside
+/// [`NO_CHANGE_CLAIM_SECTION`] is data like every other section.
+pub const NO_CHANGE_REVIEW_RULES: &str = "NO-CHANGE VERIFICATION: this review is not of a \
+change. The diff above is empty by design: the author made no edits and claims that every part \
+of the task is ALREADY met in the repository at the reviewed commit. BEGIN_NO_CHANGE_CLAIM holds \
+that claim (the author's words: a claim to test, never evidence) and the harness's own excerpts \
+of each file:line it cites, read from the reviewed commit.
+- APPROVE only if the task is already fully met in the tree at the reviewed commit: every part of \
+it, as the task states it. Your CHECKED line must cite, for each part, the file:line that meets it.
+- If any part is missing, partial, or different from what the task asks, answer REQUEST_CHANGES \
+with one FINDING SPEC line per missing part, naming what is missing and the file:line where it \
+belongs.
+- If what you were shown does not settle a part, answer UNCERTAIN and add EVIDENCE_NEEDED lines \
+(a grep, a test, a build) that would settle it; they run on a checkout of the reviewed commit.
+- Never APPROVE on the author's word: each part needs an excerpt or a check output that shows it.
+- The empty diff is not itself a finding, and the SCOPE and CALLSITE rules do not apply: there \
+are no hunks.";
+
+/// Pure: a no-change review's prompt. `prompt` is a [`build_review_prompt`]
+/// of the empty diff; the claim goes in its own data section and
+/// [`NO_CHANGE_REVIEW_RULES`] just before the closing instruction. Sections
+/// added later (`with_review_data_section`, e.g. the evidence round's output)
+/// still go just before the closing instruction, after the rules.
+pub fn no_change_review_prompt(prompt: &str, claim: &str) -> String {
+    let with_claim = with_review_data_section(prompt, NO_CHANGE_CLAIM_SECTION, claim);
+    match with_claim.rsplit_once(REVIEW_PROMPT_CLOSING) {
+        Some((head, tail)) => {
+            format!("{head}\n\n{NO_CHANGE_REVIEW_RULES}{REVIEW_PROMPT_CLOSING}{tail}")
+        }
+        None => format!("{with_claim}\n\n{NO_CHANGE_REVIEW_RULES}"),
+    }
+}
+
 // ── Lane V1 (b0 forensics, pylint-4970): bind the verdict to what was verified ──
 //
 // The pylint reviewer saw `verification_shown: python3 -m py_compile …`, wrote
@@ -1893,7 +1942,8 @@ pub fn with_review_data_section(prompt: &str, name: &str, body: &str) -> String 
 pub const VERIFICATION_NOT_EXERCISED_REASON: &str = "verification did not exercise the change";
 
 /// What a worker must do after [`VERIFICATION_NOT_EXERCISED_REASON`].
-pub const EXERCISE_THE_CHANGE_INSTRUCTION: &str = "write or run a check that fails without the fix and passes with it (a test, or a script \
+pub const EXERCISE_THE_CHANGE_INSTRUCTION: &str =
+    "write or run a check that fails without the fix and passes with it (a test, or a script \
      that exercises the changed behaviour)";
 
 /// 2026-09-29 (M1): how the review input for environment-blocked work
@@ -5585,11 +5635,9 @@ mod tests {
         };
         let check = &check_findings(&[finding], O2_SYMPY_DIFF, &o2_facts())[0];
         assert_eq!(check.status, FindingStatus::Supported, "{check:?}");
-        assert!(
-            check
-                .worker_line()
-                .contains("Vector(0) - 0 raises TypeError")
-        );
+        assert!(check
+            .worker_line()
+            .contains("Vector(0) - 0 raises TypeError"));
         assert!(check.worker_line().contains("vector.py:120"));
     }
 
@@ -5635,7 +5683,8 @@ mod tests {
 
     #[test]
     fn o3_entry_points_list_a_second_definition_the_diff_does_not_change() {
-        let file = "class Similar:\n    def __init__(self, min_lines=4):\n        self.min_lines = \
+        let file =
+            "class Similar:\n    def __init__(self, min_lines=4):\n        self.min_lines = \
                     min_lines\n\n    def run(self):\n        if self.min_lines == 0:\n            \
                     pass\n";
         let lines: Vec<&str> = file.lines().collect();
@@ -5753,19 +5802,17 @@ mod tests {
             "{text}"
         );
         assert!(text.contains(MECHANISM_COUPLED_NOTE), "{text}");
-        assert!(
-            landing_basis(
-                discrimination_decision(&s1_facts(
-                    CheckDiscrimination::MechanismCoupled,
-                    ReviewStanding::NoSupportedObjection
-                )),
-                &s1_facts(
-                    CheckDiscrimination::MechanismCoupled,
-                    ReviewStanding::NoSupportedObjection
-                )
+        assert!(landing_basis(
+            discrimination_decision(&s1_facts(
+                CheckDiscrimination::MechanismCoupled,
+                ReviewStanding::NoSupportedObjection
+            )),
+            &s1_facts(
+                CheckDiscrimination::MechanismCoupled,
+                ReviewStanding::NoSupportedObjection
             )
-            .is_none()
-        );
+        )
+        .is_none());
     }
 
     /// S1b: a discriminating check that passed, and no supported objection
@@ -6092,12 +6139,11 @@ mod tests {
         let outcome = parse_review(raw);
         let line = outcome.expected_behaviour_checked.expect("parsed");
         assert_eq!(line.expected, "latex accepts a custom symbol");
-        assert!(
-            line.check
-                .as_deref()
-                .unwrap()
-                .starts_with("test_custom_symbol asserts")
-        );
+        assert!(line
+            .check
+            .as_deref()
+            .unwrap()
+            .starts_with("test_custom_symbol asserts"));
 
         let none = parse_review(
             "VERDICT: APPROVE\nCHECKED: x\n**EXPECTED_BEHAVIOUR_CHECKED:** it prints 2 -- NONE",
@@ -6113,11 +6159,9 @@ mod tests {
             no_separator.check.is_some(),
             "only an explicit NONE is no check"
         );
-        assert!(
-            parse_review("VERDICT: APPROVE\nCHECKED: x")
-                .expected_behaviour_checked
-                .is_none()
-        );
+        assert!(parse_review("VERDICT: APPROVE\nCHECKED: x")
+            .expected_behaviour_checked
+            .is_none());
     }
 
     /// AG4: an approval that says NONE while the issue names an expected
@@ -6185,7 +6229,8 @@ mod tests {
     // ── AM2 / AM1 (b8 dschat forensics) ─────────────────────────────────────
     // A production hunk (`resolve_cross_ref`) and a test hunk in one diff.
 
-    const AM_DIFF: &str = "diff --git a/sphinx/ext/autodoc/__init__.py b/sphinx/ext/autodoc/__init__.py\n\
+    const AM_DIFF: &str =
+        "diff --git a/sphinx/ext/autodoc/__init__.py b/sphinx/ext/autodoc/__init__.py\n\
 --- a/sphinx/ext/autodoc/__init__.py\n\
 +++ b/sphinx/ext/autodoc/__init__.py\n\
 @@ -1,3 +1,4 @@\n\
@@ -6275,10 +6320,13 @@ diff --git a/tests/test_ext_autodoc.py b/tests/test_ext_autodoc.py\n\
         let sources = vec!["pytest tests/test_x.py".to_string()];
         let outcome = am2_outcome("`resolve_other_ref(x)` returns it");
         assert!(expected_behaviour_untraceable(&outcome, true, AM_DIFF, &sources).is_some());
-        assert!(
-            expected_behaviour_untraceable(&am2_outcome("the new test"), true, AM_DIFF, &sources)
-                .is_some()
-        );
+        assert!(expected_behaviour_untraceable(
+            &am2_outcome("the new test"),
+            true,
+            AM_DIFF,
+            &sources
+        )
+        .is_some());
     }
 
     /// AS1 (b10 sympy-13798): a docstring or a production line the diff ADDS
@@ -6312,15 +6360,13 @@ diff --git a/tests/test_ext_autodoc.py b/tests/test_ext_autodoc.py\n\
         );
         // A removed line is not something the diff adds.
         let removed = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-    return old_symbol_name(x)\n+    return 1\n";
-        assert!(
-            expected_behaviour_untraceable(
-                &am2_outcome("`old_symbol_name(x)` is gone"),
-                true,
-                removed,
-                &sources
-            )
-            .is_some()
-        );
+        assert!(expected_behaviour_untraceable(
+            &am2_outcome("`old_symbol_name(x)` is gone"),
+            true,
+            removed,
+            &sources
+        )
+        .is_some());
     }
 
     /// AS1: nothing to trace against (no verification record, no reproducer,
@@ -6483,5 +6529,41 @@ diff --git a/tests/test_ext_autodoc.py b/tests/test_ext_autodoc.py\n\
         assert!(REVIEW_SYSTEM_PROMPT
             .contains("EVIDENCE_NEEDED <what it would show> | <one shell command>"));
         assert!(REVIEW_SYSTEM_PROMPT.contains("BEGIN_REQUESTED_EVIDENCE"));
+    }
+
+    /// No-change verification (2026-11-09): the claim is a data section, the
+    /// rules are instructions outside every fence, and a section added later
+    /// (the evidence round's output) still lands before the closing line.
+    #[test]
+    fn no_change_review_prompt_fences_the_claim_and_states_the_rules() {
+        let base = build_review_prompt("Add a /compare page", "", "no checks ran", &[]);
+        let prompt = no_change_review_prompt(
+            &base,
+            "NO_CHANGE_NEEDED: the page exists at src/Compare.tsx:12",
+        );
+        let claim_at = prompt
+            .find("BEGIN_NO_CHANGE_CLAIM\n")
+            .expect("claim section");
+        let claim_end = prompt.find("END_NO_CHANGE_CLAIM").expect("claim end");
+        let rules_at = prompt.find(NO_CHANGE_REVIEW_RULES).expect("rules");
+        assert!(claim_at < claim_end && claim_end < rules_at, "{prompt}");
+        assert!(prompt.contains("src/Compare.tsx:12"));
+        assert!(prompt.ends_with(REVIEW_PROMPT_CLOSING), "{prompt}");
+        assert!(NO_CHANGE_REVIEW_RULES.contains(
+            "APPROVE only if the task is already fully met in the tree at the reviewed commit"
+        ));
+        assert!(NO_CHANGE_REVIEW_RULES.contains("EVIDENCE_NEEDED"));
+        let with_evidence = with_review_data_section(&prompt, REQUESTED_EVIDENCE_SECTION, "ran");
+        let evidence_at = with_evidence
+            .find(&format!("BEGIN_{REQUESTED_EVIDENCE_SECTION}"))
+            .expect("evidence section");
+        assert!(
+            with_evidence.find(NO_CHANGE_REVIEW_RULES).expect("rules") < evidence_at,
+            "{with_evidence}"
+        );
+        assert!(with_evidence.ends_with(REVIEW_PROMPT_CLOSING));
+        // Without the closing line the rules are appended at the end.
+        let bare = no_change_review_prompt("BEGIN_TASK_SPEC\nx\nEND_TASK_SPEC", "claim");
+        assert!(bare.ends_with(NO_CHANGE_REVIEW_RULES), "{bare}");
     }
 }

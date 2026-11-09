@@ -202,9 +202,284 @@ pub(super) fn escalation_reason(meta: &serde_json::Value) -> Option<&str> {
     }
 }
 
+/// The line a worker ends its final message with when every part of its goal
+/// is already met in the code (`NO_CHANGE_NEEDED: <evidence>`).
+pub(super) const NO_CHANGE_MARKER: &str = "NO_CHANGE_NEEDED";
+
+/// The brief's no-change rule, in product runs only
+/// ([`acceptance_wiring::no_change_verification_active`]). It follows the task
+/// text, which stays first and byte-for-byte, and comes before any retry
+/// section, so the brief's prefix is the same on every attempt. A benchmark
+/// brief never carries it.
+pub(super) const NO_CHANGE_BRIEF: &str = "\n\nIf, after investigating, you find that EVERY \
+part of this goal is already met in the code, make no edits and no commits, and end your final \
+message with exactly one line:\nNO_CHANGE_NEEDED: <evidence: for each part of the goal, the \
+file:line that already meets it>\nAn independent reviewer checks that claim against the code \
+before the goal is closed. If only some parts are met, implement the rest as usual and do not \
+write that line. Never make an unrelated or cosmetic edit just to have a change to submit.";
+
+/// Longest evidence text kept from a no-change claim.
+pub(super) const NO_CHANGE_EVIDENCE_MAX_CHARS: usize = 2_000;
+
+/// Most file:line citations of a no-change claim the reviewer is shown.
+pub(super) const NO_CHANGE_MAX_CITATIONS: usize = 12;
+
+/// Lines of context around a cited line in the reviewer's excerpt.
+const NO_CHANGE_EXCERPT_CONTEXT: u32 = 6;
+
+/// Most lines of one excerpt.
+const NO_CHANGE_EXCERPT_MAX_LINES: u32 = 40;
+
+/// Longest excerpt line kept.
+const NO_CHANGE_EXCERPT_LINE_MAX_CHARS: usize = 300;
+
+/// Longest cited range (lines) read as one excerpt.
+const NO_CHANGE_CITATION_MAX_SPAN: u32 = 200;
+
+/// A worker's `NO_CHANGE_NEEDED` claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct NoChangeClaim {
+    /// The text after the marker, with any lines that follow it, capped at
+    /// [`NO_CHANGE_EVIDENCE_MAX_CHARS`]. Empty when the line cited nothing.
+    pub evidence: String,
+    /// The file:line citations in `evidence`, in order, without repeats, at
+    /// most [`NO_CHANGE_MAX_CITATIONS`].
+    pub citations: Vec<Citation>,
+}
+
+/// One `path:line` (or `path:start-end`) citation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Citation {
+    pub path: String,
+    pub start: u32,
+    pub end: u32,
+}
+
+impl Citation {
+    pub(super) fn label(&self) -> String {
+        if self.end > self.start {
+            format!("{}:{}-{}", self.path, self.start, self.end)
+        } else {
+            format!("{}:{}", self.path, self.start)
+        }
+    }
+}
+
+/// Characters a marker line may be decorated with (markdown emphasis, code,
+/// quote and list marks).
+fn is_decoration(c: char) -> bool {
+    matches!(c, '*' | '`' | '_' | '>' | '#' | '-' | '•') || c.is_whitespace()
+}
+
+/// The evidence after a marker on one line, when the line is a marker line:
+/// optional decoration, [`NO_CHANGE_MARKER`], optional decoration, a
+/// separator (`:` or a dash), then the evidence. Pure.
+fn marker_rest(line: &str) -> Option<&str> {
+    let rest = line
+        .trim_start_matches(is_decoration)
+        .strip_prefix(NO_CHANGE_MARKER)?;
+    let rest = rest.trim_start_matches(|c: char| matches!(c, '*' | '`' | '_') || c == ' ');
+    let mut chars = rest.chars();
+    match chars.next() {
+        Some(':' | '-' | '—' | '–') => {}
+        None => return Some(""),
+        Some(_) => return None,
+    }
+    Some(chars.as_str().trim_start_matches(is_decoration).trim_end())
+}
+
+/// Pure: the no-change claim in a worker's final message: the LAST line that
+/// starts (after decoration) with `NO_CHANGE_NEEDED` and a separator. The
+/// evidence is the rest of that line plus the lines after it (a worker may
+/// list one citation per line), without closing code fences. `None` when no
+/// line carries the marker.
+pub(super) fn parse_no_change_claim(message: &str) -> Option<NoChangeClaim> {
+    let lines: Vec<&str> = message.lines().collect();
+    let (index, rest) = lines
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, line)| marker_rest(line).map(|rest| (i, rest)))?;
+    let mut parts: Vec<&str> = vec![rest];
+    parts.extend(
+        lines
+            .iter()
+            .skip(index + 1)
+            .map(|line| line.trim_end())
+            .filter(|line| line.trim() != "```"),
+    );
+    let joined = parts.join("\n");
+    let evidence: String = joined
+        .trim()
+        .trim_end_matches(|c: char| matches!(c, '*' | '`' | '_') || c.is_whitespace())
+        .chars()
+        .take(NO_CHANGE_EVIDENCE_MAX_CHARS)
+        .collect();
+    let citations = citations_in(&evidence);
+    Some(NoChangeClaim {
+        evidence,
+        citations,
+    })
+}
+
+/// Pure: the `path:line`, `path:start-end`, `path:line:col`, `path#Lline`
+/// citations in `text`, in order, without repeats, at most
+/// [`NO_CHANGE_MAX_CITATIONS`]. A path needs a `.` or a `/`; a URL is not one.
+pub(super) fn citations_in(text: &str) -> Vec<Citation> {
+    let mut out: Vec<Citation> = Vec::new();
+    let tokens = text.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '"' | '\'' | '`' | '*'
+            )
+    });
+    for token in tokens {
+        // Trailing sentence punctuation only: a leading `./` is part of the path.
+        let token = token
+            .trim_matches('|')
+            .trim_end_matches(|c: char| matches!(c, '.' | ':'));
+        if token.contains("://") {
+            continue;
+        }
+        let Some(citation) = citation_from_token(token) else {
+            continue;
+        };
+        if !out.contains(&citation) {
+            out.push(citation);
+        }
+        if out.len() >= NO_CHANGE_MAX_CITATIONS {
+            break;
+        }
+    }
+    out
+}
+
+/// One token as a citation, or `None`. Pure.
+fn citation_from_token(token: &str) -> Option<Citation> {
+    let (path, lines) = match token.split_once("#L") {
+        Some((path, lines)) => (path, lines),
+        None => {
+            let (path, rest) = token.split_once(':')?;
+            // `path:line:col` keeps the line.
+            (path, rest.split(':').next().unwrap_or(rest))
+        }
+    };
+    let path = path.trim();
+    if path.is_empty() || !(path.contains('.') || path.contains('/')) {
+        return None;
+    }
+    let number = |text: &str| -> Option<u32> {
+        let text = text.trim().trim_start_matches('L');
+        (!text.is_empty() && text.chars().all(|c| c.is_ascii_digit()))
+            .then(|| text.parse::<u32>().ok())
+            .flatten()
+            .filter(|n| *n > 0)
+    };
+    let (start, end) = match lines.split_once(['-', '–']) {
+        Some((from, to)) => {
+            let start = number(from)?;
+            let end = number(to).unwrap_or(start).max(start);
+            (
+                start,
+                end.min(start.saturating_add(NO_CHANGE_CITATION_MAX_SPAN)),
+            )
+        }
+        None => {
+            let start = number(lines)?;
+            (start, start)
+        }
+    };
+    Some(Citation {
+        path: path.to_string(),
+        start,
+        end,
+    })
+}
+
+/// Pure: a cited path as a repository-relative path at the reviewed commit,
+/// or `None` when it cannot be one (outside the worktree, `..`, empty). An
+/// absolute path inside `worktree` is made relative to it.
+pub(super) fn repo_relative_citation_path(
+    path: &str,
+    worktree: &std::path::Path,
+) -> Option<String> {
+    let candidate = std::path::Path::new(path);
+    let relative = if candidate.is_absolute() {
+        candidate.strip_prefix(worktree).ok()?.to_path_buf()
+    } else {
+        candidate.to_path_buf()
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for component in relative.components() {
+        match component {
+            std::path::Component::Normal(part) => parts.push(part.to_str()?.to_string()),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// Pure: the reviewer's excerpt of one citation from the file's content at the
+/// reviewed commit (`None`: the path does not exist there).
+pub(super) fn citation_excerpt(citation: &Citation, content: Option<&str>) -> String {
+    let label = citation.label();
+    let Some(content) = content else {
+        return format!("--- {label}: no such file at the reviewed commit");
+    };
+    let lines: Vec<&str> = content.lines().collect();
+    let total = u32::try_from(lines.len()).unwrap_or(u32::MAX);
+    if citation.start > total {
+        return format!("--- {label}: the file has only {total} line(s) at the reviewed commit");
+    }
+    let from = citation
+        .start
+        .saturating_sub(NO_CHANGE_EXCERPT_CONTEXT)
+        .max(1);
+    let to = citation
+        .end
+        .min(total)
+        .saturating_add(NO_CHANGE_EXCERPT_CONTEXT)
+        .min(total)
+        .min(from.saturating_add(NO_CHANGE_EXCERPT_MAX_LINES - 1));
+    let mut out = format!("--- {label} (lines {from}-{to} of {total})");
+    for number in from..=to {
+        let text = lines
+            .get(usize::try_from(number - 1).unwrap_or(usize::MAX))
+            .copied()
+            .unwrap_or("");
+        let text: String = if text.chars().count() > NO_CHANGE_EXCERPT_LINE_MAX_CHARS {
+            let cut: String = text
+                .chars()
+                .take(NO_CHANGE_EXCERPT_LINE_MAX_CHARS)
+                .collect();
+            format!("{cut}…")
+        } else {
+            text.to_string()
+        };
+        out.push_str(&format!("\n{number:>5} | {text}"));
+    }
+    out
+}
+
 pub(super) fn brief(card: &cards::Card) -> String {
+    let auto_land = headless_dispatch_policy_config().is_some_and(|c| c.auto_land);
+    brief_with(
+        card,
+        acceptance_wiring::no_change_verification_active(auto_land),
+    )
+}
+
+/// [`brief`] with the no-change rule's switch explicit.
+pub(super) fn brief_with(card: &cards::Card, no_change_rule: bool) -> String {
     let issue =
         goal_task_contract_text(&card.metadata_json).unwrap_or_else(|| card.description.clone());
+    let issue = if no_change_rule {
+        format!("{issue}{NO_CHANGE_BRIEF}")
+    } else {
+        issue
+    };
     let kind = card
         .metadata_json
         .pointer("/single_owner_execution_failure/kind")
@@ -349,7 +624,9 @@ pub(super) async fn settle_failure(
     room: bool,
 ) -> Result<(), String> {
     // These are filter facts, never a worker's prose; reviewer findings only
-    // for the review repair round (concrete REQUEST_CHANGES findings).
+    // for the review repair round (concrete REQUEST_CHANGES findings) and for
+    // a no-diff attempt whose `NO_CHANGE_NEEDED` claim the review did not
+    // confirm (what the reviewer found missing).
     if facts.is_empty() {
         return Err(
             "single_owner: no execution failure was recorded; escalation is not justified".into(),
@@ -585,6 +862,171 @@ mod tests {
             assert_eq!(failure, Failure::UnverifiedNotLandable, "{meta}");
             assert_eq!(facts, vec!["withheld"]);
         }
+    }
+
+    // ── No-change verification (2026-11-09) ──────────────────────────────
+
+    fn labels(claim: &NoChangeClaim) -> Vec<String> {
+        claim.citations.iter().map(Citation::label).collect()
+    }
+
+    #[test]
+    fn the_no_change_marker_is_read_with_its_citations() {
+        let message = "I checked the route, the page and the links.\n\n\
+                       NO_CHANGE_NEEDED: the /compare route at src/App.tsx:42, the h1 at \
+                       `src/pages/Compare.tsx:15-18`, the meta (src/Seo.tsx:L9); links in \
+                       content/blog/a.md:120.";
+        let claim = parse_no_change_claim(message).expect("claim");
+        assert!(
+            claim
+                .evidence
+                .starts_with("the /compare route at src/App.tsx:42"),
+            "{}",
+            claim.evidence
+        );
+        assert_eq!(
+            labels(&claim),
+            vec![
+                "src/App.tsx:42",
+                "src/pages/Compare.tsx:15-18",
+                "src/Seo.tsx:9",
+                "content/blog/a.md:120",
+            ]
+        );
+
+        // Decorated, with the evidence on the lines that follow; the last
+        // marker line wins over a quoted one earlier.
+        let message = "The brief says to end with `NO_CHANGE_NEEDED: <evidence>`.\n\
+                       **NO_CHANGE_NEEDED:** every part exists:\n\
+                       - page: ./src/Compare.tsx:3\n\
+                       - links: src/blog.ts#L10-L12, src/blog.ts#L10-L12\n\
+                       ```";
+        let claim = parse_no_change_claim(message).expect("claim");
+        assert!(
+            claim.evidence.starts_with("every part exists:"),
+            "{claim:?}"
+        );
+        assert!(!claim.evidence.contains("```"), "{claim:?}");
+        assert_eq!(
+            labels(&claim),
+            vec!["./src/Compare.tsx:3", "src/blog.ts:10-12"]
+        );
+        let dashed = parse_no_change_claim("- NO_CHANGE_NEEDED — ✓ src/a.rs:1 ✓").unwrap();
+        assert_eq!(labels(&dashed), vec!["src/a.rs:1"]);
+        let column = parse_no_change_claim("NO_CHANGE_NEEDED: src/a.ts:12:5").unwrap();
+        assert_eq!(labels(&column), vec!["src/a.ts:12"]);
+    }
+
+    #[test]
+    fn only_a_line_that_starts_with_the_marker_is_a_claim() {
+        for message in [
+            "",
+            "Done. Files changed: src/a.rs:1",
+            "I considered NO_CHANGE_NEEDED: but the links are missing",
+            "NO_CHANGE_NEEDED_LATER: src/a.rs:1",
+            "no_change_needed: src/a.rs:1",
+        ] {
+            assert_eq!(parse_no_change_claim(message), None, "{message}");
+        }
+        // A marker with no evidence, or none that cites a file:line.
+        let bare = parse_no_change_claim("NO_CHANGE_NEEDED:").unwrap();
+        assert!(bare.evidence.is_empty() && bare.citations.is_empty());
+        let uncited = parse_no_change_claim(
+            "NO_CHANGE_NEEDED: see https://example.com:443/x.html, localhost:3000, at 10:30, \
+             and file:line",
+        )
+        .unwrap();
+        assert!(uncited.citations.is_empty(), "{uncited:?}");
+    }
+
+    #[test]
+    fn a_no_change_claim_is_capped_without_splitting_characters() {
+        let long = format!("NO_CHANGE_NEEDED: src/a.rs:1 {}", "é✓".repeat(3_000));
+        let claim = parse_no_change_claim(&long).unwrap();
+        assert_eq!(claim.evidence.chars().count(), NO_CHANGE_EVIDENCE_MAX_CHARS);
+        let many: String = (1..=40).map(|n| format!(" src/f{n}.rs:{n}")).collect();
+        let claim = parse_no_change_claim(&format!("NO_CHANGE_NEEDED:{many}")).unwrap();
+        assert_eq!(claim.citations.len(), NO_CHANGE_MAX_CITATIONS);
+        // A huge range is clamped; a zero line is no citation.
+        let wide = parse_no_change_claim("NO_CHANGE_NEEDED: a.rs:5-99999 b.rs:0").unwrap();
+        assert_eq!(labels(&wide), vec!["a.rs:5-205"]);
+    }
+
+    #[test]
+    fn cited_paths_stay_inside_the_repository() {
+        let wt = std::path::Path::new("/work/.permagent-goal-worktrees/run-1");
+        assert_eq!(
+            repo_relative_citation_path("src/a.rs", wt).as_deref(),
+            Some("src/a.rs")
+        );
+        assert_eq!(
+            repo_relative_citation_path("./src/a.rs", wt).as_deref(),
+            Some("src/a.rs")
+        );
+        assert_eq!(
+            repo_relative_citation_path("/work/.permagent-goal-worktrees/run-1/src/a.rs", wt)
+                .as_deref(),
+            Some("src/a.rs")
+        );
+        for outside in ["/etc/passwd", "../x.rs", "src/../../x.rs", "", "."] {
+            assert_eq!(repo_relative_citation_path(outside, wt), None, "{outside}");
+        }
+    }
+
+    #[test]
+    fn the_reviewer_excerpt_shows_the_cited_lines_from_the_commit() {
+        let content: String = (1..=30).map(|n| format!("line {n}\n")).collect();
+        let cite = |start, end| Citation {
+            path: "src/a.rs".into(),
+            start,
+            end,
+        };
+        let excerpt = citation_excerpt(&cite(10, 10), Some(&content));
+        assert!(
+            excerpt.starts_with("--- src/a.rs:10 (lines 4-16 of 30)"),
+            "{excerpt}"
+        );
+        assert!(excerpt.contains("\n   10 | line 10"), "{excerpt}");
+        assert!(!excerpt.contains("line 17"), "{excerpt}");
+        let edge = citation_excerpt(&cite(1, 2), Some(&content));
+        assert!(edge.contains("(lines 1-8 of 30)"), "{edge}");
+        assert!(citation_excerpt(&cite(31, 31), Some(&content)).contains("only 30 line(s)"));
+        assert!(citation_excerpt(&cite(1, 1), None).contains("no such file"));
+        let wide = citation_excerpt(&cite(1, 200), Some(&content));
+        assert!(wide.contains("(lines 1-30 of 30)"), "{wide}");
+        let long_line = format!("{}\n", "ü".repeat(1_000));
+        let cut = citation_excerpt(&cite(1, 1), Some(&long_line));
+        assert!(cut.ends_with('…'), "{cut}");
+    }
+
+    #[test]
+    fn the_no_change_rule_follows_the_task_and_precedes_any_retry_section() {
+        let mut card = cards::Card {
+            id: "g".into(),
+            project_id: "p".into(),
+            card_type: "goal".into(),
+            title: "t".into(),
+            description: "Add a /compare page".into(),
+            column_id: "c".into(),
+            position: 0,
+            created_by: "henry".into(),
+            assigned_to: None,
+            metadata_json: serde_json::json!({}),
+            created_at: String::new(),
+            updated_at: String::new(),
+            archived_at: None,
+        };
+        assert_eq!(brief_with(&card, false), "Add a /compare page");
+        let with_rule = brief_with(&card, true);
+        assert_eq!(with_rule, format!("Add a /compare page{NO_CHANGE_BRIEF}"));
+        assert!(NO_CHANGE_BRIEF.contains("NO_CHANGE_NEEDED: <evidence"));
+        card.metadata_json[FAILURE_KEY] = serde_json::json!({
+            "kind": "no_candidate_diff",
+            "summary": "the reviewer did not confirm the goal is already met",
+        });
+        let retry = brief_with(&card, true);
+        assert!(retry.starts_with(&with_rule), "{retry}");
+        assert!(retry.ends_with("the reviewer did not confirm the goal is already met"));
     }
 
     #[test]

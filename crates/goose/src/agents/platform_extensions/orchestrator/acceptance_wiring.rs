@@ -2105,13 +2105,29 @@ pub(super) async fn settle_single_owner_attempt(
             },
         )
         .await;
-        return single_owner::fail_attempt(
-            pool,
-            &fresh,
-            single_owner::Failure::NoDiff,
-            &["The completed attempt produced no candidate diff against the goal base.".into()],
-        )
-        .await;
+        let mut facts: Vec<String> =
+            vec!["The completed attempt produced no candidate diff against the goal base.".into()];
+        // 2026-11-09: a worker that found the goal already met says so
+        // (`NO_CHANGE_NEEDED`); the review ladder verifies the claim. Without
+        // the claim (or in a benchmark run) this is the no-diff failure as
+        // before.
+        match verify_no_change_claim(pool, &fresh, &dir, &tip, auto_land_allowed).await {
+            NoChangeSettle::NotClaimed => {}
+            NoChangeSettle::NotVerified(lines) => facts.extend(lines),
+            NoChangeSettle::Verified { record, trunk } => {
+                return complete_verified_no_change(
+                    pool,
+                    &fresh,
+                    &tip,
+                    &trunk,
+                    record,
+                    auto_land_allowed,
+                )
+                .await;
+            }
+        }
+        return single_owner::fail_attempt(pool, &fresh, single_owner::Failure::NoDiff, &facts)
+            .await;
     }
     let coordinator =
         headless_dispatch_policy_config().map(|config| config.coordinator_session_id.clone());
@@ -2193,6 +2209,529 @@ pub(super) async fn settle_single_owner_attempt(
             .await;
         }
     }
+    Ok(())
+}
+
+// ── no-change verification (2026-11-09) ─────────────────────────────────────
+//
+// Growth trials GS-2 1-5: when the goal was already met in the code, the
+// worker three times correctly made no change and the goal was reported as a
+// failure (`no_candidate_diff`); once it made a cosmetic edit to have something
+// to submit. A single-owner worker that finds every part of its goal already
+// met now makes no edit and ends with `NO_CHANGE_NEEDED: <evidence>`. On an
+// empty diff that claim goes to the same review ladder as a change: the
+// reviewer is shown the goal, the claim and the harness's excerpts of the lines
+// it cites, may ask for checks (`EVIDENCE_NEEDED`, run on a checkout of the
+// head), and only an explicit APPROVE from the final reviewer completes the
+// goal, as `verified_no_change`, with nothing landed. Anything else is the
+// no-diff failure, with the reviewer's findings in the retry brief. Product
+// runs only ([`no_change_verification_active`]).
+
+/// Whether a no-change claim is verified in this process: headless auto-land
+/// is on (`auto_land`; only then does the harness settle a goal by itself) and
+/// this is a product run, not benchmark protocol or benchmark submission
+/// ([`al::no_change_verification_for`]). The worker brief carries the
+/// no-change rule exactly when this holds.
+pub(super) fn no_change_verification_active(auto_land: bool) -> bool {
+    auto_land
+        && al::no_change_verification_for(
+            al::benchmark_protocol(),
+            landing_policy().unattended_best_effort,
+            al::no_change_verification_switch().as_deref(),
+        )
+}
+
+/// What the no-change path decided for an attempt with an empty diff.
+enum NoChangeSettle {
+    /// No claim (or verification is off): the ordinary no-diff failure.
+    NotClaimed,
+    /// A claim that was not verified; the lines join the no-diff failure's
+    /// facts, so the retry brief says what the reviewer found missing.
+    NotVerified(Vec<String>),
+    /// The final reviewer APPROVEd the claim. `record` goes on the card;
+    /// `trunk` is the trunk head the attempt's head is already part of.
+    Verified {
+        record: serde_json::Value,
+        trunk: String,
+    },
+}
+
+/// Most stored assistant messages read back for the worker's final text.
+const NO_CHANGE_FINAL_MESSAGE_ROWS: i64 = 20;
+
+/// Most characters of the reviewer's `BEGIN_NO_CHANGE_CLAIM` body.
+const NO_CHANGE_CLAIM_BODY_MAX_CHARS: usize = 14_000;
+
+/// Longest refusal reason quoted in the retry brief.
+const NO_CHANGE_REASON_MAX_CHARS: usize = 600;
+
+/// Pure: the text items of one stored message (`content_json`), joined;
+/// `None` when it has no text.
+fn message_text(content_json: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(content_json).ok()?;
+    let text = value
+        .as_array()?
+        .iter()
+        .filter(|item| item.get("type").and_then(|t| t.as_str()) == Some("text"))
+        .filter_map(|item| item.get("text").and_then(|t| t.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// The worker's final message for the attempt that just ended: the last
+/// assistant text of its session, else the attempt evidence's
+/// `worker_summary` (an external engine's closing summary). The claim it may
+/// carry only triggers a review; the reviewer's APPROVE is the proof.
+async fn worker_final_message(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card: &cards::Card,
+) -> Option<String> {
+    if let Some(session) = card
+        .metadata_json
+        .get("worker_session_id")
+        .and_then(|v| v.as_str())
+    {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT content_json FROM messages WHERE session_id = ? AND role = 'assistant' \
+             ORDER BY id DESC LIMIT ?",
+        )
+        .bind(session)
+        .bind(NO_CHANGE_FINAL_MESSAGE_ROWS)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+        if let Some(text) = rows.iter().find_map(|row| message_text(row)) {
+            return Some(text);
+        }
+    }
+    card.metadata_json
+        .pointer("/dispatch_evidence/worker_summary")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// A file's content at `commit`, read from git (never the working tree), or
+/// `None` when it does not exist there or git fails.
+async fn file_at_commit(dir: &std::path::Path, commit: &str, path: &str) -> Option<String> {
+    let mut command = tokio::process::Command::new("git");
+    command
+        .arg("-C")
+        .arg(dir)
+        .args(["show", &format!("{commit}:{path}")])
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(20), command.output())
+        .await
+        .ok()?
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The `BEGIN_NO_CHANGE_CLAIM` body: the claim, that the diff is empty, and
+/// the harness's own excerpt of each cited line, read from `tip`.
+async fn no_change_claim_body(
+    dir: &std::path::Path,
+    tip: &str,
+    claim: &single_owner::NoChangeClaim,
+) -> String {
+    let mut body = format!(
+        "The author's final message ends with this claim (the author's words, a claim to \
+         test):\n{} {}\n\nThe diff is empty: the author made no edits, and the reviewed commit \
+         {} is the goal's base.\n\nThe lines the claim cites, read by the harness from the \
+         reviewed commit:",
+        single_owner::NO_CHANGE_MARKER,
+        claim.evidence,
+        short(tip)
+    );
+    for citation in &claim.citations {
+        let excerpt = match single_owner::repo_relative_citation_path(&citation.path, dir) {
+            Some(path) => {
+                let content = file_at_commit(dir, tip, &path).await;
+                single_owner::citation_excerpt(
+                    &single_owner::Citation {
+                        path,
+                        ..citation.clone()
+                    },
+                    content.as_deref(),
+                )
+            }
+            None => format!("--- {}: outside the repository; not read", citation.label()),
+        };
+        if body.chars().count() + excerpt.chars().count() > NO_CHANGE_CLAIM_BODY_MAX_CHARS {
+            body.push_str("\n(further citations not shown: the excerpt budget is spent)");
+            break;
+        }
+        body.push('\n');
+        body.push_str(&excerpt);
+    }
+    body
+}
+
+/// What a no-change review concluded.
+struct NoChangeVerdict {
+    approved: bool,
+    /// `provider/model` of the deciding reviewer, when one answered.
+    reviewer: Option<String>,
+    /// The approving reviewer's CHECKED line, or why it was not approved.
+    detail: String,
+    /// Supported findings for the worker (empty on approval).
+    findings: Vec<String>,
+    /// Every reviewer round's record, with the evidence round's checks.
+    reviews: Vec<serde_json::Value>,
+}
+
+/// The review ladder on a no-change claim ([`GoalReviewKind::NoChange`]): the
+/// same reviewer pick, escalations, evidence round and budget as a change's
+/// review, over the empty diff at `tip`.
+async fn review_no_change_claim(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card: &cards::Card,
+    dir: &std::path::Path,
+    tip: &str,
+    claim_body: &str,
+    calling_session_id: Option<&str>,
+) -> NoChangeVerdict {
+    #[cfg(test)]
+    {
+        if let Some((score, findings)) = SCORE_STUB.with(|stub| stub.borrow().clone()) {
+            SCORE_STUB_CALLS.with(|calls| calls.set(calls.get() + 1));
+            let approved = score == Some(al::REVIEW_SCORE_APPROVE);
+            let outcome = match score {
+                Some(s) if s >= al::REVIEW_SCORE_APPROVE => "approved",
+                Some(s) if s >= al::REVIEW_SCORE_UNCERTAIN => "uncertain",
+                Some(_) => "request_changes",
+                None => "errored",
+            };
+            let detail = if approved {
+                "stub: every part of the goal is met at the cited lines".to_string()
+            } else {
+                format!("stub reviewer: {outcome}")
+            };
+            return NoChangeVerdict {
+                approved,
+                reviewer: Some("stub/reviewer".to_string()),
+                detail: detail.clone(),
+                findings: if approved {
+                    Vec::new()
+                } else {
+                    review_findings_for_worker(&findings)
+                },
+                reviews: vec![serde_json::json!({
+                    "round": 1,
+                    "reviewer": "stub/reviewer",
+                    "outcome": outcome,
+                    "reason": detail,
+                })],
+            };
+        }
+    }
+    let kind = GoalReviewKind::NoChange { claim: claim_body };
+    let _review_guard = ReviewInFlight::begin(
+        &card.id,
+        reviewer_gate_total_budget(&kind, &card.metadata_json),
+    );
+    let run = review_goal_diff_with_cross_family_reviewer(
+        pool,
+        card,
+        dir,
+        String::new(),
+        &kind,
+        calling_session_id,
+        GoalReviewTarget {
+            reviewed_head: Some(tip),
+            // An approval completes the goal with no human in the loop.
+            auto_lands_on_approval: true,
+            weak_evidence_note: None,
+            ebc_second_opinion_note: None,
+        },
+    )
+    .await;
+    let last_reviewer = run
+        .reviews
+        .last()
+        .and_then(|round| round.get("reviewer"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let (approved, reviewer, detail) = match &run.outcome {
+        ReviewerGateOutcome::Approved {
+            checked,
+            reviewer_provider,
+            reviewer_model,
+        } => (
+            true,
+            Some(format!("{reviewer_provider}/{reviewer_model}")),
+            checked.clone(),
+        ),
+        ReviewerGateOutcome::Refused { reason }
+        | ReviewerGateOutcome::Unreachable { reason }
+        | ReviewerGateOutcome::DiffTooLarge { reason } => (false, last_reviewer, reason.clone()),
+    };
+    let mut findings = review_findings_for_worker(&run.findings);
+    if findings.is_empty() {
+        findings = review_findings_for_worker(&deciding_uncertain_findings(&run.reviews));
+    }
+    NoChangeVerdict {
+        approved,
+        reviewer,
+        detail,
+        findings: if approved { Vec::new() } else { findings },
+        reviews: run.reviews,
+    }
+}
+
+/// Keep a no-change review that did not confirm the claim on the card (not
+/// a basis: the goal takes the no-diff failure path).
+async fn record_no_change_review(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card_id: &str,
+    record: serde_json::Value,
+) {
+    if let Err(e) = cards::merge_card_metadata(
+        pool,
+        card_id,
+        serde_json::json!({ al::NO_CHANGE_REVIEW_METADATA_KEY: record }),
+        false,
+    )
+    .await
+    {
+        tracing::warn!(
+            target: "permagentd::brain",
+            goal_id = %card_id,
+            "could not record the no-change review: {e}"
+        );
+    }
+}
+
+/// The no-change path for an attempt whose candidate diff is empty: find the
+/// worker's `NO_CHANGE_NEEDED` claim and have the review ladder verify it.
+/// Nothing may land on this path, so the claim is only reviewed when the
+/// attempt's head is already on the trunk and its worktree is clean.
+async fn verify_no_change_claim(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card: &cards::Card,
+    dir: &std::path::Path,
+    tip: &str,
+    auto_land_allowed: bool,
+) -> NoChangeSettle {
+    if !no_change_verification_active(auto_land_allowed) {
+        return NoChangeSettle::NotClaimed;
+    }
+    let Some(message) = worker_final_message(pool, card).await else {
+        return NoChangeSettle::NotClaimed;
+    };
+    let Some(claim) = single_owner::parse_no_change_claim(&message) else {
+        return NoChangeSettle::NotClaimed;
+    };
+    const CLAIMED: &str = "The worker said no change was needed (NO_CHANGE_NEEDED)";
+    let citations: Vec<String> = claim
+        .citations
+        .iter()
+        .map(single_owner::Citation::label)
+        .collect();
+    let not_reviewed = |why: String| {
+        serde_json::json!({
+            "outcome": "not_reviewed",
+            "reason": why,
+            "claim": claim.evidence,
+            "citations": citations,
+            "reviewed_head": tip,
+            "recorded_at": chrono::Utc::now().to_rfc3339(),
+        })
+    };
+    if claim.citations.is_empty() {
+        let why = format!(
+            "{CLAIMED}, but cited no file:line evidence, so the claim was not reviewed: cite the \
+             file:line that meets each part of the goal, or implement what is missing"
+        );
+        record_no_change_review(pool, &card.id, not_reviewed(why.clone())).await;
+        return NoChangeSettle::NotVerified(vec![why]);
+    }
+    let trunk = match commits_unlanded_at_trunk(pool, card, dir).await {
+        Ok((0, trunk)) => trunk,
+        Ok((unlanded, _)) => {
+            let why = format!(
+                "{CLAIMED}, but its branch holds {unlanded} commit(s) the trunk does not have, so \
+                 it was not reviewed as a no-change completion"
+            );
+            record_no_change_review(pool, &card.id, not_reviewed(why.clone())).await;
+            return NoChangeSettle::NotVerified(vec![why]);
+        }
+        Err(e) => {
+            let why = format!(
+                "{CLAIMED}, but the trunk could not be read to confirm that nothing would land \
+                 ({e}), so the claim was not reviewed"
+            );
+            record_no_change_review(pool, &card.id, not_reviewed(why.clone())).await;
+            return NoChangeSettle::NotVerified(vec![why]);
+        }
+    };
+    let clean = git_in_worktree(dir, &["status", "--porcelain"])
+        .await
+        .is_ok_and(|status| without_generated_artefact_entries(&status).is_empty());
+    if !clean {
+        let why = format!(
+            "{CLAIMED}, but its worktree holds uncommitted changes, so the claim was not reviewed"
+        );
+        record_no_change_review(pool, &card.id, not_reviewed(why.clone())).await;
+        return NoChangeSettle::NotVerified(vec![why]);
+    }
+    let body = no_change_claim_body(dir, tip, &claim).await;
+    let coordinator =
+        headless_dispatch_policy_config().map(|config| config.coordinator_session_id.clone());
+    let verdict = review_no_change_claim(pool, card, dir, tip, &body, coordinator.as_deref()).await;
+    let mut record = serde_json::json!({
+        "outcome": if verdict.approved { "approved" } else { "not_confirmed" },
+        "reviewer": verdict.reviewer,
+        "claim": claim.evidence,
+        "citations": citations,
+        "reviewed_head": tip,
+        "trunk_head": trunk,
+        "reviews": verdict.reviews,
+        "recorded_at": chrono::Utc::now().to_rfc3339(),
+    });
+    if verdict.approved {
+        record["basis"] = serde_json::json!(al::VERIFIED_NO_CHANGE_BASIS);
+        record["checked"] = serde_json::json!(verdict.detail);
+        tracing::info!(
+            target: "permagentd::brain",
+            goal_id = %card.id,
+            reviewer = %verdict.reviewer.as_deref().unwrap_or("unknown"),
+            head = %short(tip),
+            "no-change claim verified: the final reviewer approved; the goal completes with \
+             nothing landed"
+        );
+        return NoChangeSettle::Verified { record, trunk };
+    }
+    record["reason"] = serde_json::json!(verdict.detail);
+    record["findings"] = serde_json::json!(verdict.findings);
+    record_no_change_review(pool, &card.id, record).await;
+    tracing::info!(
+        target: "permagentd::brain",
+        goal_id = %card.id,
+        reviewer = %verdict.reviewer.as_deref().unwrap_or("none"),
+        findings = verdict.findings.len(),
+        "no-change claim not confirmed by the review: the no-diff failure path"
+    );
+    let reason: String = verdict
+        .detail
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(NO_CHANGE_REASON_MAX_CHARS)
+        .collect();
+    let mut lines = vec![format!(
+        "{CLAIMED}, but the independent reviewer did not confirm the goal is already met: \
+         {reason}"
+    )];
+    lines.extend(
+        verdict
+            .findings
+            .iter()
+            .map(|finding| format!("- {finding}")),
+    );
+    NoChangeSettle::NotVerified(lines)
+}
+
+/// Complete a goal whose no-change claim the final reviewer APPROVEd: Review
+/// with the `verified_no_change` record, the approval decision, a `pass`
+/// verdict with that basis, and the ordinary approval. The approval lands
+/// nothing: the `already_satisfied` receipt, bound to this worker session, the
+/// unchanged head and the trunk head, is the landing step's existing
+/// no-change completion, and it re-checks those bindings first. Nothing here
+/// merges.
+async fn complete_verified_no_change(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card: &cards::Card,
+    tip: &str,
+    trunk: &str,
+    record: serde_json::Value,
+    auto_land_allowed: bool,
+) -> Result<(), String> {
+    let coordinator =
+        headless_dispatch_policy_config().map(|config| config.coordinator_session_id.clone());
+    let now = chrono::Utc::now().to_rfc3339();
+    let reviewer = record
+        .get("reviewer")
+        .and_then(|v| v.as_str())
+        .unwrap_or("the final reviewer")
+        .to_string();
+    let receipt = serde_json::json!({
+        "note": format!(
+            "verified: no change needed - {reviewer} confirmed the goal is already met at {}; \
+             nothing was landed for this goal",
+            short(tip)
+        ),
+        "trunk_head": trunk,
+        "head": tip,
+        "worker_session_id": card.metadata_json.get("worker_session_id"),
+        "scope": [],
+        "basis": al::VERIFIED_NO_CHANGE_BASIS,
+        "recorded_at": now,
+    });
+    goal_transition::advance_goal_checked(
+        pool,
+        &card.id,
+        GoalAction::Review,
+        decisions::ACTOR_SYSTEM,
+        None,
+        TransitionEffects {
+            metadata_patch: serde_json::Map::from_iter([
+                ("completed_at".to_string(), serde_json::json!(now)),
+                (al::VERIFIED_NO_CHANGE_METADATA_KEY.to_string(), record),
+                (
+                    crate::cost_router::hold_done::ALREADY_SATISFIED_METADATA_KEY.to_string(),
+                    receipt,
+                ),
+            ]),
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(String::from)?;
+    let (decision, reviewed) = mint_approve_review_decision(
+        pool,
+        &card.id,
+        &card.project_id,
+        card,
+        coordinator.as_deref().filter(|_| auto_land_allowed),
+    )
+    .await?;
+    if let Err(e) = cards::set_goal_verdict_and_program_receipts(
+        pool,
+        &card.id,
+        serde_json::json!({
+            "status": "pass",
+            "source": "verified_no_change",
+            "basis": al::VERIFIED_NO_CHANGE_BASIS,
+            "recorded_at": chrono::Utc::now().to_rfc3339(),
+        }),
+        None,
+    )
+    .await
+    {
+        tracing::warn!(
+            target: "permagentd::brain",
+            goal_id = %card.id,
+            "verified no-change: could not record the verdict ({e}); the approve_review \
+             decision stays open"
+        );
+        return Ok(());
+    }
+    finish_headless_auto_land(
+        pool,
+        &decision.id,
+        &reviewed,
+        auto_land_allowed,
+        coordinator.as_deref(),
+    )
+    .await;
     Ok(())
 }
 
@@ -3658,5 +4197,25 @@ mod tests {
         assert!(deciding_uncertain_findings(&[]).is_empty());
         let approved = vec![serde_json::json!({"outcome": "approved"})];
         assert!(deciding_uncertain_findings(&approved).is_empty());
+    }
+
+    /// The worker's final text is read from a stored message's text items;
+    /// thinking and tool calls are not its message.
+    #[test]
+    fn no_change_final_message_text_is_the_text_items_only() {
+        let row = serde_json::json!([
+            {"type": "thinking", "thinking": "NO_CHANGE_NEEDED: hidden", "signature": ""},
+            {"type": "text", "text": "Checked.\nNO_CHANGE_NEEDED: src/a.rs:1"},
+            {"type": "toolRequest", "id": "1", "toolCall": {"status": "success"}},
+        ])
+        .to_string();
+        assert_eq!(
+            message_text(&row).as_deref(),
+            Some("Checked.\nNO_CHANGE_NEEDED: src/a.rs:1")
+        );
+        let tool_only = serde_json::json!([{"type": "toolRequest", "id": "1"}]).to_string();
+        assert_eq!(message_text(&tool_only), None);
+        assert_eq!(message_text("not json"), None);
+        assert_eq!(message_text("[{\"type\":\"text\",\"text\":\"  \"}]"), None);
     }
 }

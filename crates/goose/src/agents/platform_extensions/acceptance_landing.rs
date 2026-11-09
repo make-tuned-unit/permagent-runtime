@@ -185,6 +185,80 @@ pub fn history_read_mode() -> HistoryReadMode {
     )
 }
 
+// ── No-change verification (2026-11-09) ─────────────────────────────────────
+//
+// A product goal can already be met in the code. Growth trials GS-2 1-5
+// (docs/qa/growth-actions-review-2026-11-06.md): three times the worker
+// correctly made no change and the goal was reported as failed
+// (`no_candidate_diff`); once it made a cosmetic edit to have something to
+// submit, which the reviewer rightly rejected. A single-owner worker that finds
+// every part of its goal already met now ends with a `NO_CHANGE_NEEDED:
+// <evidence>` line, and the review ladder verifies that claim against the
+// unchanged tree: an explicit APPROVE completes the goal as
+// `verified_no_change`, with nothing landed.
+//
+// Product runs only. A benchmark task always needs a change, so under
+// benchmark protocol (the eval launchers' read fence, or a network fence) or
+// benchmark submission (the unattended best-effort landing policy) a no-op
+// stays a failed submission, the worker brief stays byte-identical, and the
+// reviewer is never asked.
+
+/// Config key (env or config) that turns no-change verification off in a
+/// product run: `0`, `false` or `off`. Default on. It can never turn it on
+/// under benchmark protocol.
+pub const NO_CHANGE_VERIFICATION_KEY: &str = "PERMAGENT_NO_CHANGE_VERIFICATION";
+
+/// The card key of a verified no-change completion: the reviewer, its
+/// reasoning and the evidence, written when the final reviewer APPROVEd the
+/// claim. Its presence names the goal's basis in the end-of-run summary.
+pub const VERIFIED_NO_CHANGE_METADATA_KEY: &str = "verified_no_change";
+
+/// The basis label of a verified no-change completion.
+pub const VERIFIED_NO_CHANGE_BASIS: &str = "verified_no_change";
+
+/// The card key of a no-change review that did not confirm the claim (kept
+/// for the record; the goal takes the ordinary no-diff failure path).
+pub const NO_CHANGE_REVIEW_METADATA_KEY: &str = "no_change_review";
+
+/// Whether this process runs under benchmark protocol: the eval launchers set
+/// the worker read fence (`runner.rs`, `swe_branch.rs`); a network fence
+/// counts too. The same switches that make the history-read rule fatal (H2).
+pub fn benchmark_protocol() -> bool {
+    config_switch_on(crate::security::write_jail::WORKER_READ_FENCE_KEY)
+        || config_switch_on(super::developer::shell::WORKER_NETWORK_FENCE_KEY)
+}
+
+/// Pure: whether a no-change claim may be verified. Off under benchmark
+/// protocol or benchmark submission (`unattended_best_effort`), whatever the
+/// switch says; otherwise on unless `explicit` turns it off.
+pub fn no_change_verification_for(
+    benchmark_protocol: bool,
+    unattended_best_effort: bool,
+    explicit: Option<&str>,
+) -> bool {
+    if benchmark_protocol || unattended_best_effort {
+        return false;
+    }
+    !explicit
+        .map(|text| {
+            matches!(
+                text.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "off"
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// The [`NO_CHANGE_VERIFICATION_KEY`] switch as text (`None` when unset).
+pub fn no_change_verification_switch() -> Option<String> {
+    match crate::config::Config::global().get_param::<Value>(NO_CHANGE_VERIFICATION_KEY) {
+        Ok(Value::String(text)) => Some(text),
+        Ok(Value::Bool(on)) => Some(on.to_string()),
+        Ok(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
 /// The acceptance filter the harness lands candidates by (H2: its
 /// history-read rule is scoped by [`history_read_mode`]).
 pub fn harness_acceptance_filter() -> AcceptanceFilter {
@@ -712,8 +786,10 @@ const SUMMARY_REASONS_CAP: usize = 240;
 
 /// Pure: the basis the end-of-run summary names for a goal: `filter_pass`,
 /// `unverified_reviewed(0.5)`, `unverified_best_effort`,
-/// `unverified_penalised(0.5)` (X2c), or `failed(<reasons>)` when its newest candidate failed the filters and
-/// nothing landed. `None` when the goal never reached the filter.
+/// `unverified_penalised(0.5)` (X2c), `verified_no_change` (the reviewer
+/// confirmed the goal was already met; nothing landed), or `failed(<reasons>)`
+/// when its newest candidate failed the filters and nothing landed. `None`
+/// when the goal never reached the filter.
 pub fn summary_basis_text(meta: &Value) -> Option<String> {
     if let Some(label) = meta
         .get(ACCEPTANCE_LANDING_METADATA_KEY)
@@ -721,6 +797,12 @@ pub fn summary_basis_text(meta: &Value) -> Option<String> {
         .and_then(|v| v.as_str())
     {
         return Some(label.to_string());
+    }
+    if meta
+        .get(VERIFIED_NO_CHANGE_METADATA_KEY)
+        .is_some_and(|record| record.is_object())
+    {
+        return Some(VERIFIED_NO_CHANGE_BASIS.to_string());
     }
     let newest = candidates_from_log(meta)
         .into_iter()
@@ -828,6 +910,50 @@ mod tests {
             transcript_commands: Some(vec!["git status".into()]),
             ..AcceptanceInput::default()
         }
+    }
+
+    /// No-change verification is on in a product run unless switched off, and
+    /// off under benchmark protocol or benchmark submission whatever the
+    /// switch says: a benchmark no-op stays a failed submission.
+    #[test]
+    fn no_change_verification_is_product_only() {
+        assert!(no_change_verification_for(false, false, None));
+        assert!(no_change_verification_for(false, false, Some("1")));
+        assert!(no_change_verification_for(false, false, Some("on")));
+        for off in ["0", "false", " OFF ", "off"] {
+            assert!(
+                !no_change_verification_for(false, false, Some(off)),
+                "{off}"
+            );
+        }
+        for (protocol, submission) in [(true, false), (false, true), (true, true)] {
+            for explicit in [None, Some("1"), Some("true")] {
+                assert!(
+                    !no_change_verification_for(protocol, submission, explicit),
+                    "benchmark: protocol={protocol} submission={submission} {explicit:?}"
+                );
+            }
+        }
+    }
+
+    /// The end-of-run basis names a verified no-change completion; a landing
+    /// basis still wins when both are on the card.
+    #[test]
+    fn summary_basis_names_a_verified_no_change_completion() {
+        let verified = json!({VERIFIED_NO_CHANGE_METADATA_KEY: {"reviewer": "x/y"}});
+        assert_eq!(
+            summary_basis_text(&verified).as_deref(),
+            Some(VERIFIED_NO_CHANGE_BASIS)
+        );
+        let landed = json!({
+            ACCEPTANCE_LANDING_METADATA_KEY: {"basis": "filter_pass"},
+            VERIFIED_NO_CHANGE_METADATA_KEY: {"reviewer": "x/y"},
+        });
+        assert_eq!(summary_basis_text(&landed).as_deref(), Some("filter_pass"));
+        assert_eq!(
+            summary_basis_text(&json!({VERIFIED_NO_CHANGE_METADATA_KEY: null})),
+            None
+        );
     }
 
     /// H2 (2026-11-06): the history-read rule is advisory in the product,
