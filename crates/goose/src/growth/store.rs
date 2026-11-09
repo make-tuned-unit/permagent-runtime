@@ -86,6 +86,10 @@ pub const REVIEW_OK: &str = "ok";
 pub const REVIEW_EMPTY: &str = "empty";
 pub const REVIEW_FAILED: &str = "failed";
 pub const REVIEW_NOT_READY: &str = "not_ready";
+/// Ended before the analyst could run because even its worst case would have
+/// crossed the review's spending cap. Replaces nothing, like every other
+/// outcome but `ok`.
+pub const REVIEW_CAP: &str = "cap";
 
 /// How a change was confirmed to have landed. Shown on the card, because
 /// "verified from a commit" and "you told me so" are different claims.
@@ -137,6 +141,25 @@ pub struct GrowthActionRow {
     /// [`DISMISSED_BY_USER`] | [`DISMISSED_ALREADY_PRESENT`]; `None` on a row
     /// that is not dismissed, and on one dismissed before the column existed.
     pub dismissed_reason: Option<String>,
+    // Phase 3: the recommendation schema (investigation §7.4), on the row so
+    // it survives the 100-entry prose cache and can later be calibrated. All
+    // nullable: every row minted before phase 3 has none of them. `score` is
+    // a column too (REAL, for ordering and calibration) but is not read into
+    // this struct, which stays `Eq`; it is inside `impact_json`.
+    /// traffic | conversion | retention | measurement.
+    pub bucket: Option<String>,
+    /// S | M | L.
+    pub effort: Option<String>,
+    pub impact_json: Option<String>,
+    /// high | medium | low, derived server-side.
+    pub confidence: Option<String>,
+    pub playbook_refs_json: Option<String>,
+    pub measurement_plan_json: Option<String>,
+    pub instrumentation_json: Option<String>,
+    pub evidence_json: Option<String>,
+    pub council_json: Option<String>,
+    /// Set on the one batched "quick wins" card: its items.
+    pub quick_wins_json: Option<String>,
 }
 
 /// What the generator supplies. Everything else on the row is lifecycle state
@@ -169,6 +192,26 @@ pub struct ActionSeed {
     /// say so rather than invent one — both fall back to asking the user.
     pub target_metric: Option<String>,
     pub target_dir: Option<String>,
+    /// Phase 3's structured recommendation, when the action came from one.
+    pub detail: Option<ActionDetail>,
+}
+
+/// The structured half of a phase-3 recommendation, as stored. Built by
+/// `growth::recommendation::Recommendation::detail`; JSON columns hold the
+/// camelCase serde shapes defined there.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ActionDetail {
+    pub bucket: Option<String>,
+    pub effort: Option<String>,
+    pub impact_json: Option<String>,
+    pub confidence: Option<String>,
+    pub score: Option<f64>,
+    pub playbook_refs_json: Option<String>,
+    pub measurement_plan_json: Option<String>,
+    pub instrumentation_json: Option<String>,
+    pub evidence_json: Option<String>,
+    pub council_json: Option<String>,
+    pub quick_wins_json: Option<String>,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
@@ -417,12 +460,18 @@ async fn upsert_in(
     // (same reason projects.rs:138 uses it).
     let id = uuid::Uuid::now_v7().to_string();
 
+    let detail = seed.detail.clone().unwrap_or_default();
+    // With no detail (a pre-phase-3 caller) every detail column is bound NULL
+    // and `coalesce` keeps whatever the row already holds.
     sqlx::query(
         "INSERT INTO growth_actions
             (id, project_id, fingerprint, title, recommendation, category,
              artifact_kind, artifact, target_metric, target_dir, status, created_at,
-             review_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'suggested', ?11, ?12)
+             review_id, bucket, effort, impact_json, confidence, score,
+             playbook_refs_json, measurement_plan_json, instrumentation_json,
+             evidence_json, council_json, quick_wins_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'suggested', ?11, ?12,
+                 ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
          ON CONFLICT(project_id, fingerprint) DO UPDATE SET
             title          = excluded.title,
             recommendation = excluded.recommendation,
@@ -457,7 +506,20 @@ async fn upsert_in(
             superseded_by  = NULL,
             -- The review that proposed it this time. A plain (non-review)
             -- upsert passes NULL and keeps whatever review minted it.
-            review_id      = coalesce(excluded.review_id, growth_actions.review_id)
+            review_id      = coalesce(excluded.review_id, growth_actions.review_id),
+            -- A re-proposal carries the fresh analysis: its evidence, score,
+            -- plan and the Council's verdict are this review's, not the last.
+            bucket                = coalesce(excluded.bucket, growth_actions.bucket),
+            effort                = coalesce(excluded.effort, growth_actions.effort),
+            impact_json           = coalesce(excluded.impact_json, growth_actions.impact_json),
+            confidence            = coalesce(excluded.confidence, growth_actions.confidence),
+            score                 = coalesce(excluded.score, growth_actions.score),
+            playbook_refs_json    = coalesce(excluded.playbook_refs_json, growth_actions.playbook_refs_json),
+            measurement_plan_json = coalesce(excluded.measurement_plan_json, growth_actions.measurement_plan_json),
+            instrumentation_json  = coalesce(excluded.instrumentation_json, growth_actions.instrumentation_json),
+            evidence_json         = coalesce(excluded.evidence_json, growth_actions.evidence_json),
+            council_json          = coalesce(excluded.council_json, growth_actions.council_json),
+            quick_wins_json       = coalesce(excluded.quick_wins_json, growth_actions.quick_wins_json)
          WHERE growth_actions.status = 'suggested'
             OR (growth_actions.status IN ('archived', 'superseded')
                 AND growth_actions.verified_at IS NULL)",
@@ -474,6 +536,17 @@ async fn upsert_in(
     .bind(seed.target_dir.as_deref())
     .bind(now)
     .bind(review_id)
+    .bind(detail.bucket.as_deref())
+    .bind(detail.effort.as_deref())
+    .bind(detail.impact_json.as_deref())
+    .bind(detail.confidence.as_deref())
+    .bind(detail.score)
+    .bind(detail.playbook_refs_json.as_deref())
+    .bind(detail.measurement_plan_json.as_deref())
+    .bind(detail.instrumentation_json.as_deref())
+    .bind(detail.evidence_json.as_deref())
+    .bind(detail.council_json.as_deref())
+    .bind(detail.quick_wins_json.as_deref())
     .execute(&mut *conn)
     .await?;
     Ok(fp)
@@ -1305,7 +1378,7 @@ pub fn render_learning(rows: &[(GrowthActionRow, OutcomeRow)]) -> Option<String>
 // ── Reviews ──────────────────────────────────────────────────────────────────
 
 /// One press of Review, as recorded. See `growth_reviews` in spectral_schema.rs.
-#[derive(Debug, Clone, Default, FromRow, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, FromRow, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GrowthReviewRow {
     pub id: String,
@@ -1333,6 +1406,28 @@ pub struct GrowthReviewRow {
     pub minted_count: i64,
     /// Phase 2's deterministic diagnosis. NULL until that exists.
     pub diagnosis_json: Option<String>,
+    // Phase 3: what the review spent, on which model, and whether the Council
+    // sat. NULL on every review recorded before them.
+    /// Why the configured analyst model was not used, when it was not. Never
+    /// NULL on a fallback: a cheaper model standing in silently is the thing
+    /// the owner ruled out.
+    pub model_fallback: Option<String>,
+    /// Settled spend across the analyst and the Council, USD.
+    pub spend_usd: Option<f64>,
+    /// The cap it was held to, USD.
+    pub cap_usd: Option<f64>,
+    /// One `growth::spend::CallSpend` per call, JSON.
+    pub spend_json: Option<String>,
+    /// debated | not_debated | failed.
+    pub council_status: Option<String>,
+    /// Why the Council did not sit, or what went wrong.
+    pub council_reason: Option<String>,
+    /// The seats, the chair and the rulings, JSON.
+    pub council_json: Option<String>,
+    /// The analyst's answers to the owner's four questions, JSON.
+    pub analysis_json: Option<String>,
+    /// What validation dropped and flagged, JSON.
+    pub validation_json: Option<String>,
 }
 
 /// What a review knows before it reads the board.
@@ -1387,6 +1482,15 @@ pub struct ReviewFinish {
     pub output_tokens: Option<i64>,
     pub superseded_count: usize,
     pub minted_count: usize,
+    pub model_fallback: Option<String>,
+    pub spend_usd: Option<f64>,
+    pub cap_usd: Option<f64>,
+    pub spend_json: Option<String>,
+    pub council_status: Option<String>,
+    pub council_reason: Option<String>,
+    pub council_json: Option<String>,
+    pub analysis_json: Option<String>,
+    pub validation_json: Option<String>,
 }
 
 pub async fn finish_review_record(
@@ -1403,7 +1507,16 @@ pub async fn finish_review_record(
                 input_tokens     = ?6,
                 output_tokens    = ?7,
                 superseded_count = ?8,
-                minted_count     = ?9
+                minted_count     = ?9,
+                model_fallback   = ?10,
+                spend_usd        = ?11,
+                cap_usd          = ?12,
+                spend_json       = ?13,
+                council_status   = ?14,
+                council_reason   = ?15,
+                council_json     = ?16,
+                analysis_json    = ?17,
+                validation_json  = ?18
           WHERE id = ?1",
     )
     .bind(review_id)
@@ -1415,6 +1528,15 @@ pub async fn finish_review_record(
     .bind(finish.output_tokens)
     .bind(finish.superseded_count as i64)
     .bind(finish.minted_count as i64)
+    .bind(finish.model_fallback.as_deref())
+    .bind(finish.spend_usd)
+    .bind(finish.cap_usd)
+    .bind(finish.spend_json.as_deref())
+    .bind(finish.council_status.as_deref())
+    .bind(finish.council_reason.as_deref())
+    .bind(finish.council_json.as_deref())
+    .bind(finish.analysis_json.as_deref())
+    .bind(finish.validation_json.as_deref())
     .execute(pool)
     .await?;
     Ok(())
@@ -1512,6 +1634,7 @@ mod tests {
             artifact: Some("do the thing".into()),
             target_metric: None,
             target_dir: None,
+            detail: None,
         }
     }
 
@@ -1652,6 +1775,7 @@ mod tests {
                 artifact: None,
                 target_metric: None,
                 target_dir: None,
+                detail: None,
             },
         )
         .await

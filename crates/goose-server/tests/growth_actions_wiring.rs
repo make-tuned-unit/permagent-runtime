@@ -72,6 +72,7 @@ fn seed(title: &str) -> ActionSeed {
         artifact: None,
         target_metric: Some("sessions".into()),
         target_dir: Some("up".into()),
+        detail: None,
     }
 }
 

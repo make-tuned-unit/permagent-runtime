@@ -25,6 +25,9 @@
 //! The word "caused" is never used in a rationale — this is a before/after with
 //! an honesty gate, not an experiment (proposal "Non-goals").
 
+/// The analyst model, its prompt, the per-review cap key and the accounted
+/// call (phase 3).
+pub mod analyst;
 /// The deterministic diagnosis a review reads before any model does: the
 /// playbook's measurement gate, bottleneck rules and funnel-math sizing, as
 /// pure functions over what the daemon's queries gathered.
@@ -43,6 +46,12 @@ pub mod pooled;
 pub mod power;
 /// The research playbook, compiled to JSON: lookup, selection, validation.
 pub mod playbook;
+/// Server-side impact scoring and quick-wins batching.
+pub mod ranking;
+/// The analyst's output contract and its validation.
+pub mod recommendation;
+/// The per-review spending cap.
+pub mod spend;
 pub mod store;
 pub mod sweep;
 

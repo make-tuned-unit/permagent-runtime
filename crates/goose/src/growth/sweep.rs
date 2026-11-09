@@ -344,6 +344,7 @@ mod tests {
                 artifact: None,
                 target_metric: None,
                 target_dir: None,
+                detail: None,
             },
         )
         .await

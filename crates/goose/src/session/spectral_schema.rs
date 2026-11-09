@@ -4833,6 +4833,55 @@ pub async fn apply_growth_actions_schema(pool: &Pool<Sqlite>) -> Result<()> {
             "dismissed_reason",
             "ALTER TABLE growth_actions ADD COLUMN dismissed_reason TEXT",
         ),
+        // RECOMMENDATION SCHEMA (Grow phase 3, investigation §7.4). The
+        // evidence, score and plan used to live only in a 100-entry prose
+        // cache in the project metadata, so an evicted card lost them and
+        // nothing could ever be calibrated against them. They are columns
+        // now: the bucket it serves, its effort, the server's impact score
+        // and confidence, the playbook plays it follows, its measurement plan,
+        // the events it needs, the diagnosis keys it rests on, the Council's
+        // verdict, and — on the one batched card — its quick-win items.
+        (
+            "bucket",
+            "ALTER TABLE growth_actions ADD COLUMN bucket TEXT",
+        ),
+        (
+            "effort",
+            "ALTER TABLE growth_actions ADD COLUMN effort TEXT",
+        ),
+        (
+            "impact_json",
+            "ALTER TABLE growth_actions ADD COLUMN impact_json TEXT",
+        ),
+        (
+            "confidence",
+            "ALTER TABLE growth_actions ADD COLUMN confidence TEXT",
+        ),
+        ("score", "ALTER TABLE growth_actions ADD COLUMN score REAL"),
+        (
+            "playbook_refs_json",
+            "ALTER TABLE growth_actions ADD COLUMN playbook_refs_json TEXT",
+        ),
+        (
+            "measurement_plan_json",
+            "ALTER TABLE growth_actions ADD COLUMN measurement_plan_json TEXT",
+        ),
+        (
+            "instrumentation_json",
+            "ALTER TABLE growth_actions ADD COLUMN instrumentation_json TEXT",
+        ),
+        (
+            "evidence_json",
+            "ALTER TABLE growth_actions ADD COLUMN evidence_json TEXT",
+        ),
+        (
+            "council_json",
+            "ALTER TABLE growth_actions ADD COLUMN council_json TEXT",
+        ),
+        (
+            "quick_wins_json",
+            "ALTER TABLE growth_actions ADD COLUMN quick_wins_json TEXT",
+        ),
     ] {
         let has_column: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pragma_table_info('growth_actions') WHERE name = ?",
@@ -4913,6 +4962,61 @@ pub async fn apply_growth_actions_schema(pool: &Pool<Sqlite>) -> Result<()> {
     )
     .execute(pool)
     .await?;
+
+    // ANALYST AND COUNCIL (Grow phase 3). A review now runs on the strongest
+    // configured model under a per-review spending cap, and may be debated
+    // by the Council: the record says which model actually ran and why when
+    // it was not the configured one, what was spent against which cap, and
+    // whether the Council sat. Same PRAGMA-guarded ADD COLUMN pattern as
+    // above, for the same every-boot reason.
+    for (col, ddl) in [
+        (
+            "model_fallback",
+            "ALTER TABLE growth_reviews ADD COLUMN model_fallback TEXT",
+        ),
+        (
+            "spend_usd",
+            "ALTER TABLE growth_reviews ADD COLUMN spend_usd REAL",
+        ),
+        (
+            "cap_usd",
+            "ALTER TABLE growth_reviews ADD COLUMN cap_usd REAL",
+        ),
+        (
+            "spend_json",
+            "ALTER TABLE growth_reviews ADD COLUMN spend_json TEXT",
+        ),
+        (
+            "council_status",
+            "ALTER TABLE growth_reviews ADD COLUMN council_status TEXT",
+        ),
+        (
+            "council_reason",
+            "ALTER TABLE growth_reviews ADD COLUMN council_reason TEXT",
+        ),
+        (
+            "council_json",
+            "ALTER TABLE growth_reviews ADD COLUMN council_json TEXT",
+        ),
+        (
+            "analysis_json",
+            "ALTER TABLE growth_reviews ADD COLUMN analysis_json TEXT",
+        ),
+        (
+            "validation_json",
+            "ALTER TABLE growth_reviews ADD COLUMN validation_json TEXT",
+        ),
+    ] {
+        let has_column: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('growth_reviews') WHERE name = ?",
+        )
+        .bind(col)
+        .fetch_one(pool)
+        .await?;
+        if has_column == 0 {
+            sqlx::query(ddl).execute(pool).await?;
+        }
+    }
 
     Ok(())
 }

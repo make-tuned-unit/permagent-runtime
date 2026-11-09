@@ -1320,6 +1320,7 @@ async fn write_actions(
                 .as_deref()
                 .and_then(|d| TargetDir::parse(d).ok())
                 .map(|d| d.as_str().to_string()),
+            detail: None,
         };
         if on_board.is_none() {
             board.push(planned_row(project_id, &fp, &seed));
@@ -5218,6 +5219,7 @@ mod tests {
                     artifact: None,
                     target_metric: Some("sessions".into()),
                     target_dir: Some("up".into()),
+                    detail: None,
                 },
             )
             .await
