@@ -193,6 +193,10 @@ impl TargetMetric {
     /// spelling, which every existing rationale already uses.
     pub fn label(&self) -> String {
         match self {
+            // The script-error guardrail is a session share, not a conversion.
+            Self::ConversionRate { event } if event == "js_error" => {
+                "sessions with a script error".to_string()
+            }
             Self::ConversionRate { event } => format!("conversion to {event}"),
             Self::EventCount { event } => format!("{event} events"),
             Self::FunnelStepRate { from, to } => format!("the {from} → {to} step rate"),

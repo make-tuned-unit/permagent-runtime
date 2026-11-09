@@ -174,10 +174,32 @@ export interface Confounder {
   title: string;
 }
 
+/** One guardrail read beside the primary metric. Mirrors
+ *  `growth::power::GuardrailResult`. */
+export interface GuardrailResult {
+  /** Canonical metric text, e.g. `bounce_rate`, `conversion_rate:js_error`. */
+  metric: string;
+  label: string;
+  /** fall | rise — the move that would mean the change hurt. */
+  mustNot: string;
+  before: number;
+  after: number;
+  beforeN?: number;
+  afterN?: number;
+  deltaPct: number | null;
+  /** The relative move it had to clear to count. */
+  thresholdPct: number | null;
+  /** Moved the forbidden way, past what normal variation explains, on a
+   *  window that could have seen it. A breach makes the verdict hindered. */
+  breached: boolean;
+  informative: boolean;
+}
+
 /** One judged window. Mirrors `OutcomeView` in routes/growth_actions.rs:49. */
 export interface ActionOutcome {
   windowDays: number;
-  /** helped | hindered | no_effect | inconclusive | confounded */
+  /** helped | hindered | no_effect | inconclusive | confounded |
+   *  not_measurable (the events it needed never arrived). */
   verdict: string;
   /** One sentence carrying the numbers the verdict rests on. The column is NOT
    *  NULL by design (growth_actions.rs:55), so this always renders. */
@@ -185,6 +207,93 @@ export interface ActionOutcome {
   deltaPct: number | null;
   confounders: Confounder[];
   judgedAt: string;
+  /** The change ± the band normal variation explains, `[low, high]` — the
+   *  same threshold the verdict was held to. Absent when no relative change is
+   *  defined, and on verdicts from before phase 4. */
+  intervalPct?: [number, number] | null;
+  /** What the primary metric alone said, present only when a breached
+   *  guardrail turned the verdict to hindered. */
+  primaryVerdict?: string | null;
+  guardrails?: GuardrailResult[];
+}
+
+/** One event a measurement reads. Mirrors `EventStatus`. */
+export interface TrackingEvent {
+  event: string;
+  /** It never fired before the change: the change itself adds it. */
+  newWithChange: boolean;
+  /** Firing since the change shipped. Absent until it has shipped. */
+  arriving?: boolean | null;
+  count: number;
+  firstSeen?: string | null;
+}
+
+/** A guardrail as pre-registered. Mirrors `GuardrailView`. */
+export interface TrackingGuardrail {
+  metric: string;
+  label: string;
+  /** fall | rise */
+  mustNot: string;
+  defaulted: boolean;
+}
+
+/** Where an action's measurement has got to. Mirrors `TrackingView` in
+ *  routes/growth_actions.rs: when it was started, what was frozen then, when
+ *  it shipped, whether the events it reads are arriving, and when the last
+ *  window closes. */
+export interface TrackingView {
+  /** Canonical metric text, e.g. `conversion_rate:signup_complete`. */
+  metric: string;
+  metricLabel: string;
+  /** up | down */
+  dir: string;
+  /** The pages it is read over; absent is site-wide. */
+  scope?: string | null;
+  startedAt?: string | null;
+  baselineFrozenAt?: string | null;
+  /** Frozen at Start rather than at verification. */
+  frozenAtStart: boolean;
+  /** The 28-day before reading. */
+  baseline?: BaselineWindow | null;
+  shippedAt?: string | null;
+  /** First day of the after-windows, `YYYY-MM-DD`. */
+  measuringFrom?: string | null;
+  startGapDays?: number | null;
+  /** `YYYY-MM-DD`. */
+  finalWindowCloses?: string | null;
+  guardrails?: TrackingGuardrail[];
+  events?: TrackingEvent[];
+  /** Events still awaited: nothing is judged until they arrive. */
+  waitingFor?: string[];
+  /** Why it cannot be measured automatically, when it cannot. */
+  notMeasurable?: string | null;
+  note?: string | null;
+}
+
+/** Grow's predicted lift graded against the measured outcome. Mirrors
+ *  `growth::calibration::ActionCalibration`. */
+export interface ActionCalibration {
+  predictedLow?: number | null;
+  predictedHigh?: number | null;
+  predictedMid: number;
+  confidence?: string | null;
+  /** The measured change in the pre-registered direction. */
+  observed: number;
+  error: number;
+  withinRange: boolean;
+  verdict: string;
+  windowDays: number;
+  judgedAt: string;
+}
+
+/** Another action already being measured on the pages this one would change.
+ *  Mirrors `OverlapWarning`. */
+export interface OverlapWarning {
+  actionId: string;
+  title: string;
+  /** `YYYY-MM-DD` — when its last window closes. */
+  until: string;
+  scope: string;
 }
 
 /**
@@ -205,7 +314,9 @@ export interface ActionIdentity {
    *  suggestion a later review replaced; it is listed under Previous reviews,
    *  never deleted. */
   status: string;
-  /** pageviews | sessions | aeo_visits | bounce_rate */
+  /** pageviews | sessions | aeo_visits | bounce_rate |
+   *  conversion_rate:<event> | funnel_step_rate:<from>><to> | retention_d7 |
+   *  event_count:<event> */
   targetMetric: string | null;
   /** up | down */
   targetDir: string | null;
@@ -244,6 +355,11 @@ export interface ActionIdentity {
   supersededBy?: string | null;
   /** user | already_present — who dismissed it. */
   dismissedReason?: string | null;
+  /** Where its measurement has got to. Absent until it is started or
+   *  verified. */
+  tracking?: TrackingView | null;
+  /** Its predicted lift graded against the outcome, once judged. */
+  calibration?: ActionCalibration | null;
 }
 
 /** The analytics a review read. Mirrors `DataWindow` in
@@ -414,6 +530,8 @@ export interface MeasurementPlanView {
   fromEvent?: string | null;
   toEvent?: string | null;
   scope?: string | null;
+  /** The scope as the sweep reads it. */
+  scopeSpec?: { path?: string | null; entry?: boolean; device?: string | null } | null;
   /** up | down */
   dir?: string | null;
   baseline?: { value: number; denominator?: number | null; window?: string | null; source?: string | null } | null;
@@ -580,7 +698,8 @@ export interface BaselineWindow {
 /** The frozen baseline as the Tracking card renders it. Mirrors `BaselineView`
  *  in routes/growth_actions.rs. */
 export interface BaselineView {
-  /** pageviews | sessions | aeo_visits | bounce_rate */
+  /** pageviews | sessions | aeo_visits | bounce_rate | conversion_rate:<event>
+   *  | funnel_step_rate:<from>><to> | retention_d7 | event_count:<event> */
   metric: string;
   /** up | down */
   dir: string;
@@ -684,6 +803,9 @@ export interface GrowthAction {
   quickWins?: QuickWin[];
   /** What validation repaired or flagged. */
   flags?: string[];
+  /** Actions already being measured on pages this one would also change.
+   *  Shipping it now would confound both. */
+  overlap?: OverlapWarning[];
 }
 
 export interface GrowthActionsData {

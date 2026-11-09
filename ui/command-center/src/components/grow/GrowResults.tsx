@@ -27,6 +27,9 @@ import {
   ACTION_TITLE_CLAMP,
   displayActionTitle,
   formatDeltaPct,
+  formatLift,
+  groupByVerdict,
+  type CalibrationSummary,
   type GrowthCategorySummary,
   type GrowthFleetResults,
   type GrowthResultRow,
@@ -42,12 +45,14 @@ function verdictLabel(verdict: string | null, colors: ThemeColors): { label: str
     case 'hindered': return { label: 'Hindered', color: colors.danger };
     case 'no_effect': return { label: 'No detectable change', color: colors.textDim };
     case 'confounded': return { label: 'Overlapped another change', color: colors.textDim };
+    case 'not_measurable': return { label: 'Not measurable', color: colors.textDim };
     default: return { label: 'Not enough data yet', color: colors.textMuted };
   }
 }
 
 function statusLabel(status: string): string {
   switch (status) {
+    case 'in_progress': return 'Started — tracked from Start';
     case 'done': return 'Shipped, awaiting a check';
     case 'verified':
     case 'measuring': return 'Being measured';
@@ -249,6 +254,11 @@ export function GrowResults({ project, colors }: { project: Project; colors: The
               { label: 'Too little data', value: projectResults.inconclusive },
             ]}
           />
+          <AdviceHistory
+            rows={projectResults.actions}
+            calibration={fleet?.calibration ?? null}
+            colors={colors}
+          />
           <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, marginTop: space.xl }}>
             {projectResults.actions.map((row) => (
               <ResultRowCard key={row.actionId} row={row} colors={colors} showProject={false} />
@@ -359,6 +369,66 @@ function FleetSection({ fleet, colors }: { fleet: GrowthFleetResults; colors: Th
             </div>
           )}
         </>
+      )}
+    </div>
+  );
+}
+
+/**
+ * "Did Grow's advice work?" — the judged actions grouped by what they did,
+ * and how Grow's own predictions held up. The owner's question, answered at a
+ * glance: helped, hindered, or no detectable change, each with the actions
+ * behind it.
+ */
+export function AdviceHistory({
+  rows, calibration, colors,
+}: {
+  rows: GrowthResultRow[];
+  calibration: CalibrationSummary | null;
+  colors: ThemeColors;
+}) {
+  const groups = groupByVerdict(rows);
+  const judged = groups.helped.length + groups.hindered.length + groups.noChange.length;
+  const overall = calibration?.overall ?? null;
+  const list = (title: string, items: GrowthResultRow[], tint: string, testId: string) => items.length > 0 && (
+    <div data-testid={testId} style={{ minWidth: 0 }}>
+      <div style={{ ...growLabel(colors, tint), marginBottom: space.xs }}>{title} · {items.length}</div>
+      {items.map((row) => (
+        <div key={row.actionId} style={{ fontSize: textSize.micro, color: colors.textMuted, lineHeight: 1.5 }}>
+          {displayActionTitle(row.title)}
+          {formatDeltaPct(row.deltaPct) ? ` (${formatDeltaPct(row.deltaPct)}${row.windowDays ? ` at ${row.windowDays}d` : ''})` : ''}
+        </div>
+      ))}
+    </div>
+  );
+  return (
+    <div data-testid="results-history" style={{ marginTop: space.xxl }}>
+      <h4 style={{ ...growLabel(colors), margin: `0 0 ${space.sm}px` }}>Did Grow’s advice work?</h4>
+      <p style={{ fontSize: textSize.small, color: colors.textMuted, margin: `0 0 ${space.md}px`, lineHeight: 1.5 }}>
+        {judged === 0
+          ? 'Nothing judged yet. Each action is tracked from the moment you send or start it, and lands here as its 7, 14 and 28-day windows close.'
+          : `${groups.helped.length} helped · ${groups.hindered.length} hindered · ${groups.noChange.length} no detectable change`}
+        {groups.notMeasurable.length > 0 ? ` · ${groups.notMeasurable.length} not measurable (the events they needed never arrived)` : ''}
+        {groups.undecided.length > 0 ? ` · ${groups.undecided.length} with too little data to say` : ''}
+      </p>
+      {judged > 0 && (
+        <div style={{
+          display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: space.lg,
+        }}>
+          {list('Helped', groups.helped, colors.success, 'history-helped')}
+          {list('Hindered', groups.hindered, colors.danger, 'history-hindered')}
+          {list('No detectable change', groups.noChange, colors.textDim, 'history-no-change')}
+        </div>
+      )}
+      {overall && overall.n > 0 && (
+        <p data-testid="results-calibration" style={{ fontSize: textSize.micro, color: colors.textDim, margin: `${space.md}px 0 0`, lineHeight: 1.5 }}>
+          Grow’s own predictions, across your projects: {formatLift(overall.meanPredicted)} predicted on
+          average, {formatLift(overall.meanObserved)} measured; {overall.within} of {overall.n} landed inside
+          the predicted range. Categories that over-promised have their new scores damped
+          {calibration && calibration.categories.some((g) => g.factor < 1)
+            ? ` (${calibration.categories.filter((g) => g.factor < 1).map((g) => `${g.key} ×${g.factor.toFixed(2)}`).join(', ')})`
+            : ''}.
+        </p>
       )}
     </div>
   );

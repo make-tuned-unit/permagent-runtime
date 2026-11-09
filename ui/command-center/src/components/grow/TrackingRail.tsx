@@ -9,12 +9,14 @@ import type { CSSProperties } from 'react';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import {
+  metricDenominator,
+  metricLabel,
   metricValue,
   verdictMeta,
   verifiedByMeta,
   windowProgress,
 } from './growthWindows';
-import type { ActionIdentity } from './growTypes';
+import type { ActionIdentity, TrackingView } from './growTypes';
 import { growLabel } from './growChrome';
 import { CARD_INNER_R } from './growGeometry';
 
@@ -31,6 +33,7 @@ import { CARD_INNER_R } from './growGeometry';
 export function TrackingRail({ identity, colors }: { identity: ActionIdentity; colors: ThemeColors }) {
   const metric = identity.targetMetric ?? identity.baseline?.metric ?? null;
   const progress = windowProgress(identity);
+  const shipped = !!identity.verifiedBy;
   const baselineByWindow = new Map(
     (identity.baseline?.windows ?? []).map((w) => [w.windowDays, w]),
   );
@@ -76,6 +79,14 @@ export function TrackingRail({ identity, colors }: { identity: ActionIdentity; c
         </span>
       )}
 
+      {identity.tracking && (
+        <TrackingState tracking={identity.tracking} shipped={shipped} colors={colors} />
+      )}
+
+      {/* Before it ships there are no windows to show: the after-windows
+          start the day after it is verified. */}
+      {shipped && (
+      <>
       <span style={label}>Measuring against</span>
       {identity.baseline ? (
         <span style={{ fontSize: textSize.micro, color: colors.textDim, lineHeight: 1.5 }}>
@@ -113,15 +124,110 @@ export function TrackingRail({ identity, colors }: { identity: ActionIdentity; c
               {before && metric && (
                 <span style={{ fontFamily: font.mono, color: colors.textDim }}>
                   before: {metricValue(metric, before.value)}
-                  {before.denominator > 0 && metric === 'bounce_rate'
-                    ? ` of ${before.denominator.toLocaleString()} sessions`
-                    : ''}
+                  {metricDenominator(metric, before.denominator)}
                 </span>
               )}
             </div>
           );
         })}
       </div>
+      </>
+      )}
+    </div>
+  );
+}
+
+function day(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const at = new Date(iso.length === 10 ? `${iso}T00:00:00Z` : iso);
+  return Number.isNaN(at.getTime()) ? null : at.toLocaleDateString(undefined, { timeZone: 'UTC' });
+}
+
+/**
+ * What the owner's "once I run it, track it" looks like on the card: when it
+ * was started, what was frozen then, when it shipped and how long after,
+ * which events it reads and whether they are arriving, what must not get
+ * worse, and when the last window closes. Every line is a fact the server
+ * stored or read — nothing here is inferred on the client.
+ */
+export function TrackingState({
+  tracking, shipped, colors,
+}: { tracking: TrackingView; shipped: boolean; colors: ThemeColors }) {
+  const line: CSSProperties = { fontSize: textSize.micro, color: colors.textDim, lineHeight: 1.5 };
+  const label: CSSProperties = growLabel(colors);
+  const metric = tracking.metric;
+  const started = day(tracking.startedAt);
+  const frozen = day(tracking.baselineFrozenAt);
+  const waiting = tracking.waitingFor ?? [];
+  const guards = tracking.guardrails ?? [];
+  const events = tracking.events ?? [];
+  return (
+    <div data-testid="tracking-state" style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
+      <span style={label}>Tracking</span>
+      {tracking.notMeasurable && (
+        <span data-testid="tracking-not-measurable" style={{ ...line, color: colors.textMuted }}>
+          {tracking.notMeasurable}
+        </span>
+      )}
+      {metric && (
+        <span style={line}>
+          Measures <strong style={{ color: colors.text }}>{tracking.metricLabel || metricLabel(metric)}</strong>
+          {tracking.dir ? `, expected to go ${tracking.dir}` : ''}
+          {' · '}{tracking.scope ?? 'site-wide'}
+        </span>
+      )}
+      {(started || frozen) && (
+        <span data-testid="tracking-started" style={line}>
+          {started ? `Started ${started}` : ''}
+          {started && frozen ? ' · ' : ''}
+          {frozen
+            ? `baseline frozen ${tracking.frozenAtStart ? 'at Start' : 'when verified'} (${frozen})`
+            : ''}
+        </span>
+      )}
+      {tracking.baseline && metric && (
+        <span data-testid="tracking-baseline" style={{ ...line, fontFamily: font.mono }}>
+          before: {metricValue(metric, tracking.baseline.value)}
+          {metricDenominator(metric, tracking.baseline.denominator)}
+          {` over ${tracking.baseline.windowDays} days (${tracking.baseline.start} – ${tracking.baseline.end})`}
+        </span>
+      )}
+      <span data-testid="tracking-shipped" style={line}>
+        {shipped && tracking.shippedAt
+          ? `Shipped ${day(tracking.shippedAt)}`
+            + (tracking.startGapDays && tracking.startGapDays > 0
+              ? `, ${tracking.startGapDays} day${tracking.startGapDays === 1 ? '' : 's'} after Start — those days are in neither window`
+              : '')
+            + (tracking.finalWindowCloses ? `. Final reading due ${day(tracking.finalWindowCloses)}.` : '.')
+          : 'Not shipped yet. The measurement windows start the day after it is verified as shipped.'}
+      </span>
+      {tracking.note && <span style={line}>{tracking.note}</span>}
+      {waiting.length > 0 && (
+        <span data-testid="tracking-waiting" style={{ ...line, color: colors.warning ?? colors.textMuted }}>
+          Waiting for {waiting.map((e) => `“${e}”`).join(', ')} to arrive. Nothing is judged until
+          {waiting.length === 1 ? ' it does' : ' they do'}; if {waiting.length === 1 ? 'it never does' : 'they never do'},
+          this ends “not measurable” rather than with a guess.
+        </span>
+      )}
+      {events.length > 0 && waiting.length === 0 && (
+        <span data-testid="tracking-events" style={line}>
+          Events:{' '}
+          {events.map((e) => {
+            const state = e.arriving == null
+              ? (e.newWithChange ? 'added by this change' : 'already collected')
+              : e.arriving
+                ? `arriving (${e.count.toLocaleString()} since it shipped)`
+                : 'not arriving yet';
+            return `${e.event} — ${state}`;
+          }).join(' · ')}
+        </span>
+      )}
+      {guards.length > 0 && (
+        <span data-testid="tracking-guardrails" style={line}>
+          Must not get worse:{' '}
+          {guards.map((g) => `${metricLabel(g.metric) || g.label} (must not ${g.mustNot})`).join(', ')}
+        </span>
+      )}
     </div>
   );
 }

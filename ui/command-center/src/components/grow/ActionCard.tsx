@@ -21,7 +21,7 @@ import type { Project } from '../projects/types';
 import { codingAgentDirective } from './codingAgentDirective';
 import { CODING_AGENTS, codingAgentById, codingAgentLaunchCommand, codingAgentSelectLabel } from './codingAgents';
 import { growSmall } from './growStyles';
-import { ARCHIVABLE, categoryColor, verdictMeta, type ActionLane } from './growthWindows';
+import { ARCHIVABLE, categoryColor, formatChange, settledVerdict, verdictMeta, type ActionLane } from './growthWindows';
 import type { GrowthAction } from './growTypes';
 import { FIELD_CLASS, SUMMARY_CLASS, growCard, growField, growLabel } from './growChrome';
 import { CARD_INNER_R, CARD_PAD, CARD_R } from './growGeometry';
@@ -221,6 +221,14 @@ export function ActionCard({
 
   const tint = categoryColor(action.category, colors);
   const transfer = action.transfer ?? null;
+  /** The settled verdict, on the card face: did it help or hinder? */
+  const verdict = settledVerdict(identity);
+  const verdictBadge = verdict ? verdictMeta(verdict.verdict, colors) : null;
+  const verdictChange = verdict && (verdict.verdict === 'helped' || verdict.verdict === 'hindered')
+    ? formatChange(verdict.deltaPct)
+    : null;
+  /** Work already being measured on the pages this one would change. */
+  const overlap = lane === 'actions' ? (action.overlap ?? []) : [];
   const canArchive = !readOnly && !!identity && ARCHIVABLE.includes(identity.status);
   /** Completed only, and only before anything has judged it. Once an outcome
    *  exists it was measured from this action's pivot, and reopening would
@@ -303,6 +311,20 @@ export function ActionCard({
           {displayActionTitle(action.title)}
         </span>
         <div style={{ flex: 1 }} />
+        {verdictBadge && verdict && (
+          <span
+            data-testid="action-verdict-badge"
+            title={verdict.rationale}
+            style={{
+              ...growLabel(colors, verdictBadge.color),
+              border: `1px solid ${verdictBadge.color}`,
+              borderRadius: radius.pill, padding: `1px ${space.sm}px`, flexShrink: 0,
+            }}
+          >
+            {verdictBadge.label}{verdictChange ? ` ${verdictChange}` : ''}
+            {verdict.windowDays < 28 ? ' (provisional)' : ''}
+          </span>
+        )}
         {/* Only when the prose cache still holds both. "medium impact · medium
             confidence" invented for a card whose cache entry was pruned is the
             same fabrication the backend refuses when it declines to default a
@@ -338,6 +360,25 @@ export function ActionCard({
           }}
         >
           {freshness}
+        </div>
+      )}
+
+      {/* Shipping on pages already being measured makes both changes
+          unattributable (investigation §7.5). Said on the face of the card,
+          before the owner ships it — not discovered weeks later as a
+          "confounded" verdict. */}
+      {overlap.length > 0 && (
+        <div
+          data-testid="action-overlap"
+          style={{ fontSize: textSize.micro, color: colors.warning ?? colors.textMuted, marginBottom: space.sm, lineHeight: 1.5 }}
+        >
+          {overlap.map((o) => (
+            <div key={o.actionId}>
+              Measuring “{o.title}” on {o.scope === 'site-wide' ? 'the whole site' : 'the same pages'} until{' '}
+              {new Date(`${o.until}T00:00:00Z`).toLocaleDateString(undefined, { timeZone: 'UTC' })};
+              shipping this now will confound both.
+            </div>
+          ))}
         </div>
       )}
 
@@ -488,9 +529,10 @@ export function ActionCard({
         readOnly={readOnly}
       />
 
-      {/* Only on the Tracking lane. On the Actions lane there is nothing to
-          measure yet, and on the shelf the card is a record. */}
-      {lane === 'tracking' && identity && (
+      {/* On the Tracking lane, and on a started action (Send or Start): its
+          baseline was frozen at Start, so the card shows what is being
+          tracked before it ships. On the shelf the card is a record. */}
+      {identity && (lane === 'tracking' || (lane === 'actions' && identity.tracking)) && (
         <TrackingRail identity={identity} colors={colors} />
       )}
 
