@@ -31,6 +31,8 @@ use axum::{
     Json, Router,
 };
 use permagent::conversation::message::Message;
+use permagent::growth::diagnosis::{self as growth_diagnosis_core, Diagnosis};
+use permagent::growth::goal::{self as growth_goal, GrowthGoal};
 use permagent::growth::metrics::{self as growth_metrics, TargetDir, TargetMetric};
 use permagent::growth::pooled;
 use permagent::growth::power::Confounder;
@@ -263,10 +265,29 @@ pub struct ReviewView {
     pub reason: Option<String>,
     pub superseded_count: i64,
     pub minted_count: i64,
+    /// The bottleneck bucket the review's diagnosis named — traffic |
+    /// conversion | retention | measurement — or absent when the diagnosis
+    /// found no single constraint or none was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottleneck: Option<String>,
+    /// The deterministic diagnosis the review read (`diagnosis_json`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnosis: Option<Diagnosis>,
 }
 
 impl From<growth_store::GrowthReviewRow> for ReviewView {
     fn from(row: growth_store::GrowthReviewRow) -> Self {
+        // A stored diagnosis that no longer parses is absent, never a default:
+        // an empty diagnosis would read as "nothing found".
+        let diagnosis: Option<Diagnosis> = row
+            .diagnosis_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok());
+        let bottleneck = diagnosis
+            .as_ref()
+            .and_then(|d| d.bottleneck.bucket)
+            .and_then(|b| serde_json::to_value(b).ok())
+            .and_then(|v| v.as_str().map(str::to_string));
         ReviewView {
             id: row.id,
             started_at: row.started_at,
@@ -280,6 +301,52 @@ impl From<growth_store::GrowthReviewRow> for ReviewView {
             reason: row.reason,
             superseded_count: row.superseded_count,
             minted_count: row.minted_count,
+            bottleneck,
+            diagnosis,
+        }
+    }
+}
+
+/// The site's goal as the panel shows it, with what else it could have been.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalView {
+    pub event: Option<String>,
+    /// inferred | owner.
+    pub source: String,
+    /// high | medium | low | none.
+    pub confidence: String,
+    pub alternatives: Vec<GoalOption>,
+    pub inferred_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalOption {
+    pub event: String,
+    pub sessions: i64,
+    /// Named like an outcome (a signup, purchase, lead…), so it could be a
+    /// goal; the rest are listed for completeness.
+    #[serde(default)]
+    pub goal_like: bool,
+}
+
+impl From<GrowthGoal> for GoalView {
+    fn from(goal: GrowthGoal) -> Self {
+        GoalView {
+            event: goal.event,
+            source: goal.source,
+            confidence: goal.confidence,
+            alternatives: goal
+                .alternatives
+                .into_iter()
+                .map(|c| GoalOption {
+                    event: c.event,
+                    sessions: c.sessions,
+                    goal_like: true,
+                })
+                .collect(),
+            inferred_at: goal.inferred_at,
         }
     }
 }
@@ -561,6 +628,10 @@ pub struct GrowthActionsData {
     /// ones. The Review button's confirmation names this number.
     #[serde(default)]
     pub untouched_suggestions: usize,
+    /// The site's primary conversion goal: inferred by Grow, overridable by
+    /// the owner, never a blocking question. Absent until a review has run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<GoalView>,
 }
 
 /// The analytics shape the generator reasons over. Deliberately a plain struct
@@ -1635,6 +1706,11 @@ async fn board_action(
 pub struct GenerationBrief<'a> {
     pub project_name: &'a str,
     pub summary: &'a AnalyticsSummary,
+    /// The deterministic diagnosis (`growth::diagnosis::render_diagnosis`):
+    /// its own data section, right after the summary, so the model reads where
+    /// people drop off and which bucket is the bottleneck before anything
+    /// else.
+    pub diagnosis: Option<String>,
     /// The open board (`growth_store::render_board`). Its absence is why the
     /// generator restated three of its own actions on 2026-08-19: nothing in
     /// the prompt had ever mentioned that they existed.
@@ -1660,6 +1736,7 @@ pub struct GenerationBrief<'a> {
 pub fn render_brief(brief: &GenerationBrief<'_>, correction: Option<&str>) -> String {
     let mut out = render_summary(brief.project_name, brief.summary);
     for block in [
+        brief.diagnosis.as_deref(),
         brief.codebase.as_deref(),
         brief.board.as_deref(),
         brief.previous.as_deref(),
@@ -2087,6 +2164,7 @@ async fn assemble(
         superseded: board.superseded,
         superseded_total: board.superseded_total,
         untouched_suggestions,
+        goal: GrowthGoal::from_metadata(&project.metadata_json).map(GoalView::from),
     }
 }
 
@@ -2314,7 +2392,9 @@ enum Attempt {
 ///    leaves the board exactly as it was. A wipe that leaves the owner with
 ///    nothing because a provider call failed is worse than staleness.
 async fn review(pool: &Pool<Sqlite>, project: &Project, run: &ReviewRun<'_>, generate: &Generate) {
-    let period_days: u32 = 30;
+    // Twenty-eight days, the diagnosis's window: every weekday four times
+    // (playbook A.0.6), and the same span the review records and compares.
+    let period_days: u32 = growth_diagnosis_core::WINDOW_DAYS as u32;
     let now = chrono::Utc::now().to_rfc3339();
     let started = chrono::DateTime::parse_from_rfc3339(run.started_at)
         .map(|t| t.with_timezone(&chrono::Utc))
@@ -2358,6 +2438,23 @@ async fn review(pool: &Pool<Sqlite>, project: &Project, run: &ReviewRun<'_>, gen
         }
     };
 
+    // The deterministic diagnosis, over the same windows the record names.
+    // Stored before the model is asked anything, so a generation that fails
+    // still leaves the evidence behind it; it also infers (and stores) the
+    // site's goal when the owner has not chosen one.
+    let diagnosis = crate::growth_diagnosis::diagnose(pool, project, started).await;
+    match serde_json::to_string(&diagnosis) {
+        Ok(json) => {
+            if let Err(e) = growth_store::set_review_diagnosis(pool, &review_id, &json).await {
+                tracing::warn!(target: "permagentd::growth", "could not store the diagnosis: {e}");
+            }
+        }
+        Err(e) => {
+            tracing::warn!(target: "permagentd::growth", "could not encode the diagnosis: {e}")
+        }
+    }
+    let diagnosis_text = growth_diagnosis_core::render_diagnosis(&diagnosis);
+
     let summary = load_summary(pool, &project.id, period_days).await;
 
     // The Steward reads the repo BEFORE the model does. Suggested work that is
@@ -2398,6 +2495,7 @@ async fn review(pool: &Pool<Sqlite>, project: &Project, run: &ReviewRun<'_>, gen
             let brief = GenerationBrief {
                 project_name: &project.name,
                 summary: &summary,
+                diagnosis: Some(diagnosis_text.clone()),
                 board: growth_store::render_board(&in_flight),
                 previous: growth_store::render_previous_suggestions(&replaceable),
                 learning,
@@ -3708,6 +3806,161 @@ async fn complete_from_harness(
     }))
 }
 
+// ── The goal: inferred, overridable, never a blocking question ──────────────
+
+/// The goal and the events it could be.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalResponse {
+    pub goal: Option<GoalView>,
+    /// This site's events in the last 28 days, busiest first, each marked by
+    /// whether it is named like an outcome.
+    pub candidates: Vec<GoalOption>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalRequest {
+    /// The event to measure conversion against. `null` hands the choice back
+    /// to Grow, which re-infers it now.
+    #[serde(default)]
+    pub event: Option<String>,
+}
+
+/// An event name a site could actually send: what the snippet's
+/// `permagent.event(name)` accepts, bounded.
+fn valid_event_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 120
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
+}
+
+async fn goal_response(pool: &Pool<Sqlite>, project: &Project) -> GoalResponse {
+    let windows = crate::growth_diagnosis::Windows::ending(chrono::Utc::now());
+    let events = crate::growth_diagnosis::event_volumes(
+        pool,
+        &project.id,
+        &crate::growth_diagnosis::bound(windows.start),
+        &crate::growth_diagnosis::bound(windows.end),
+    )
+    .await;
+    GoalResponse {
+        goal: GrowthGoal::from_metadata(&project.metadata_json).map(GoalView::from),
+        candidates: events
+            .into_iter()
+            .take(40)
+            .map(|e| GoalOption {
+                goal_like: growth_goal::goal_score(&e.name).is_some(),
+                event: e.name,
+                sessions: e.sessions,
+            })
+            .collect(),
+    }
+}
+
+async fn get_goal(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Json<GoalResponse>, ApiError> {
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let project = projects::get_project_by_id_or_slug(&pool, &project_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "unknown project".to_string()))?;
+    Ok(Json(goal_response(&pool, &project).await))
+}
+
+/// The owner overrides the goal, or hands it back.
+///
+/// Never required: with no goal the diagnosis says conversion cannot be
+/// diagnosed yet and asks for an event to be added. This is only for when
+/// Grow's inference picked the wrong outcome.
+async fn set_goal(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(body): Json<GoalRequest>,
+) -> Result<Json<GoalResponse>, ApiError> {
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let project = projects::get_project_by_id_or_slug(&pool, &project_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "unknown project".to_string()))?;
+    let now = chrono::Utc::now();
+
+    match body
+        .event
+        .map(|e| e.trim().to_string())
+        .filter(|e| !e.is_empty())
+    {
+        Some(event) => {
+            if !valid_event_name(&event) {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "That is not an event name a site can send: use letters, digits, _ . : or -."
+                        .to_string(),
+                )
+                    .into());
+            }
+            // The inferred goal it replaces stays listed, so handing the choice
+            // back is one click away.
+            let existing = GrowthGoal::from_metadata(&project.metadata_json);
+            let mut alternatives: Vec<growth_goal::GoalCandidate> = Vec::new();
+            if let Some(previous) = &existing {
+                if let Some(inferred) = previous.event.as_ref().filter(|e| **e != event) {
+                    alternatives.push(growth_goal::GoalCandidate {
+                        event: inferred.clone(),
+                        sessions: 0,
+                        score: 0,
+                        in_code: false,
+                    });
+                }
+                alternatives.extend(
+                    previous
+                        .alternatives
+                        .iter()
+                        .filter(|c| c.event != event)
+                        .cloned(),
+                );
+            }
+            let goal = GrowthGoal {
+                event: Some(event),
+                source: growth_goal::SOURCE_OWNER.to_string(),
+                confidence: growth_goal::CONFIDENCE_HIGH.to_string(),
+                alternatives,
+                inferred_at: now.to_rfc3339(),
+            };
+            crate::growth_diagnosis::write_goal(&pool, &project.id, &goal)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        }
+        None => {
+            crate::growth_diagnosis::reinfer_goal(&pool, &project, now)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        }
+    }
+
+    permagent::events::emit(permagent::events::project_changed(
+        &project.id,
+        "growth_actions",
+    ));
+    let project = projects::get_project(&pool, &project.id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or((StatusCode::NOT_FOUND, "unknown project".to_string()))?;
+    Ok(Json(goal_response(&pool, &project).await))
+}
+
 pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route(
@@ -3733,6 +3986,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route(
             "/api/projects/{project_id}/growth-actions/{action_id}/complete-from-harness",
             post(complete_from_harness),
+        )
+        .route(
+            "/api/projects/{project_id}/growth-goal",
+            axum::routing::get(get_goal).post(set_goal),
         )
         .route("/api/growth-actions/measure", post(measure_now))
         .route("/api/growth-results", axum::routing::get(get_results))
@@ -4295,6 +4552,10 @@ mod tests {
         let brief = GenerationBrief {
             project_name: "GrocerySaver",
             summary: &summary,
+            diagnosis: Some(
+                "DIAGNOSIS — computed deterministically\nBOTTLENECK: TRAFFIC (R6_traffic)\n"
+                    .to_string(),
+            ),
             board: Some(
                 "Already on this project's board (1). Do NOT restate any of these:\n- \"x\" (seo) \
                  — being measured\n"
@@ -4321,7 +4582,9 @@ mod tests {
             text.find(needle)
                 .unwrap_or_else(|| panic!("{needle}\n{text}"))
         };
-        assert!(at("Pageviews:") < at("already in the tree"));
+        // The diagnosis is its own section, straight after the summary.
+        assert!(at("Pageviews:") < at("DIAGNOSIS"));
+        assert!(at("DIAGNOSIS") < at("already in the tree"));
         assert!(at("already in the tree") < at("Already on this project's board"));
         // The replaced suggestions follow the live board as their own block,
         // never inside its "do NOT restate" list.
@@ -5606,7 +5869,85 @@ mod tests {
                 .unwrap();
             let end =
                 chrono::DateTime::parse_from_rfc3339(last.window_end.as_deref().unwrap()).unwrap();
-            assert_eq!((end - start).num_days(), 30);
+            assert_eq!(
+                (end - start).num_days(),
+                28,
+                "the diagnosis's 28-day window"
+            );
+        }
+
+        /// Phase 2: the review computes the deterministic diagnosis, stores
+        /// it on its record, hands it to the prompt as its own section, and
+        /// the board names the bottleneck and the goal.
+        #[tokio::test]
+        async fn review_stores_its_diagnosis_and_the_prompt_carries_it() {
+            let pool = pool().await;
+            let project = project(&pool, "GetLadle").await;
+            traffic(&pool, &project.id).await;
+            for session in ["s1", "s2", "s3"] {
+                sqlx::query(
+                    "INSERT INTO analytics_events (project_id, kind, path, name, session_id, is_bot)
+                     VALUES (?1, 'event', '/', 'signup_complete', ?2, 0)",
+                )
+                .bind(&project.id)
+                .bind(session)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+            let prompts = Arc::new(Mutex::new(Vec::new()));
+            let generate = answering(
+                vec![targeted(
+                    "Cut the signup form",
+                    Some("sessions"),
+                    Some("up"),
+                )],
+                prompts.clone(),
+            );
+            let at = started();
+            review(&pool, &project, &run(&at), &generate).await;
+
+            let last = growth_store::last_finished_review(&pool, &project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let stored: Diagnosis =
+                serde_json::from_str(last.diagnosis_json.as_deref().expect("diagnosis_json"))
+                    .unwrap();
+            assert_eq!(stored.goal.event.as_deref(), Some("signup_complete"));
+            assert_eq!(stored.goal.conversions, 3);
+            assert_eq!(stored.sessions, 7, "the fixture's seven sessions");
+            assert!(stored.finding("D-GATE-identity").is_some());
+
+            let prompt = prompts.lock().unwrap()[0].clone();
+            let (_, after_summary) = prompt
+                .split_once("Pageviews:")
+                .unwrap_or_else(|| panic!("no summary:\n{prompt}"));
+            assert!(after_summary.contains("DIAGNOSIS"), "{prompt}");
+            assert!(prompt.contains("BOTTLENECK:"), "{prompt}");
+            assert!(prompt.contains("[D-TREND-sessions]"), "{prompt}");
+            assert!(prompt.contains("Retention not measurable"), "{prompt}");
+
+            let project = permagent::projects::get_project(&pool, &project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let data = assemble(&pool, &project, &cached(&project)).await;
+            let review_view = data.last_review.unwrap();
+            assert_eq!(review_view.bottleneck.as_deref(), Some("traffic"));
+            assert!(review_view.diagnosis.is_some());
+            let goal = data.goal.expect("the inferred goal reaches the board");
+            assert_eq!(goal.event.as_deref(), Some("signup_complete"));
+            assert_eq!(goal.source, "inferred");
+        }
+
+        #[test]
+        fn only_a_sendable_event_name_can_be_chosen_as_the_goal() {
+            assert!(valid_event_name("signup_completed"));
+            assert!(valid_event_name("order.completed:v2"));
+            assert!(!valid_event_name(""));
+            assert!(!valid_event_name("drop table"));
+            assert!(!valid_event_name(&"x".repeat(121)));
         }
 
         /// The pull is bounded, and what it did is reported rather than

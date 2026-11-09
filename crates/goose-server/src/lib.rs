@@ -39,6 +39,7 @@ pub mod error;
 pub mod event_at_backfill;
 pub mod federation;
 pub mod forecaster_sweep;
+pub mod growth_diagnosis;
 pub mod growth_sweep;
 pub mod middleware;
 pub mod notification_router;

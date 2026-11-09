@@ -643,4 +643,85 @@ async fn the_growth_action_lifecycle_holds_through_the_router() {
         .unwrap();
     assert_eq!(reviews.len(), 1);
     assert_eq!(reviews[0].outcome, growth_store::REVIEW_NOT_READY);
+
+    // ── Phase 2: the diagnosis is stored and named even when nothing ran ──
+    //
+    // No analytics at all is itself a finding: collection has not started, so
+    // measurement is the bottleneck — said, not left blank.
+    assert!(
+        reviews[0].diagnosis_json.is_some(),
+        "the diagnosis is stored"
+    );
+    assert_eq!(last["bottleneck"], "measurement", "{settled}");
+    assert_eq!(
+        last["diagnosis"]["bottleneck"]["rule"], "R0_measurement",
+        "{settled}"
+    );
+
+    // ── The goal: overridable by the owner, handed back on request ──
+    let goal_uri = format!("/api/projects/{}/growth-goal", project.id);
+    let resp = app
+        .clone()
+        .oneshot(req(
+            "POST",
+            &goal_uri,
+            Some(serde_json::json!({ "event": "signup_completed" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let chosen = body_json(resp).await;
+    assert_eq!(chosen["goal"]["event"], "signup_completed", "{chosen}");
+    assert_eq!(chosen["goal"]["source"], "owner", "{chosen}");
+    // Stored exactly as the metadata contract names it.
+    let stored = projects::get_project(&pool, &project.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .metadata_json["growth_goal"]
+        .clone();
+    assert_eq!(stored["source"], "owner", "{stored}");
+    assert!(stored["inferred_at"].is_string(), "{stored}");
+
+    // A name no site could send is refused with a reason the panel can show.
+    let resp = app
+        .clone()
+        .oneshot(req(
+            "POST",
+            &goal_uri,
+            Some(serde_json::json!({ "event": "drop table" })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(body_json(resp).await["message"].is_string());
+
+    // The board carries it, so the panel needs no second request.
+    let resp = app
+        .clone()
+        .oneshot(req(
+            "GET",
+            &format!("/api/projects/{}/growth-actions", project.id),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(body_json(resp).await["goal"]["event"], "signup_completed");
+
+    // Handing it back re-infers: nothing here names an outcome, so the goal is
+    // an explicit none, not the owner's leftover choice.
+    let resp = app
+        .clone()
+        .oneshot(req(
+            "POST",
+            &goal_uri,
+            Some(serde_json::json!({ "event": null })),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let handed_back = body_json(resp).await;
+    assert_eq!(handed_back["goal"]["source"], "inferred", "{handed_back}");
+    assert!(handed_back["goal"]["event"].is_null(), "{handed_back}");
+    assert!(handed_back["candidates"].is_array(), "{handed_back}");
 }
