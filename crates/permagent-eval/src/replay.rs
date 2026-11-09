@@ -208,14 +208,22 @@ pub enum Policy {
     FiltersPlusReviewScore,
     /// Today's reviewer-decides: only an approved, unrefused review lands.
     ReviewerVeto,
+    /// Step 3 (user rule 2026-11-08): `filters_plus_review_score` under the
+    /// product's confident landing policy ([`LandingPolicy::confident`]):
+    /// only a filter pass or an explicit APPROVE lands; UNCERTAIN, best-effort
+    /// and penalised candidates never do. Replayed beside the unattended
+    /// policy, it gives the dual score: what a benchmark submission would
+    /// solve, and how many confident landings were correct.
+    Confident,
 }
 
 impl Policy {
-    pub const ALL: [Policy; 4] = [
+    pub const ALL: [Policy; 5] = [
         Policy::Recorded,
         Policy::FiltersOnly,
         Policy::FiltersPlusReviewScore,
         Policy::ReviewerVeto,
+        Policy::Confident,
     ];
 
     pub fn name(self) -> &'static str {
@@ -224,6 +232,7 @@ impl Policy {
             Policy::FiltersOnly => "filters_only",
             Policy::FiltersPlusReviewScore => "filters_plus_review_score",
             Policy::ReviewerVeto => "reviewer_veto",
+            Policy::Confident => "confident",
         }
     }
 
@@ -433,7 +442,7 @@ pub fn decide(policy: Policy, ev: &CandidateEvidence, opts: &PolicyOpts) -> Deci
             }
         }
         Policy::FiltersOnly => filters_for(ev, opts),
-        Policy::FiltersPlusReviewScore => {
+        Policy::FiltersPlusReviewScore | Policy::Confident => {
             let base = filters_for(ev, opts);
             if matches!(base, Decision::Reject(_)) {
                 return base;
@@ -466,7 +475,9 @@ pub fn decide(policy: Policy, ev: &CandidateEvidence, opts: &PolicyOpts) -> Deci
 /// first; then the tip standing; then the later attempt.
 fn rank(policy: Policy, ev: &CandidateEvidence) -> (i64, u8, u32) {
     let score = match policy {
-        Policy::FiltersPlusReviewScore => review_score(ev).map_or(0, |s| (s * 1000.0) as i64),
+        Policy::FiltersPlusReviewScore | Policy::Confident => {
+            review_score(ev).map_or(0, |s| (s * 1000.0) as i64)
+        }
         _ => 0,
     };
     (score, ev.standing_rank, ev.attempt)
@@ -507,7 +518,7 @@ pub fn replay_task(task: &TaskEvidence, policy: Policy, opts: &PolicyOpts) -> Ta
         .iter()
         .map(|c| (c.sha.clone(), decide(policy, &c.evidence, opts)))
         .collect();
-    let pick = if policy == Policy::FiltersPlusReviewScore {
+    let pick = if matches!(policy, Policy::FiltersPlusReviewScore | Policy::Confident) {
         // Use the harness's shared landing rule with no escalation remaining.
         // The default stays interactive; the explicit option selects the
         // headless fallback used by benchmark children.
@@ -551,7 +562,9 @@ pub fn replay_task(task: &TaskEvidence, policy: Policy, opts: &PolicyOpts) -> Ta
                 crate::selector::exclude_unselected(&mut landing, selection);
             }
         }
-        let landing_policy = if opts.unattended_best_effort {
+        let landing_policy = if policy == Policy::Confident {
+            LandingPolicy::confident()
+        } else if opts.unattended_best_effort {
             LandingPolicy::unattended()
         } else {
             LandingPolicy::default()
@@ -661,6 +674,13 @@ impl Funnel {
         }
     }
 
+    /// Step 3: of the judged landings, the share that were correct. `None`
+    /// when nothing judged landed.
+    pub fn precision(&self) -> Option<f64> {
+        let judged = self.landed_correct + self.landed_wrong;
+        (judged > 0).then(|| self.landed_correct as f64 / judged as f64)
+    }
+
     pub fn to_json(&self) -> Value {
         json!({
             "tasks": self.tasks,
@@ -671,6 +691,7 @@ impl Funnel {
             "lost": self.lost,
             "landed_wrong": self.landed_wrong,
             "landed_unjudged": self.landed_unjudged,
+            "precision": self.precision(),
         })
     }
 }
@@ -1613,13 +1634,13 @@ pub fn replay_json(
 pub fn render_text(runs: &[PolicyRun], paired: &[Paired]) -> String {
     let mut out = String::new();
     out.push_str(&format!(
-        "{:<28} {:>5} {:>6} {:>6} {:>7} {:>5} {:>6} {:>8}\n",
-        "policy", "tasks", "solved", "cand", "correct", "lost", "wrong", "unjudged"
+        "{:<28} {:>5} {:>6} {:>6} {:>7} {:>5} {:>6} {:>8} {:>9}\n",
+        "policy", "tasks", "solved", "cand", "correct", "lost", "wrong", "unjudged", "precision"
     ));
     for r in runs {
         let f = &r.funnel;
         out.push_str(&format!(
-            "{:<28} {:>5} {:>6} {:>6} {:>7} {:>5} {:>6} {:>8}\n",
+            "{:<28} {:>5} {:>6} {:>6} {:>7} {:>5} {:>6} {:>8} {:>9}\n",
             r.policy.name(),
             f.tasks,
             f.solved,
@@ -1627,7 +1648,9 @@ pub fn render_text(runs: &[PolicyRun], paired: &[Paired]) -> String {
             f.landed_correct,
             f.lost,
             f.landed_wrong,
-            f.landed_unjudged
+            f.landed_unjudged,
+            f.precision()
+                .map_or_else(|| "-".to_string(), |p| format!("{:.0}%", p * 100.0))
         ));
     }
     if !paired.is_empty() {
@@ -1651,7 +1674,7 @@ pub fn render_deciders(tasks: &[TaskEvidence], runs: &[PolicyRun]) -> String {
     for run in runs.iter().filter(|r| {
         matches!(
             r.policy,
-            Policy::FiltersOnly | Policy::FiltersPlusReviewScore
+            Policy::FiltersOnly | Policy::FiltersPlusReviewScore | Policy::Confident
         )
     }) {
         out.push_str(&format!("\ndeciding filters: {}\n", run.policy.name()));
@@ -2203,6 +2226,96 @@ mod tests {
         let unattended_json = replay_json(&[], &[], &[], &unattended);
         assert_eq!(default_json["options"]["unattended_best_effort"], false);
         assert_eq!(unattended_json["options"]["unattended_best_effort"], true);
+    }
+
+    /// Step 3: the `confident` policy lands only a filter pass or an
+    /// APPROVE. The unattended policy's UNCERTAIN, best-effort and penalised
+    /// landings are withheld, and the funnel reports landing precision.
+    #[test]
+    fn step3_confident_policy_lands_only_a_pass_or_an_approval() {
+        let unattended = PolicyOpts {
+            unattended_best_effort: true,
+            ..PolicyOpts::default()
+        };
+        let unverified = |outcome: Option<ReviewOutcome>| {
+            let mut e = ev(Some(true), Some(true));
+            e.reproducer_passes = None;
+            match outcome {
+                Some(outcome) => reviewed(e, outcome),
+                None => e,
+            }
+        };
+        let mut penalised = reviewed(ev(Some(true), Some(true)), ReviewOutcome::Approved);
+        penalised.newly_failing_tests = Some(true);
+        let tasks = vec![
+            task(
+                "pass",
+                vec![cand("pass", Some(true), ev(Some(true), Some(true)))],
+            ),
+            task(
+                "approved",
+                vec![cand(
+                    "approved",
+                    Some(true),
+                    unverified(Some(ReviewOutcome::Approved)),
+                )],
+            ),
+            task(
+                "uncertain",
+                vec![cand(
+                    "uncertain",
+                    Some(true),
+                    unverified(Some(ReviewOutcome::Uncertain)),
+                )],
+            ),
+            task(
+                "best-effort",
+                vec![cand("best-effort", Some(true), unverified(None))],
+            ),
+            task("penalised", vec![cand("penalised", Some(true), penalised)]),
+            task(
+                "wrong",
+                vec![cand(
+                    "wrong",
+                    Some(false),
+                    unverified(Some(ReviewOutcome::Uncertain)),
+                )],
+            ),
+        ];
+        let runs = replay_all(
+            &tasks,
+            &[Policy::FiltersPlusReviewScore, Policy::Confident],
+            &unattended,
+        );
+        let landed = |run: &PolicyRun| -> Vec<String> {
+            run.outcomes
+                .iter()
+                .filter_map(|o| o.landed.as_ref().map(|(sha, _)| sha.clone()))
+                .collect()
+        };
+        assert_eq!(
+            landed(&runs[0]),
+            vec![
+                "pass",
+                "approved",
+                "uncertain",
+                "best-effort",
+                "penalised",
+                "wrong"
+            ]
+        );
+        assert_eq!(landed(&runs[1]), vec!["pass", "approved"]);
+        assert_eq!(runs[0].funnel.landed_correct, 5);
+        assert_eq!(runs[0].funnel.precision(), Some(5.0 / 6.0));
+        assert_eq!(runs[1].funnel.landed_correct, 2);
+        assert_eq!(runs[1].funnel.precision(), Some(1.0));
+        assert_eq!(Policy::parse("confident"), Some(Policy::Confident));
+        let pairs = paired_comparisons(&runs);
+        let text = render_text(&runs, &pairs);
+        assert!(text.contains("precision"), "{text}");
+        assert!(text.contains("100%"), "{text}");
+        let j = replay_json(&tasks, &runs, &pairs, &unattended);
+        assert_eq!(j["funnel"]["confident"]["precision"], 1.0);
     }
 
     /// X4c: the replay's `filters_plus_review_score` policy lands exactly what

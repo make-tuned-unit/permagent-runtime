@@ -30,7 +30,7 @@
 //!   plus the unlanded goal-branch candidate) and rewrite their report rows
 //!   from the kept ledgers/receipts. No harness, no model calls.
 //! - `swe-replay` — re-apply acceptance policies (`recorded`, `filters_only`,
-//!   `filters_plus_review_score`, `reviewer_veto`) over the candidates kept
+//!   `filters_plus_review_score`, `reviewer_veto`, `confident`) over the candidates kept
 //!   runs logged and report the funnel (solved / landed-correct / lost /
 //!   landed-wrong) with a paired sign test between policies (X0). No harness,
 //!   no model calls.
@@ -1755,7 +1755,9 @@ struct SweReplayArgs {
     verdict_dir: Option<PathBuf>,
 
     /// A policy to replay (repeatable): recorded, filters_only,
-    /// filters_plus_review_score, reviewer_veto.
+    /// filters_plus_review_score, reviewer_veto, confident (the product's
+    /// confident landing policy; with `filters_plus_review_score
+    /// --unattended-best-effort` beside it, the step 3 dual score).
     #[arg(long = "policy", value_name = "NAME", required = true)]
     policies: Vec<String>,
 
