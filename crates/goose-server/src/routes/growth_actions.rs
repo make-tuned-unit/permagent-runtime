@@ -3486,11 +3486,12 @@ async fn tracking_view(
         })
         .collect();
     let mut waiting_for = Vec::new();
-    let mut not_measurable = if shipped.is_some() {
-        None
-    } else {
-        b.not_measurable.clone()
-    };
+    // What could not be read at the freeze still stands after shipping when
+    // it left no before-window behind; otherwise the live check below decides.
+    let mut not_measurable = b
+        .not_measurable
+        .clone()
+        .filter(|_| shipped.is_none() || b.before.is_empty());
     if let (Some(pivot), true) = (pivot, measuring) {
         if let Ok(arrivals) =
             growth_metrics::event_arrivals(pool, &row.project_id, &b.events_needed, pivot).await

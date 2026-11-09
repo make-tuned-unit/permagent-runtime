@@ -78,11 +78,14 @@ pub const GROWTH_MEASUREMENT_FEATURE: crate::agents::self_knowledge::FeatureDesc
         category: crate::agents::self_knowledge::FeatureCategory::Worker,
         what_it_does:
             "A nightly measurement pass that closes the Grow loop — action, verify, measure, \
-             learn. When a suggested growth action is verified as shipped, the target metric and \
-             the direction it should move are pre-registered and the before-window is frozen; \
-             then, as each 7-, 14- and 28-day window closes, the pass compares after with before \
+             learn. When the owner starts a growth action (Send or Start), the metric it should \
+             move, which way, the pages it reaches and the guardrails that must not get worse \
+             are pre-registered and the before-window is frozen; once it is verified as shipped, \
+             as each 7-, 14- and 28-day window closes, the pass compares after with before \
              against the project's own week-to-week swing and records a verdict: helped, \
-             hindered, no effect, inconclusive, or confounded when another action overlaps. \
+             hindered (also when a guardrail breached), no effect, inconclusive, confounded \
+             when another change on the same pages overlaps, or not measurable when the events \
+             it reads never arrived. \
              Inconclusive is a first-class outcome — at typical traffic it is the common one — \
              and every verdict carries the two numbers it rests on; when there is nothing to \
              judge it says nothing",
