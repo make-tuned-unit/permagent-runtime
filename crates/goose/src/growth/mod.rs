@@ -41,6 +41,8 @@ pub mod metrics;
 /// "helped" while quietly failing on the segment it is about to be applied to.
 pub mod pooled;
 pub mod power;
+/// The research playbook, compiled to JSON: lookup, selection, validation.
+pub mod playbook;
 pub mod store;
 pub mod sweep;
 

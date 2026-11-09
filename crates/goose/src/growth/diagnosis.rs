@@ -104,6 +104,31 @@ impl Bucket {
         Bucket::Measurement,
     ];
 
+    /// Read a bucket the way a model or the UI might spell it.
+    pub fn parse(raw: &str) -> Option<Bucket> {
+        let low = raw.trim().to_ascii_lowercase();
+        match low.as_str() {
+            "traffic" | "acquisition" => Some(Bucket::Traffic),
+            "conversion"
+            | "activation"
+            | "activation/conversion"
+            | "activation_conversion"
+            | "activation / conversion" => Some(Bucket::Conversion),
+            "retention" | "stickiness" => Some(Bucket::Retention),
+            "measurement" => Some(Bucket::Measurement),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Bucket::Traffic => "traffic",
+            Bucket::Conversion => "conversion",
+            Bucket::Retention => "retention",
+            Bucket::Measurement => "measurement",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Bucket::Traffic => "Traffic",
@@ -268,6 +293,13 @@ pub struct Finding {
     /// A failed gate that blocks the branches after it (A.2 `blocking`).
     #[serde(default)]
     pub blocking: bool,
+    /// How many sessions (or, for retention, identified users) per 28 days
+    /// the finding concerns: the entries to the page, the sessions reaching
+    /// the leaking step, the source's sessions. Phase 3's impact score reads
+    /// reach from here rather than from the model. Absent on diagnoses
+    /// recorded before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -846,8 +878,18 @@ fn finding(
         plays: Vec::new(),
         opportunity: None,
         blocking: false,
+        reach: None,
     }
 }
+
+/// Where a user-facing failure routes: fix the broken step (the fix-broken
+/// class has the highest prior of anything a review can propose, A.6), its
+/// form's error handling, and watch the sessions that hit it.
+const FAILURE_PLAYS: [&str; 3] = [
+    "UX-JS-ERRORS-FUNNEL",
+    "CRO-FORM-VALIDATION",
+    "QUAL-SESSION-REPLAY",
+];
 
 fn plays(ids: &[&str]) -> Vec<String> {
     ids.iter().map(|s| s.to_string()).collect()
@@ -955,6 +997,7 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
         );
         f.plays = plays(&["MEAS-COLLECTION-HEALTH"]);
         f.blocking = true;
+        f.reach = (sessions > 0).then_some(sessions);
         b.push(true, f);
     }
 
@@ -992,6 +1035,7 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
         );
         f.plays = plays(&["MEAS-BOT-FILTER"]);
         f.blocking = true;
+        f.reach = (sessions > 0).then_some(sessions);
         b.push(true, f);
     }
 
@@ -1008,6 +1052,7 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
             );
             f.plays = plays(&["MEAS-DEFINE-CONVERSION"]);
             f.blocking = goal_blocking;
+            f.reach = (sessions > 0).then_some(sessions);
             b.push(true, f);
         }
         Some(g) if cur.converted == 0 && sessions >= MIN_SESSIONS => {
@@ -1024,6 +1069,7 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
                 ),
             );
             f.plays = plays(&["MEAS-DEFINE-CONVERSION", "MEAS-COLLECTION-HEALTH"]);
+            f.reach = Some(sessions);
             b.push(true, f);
         }
         Some(_) => {}
@@ -1046,6 +1092,7 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
             "QUAL-USABILITY-5",
             "ACQ-DEMAND-LED-CONTENT",
         ]);
+        f.reach = Some(sessions);
         b.push(true, f);
     }
 
@@ -1061,6 +1108,7 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
              login and the core action) to measure it.",
         );
         f.plays = plays(&["MEAS-IDENTITY-FOR-RETENTION"]);
+        f.reach = (sessions > 0).then_some(sessions);
         b.push(true, f);
     }
 
@@ -1080,6 +1128,7 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
             ),
         );
         f.plays = plays(&["MEAS-ATTRIBUTION-HYGIENE"]);
+        f.reach = Some(input.direct_sessions);
         b.push(true, f);
     }
 
@@ -1120,6 +1169,7 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
             ),
         );
         f.plays = plays(&["MEAS-COLLECTION-HEALTH"]);
+        f.reach = Some(sessions);
         b.push(true, f);
     }
 
@@ -1148,20 +1198,19 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
                 }
             }
         };
-        b.push(
-            true,
-            finding(
-                "D-TREND-sessions",
-                Bucket::Traffic,
-                "Sessions, last 28 days vs the 28 before",
-                format!(
-                    "{} sessions ({} pageviews) vs {} before: {change}.",
-                    fmt_count(cur.sessions),
-                    fmt_count(cur.pageviews),
-                    fmt_count(prior.sessions)
-                ),
+        let mut f = finding(
+            "D-TREND-sessions",
+            Bucket::Traffic,
+            "Sessions, last 28 days vs the 28 before",
+            format!(
+                "{} sessions ({} pageviews) vs {} before: {change}.",
+                fmt_count(cur.sessions),
+                fmt_count(cur.pageviews),
+                fmt_count(prior.sessions)
             ),
         );
+        f.reach = Some(cur.sessions);
+        b.push(true, f);
     }
 
     let mut sources = input.sources.clone();
@@ -1188,15 +1237,14 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
             })
             .collect::<Vec<_>>()
             .join("; ");
-        b.push(
-            true,
-            finding(
-                "D-SOURCE-mix",
-                Bucket::Traffic,
-                "Where sessions come from",
-                format!("Top first-touch sources: {mix}."),
-            ),
+        let mut f = finding(
+            "D-SOURCE-mix",
+            Bucket::Traffic,
+            "Where sessions come from",
+            format!("Top first-touch sources: {mix}."),
         );
+        f.reach = Some(sessions);
+        b.push(true, f);
     }
     if let Some((row, seg, rest, lost)) = worst_segment(
         &sources,
@@ -1220,6 +1268,7 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
         );
         f.plays = plays(&["ACQ-MESSAGE-MATCH", "RET-COHORT-BY-SOURCE"]);
         f.opportunity = Some(lost);
+        f.reach = Some(row.sessions);
         b.push(true, f);
     }
 
@@ -1249,21 +1298,20 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
                 Some((_, label)) => format!(" — not clearly below {label}"),
                 None => String::new(),
             };
-            b.push(
-                true,
-                finding(
-                    "D-TREND-conversion",
-                    Bucket::Conversion,
-                    format!("Conversion to `{}`", g.event),
-                    format!(
-                        "{} of {} sessions converted: {} (95% {}){prior_part}{band_part}.",
-                        fmt_count(cur.converted),
-                        fmt_count(sessions),
-                        fmt_pct(r),
-                        fmt_interval(lo, hi)
-                    ),
+            let mut f = finding(
+                "D-TREND-conversion",
+                Bucket::Conversion,
+                format!("Conversion to `{}`", g.event),
+                format!(
+                    "{} of {} sessions converted: {} (95% {}){prior_part}{band_part}.",
+                    fmt_count(cur.converted),
+                    fmt_count(sessions),
+                    fmt_pct(r),
+                    fmt_interval(lo, hi)
                 ),
             );
+            f.reach = Some(sessions);
+            b.push(true, f);
         }
     }
 
@@ -1329,6 +1377,7 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
         );
         f.plays = plays(&["CRO-VALUE-PROP", "UX-FIRST-SCREEN", "CRO-PRIMARY-CTA"]);
         f.opportunity = Some(*opportunity);
+        f.reach = Some(entry.entries);
         b.push(
             *opportunity >= 1.0 && entry.entries >= MIN_SEGMENT_ENTRANTS && reach >= MATERIAL_REACH,
             f,
@@ -1408,6 +1457,7 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
         // Conversions recoverable if this step lost nothing, at the
         // downstream rate it already has.
         f.opportunity = Some(top_lost as f64 * downstream);
+        f.reach = Some(prev);
         let material = first.sessions >= MIN_SEGMENT_ENTRANTS && top_lost >= 5;
         if material && concentration >= LEAK_CONCENTRATION && leak_concentrated.is_none() {
             leak_concentrated = Some(key);
@@ -1454,6 +1504,7 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
                 plays(&["CRO-CHECKOUT-PAYMENT-METHODS", "CRO-PRICING-TRANSPARENT"])
             };
             f.opportunity = Some(lost);
+            f.reach = Some(row.sessions);
             if goal.is_some() && segment_gap.is_none() {
                 segment_gap = Some(key);
             }
@@ -1490,6 +1541,8 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
                     ),
                 );
                 f.opportunity = Some(failed as f64);
+                f.plays = plays(&FAILURE_PLAYS);
+                f.reach = Some(pair.failed_sessions);
                 b.push(
                     pair.failed >= FAILURE_MIN_COUNT && lo >= FAILURE_RATE_FLOOR,
                     f,
@@ -1509,6 +1562,8 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
                     ),
                 );
                 f.opportunity = Some(pair.failed as f64);
+                f.plays = plays(&FAILURE_PLAYS);
+                f.reach = Some(pair.failed_sessions);
                 b.push(pair.failed >= FAILURE_MIN_COUNT, f);
             }
         }
@@ -1566,6 +1621,7 @@ pub fn diagnose(input: &DiagnosisInput) -> Diagnosis {
             "RET-TIME-TO-VALUE",
             "RET-COHORT-BY-SOURCE",
         ]);
+        f.reach = Some(input.identified_users);
         b.push(input.identified_users >= 10 || new_users >= 10, f);
     }
 
