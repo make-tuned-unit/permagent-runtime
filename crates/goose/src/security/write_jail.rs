@@ -1659,11 +1659,14 @@ fn first_operand<'a>(base: &str, args: &'a [String]) -> &'a str {
 }
 
 /// What an evidence check may name ([`review_evidence_refusal`]): the
-/// checkout, the worker's environment dir, system toolchain dirs and every
-/// absolute `PATH` entry. No temp dirs, no operator allowlist.
+/// checkout, the worker's own worktree (the checkout's `node_modules` views
+/// link into it, so a path through them resolves there: trial 5, GS-2,
+/// `node ../node_modules/typescript/bin/tsc` was refused), the worker's
+/// environment dir, system toolchain dirs and every absolute `PATH` entry. No
+/// temp dirs, no operator allowlist.
 fn evidence_allowed_roots(checkout: &Path, worktree: &Path) -> Vec<PathBuf> {
     use crate::agents::platform_extensions::worktree_env::{worker_env_dir_for, EnvLayout};
-    let mut roots = vec![checkout.to_path_buf()];
+    let mut roots = vec![checkout.to_path_buf(), worktree.to_path_buf()];
     if let Some(dir) = worker_env_dir_for(&EnvLayout::from_state_root(), worktree) {
         roots.push(dir);
     }
@@ -3134,7 +3137,26 @@ mod tests {
         let worktree = tmp.path().join("wt");
         let checkout = tmp.path().join("checkout");
         std::fs::create_dir_all(checkout.join("src")).unwrap();
-        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::create_dir_all(worktree.join("node_modules/typescript/bin")).unwrap();
+        std::fs::write(worktree.join("node_modules/typescript/bin/tsc"), "").unwrap();
+        // The checkout's node_modules view links into the worker's install.
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(checkout.join("node_modules")).unwrap();
+            std::os::unix::fs::symlink(
+                worktree.join("node_modules/typescript"),
+                checkout.join("node_modules/typescript"),
+            )
+            .unwrap();
+            assert_eq!(
+                review_evidence_refusal(
+                    "cd src && node ../node_modules/typescript/bin/tsc --noEmit -p ..",
+                    &checkout,
+                    &worktree
+                ),
+                None
+            );
+        }
         for allowed in [
             "python -c \"import pkg; print(pkg.f(2))\"",
             "npx vitest run src/a.test.ts",
