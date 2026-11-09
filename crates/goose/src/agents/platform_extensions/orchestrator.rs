@@ -61233,9 +61233,14 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// dispatch's own worker surface and adds the brief the worker is really
     /// sent, and a surface nobody has measured gets no verdict at all.
     #[tokio::test]
+    // The brief depends on the pipeline: a single-owner headless policy that
+    // another test installs process-wide would build the single-owner brief
+    // (round 22 flake). Hold the slot empty for the whole test.
+    #[serial_test::serial(headless_dispatch_policy)]
     async fn the_local_window_check_sizes_the_brief_the_worker_is_really_sent() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
+        let _policy = take_headless_dispatch_policy_for_test();
 
         let server = MockServer::start().await;
         // A model trained for 8192 and served at it: no configured limit can
