@@ -116,6 +116,22 @@ const PUBLISHED: &[(&str, &str, Pricing)] = &[
             cache_write: Some(6.25),
         },
     ),
+    // Claude Opus 5.5 (`claude-opus-5-5`, normalised to `claude-opus-5.5`):
+    // $4 / $20 per MTok, cache reads $0.20, read from the Anthropic model table
+    // on 2026-11-09. Cache writes follow the standard 1.25x input premium. The
+    // generated registry has no row for it yet, and Grow's analyst defaults to
+    // it, so an unpriced row here would bill every review at the provider's
+    // worst case and starve the Council of its share of the cap.
+    (
+        "anthropic",
+        "claude-opus-5.5",
+        Pricing {
+            input: Some(4.0),
+            output: Some(20.0),
+            cache_read: Some(0.20),
+            cache_write: Some(5.00),
+        },
+    ),
 ];
 
 /// Prices the generated registry has WRONG, not merely missing.
@@ -206,6 +222,7 @@ mod tests {
             ("claude-fable-5", 10.0, 50.0, 1.0, 12.50),
             ("claude-fable-5.1", 10.0, 50.0, 0.25, 12.50),
             ("claude-opus-5", 5.0, 25.0, 0.50, 6.25),
+            ("claude-opus-5.5", 4.0, 20.0, 0.20, 5.00),
         ] {
             let p = published_pricing("anthropic", model)
                 .unwrap_or_else(|| panic!("{model} must carry a published price"));
