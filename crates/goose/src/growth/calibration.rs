@@ -461,10 +461,7 @@ mod tests {
             sample("retention", &["RET-TIME-TO-VALUE"], 0.10, 0.12),
         ]);
         let conversion = summary.damping("conversion", &[]);
-        assert!(
-            conversion < 1.0 && conversion >= MIN_DAMPING,
-            "{conversion}"
-        );
+        assert!((MIN_DAMPING..1.0).contains(&conversion), "{conversion}");
         assert_eq!(summary.damping("retention", &["RET-TIME-TO-VALUE"]), 1.0);
         assert_eq!(summary.damping("acquisition", &["UNKNOWN"]), 1.0);
         // A play's own history can damp a category with none.
