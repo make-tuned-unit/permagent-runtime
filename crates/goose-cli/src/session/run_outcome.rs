@@ -24,6 +24,7 @@
 //!   errored. With auto-land ON (`PERMAGENT_HEADLESS_AUTOLAND=1`, the eval), a
 //!   goal still in Review means landing did not happen, so it stays `1`.
 
+use permagent::agents::platform_extensions::acceptance_landing::VERIFIED_NO_CHANGE_BASIS;
 use permagent::agents::platform_extensions::orchestrator::{CancelledGoalReport, RunEndGoalFacts};
 use permagent::goal_state::GoalState;
 use permagent::goal_transition::TimeoutPark;
@@ -47,6 +48,9 @@ pub enum GoalOutcome {
     Landed { commit: String },
     /// Complete, with nothing landed (no commits, or a merge a human must do).
     Completed,
+    /// Complete with nothing to land: the worker found the goal already met
+    /// and the final reviewer verified that claim (`verified_no_change`).
+    VerifiedNoChange,
     /// In Review: a human decides.
     AwaitingReview {
         decision_id: Option<String>,
@@ -80,7 +84,10 @@ pub enum GoalOutcome {
 
 impl GoalOutcome {
     fn is_success(&self) -> bool {
-        matches!(self, Self::Landed { .. } | Self::Completed)
+        matches!(
+            self,
+            Self::Landed { .. } | Self::Completed | Self::VerifiedNoChange
+        )
     }
 
     fn waits_on_review(&self) -> bool {
@@ -224,6 +231,9 @@ fn classify_one(
             Some(commit) => GoalOutcome::Landed {
                 commit: commit.clone(),
             },
+            None if fact.acceptance_basis.as_deref() == Some(VERIFIED_NO_CHANGE_BASIS) => {
+                GoalOutcome::VerifiedNoChange
+            }
             None => GoalOutcome::Completed,
         },
         GoalState::Review => match &fact.review_interrupted {
@@ -323,6 +333,10 @@ pub fn outcome_line(card_id: &str, outcome: &GoalOutcome) -> String {
             format!("goal {card_id}: landed as {}", short_sha(commit))
         }
         GoalOutcome::Completed => format!("goal {card_id}: complete, nothing landed"),
+        GoalOutcome::VerifiedNoChange => format!(
+            "goal {card_id}: verified: no change needed (the reviewer confirmed the goal was \
+             already met; nothing landed)"
+        ),
         GoalOutcome::AwaitingReview {
             decision_id,
             commit,
@@ -373,6 +387,9 @@ fn not_landed_because(outcome: &GoalOutcome) -> String {
     match outcome {
         GoalOutcome::Landed { .. } => "it landed".to_string(),
         GoalOutcome::Completed => "the goal completed without landing it".to_string(),
+        GoalOutcome::VerifiedNoChange => {
+            "the reviewer verified that no change was needed".to_string()
+        }
         GoalOutcome::AwaitingReview { .. } => "it is awaiting your review".to_string(),
         GoalOutcome::ReviewInterrupted { why, .. } => {
             format!("its review was interrupted ({why}); a later run resumes it")
@@ -471,6 +488,7 @@ pub fn tally(outcomes: &[(String, GoalOutcome)]) -> String {
         bump(match outcome {
             GoalOutcome::Landed { .. } => "landed",
             GoalOutcome::Completed => "complete without landing",
+            GoalOutcome::VerifiedNoChange => "verified: no change needed",
             GoalOutcome::AwaitingReview { .. } => "awaiting your review",
             GoalOutcome::ReviewInterrupted { .. } => "review interrupted (resumable)",
             GoalOutcome::BlockedOnReview { .. } => "blocked on review",
@@ -502,7 +520,9 @@ pub fn failure_message(outcomes: &[(String, GoalOutcome)]) -> String {
                 GoalOutcome::StoppedWhileRunning { .. } => "stopped_while_running",
                 GoalOutcome::Failed { .. } => "failed",
                 GoalOutcome::NeverDispatched { .. } => "never_dispatched",
-                GoalOutcome::Landed { .. } | GoalOutcome::Completed => "complete",
+                GoalOutcome::Landed { .. }
+                | GoalOutcome::Completed
+                | GoalOutcome::VerifiedNoChange => "complete",
             };
             format!("{id}={label}")
         })
@@ -747,6 +767,52 @@ mod tests {
         let outcomes = classify_goals(std::slice::from_ref(&failed));
         let lines = goal_report_lines(&failed, &outcomes[0].1);
         assert!(lines[1].starts_with("  basis: failed("), "{lines:?}");
+    }
+
+    /// 2026-11-09: a goal the reviewer verified needed no change is reported
+    /// as such, apart from "landed" and from a plain completion, and counts as
+    /// a success.
+    #[test]
+    fn a_verified_no_change_goal_is_reported_apart_from_landed_and_failed() {
+        let mut verified = fact("goal-v", GoalState::Complete);
+        verified.acceptance_basis = Some(VERIFIED_NO_CHANGE_BASIS.to_string());
+        let mut landed = fact("goal-l", GoalState::Complete);
+        landed.landed_commit = Some("abcdef1234".to_string());
+        let plain = fact("goal-c", GoalState::Complete);
+        let mut failed = fact("goal-f", GoalState::Failed);
+        failed.last_error = Some("no candidate diff".to_string());
+        let facts = [verified.clone(), landed, plain, failed];
+        let outcomes = classify_goals(&facts);
+        assert_eq!(outcomes[0].1, GoalOutcome::VerifiedNoChange);
+        assert!(matches!(outcomes[1].1, GoalOutcome::Landed { .. }));
+        assert_eq!(outcomes[2].1, GoalOutcome::Completed);
+        assert!(matches!(outcomes[3].1, GoalOutcome::Failed { .. }));
+        let lines = goal_report_lines(&verified, &outcomes[0].1);
+        assert_eq!(
+            lines[0],
+            "goal goal-v: verified: no change needed (the reviewer confirmed the goal was \
+             already met; nothing landed)"
+        );
+        assert_eq!(lines[1], "  basis: verified_no_change");
+        let tally_line = tally(&outcomes);
+        assert!(
+            tally_line.contains("1 verified: no change needed"),
+            "{tally_line}"
+        );
+        assert!(tally_line.contains("1 landed"), "{tally_line}");
+        assert!(tally_line.contains("1 failed"), "{tally_line}");
+        assert_eq!(
+            run_verdict(&outcomes[..1], Some(true)),
+            RunVerdict::Success,
+            "a verified no-change goal is a success"
+        );
+        // A landed commit wins over the basis text.
+        let mut both = verified;
+        both.landed_commit = Some("1234567890".to_string());
+        assert!(matches!(
+            classify_goals(&[both])[0].1,
+            GoalOutcome::Landed { .. }
+        ));
     }
 
     /// 2026-09-29 (b1 forensics, psf-1142): a goal whose automated review the
