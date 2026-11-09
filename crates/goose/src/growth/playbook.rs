@@ -547,9 +547,12 @@ mod tests {
         let book = playbook();
         let mut hints = BTreeSet::new();
         for (i, _) in source.match_indices('"') {
-            let rest = &source[i + 1..];
-            let Some(end) = rest.find('"') else { continue };
-            let candidate = &rest[..end];
+            let Some(rest) = source.get(i + 1..) else {
+                continue;
+            };
+            let Some(candidate) = rest.find('"').and_then(|end| rest.get(..end)) else {
+                continue;
+            };
             let prefix = candidate.split('-').next().unwrap_or("");
             if ["MEAS", "QUAL", "CRO", "UX", "PERF", "RET", "ACQ"].contains(&prefix)
                 && valid_id(candidate)

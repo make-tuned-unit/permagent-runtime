@@ -733,12 +733,9 @@ fn complete_plan(plan: &mut MeasurementPlan, ctx: &ValidationContext<'_>) {
     }
 
     // What the sweep can pre-register today.
-    let tracked = TargetMetric::parse(&plan.metric).ok().and_then(|m| {
-        plan.dir
-            .as_deref()
-            .and_then(|d| TargetDir::parse(d).ok())
-            .map(|d| (m, d))
-    });
+    let tracked = TargetMetric::parse(&plan.metric)
+        .ok()
+        .zip(plan.dir.as_deref().and_then(|d| TargetDir::parse(d).ok()));
     let tracked = tracked.or_else(|| {
         plan.proxy.as_ref().and_then(|p| {
             Some((

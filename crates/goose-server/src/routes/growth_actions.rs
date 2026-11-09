@@ -747,27 +747,13 @@ pub struct GrowthActionsData {
     pub goal: Option<GoalView>,
 }
 
-/// The analytics shape the generator reasons over. Deliberately a plain struct
-/// rather than the HTTP response type, so the summary the model sees is
-/// explicit and testable.
+/// What the readiness check reads. It used to be the whole traffic summary the
+/// generator reasoned over; the analyst reads the diagnosis now, so all that is
+/// left is the one figure that decides whether there is anything to read.
 #[derive(Debug, Clone, Default)]
 pub struct AnalyticsSummary {
+    /// Human pageviews over the review window.
     pub pageviews: i64,
-    pub device_signatures: i64,
-    pub sessions: i64,
-    pub bounce_rate: Option<f64>,
-    pub pages_per_session: Option<f64>,
-    pub bots_excluded: i64,
-    pub top_pages: Vec<(String, i64)>,
-    pub top_sources: Vec<(String, i64)>,
-    pub top_referrers: Vec<(String, i64)>,
-    pub top_campaigns: Vec<(String, i64)>,
-    pub top_entry_pages: Vec<(String, i64)>,
-    pub top_events: Vec<(String, i64)>,
-    /// Answer-engine first-touch / answer_engine_visit count.
-    pub aeo_visits: i64,
-    pub days_with_traffic: usize,
-    pub period_days: u32,
 }
 
 /// Below this there is not enough signal to say anything grounded.
@@ -1527,6 +1513,9 @@ static SEAMS_OVERRIDE: OnceLock<std::sync::Mutex<Option<ReviewSeams>>> = OnceLoc
 /// or restore production with `None`. For integration tests that drive the
 /// route end to end: they must never make a paid call.
 #[doc(hidden)]
+// The bin target compiles this module too and never calls it; the router
+// integration test does.
+#[allow(dead_code)]
 pub fn install_review_seams(seams: Option<ReviewSeams>) {
     let slot = SEAMS_OVERRIDE.get_or_init(|| std::sync::Mutex::new(None));
     *slot.lock().unwrap_or_else(|p| p.into_inner()) = seams;
@@ -1663,8 +1652,8 @@ async fn collected_events(
 
 // ── HTTP ─────────────────────────────────────────────────────────────────────
 
-/// Just enough of the window to run the readiness check: pageviews and
-/// sessions. The full traffic summary is retired — the diagnosis carries the
+/// Just enough of the window to run the readiness check: its pageviews.
+/// The full traffic summary is retired — the diagnosis carries the
 /// figures the analyst reads.
 async fn readiness_summary(
     pool: &Pool<Sqlite>,
@@ -1672,8 +1661,8 @@ async fn readiness_summary(
     period_days: u32,
 ) -> AnalyticsSummary {
     let since = format!("-{period_days} days");
-    let (pageviews, sessions): (i64, i64) = sqlx::query_as(
-        "SELECT count(*), count(DISTINCT session_id) FROM analytics_events
+    let pageviews: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM analytics_events
          WHERE project_id = ?1 AND kind = 'pageview' AND is_bot = 0
            AND created_at >= datetime('now', ?2)",
     )
@@ -1681,13 +1670,8 @@ async fn readiness_summary(
     .bind(&since)
     .fetch_one(pool)
     .await
-    .unwrap_or((0, 0));
-    AnalyticsSummary {
-        pageviews,
-        sessions,
-        period_days,
-        ..Default::default()
-    }
+    .unwrap_or(0);
+    AnalyticsSummary { pageviews }
 }
 
 /// The prose for one action that the `growth_actions` table has no column for.
@@ -3901,20 +3885,7 @@ mod tests {
     use super::*;
 
     fn busy() -> AnalyticsSummary {
-        AnalyticsSummary {
-            pageviews: 1200,
-            device_signatures: 300,
-            sessions: 400,
-            bounce_rate: Some(0.72),
-            pages_per_session: Some(1.6),
-            bots_excluded: 850,
-            top_pages: vec![("/deals".into(), 700), ("/".into(), 300)],
-            top_entry_pages: vec![("/deals".into(), 260)],
-            top_events: vec![("list_item_added".into(), 40)],
-            days_with_traffic: 28,
-            period_days: 30,
-            ..Default::default()
-        }
+        AnalyticsSummary { pageviews: 1200 }
     }
 
     #[test]
@@ -3925,10 +3896,7 @@ mod tests {
 
     #[test]
     fn too_little_data_is_refused() {
-        let s = AnalyticsSummary {
-            pageviews: 5,
-            ..Default::default()
-        };
+        let s = AnalyticsSummary { pageviews: 5 };
         let err = readiness(&s).unwrap_err();
         assert!(err.contains("too little"), "{err}");
         assert!(err.contains('5'), "{err}");
