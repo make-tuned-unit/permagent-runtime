@@ -28,6 +28,10 @@
 /// The analyst model, its prompt, the per-review cap key and the accounted
 /// call (phase 3).
 pub mod analyst;
+/// Grow grading its own predictions: each judged action's predicted lift
+/// against the measured outcome, and the bounded damping that feeds back into
+/// ranking and the analyst's brief (phase 4).
+pub mod calibration;
 /// The deterministic diagnosis a review reads before any model does: the
 /// playbook's measurement gate, bottleneck rules and funnel-math sizing, as
 /// pure functions over what the daemon's queries gathered.
@@ -35,6 +39,8 @@ pub mod diagnosis;
 /// The site's primary conversion goal, inferred from its own events and code.
 pub mod goal;
 pub mod metrics;
+/// The research playbook, compiled to JSON: lookup, selection, validation.
+pub mod playbook;
 /// Cross-project pooled learning. It is what rescues the low-traffic projects:
 /// one action on one small site is underpowered forever, while the same
 /// strategy tried across every active project has a sample size worth reasoning
@@ -44,8 +50,6 @@ pub mod metrics;
 /// "helped" while quietly failing on the segment it is about to be applied to.
 pub mod pooled;
 pub mod power;
-/// The research playbook, compiled to JSON: lookup, selection, validation.
-pub mod playbook;
 /// Server-side impact scoring and quick-wins batching.
 pub mod ranking;
 /// The analyst's output contract and its validation.
@@ -54,6 +58,9 @@ pub mod recommendation;
 pub mod spend;
 pub mod store;
 pub mod sweep;
+/// What an action is measured on from the moment the owner starts it: the
+/// claim, its scope and its guardrails (phase 4).
+pub mod tracking;
 
 /// Self-knowledge descriptor for the measurement worker. The behavior is the
 /// daemon's nightly pass (`growth_sweep.rs`, over [`sweep::run`]); the identity

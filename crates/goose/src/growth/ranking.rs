@@ -12,8 +12,11 @@
 //!                raised for fixing something broken
 //! measurability= 1.0 detectable, 0.8 by proxy or qualitative check, 0.6 not
 //! effort       = S/M/L → 1/2/4
-//! score        = reach × lift × confidence × measurability ÷ effort
-//!                (× 1.25 in the bottleneck bucket)
+//! calibration  = 0.5–1.0: how past predictions in this category and these
+//!                plays held up against measured outcomes (`calibration`);
+//!                1.0 with no history, never above 1
+//! score        = reach × lift × confidence × measurability × calibration
+//!                ÷ effort (× 1.25 in the bottleneck bucket)
 //! ```
 //!
 //! Part C's leverage rubric classifies each one needle-moving, worthwhile or
@@ -22,6 +25,7 @@
 //! measurement, fewer concurrent changes to confound each other. What has
 //! worked on this project (`history`) only ever breaks ties.
 
+use super::calibration::CalibrationSummary;
 use super::diagnosis::{Bucket, Diagnosis, MATERIAL_REACH};
 use super::playbook::{grade_factor, Playbook};
 use super::recommendation::{Impact, QuickWin, Recommendation};
@@ -94,6 +98,9 @@ pub struct RankContext<'a> {
     pub playbook: &'a Playbook,
     /// Net helped − hindered per category on this project.
     pub history: &'a HashMap<String, i32>,
+    /// Predicted vs measured, across every project. `None` (or an empty
+    /// summary) leaves every score as computed.
+    pub calibration: Option<&'a CalibrationSummary>,
 }
 
 fn is_cosmetic(rec: &Recommendation) -> bool {
@@ -173,7 +180,15 @@ pub fn score(rec: &mut Recommendation, ctx: &RankContext<'_>) {
         0.6
     };
 
-    let mut value = reach * lift * confidence * measurability / effort_weight(&rec.effort);
+    // Bounded damping from how past predictions held up: never boosts, never
+    // below `calibration::MIN_DAMPING`.
+    let plays: Vec<&str> = rec.playbook_refs.iter().map(|p| p.id.as_str()).collect();
+    let damping = ctx
+        .calibration
+        .map(|c| c.damping(&rec.category, &plays))
+        .unwrap_or(1.0);
+    let mut value =
+        reach * lift * confidence * measurability * damping / effort_weight(&rec.effort);
     if rec.bucket.is_some() && rec.bucket == d.bottleneck.bucket {
         value *= BOTTLENECK_BOOST;
     }
@@ -255,6 +270,7 @@ pub fn score(rec: &mut Recommendation, ctx: &RankContext<'_>) {
         class: class.to_string(),
         confidence_factor: Some((confidence * 100.0).round() / 100.0),
         measurability: Some(measurability),
+        calibration_damping: (damping < 1.0).then(|| (damping * 100.0).round() / 100.0),
     };
     rec.confidence = if confidence >= 0.7 {
         "high"
@@ -573,6 +589,7 @@ mod tests {
 
     fn ctx<'a>(d: &'a Diagnosis, history: &'a HashMap<String, i32>) -> RankContext<'a> {
         RankContext {
+            calibration: None,
             diagnosis: d,
             playbook: playbook(),
             history,
@@ -808,5 +825,75 @@ mod tests {
             .iter()
             .any(|r| r.bucket == Some(Bucket::Measurement)));
         assert_eq!(ranked.over_cap, 3);
+    }
+
+    /// Past predictions that over-promised damp a new action's score, within
+    /// the documented bound, and the card says by how much.
+    #[test]
+    fn calibration_damps_a_category_that_over_promised_and_never_boosts() {
+        use crate::growth::calibration::{
+            summarize, ActionCalibration, CalibrationSample, MIN_DAMPING,
+        };
+        let d = fixture();
+        let history = HashMap::new();
+        let base = rec(
+            "A1",
+            Bucket::Conversion,
+            &["D-ENTRY-1"],
+            &["CRO-FORM-VALIDATION"],
+        );
+        let plain = {
+            let mut r = base.clone();
+            score(&mut r, &ctx(&d, &history));
+            r
+        };
+        let miss = |observed: f64| CalibrationSample {
+            category: Some("conversion".into()),
+            plays: vec!["CRO-FORM-VALIDATION".into()],
+            calibration: ActionCalibration {
+                predicted_low: Some(0.1),
+                predicted_high: Some(0.3),
+                predicted_mid: 0.2,
+                confidence: None,
+                observed,
+                error: observed - 0.2,
+                within_range: false,
+                verdict: "no_effect".into(),
+                window_days: 28,
+                judged_at: "2026-09-10".into(),
+            },
+        };
+        let summary = summarize(&[miss(0.0), miss(0.0), miss(-0.05), miss(0.01)]);
+        let mut damped = base.clone();
+        score(
+            &mut damped,
+            &RankContext {
+                calibration: Some(&summary),
+                ..ctx(&d, &history)
+            },
+        );
+        let factor = damped.impact.calibration_damping.unwrap();
+        assert!((MIN_DAMPING..1.0).contains(&factor), "{factor}");
+        let ratio = damped.impact.score.unwrap() / plain.impact.score.unwrap();
+        assert!((ratio - factor).abs() < 0.01, "{ratio} vs {factor}");
+
+        // A category whose predictions delivered is left exactly alone.
+        let delivered = summarize(&[CalibrationSample {
+            calibration: ActionCalibration {
+                observed: 0.5,
+                ..miss(0.0).calibration
+            },
+            ..miss(0.0)
+        }]);
+        let mut kept = base;
+        score(
+            &mut kept,
+            &RankContext {
+                calibration: Some(&delivered),
+                ..ctx(&d, &history)
+            },
+        );
+        assert_eq!(kept.impact.score, plain.impact.score);
+        assert!(kept.impact.calibration_damping.is_none());
     }
 }

@@ -9,7 +9,7 @@
 //! pre-registration. These two tables are the identity; the bag stays a render
 //! cache for `evidence` and `steps`, which are not worth a column.
 
-use super::metrics::{MetricWindow, TargetDir, TargetMetric};
+use super::metrics::{MetricScope, MetricWindow, TargetDir, TargetMetric};
 use super::power::{Confounder, Judgement};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -160,6 +160,19 @@ pub struct GrowthActionRow {
     pub council_json: Option<String>,
     /// Set on the one batched "quick wins" card: its items.
     pub quick_wins_json: Option<String>,
+    // Phase 4: self-measuring actions. Appended for the same field-order
+    // reason as the review columns above; all nullable.
+    /// The pages (and device) the change reaches, as `metrics::MetricScope`
+    /// JSON. NULL is site-wide. Read by the scoped confounding check.
+    pub target_scope: Option<String>,
+    /// What was frozen when the owner started the action (Send or Start):
+    /// the baseline, the guardrails, the events the plan needs. JSON
+    /// (`sweep::TrackingRecord`). Never cleared by a reopen: the moment the
+    /// owner committed to the change does not move.
+    pub tracking_json: Option<String>,
+    /// The predicted lift against the measured outcome, once judged. JSON
+    /// (`calibration::ActionCalibration`).
+    pub calibration_json: Option<String>,
 }
 
 /// What the generator supplies. Everything else on the row is lifecycle state
@@ -212,6 +225,8 @@ pub struct ActionDetail {
     pub evidence_json: Option<String>,
     pub council_json: Option<String>,
     pub quick_wins_json: Option<String>,
+    /// The plan's scope as `metrics::MetricScope` JSON (phase 4).
+    pub target_scope: Option<String>,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize)]
@@ -226,6 +241,27 @@ pub struct OutcomeRow {
     pub rationale: String,
     pub confounders: Option<String>,
     pub judged_at: String,
+    /// The interval, the guardrails and the primary verdict before any
+    /// guardrail override, JSON (`OutcomeDetail`). NULL on every row judged
+    /// before phase 4.
+    pub detail_json: Option<String>,
+}
+
+/// What a verdict carries beyond its sentence (phase 4).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutcomeDetail {
+    /// The relative change ± the band normal variation explains.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_pct: Option<[f64; 2]>,
+    /// What the primary metric alone said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_verdict: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guardrails: Vec<super::power::GuardrailResult>,
+    /// The scope the window was read over, as a label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 /// Collapse the incidental differences between two renderings of the same
@@ -469,9 +505,9 @@ async fn upsert_in(
              artifact_kind, artifact, target_metric, target_dir, status, created_at,
              review_id, bucket, effort, impact_json, confidence, score,
              playbook_refs_json, measurement_plan_json, instrumentation_json,
-             evidence_json, council_json, quick_wins_json)
+             evidence_json, council_json, quick_wins_json, target_scope)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'suggested', ?11, ?12,
-                 ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+                 ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
          ON CONFLICT(project_id, fingerprint) DO UPDATE SET
             title          = excluded.title,
             recommendation = excluded.recommendation,
@@ -519,7 +555,8 @@ async fn upsert_in(
             instrumentation_json  = coalesce(excluded.instrumentation_json, growth_actions.instrumentation_json),
             evidence_json         = coalesce(excluded.evidence_json, growth_actions.evidence_json),
             council_json          = coalesce(excluded.council_json, growth_actions.council_json),
-            quick_wins_json       = coalesce(excluded.quick_wins_json, growth_actions.quick_wins_json)
+            quick_wins_json       = coalesce(excluded.quick_wins_json, growth_actions.quick_wins_json),
+            target_scope          = coalesce(excluded.target_scope, growth_actions.target_scope)
          WHERE growth_actions.status = 'suggested'
             OR (growth_actions.status IN ('archived', 'superseded')
                 AND growth_actions.verified_at IS NULL)",
@@ -547,6 +584,7 @@ async fn upsert_in(
     .bind(detail.evidence_json.as_deref())
     .bind(detail.council_json.as_deref())
     .bind(detail.quick_wins_json.as_deref())
+    .bind(detail.target_scope.as_deref())
     .execute(&mut *conn)
     .await?;
     Ok(fp)
@@ -1011,8 +1049,8 @@ async fn set_status_inner(
     .bind(project_id)
     .bind(action_id)
     .bind(status)
-    .bind(target.map(|(m, _)| m.as_str()))
-    .bind(target.map(|(_, d)| d.as_str()))
+    .bind(target.as_ref().map(|(m, _)| m.canonical()))
+    .bind(target.as_ref().map(|(_, d)| d.as_str()))
     .bind(&now)
     .bind(dismissed_reason)
     .execute(pool)
@@ -1048,6 +1086,9 @@ pub struct VerificationEvidence<'a> {
     pub commit: Option<&'a str>,
     /// The passing check's own sentence, verbatim.
     pub detail: Option<&'a str>,
+    /// The scope the baseline was frozen over (`MetricScope` JSON), so the
+    /// confounding check can tell this change's pages from another's.
+    pub scope_json: Option<&'a str>,
 }
 
 impl<'a> VerificationEvidence<'a> {
@@ -1059,6 +1100,7 @@ impl<'a> VerificationEvidence<'a> {
             baseline_json: None,
             commit: None,
             detail: None,
+            scope_json: None,
         }
     }
 }
@@ -1083,7 +1125,8 @@ pub async fn record_verification(
                 verified_at     = ?4,
                 baseline_json   = coalesce(?5, baseline_json),
                 verified_commit = coalesce(?6, verified_commit),
-                verified_detail = coalesce(?7, verified_detail)
+                verified_detail = coalesce(?7, verified_detail),
+                target_scope    = coalesce(?8, target_scope)
           WHERE project_id = ?1 AND id = ?2",
     )
     .bind(project_id)
@@ -1093,6 +1136,7 @@ pub async fn record_verification(
     .bind(evidence.baseline_json)
     .bind(evidence.commit)
     .bind(evidence.detail)
+    .bind(evidence.scope_json)
     .execute(pool)
     .await?;
     get(pool, project_id, action_id).await
@@ -1146,8 +1190,30 @@ pub async fn verified_between(
     end: &str,
     exclude_action_id: &str,
 ) -> anyhow::Result<Vec<Confounder>> {
-    Ok(sqlx::query_as::<_, (String, String)>(
-        "SELECT id, title FROM growth_actions
+    Ok(
+        verified_between_scoped(pool, project_id, start, end, exclude_action_id)
+            .await?
+            .into_iter()
+            .map(|(confounder, _)| confounder)
+            .collect(),
+    )
+}
+
+/// [`verified_between`] with each action's scope, for the scoped confounding
+/// check (investigation §7.5): two changes confound each other only when the
+/// pages they reach can overlap. A row with no scope — every action from
+/// before phase 4, and every site-wide one — is site-wide, which overlaps
+/// everything, so nothing that confounded before stops confounding unless
+/// both sides name disjoint pages.
+pub async fn verified_between_scoped(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    start: &str,
+    end: &str,
+    exclude_action_id: &str,
+) -> anyhow::Result<Vec<(Confounder, Option<MetricScope>)>> {
+    Ok(sqlx::query_as::<_, (String, String, Option<String>)>(
+        "SELECT id, title, target_scope FROM growth_actions
           WHERE project_id = ?1 AND id <> ?2 AND verified_at IS NOT NULL
             AND date(verified_at) >= ?3 AND date(verified_at) < ?4
           ORDER BY verified_at",
@@ -1159,8 +1225,65 @@ pub async fn verified_between(
     .fetch_all(pool)
     .await?
     .into_iter()
-    .map(|(id, title)| Confounder { id, title })
+    .map(|(id, title, scope)| {
+        (
+            Confounder { id, title },
+            scope.and_then(|raw| serde_json::from_str::<MetricScope>(&raw).ok()),
+        )
+    })
     .collect())
+}
+
+/// Record what was frozen when the owner started an action, and pre-register
+/// its target and scope. A second Start (an idempotent re-send) can neither
+/// move the freeze nor rewrite the claim.
+pub async fn record_tracking(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    action_id: &str,
+    tracking_json: &str,
+    target: Option<(&TargetMetric, TargetDir)>,
+    scope_json: Option<&str>,
+) -> anyhow::Result<Option<GrowthActionRow>> {
+    sqlx::query(
+        "UPDATE growth_actions
+            SET -- Every column is written only while nothing has been frozen
+                -- (a Start comes from `suggested`): that is how a phase-3
+                -- proxy is upgraded to the plan's real claim, and why a
+                -- re-sent Start can neither move the freeze nor the claim.
+                target_metric = CASE WHEN baseline_json IS NULL AND tracking_json IS NULL
+                                     THEN coalesce(?4, target_metric) ELSE target_metric END,
+                target_dir    = CASE WHEN baseline_json IS NULL AND tracking_json IS NULL
+                                     THEN coalesce(?5, target_dir) ELSE target_dir END,
+                target_scope  = coalesce(target_scope, ?6),
+                tracking_json = coalesce(tracking_json, ?3)
+          WHERE project_id = ?1 AND id = ?2",
+    )
+    .bind(project_id)
+    .bind(action_id)
+    .bind(tracking_json)
+    .bind(target.map(|(m, _)| m.canonical()))
+    .bind(target.map(|(_, d)| d.as_str()))
+    .bind(scope_json)
+    .execute(pool)
+    .await?;
+    get(pool, project_id, action_id).await
+}
+
+/// Store an action's graded prediction (phase 4 calibration). Rewritten
+/// whenever the sweep re-reads the final window, so a late backfill that
+/// changes the verdict changes the grade with it.
+pub async fn set_calibration(
+    pool: &Pool<Sqlite>,
+    action_id: &str,
+    calibration_json: Option<&str>,
+) -> anyhow::Result<()> {
+    sqlx::query("UPDATE growth_actions SET calibration_json = ?2 WHERE id = ?1")
+        .bind(action_id)
+        .bind(calibration_json)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 /// Write (or re-write) the verdict for one window.
@@ -1183,11 +1306,21 @@ pub async fn upsert_outcome(
     } else {
         Some(serde_json::to_string(&judgement.confounders)?)
     };
+    let detail = OutcomeDetail {
+        interval_pct: judgement.interval_pct,
+        primary_verdict: (judgement.primary_verdict != judgement.verdict)
+            .then(|| judgement.primary_verdict.as_str().to_string()),
+        guardrails: judgement.guardrails.clone(),
+        scope: None,
+    };
+    let detail_json = (detail != OutcomeDetail::default())
+        .then(|| serde_json::to_string(&detail))
+        .transpose()?;
     sqlx::query(
         "INSERT OR REPLACE INTO growth_action_outcomes
             (action_id, window_days, before_json, after_json, delta_pct,
-             verdict, rationale, confounders, judged_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             verdict, rationale, confounders, judged_at, detail_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )
     .bind(action_id)
     .bind(i64::from(window_days))
@@ -1198,6 +1331,7 @@ pub async fn upsert_outcome(
     .bind(&judgement.rationale)
     .bind(confounders)
     .bind(judged_at)
+    .bind(detail_json)
     .execute(pool)
     .await?;
 
@@ -1253,7 +1387,9 @@ pub async fn pending_measurement(pool: &Pool<Sqlite>) -> anyhow::Result<Vec<Grow
           WHERE (status IN ('verified', 'measuring')
                  OR (status = 'archived'
                      AND (SELECT count(*) FROM growth_action_outcomes o
-                           WHERE o.action_id = growth_actions.id) < ?1))
+                           WHERE o.action_id = growth_actions.id)
+                         -- Day-7 retention is read over two windows, not three.
+                         < (CASE WHEN target_metric = 'retention_d7' THEN ?1 - 1 ELSE ?1 END)))
             AND verified_at IS NOT NULL
             AND target_metric IS NOT NULL
           ORDER BY verified_at",
@@ -1602,12 +1738,9 @@ pub async fn get_review(
     )
 }
 
-// NOT IMPLEMENTED HERE: the proposal's "Grading itself" section (calibration of
-// the generator's own `impact`/`confidence` labels). Those are per-action
-// predictions and the v42 table has no column for either — the proposal's own
-// "Schema" block omits them — so scoring them would mean reading the
-// regenerate-overwritten metadata cache (growth_actions.rs:831) and calling the
-// result a grade. It needs a column first.
+// "Grading itself" (the proposal's calibration of the generator's own
+// impact / confidence labels) needed the columns phase 3 added; it lives in
+// `growth::calibration` and writes `calibration_json` above.
 
 #[cfg(test)]
 mod tests {

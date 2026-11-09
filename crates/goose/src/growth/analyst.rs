@@ -226,7 +226,10 @@ it applies here (IDs not in the playbook are rejected, and an action citing none
 percent; a grade C or D play is \"test this\", not a forecast;
 - carry a `measurementPlan`: the primary `metric` (pageviews | sessions | aeo_visits | \
 bounce_rate | conversion_rate | funnel_step_rate | retention_d7 | event_count | qualitative), \
-its `event` (or `fromEvent` / `toEvent` for a funnel step), an optional `scope`, `dir` (up | \
+its `event` (or `fromEvent` / `toEvent` for a funnel step), an optional `scope` — the pages \
+the change touches, written `entry:/blog/*` (sessions landing under /blog/) or `page:/signup` \
+(sessions viewing /signup), optionally with `|device:mobile`; a scoped change is measured on the \
+traffic it reaches and does not confound changes on other pages — `dir` (up | \
 down; for bounce_rate an improvement is down), a numeric `target`, `windows` (days, from 7 / 14 \
 / 28) and a `guardrail` ({metric, event, mustNot: fall | rise}) — the metric one step downstream \
 that must not get worse. The baseline is taken from the diagnosis by the server. RESPECT THE \
@@ -258,6 +261,8 @@ come back only if the fresh figures still support it — cite them.
 - You are shown the git repo as it is now, including any suggestion the Steward dismissed \
 because the change is already in the tree. Do NOT propose a change that is already shipped.
 - Prefer fixing what is broken (failures, dead steps) over polishing what works.
+- When YOUR PAST PREDICTIONS VS MEASURED OUTCOMES is shown, size `liftLow` / `liftHigh` from \
+what was measured, not from what was hoped.
 - If the data genuinely supports nothing specific, return an empty `recommendations` list and say \
 why in `diagnoses`.
 

@@ -501,6 +501,10 @@ async fn the_growth_action_lifecycle_holds_through_the_router() {
         started["startedAt"].is_string(),
         "starting records when: {started}"
     );
+    // Starting freezes what it is measured on (phase 4): the claim and the
+    // baseline are fixed now, not when the change is later verified.
+    assert_eq!(started["tracking"]["frozenAtStart"], true, "{started}");
+    assert_eq!(started["tracking"]["metric"], "sessions", "{started}");
 
     // Only a suggestion can be started: a done action is not dragged back.
     let resp = app

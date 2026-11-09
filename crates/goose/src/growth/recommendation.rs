@@ -12,7 +12,7 @@
 //! traffic metrics were named.
 
 use super::diagnosis::{Bucket, Diagnosis, PowerFloor};
-use super::metrics::{TargetDir, TargetMetric};
+use super::metrics::{MetricScope, TargetDir, TargetMetric};
 use super::playbook::{Playbook, SourceLink};
 use crate::growth::store::ActionDetail;
 use serde::{Deserialize, Serialize};
@@ -109,6 +109,10 @@ pub struct Impact {
     /// The measurability multiplier the score used.
     #[serde(default)]
     pub measurability: Option<f64>,
+    /// What past predictions in this category or play did to the score:
+    /// present only when it damped it (`calibration`, always in 0.5..1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibration_damping: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -160,6 +164,10 @@ pub struct MeasurementPlan {
     /// e.g. "entry pages under /blog/".
     #[serde(default)]
     pub scope: Option<String>,
+    /// The scope as the sweep reads it (phase 4): which pages and device the
+    /// change reaches. Parsed from `scope`; absent means site-wide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_spec: Option<MetricScope>,
     /// up | down.
     #[serde(default)]
     pub dir: Option<String>,
@@ -189,8 +197,10 @@ pub struct MeasurementPlan {
     /// Stage C: kept, flagged).
     #[serde(default)]
     pub likely_inconclusive: bool,
-    /// What the outcome sweep pre-registers today: the primary metric when it
-    /// is one the sweep reads, else the proxy. Phase 4 widens this.
+    /// What the outcome sweep pre-registers: the primary metric whenever the
+    /// sweep can read it — conversion, funnel step and retention included
+    /// since phase 4, as `conversion_rate:<event>` and the like — else the
+    /// proxy.
     #[serde(default)]
     pub tracked_metric: Option<String>,
     #[serde(default)]
@@ -492,7 +502,11 @@ fn split_metric(raw: &str) -> (String, Option<String>) {
 fn norm_metric(raw: &str) -> Option<String> {
     let low = raw.trim().to_ascii_lowercase();
     if let Ok(m) = TargetMetric::parse(&low) {
-        return Some(m.as_str().to_string());
+        // Only the bare traffic metrics come back whole; a metric carrying an
+        // event is split by `split_metric` before it reaches here.
+        if m.events().is_empty() {
+            return Some(m.canonical());
+        }
     }
     let canonical = match low.as_str() {
         "conversion" | "conversion_rate" | "conv_rate" => "conversion_rate",
@@ -571,6 +585,14 @@ fn parse_plan(v: &Value) -> Option<MeasurementPlan> {
     let raw_metric = text(v, "metric")?;
     let (metric_part, event_from_metric) = split_metric(&raw_metric);
     let metric = norm_metric(&metric_part)?;
+    // `funnel_step_rate:<from>><to>` carries both steps in the metric itself.
+    let (step_from, step_to) = match event_from_metric.as_deref().and_then(|e| e.split_once('>')) {
+        Some((from, to)) if metric == "funnel_step_rate" => (
+            Some(from.trim().to_string()).filter(|e| valid_event_name(e)),
+            Some(to.trim().to_string()).filter(|e| valid_event_name(e)),
+        ),
+        _ => (None, None),
+    };
     let event = text(v, "event")
         .or(event_from_metric)
         .filter(|e| valid_event_name(e));
@@ -607,10 +629,47 @@ fn parse_plan(v: &Value) -> Option<MeasurementPlan> {
         let metric = TargetMetric::parse(&text(p, "metric")?).ok()?;
         let dir = norm_dir(text(p, "dir"))?;
         Some(Proxy {
-            metric: metric.as_str().to_string(),
+            metric: metric.canonical(),
             dir,
         })
     });
+    // A scope arrives as the structured string the prompt asks for
+    // ("entry:/blog/*|device:mobile"), as a sentence, or as an object.
+    let (scope_text, scope_spec) = match v.get("scope") {
+        Some(Value::String(raw)) => {
+            let raw = raw.trim().to_string();
+            let spec = MetricScope::parse(&raw);
+            ((!raw.is_empty()).then_some(raw), spec)
+        }
+        Some(obj @ Value::Object(_)) => {
+            let path = text(obj, "entryPathPrefix")
+                .or_else(|| text(obj, "entryPath"))
+                .map(|p| ("entry", p))
+                .or_else(|| {
+                    text(obj, "pathPrefix")
+                        .or_else(|| text(obj, "path"))
+                        .map(|p| ("page", p))
+                });
+            let mut parts = Vec::new();
+            if let Some((kind, p)) = path {
+                let prefix =
+                    obj.get("entryPathPrefix").is_some() || obj.get("pathPrefix").is_some();
+                let p = if prefix && !p.ends_with('*') {
+                    format!("{}*", p)
+                } else {
+                    p
+                };
+                parts.push(format!("{kind}:{p}"));
+            }
+            if let Some(d) = text(obj, "device") {
+                parts.push(format!("device:{d}"));
+            }
+            let joined = parts.join("|");
+            let spec = MetricScope::parse(&joined);
+            (spec.as_ref().map(MetricScope::label), spec)
+        }
+        _ => (None, None),
+    };
     let baseline = v.get("baseline").and_then(|b| {
         Some(Baseline {
             value: number(b, "value")?,
@@ -622,9 +681,14 @@ fn parse_plan(v: &Value) -> Option<MeasurementPlan> {
     Some(MeasurementPlan {
         metric,
         event,
-        from_event: text(v, "fromEvent").filter(|e| valid_event_name(e)),
-        to_event: text(v, "toEvent").filter(|e| valid_event_name(e)),
-        scope: text(v, "scope").map(|s| clip_chars(&s, 200)),
+        from_event: text(v, "fromEvent")
+            .filter(|e| valid_event_name(e))
+            .or(step_from),
+        to_event: text(v, "toEvent")
+            .filter(|e| valid_event_name(e))
+            .or(step_to),
+        scope: scope_text.map(|s| clip_chars(&s, 200)),
+        scope_spec,
         dir: norm_dir(text(v, "dir")),
         baseline,
         target: number(v, "target"),
@@ -640,6 +704,15 @@ fn parse_plan(v: &Value) -> Option<MeasurementPlan> {
 /// diagnosis, a default guardrail, the windows, and what the sweep tracks.
 fn complete_plan(plan: &mut MeasurementPlan, ctx: &ValidationContext<'_>) {
     let d = ctx.diagnosis;
+    // A conversion plan that names no event reads the site's goal.
+    if plan.metric == "conversion_rate" && plan.event.is_none() {
+        if let Some(goal) = d.goal.event.as_deref() {
+            plan.event = Some(goal.to_string());
+            plan.notes.push(format!(
+                "Conversion is read against the site's goal event `{goal}`."
+            ));
+        }
+    }
     if plan.windows.is_empty() {
         plan.windows = vec![14, 28];
     }
@@ -732,20 +805,12 @@ fn complete_plan(plan: &mut MeasurementPlan, ctx: &ValidationContext<'_>) {
         });
     }
 
-    // What the sweep can pre-register today.
-    let tracked = TargetMetric::parse(&plan.metric)
-        .ok()
-        .zip(plan.dir.as_deref().and_then(|d| TargetDir::parse(d).ok()));
-    let tracked = tracked.or_else(|| {
-        plan.proxy.as_ref().and_then(|p| {
-            Some((
-                TargetMetric::parse(&p.metric).ok()?,
-                TargetDir::parse(&p.dir).ok()?,
-            ))
-        })
-    });
-    if let Some((m, dir)) = tracked {
-        plan.tracked_metric = Some(m.as_str().to_string());
+    // What the sweep pre-registers: the primary metric whenever it can be
+    // read (conversion, funnel and retention too, since phase 4), else the
+    // proxy — or the proxy when the primary is below the power floor, which
+    // is what the proxy was named for. A qualitative plan has none.
+    if let Some((m, dir)) = super::tracking::tracked_from_plan(plan, d.goal.event.as_deref()) {
+        plan.tracked_metric = Some(m.canonical());
         plan.tracked_dir = Some(dir.as_str().to_string());
     }
 }
@@ -1212,6 +1277,11 @@ impl Recommendation {
             quick_wins_json: (!self.quick_wins.is_empty())
                 .then(|| serde_json::to_string(&self.quick_wins).ok())
                 .flatten(),
+            target_scope: self
+                .measurement
+                .scope_spec
+                .as_ref()
+                .and_then(|scope| serde_json::to_string(scope).ok()),
         }
     }
 }
@@ -1471,10 +1541,13 @@ pub(crate) mod tests {
         assert_eq!(tiny.event.as_deref(), Some("signup_complete"));
         assert_eq!(tiny.power_key.as_deref(), Some("D-POWER-conversion"));
         assert!(tiny.likely_inconclusive);
-        assert!(
-            tiny.tracked_metric.is_none(),
-            "phase 4 tracks conversion; nothing yet"
+        // Phase 4 reads conversion: an underpowered primary with no proxy is
+        // still tracked (and will most likely read inconclusive, as flagged).
+        assert_eq!(
+            tiny.tracked_metric.as_deref(),
+            Some("conversion_rate:signup_complete")
         );
+        assert_eq!(tiny.tracked_dir.as_deref(), Some("up"));
         // A conversion plan's default guardrail is the traffic-mix check,
         // not the metric it already reads.
         assert_eq!(tiny.guardrail.as_ref().unwrap().metric, "sessions");

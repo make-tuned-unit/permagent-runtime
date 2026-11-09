@@ -32,20 +32,22 @@ use axum::{
 use permagent::council::debate::MemberCaller;
 use permagent::council::grow::{self as council_grow, ConsultOutcome};
 use permagent::growth::analyst;
+use permagent::growth::calibration;
 use permagent::growth::diagnosis::{self as growth_diagnosis_core, Diagnosis};
 use permagent::growth::goal::{self as growth_goal, GrowthGoal};
-use permagent::growth::metrics::{TargetDir, TargetMetric};
+use permagent::growth::metrics::{self as growth_metrics, MetricScope, TargetDir, TargetMetric};
 use permagent::growth::playbook;
 use permagent::growth::pooled;
-use permagent::growth::power::Confounder;
+use permagent::growth::power::{Confounder, GuardrailResult};
 use permagent::growth::ranking;
 use permagent::growth::recommendation::{
     self, CouncilVerdict, EvidenceRef, Impact, InstrumentationItem, MeasurementPlan, PlaybookRef,
     QuickWin, ValidationReport,
 };
 use permagent::growth::spend::{CallSpend, SpendMeter};
-use permagent::growth::store::{self as growth_store, ActionDetail, ActionSeed};
+use permagent::growth::store::{self as growth_store, ActionDetail, ActionSeed, OutcomeDetail};
 use permagent::growth::sweep::{self, Baseline};
+use permagent::growth::tracking::{self, TrackingRecord};
 use permagent::projects::{self, Project, UpdateProject};
 use permagent::providers::base::Usage;
 use permagent::session::SessionManager;
@@ -158,6 +160,115 @@ pub struct OutcomeView {
     pub delta_pct: Option<f64>,
     pub confounders: Vec<Confounder>,
     pub judged_at: String,
+    /// The relative change ± the band normal variation explains — the same
+    /// threshold the verdict was held to. Absent when no relative change is
+    /// defined, and on every verdict judged before phase 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_pct: Option<[f64; 2]>,
+    /// What the primary metric alone said, present only when a breached
+    /// guardrail turned the verdict to hindered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_verdict: Option<String>,
+    /// Every guardrail read beside the primary metric, breached or not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guardrails: Vec<GuardrailResult>,
+}
+
+/// One event a measurement reads, and whether it is arriving.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EventStatus {
+    pub event: String,
+    /// It never fired before the change: the change itself adds it.
+    #[serde(default)]
+    pub new_with_change: bool,
+    /// Firing since the change shipped. Absent until it has shipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arriving: Option<bool>,
+    /// Human firings since the change shipped.
+    #[serde(default)]
+    pub count: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_seen: Option<String>,
+}
+
+/// A guardrail as pre-registered.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardrailView {
+    pub metric: String,
+    pub label: String,
+    /// fall | rise.
+    pub must_not: String,
+    /// Added by the server, not named in the plan.
+    #[serde(default)]
+    pub defaulted: bool,
+}
+
+/// Where an action's measurement has got to — the owner's "once I run the
+/// Grow action, it needs to be tracked" made visible: when it was started,
+/// what was frozen then, when it shipped, whether the events it reads are
+/// arriving, and when the last window closes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackingView {
+    /// Canonical metric text, e.g. `conversion_rate:signup_complete`.
+    pub metric: String,
+    /// How a sentence names it.
+    pub metric_label: String,
+    /// up | down.
+    pub dir: String,
+    /// The pages it is read over; absent is site-wide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    /// When the before-windows were frozen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_frozen_at: Option<String>,
+    /// Frozen at Start rather than at verification.
+    #[serde(default)]
+    pub frozen_at_start: bool,
+    /// The 28-day before reading: value, what it rests on, and its dates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<BaselineWindow>,
+    /// When it was verified as shipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shipped_at: Option<String>,
+    /// The first day of the after-windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measuring_from: Option<String>,
+    /// Whole days between Start and the ship day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_gap_days: Option<i64>,
+    /// The day the last window closes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_window_closes: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guardrails: Vec<GuardrailView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<EventStatus>,
+    /// Events still awaited: nothing is judged until they arrive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting_for: Vec<String>,
+    /// Why this action cannot be measured automatically, when it cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_measurable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Another action already being measured on pages this one would also
+/// change: shipping now would make both unattributable.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlapWarning {
+    pub action_id: String,
+    pub title: String,
+    /// The day its last window closes, `YYYY-MM-DD`.
+    pub until: String,
+    /// Its scope, as a label.
+    pub scope: String,
 }
 
 /// The durable half of an action: what the metadata cache cannot hold because
@@ -229,6 +340,13 @@ pub struct ActionIdentity {
     /// dismissed, or was dismissed before the reason was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismissed_reason: Option<String>,
+    /// Where its measurement has got to. Absent on an action that was never
+    /// started or verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracking: Option<TrackingView>,
+    /// Its predicted lift graded against the measured outcome, once judged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibration: Option<calibration::ActionCalibration>,
 }
 
 /// The analytics a review read: `[start, end)`, RFC3339, and the newest event
@@ -467,7 +585,9 @@ pub struct BaselineWindow {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BaselineView {
-    /// pageviews | sessions | aeo_visits | bounce_rate.
+    /// pageviews | sessions | aeo_visits | bounce_rate |
+    /// conversion_rate:<event> | funnel_step_rate:<from>><to> | retention_d7 |
+    /// event_count:<event>.
     pub metric: String,
     /// up | down.
     pub dir: String,
@@ -487,7 +607,7 @@ pub struct BaselineView {
 fn baseline_view(raw: Option<&str>) -> Option<BaselineView> {
     let frozen: Baseline = serde_json::from_str(raw?).ok()?;
     Some(BaselineView {
-        metric: frozen.metric.as_str().to_string(),
+        metric: frozen.metric.canonical(),
         dir: frozen.dir.as_str().to_string(),
         pivot: frozen.pivot,
         taken_at: frozen.taken_at,
@@ -641,6 +761,10 @@ pub struct GrowthAction {
     /// What validation repaired or flagged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flags: Vec<String>,
+    /// Actions already being measured on pages this one would also change.
+    /// Shipping it now would confound both, so the card says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlap: Vec<OverlapWarning>,
     /// The durable columns a fresh recommendation is written with. Never on
     /// the wire: the fields above are its rendering.
     #[serde(skip)]
@@ -974,7 +1098,7 @@ async fn write_actions(
                 .target_metric
                 .as_deref()
                 .and_then(|m| TargetMetric::parse(m).ok())
-                .map(|m| m.as_str().to_string()),
+                .map(|m| m.canonical()),
             target_dir: action
                 .target_dir
                 .as_deref()
@@ -1077,17 +1201,23 @@ async fn outcome_views(pool: &Pool<Sqlite>, action_id: &str) -> Vec<OutcomeView>
         .await
         .unwrap_or_default()
         .into_iter()
-        .map(|o| OutcomeView {
-            window_days: o.window_days,
-            verdict: o.verdict,
-            rationale: o.rationale,
-            delta_pct: o.delta_pct,
-            confounders: o
-                .confounders
-                .as_deref()
-                .and_then(|raw| serde_json::from_str(raw).ok())
-                .unwrap_or_default(),
-            judged_at: o.judged_at,
+        .map(|o| {
+            let detail: OutcomeDetail = json_col(o.detail_json.as_deref()).unwrap_or_default();
+            OutcomeView {
+                window_days: o.window_days,
+                verdict: o.verdict,
+                rationale: o.rationale,
+                delta_pct: o.delta_pct,
+                confounders: o
+                    .confounders
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str(raw).ok())
+                    .unwrap_or_default(),
+                judged_at: o.judged_at,
+                interval_pct: detail.interval_pct,
+                primary_verdict: detail.primary_verdict,
+                guardrails: detail.guardrails,
+            }
         })
         .collect()
 }
@@ -1223,6 +1353,27 @@ async fn render_board(
             .map(|review| (review.id.clone(), review))
             .collect();
 
+    // What is being measured right now, on which pages, until when — so a
+    // card about to ship on the same pages can say it would confound them.
+    let measuring: Vec<(String, String, Option<MetricScope>, String)> = rows
+        .iter()
+        .filter(|row| still_measuring(row))
+        .filter_map(|row| {
+            let baseline: Baseline = json_col(row.baseline_json.as_deref())?;
+            let until = final_window_closes(&baseline)?;
+            let scope = baseline
+                .scope
+                .clone()
+                .or_else(|| json_col::<MetricScope>(row.target_scope.as_deref()));
+            Some((
+                row.id.clone(),
+                row.title.clone(),
+                scope,
+                until.format("%Y-%m-%d").to_string(),
+            ))
+        })
+        .collect();
+
     let mut active: Vec<(u8, usize, GrowthAction)> = Vec::new();
     let mut tracking: Vec<(u8, usize, GrowthAction)> = Vec::new();
     let mut archived: Vec<GrowthAction> = Vec::new();
@@ -1240,7 +1391,7 @@ async fn render_board(
         // prose has since been pruned. It sorts last within its bucket rather
         // than being hidden.
         let rank = found.map(|(_, rank)| rank).unwrap_or(usize::MAX);
-        let action = board_action(
+        let mut action = board_action(
             pool,
             &row,
             found.map(|(prose, _)| prose),
@@ -1248,6 +1399,14 @@ async fn render_board(
             &reviews,
         )
         .await;
+        if matches!(
+            row.status.as_str(),
+            growth_store::STATUS_SUGGESTED
+                | growth_store::STATUS_IN_PROGRESS
+                | growth_store::STATUS_DONE
+        ) {
+            action.overlap = overlap_warnings(&row, &measuring);
+        }
         // Four lists, because the user needs four different things from them:
         // work still asking for a decision, work whose effect is being
         // measured, work filed away, and advice already refused. A dismissed
@@ -1316,6 +1475,41 @@ async fn render_board(
     }
 }
 
+/// The pages an action not yet shipped would change: its pre-registered
+/// scope, else its plan's. `None` is site-wide.
+fn prospective_scope(row: &growth_store::GrowthActionRow) -> Option<MetricScope> {
+    json_col::<MetricScope>(row.target_scope.as_deref()).or_else(|| {
+        tracking::plan_of(row)
+            .as_ref()
+            .and_then(tracking::plan_scope)
+    })
+}
+
+/// Every action being measured on pages this one would also change
+/// (investigation §7.5, "serialise per scope"): shipping it now would make
+/// both unattributable, and the card says so rather than letting it happen
+/// silently. A site-wide change overlaps everything.
+fn overlap_warnings(
+    row: &growth_store::GrowthActionRow,
+    measuring: &[(String, String, Option<MetricScope>, String)],
+) -> Vec<OverlapWarning> {
+    let mine = prospective_scope(row);
+    measuring
+        .iter()
+        .filter(|(id, _, _, _)| *id != row.id)
+        .filter(|(_, _, theirs, _)| MetricScope::overlaps(mine.as_ref(), theirs.as_ref()))
+        .map(|(id, title, theirs, until)| OverlapWarning {
+            action_id: id.clone(),
+            title: title.clone(),
+            until: until.clone(),
+            scope: theirs
+                .as_ref()
+                .map(MetricScope::label)
+                .unwrap_or_else(|| "site-wide".to_string()),
+        })
+        .collect()
+}
+
 /// One card, built from its durable row plus whatever prose the cache still
 /// holds for it.
 async fn board_action(
@@ -1366,6 +1560,7 @@ async fn board_action(
         council: json_col(row.council_json.as_deref()),
         quick_wins: json_col(row.quick_wins_json.as_deref()).unwrap_or_default(),
         flags: doc_vec("flags"),
+        overlap: Vec::new(),
         detail: None,
         title: row.title.clone(),
         evidence: prose_evidence
@@ -1409,6 +1604,7 @@ async fn board_action(
             row,
             outcome_views(pool, &row.id).await,
             review,
+            tracking_view(pool, row).await,
         )),
     }
 }
@@ -1440,6 +1636,10 @@ pub struct GenerationBrief<'a> {
     pub previous: Option<String>,
     /// This project's confirmed outcomes (`growth_store::render_learning`).
     pub learning: Option<String>,
+    /// Grow's past predicted lifts against what was measured
+    /// (`calibration::CalibrationSummary::render`), so the analyst sizes
+    /// lifts from outcomes rather than hopes.
+    pub calibration: Option<String>,
     /// The same categories measured on the other active projects
     /// (`pooled::render_pool`).
     pub pooled: Option<String>,
@@ -1457,6 +1657,7 @@ pub fn render_brief(brief: &GenerationBrief<'_>) -> String {
         brief.board.as_deref(),
         brief.previous.as_deref(),
         brief.learning.as_deref(),
+        brief.calibration.as_deref(),
         brief.pooled.as_deref(),
     ] {
         let Some(block) = block.map(str::trim).filter(|b| !b.is_empty()) else {
@@ -1609,6 +1810,7 @@ fn action_from(rec: &recommendation::Recommendation, d: &Diagnosis) -> GrowthAct
         council: rec.council.clone(),
         quick_wins: rec.quick_wins.clone(),
         flags: rec.flags.clone(),
+        overlap: Vec::new(),
         detail: Some(rec.detail(d)),
     }
 }
@@ -2432,6 +2634,10 @@ async fn analyse(
             .unwrap_or_default(),
     );
     let pooled_block = pooled_learning(pool, &project.id).await;
+    // Predicted vs measured across every project: deterministic, no model
+    // call. It damps the scores below and is shown to the analyst.
+    let calibration_summary =
+        calibration::summarize(&calibration::load(pool).await.unwrap_or_default());
     let codebase = growth_verify::render_codebase_brief(project, cx.dismissed_before).await;
     let book = playbook::playbook();
     let plays = book.select_for(cx.diagnosis);
@@ -2442,6 +2648,7 @@ async fn analyse(
         board: growth_store::render_board(cx.in_flight),
         previous: growth_store::render_previous_suggestions(cx.replaceable),
         learning,
+        calibration: calibration_summary.render(),
         pooled: pooled_block,
         codebase,
     };
@@ -2520,6 +2727,7 @@ async fn analyse(
             diagnosis: cx.diagnosis,
             playbook: book,
             history: &history,
+            calibration: Some(&calibration_summary),
         },
     );
     notes.validation = Some(ValidationView {
@@ -2598,7 +2806,9 @@ async fn pooled_learning(pool: &Pool<Sqlite>, project_id: &str) -> Option<String
 #[serde(rename_all = "camelCase")]
 pub struct StatusRequest {
     pub status: String,
-    /// pageviews | sessions | aeo_visits | bounce_rate.
+    /// pageviews | sessions | aeo_visits | bounce_rate |
+    /// conversion_rate:<event> | funnel_step_rate:<from>><to> | retention_d7 |
+    /// event_count:<event>.
     pub target_metric: Option<String>,
     /// up | down.
     pub target_dir: Option<String>,
@@ -2634,10 +2844,14 @@ fn reject_late_reregistration(
     let Some((metric, dir)) = supplied else {
         return Ok(());
     };
-    if action.baseline_json.is_none() {
+    // Frozen at verification, or — since phase 4 — at Start: the moment the
+    // owner committed to the change is when the claim stops being editable.
+    let frozen_at_start = json_col::<TrackingRecord>(action.tracking_json.as_deref())
+        .is_some_and(|t| t.baseline.is_some());
+    if action.baseline_json.is_none() && !frozen_at_start {
         return Ok(());
     }
-    let unchanged = action.target_metric.as_deref() == Some(metric.as_str())
+    let unchanged = action.target_metric.as_deref() == Some(metric.canonical().as_str())
         && action.target_dir.as_deref() == Some(dir.as_str());
     if unchanged {
         return Ok(());
@@ -2779,7 +2993,7 @@ async fn set_action_status(
 
     let target = parse_target(body.target_metric.as_deref(), body.target_dir.as_deref())
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    reject_late_reregistration(&action, target)?;
+    reject_late_reregistration(&action, target.clone())?;
     reject_pointless_archive(&action, &body.status)?;
     reject_lifecycle_move(&action, &body.status)?;
 
@@ -2789,17 +3003,36 @@ async fn set_action_status(
         return Err((
             StatusCode::BAD_REQUEST,
             "Marking an action done pre-registers what it should move. Send targetMetric (one of \
-             pageviews, sessions, aeo_visits, bounce_rate) and targetDir (up or down) — a metric \
-             chosen after the result is known cannot be wrong."
+             pageviews, sessions, aeo_visits, bounce_rate, conversion_rate:<event>, \
+             funnel_step_rate:<from>><to>, retention_d7, event_count:<event>) and targetDir (up \
+             or down) — a metric chosen after the result is known cannot be wrong."
                 .to_string(),
         )
             .into());
     }
 
-    let updated = growth_store::set_status(&pool, &project.id, &action_id, &body.status, target)
-        .await
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?
-        .ok_or((StatusCode::NOT_FOUND, "unknown action".to_string()))?;
+    let mut updated =
+        growth_store::set_status(&pool, &project.id, &action_id, &body.status, target)
+            .await
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?
+            .ok_or((StatusCode::NOT_FOUND, "unknown action".to_string()))?;
+
+    // STARTED (Send or Start — never a copied prompt): freeze what this
+    // action is measured on now, not when it is later verified. Only the
+    // first start; a re-send is an idempotent retry and must not move it.
+    if body.status == growth_store::STATUS_IN_PROGRESS && action.tracking_json.is_none() {
+        match start_tracking(&pool, &project, &updated).await {
+            Ok(Some(row)) => updated = row,
+            Ok(None) => {}
+            // The start itself stands: it is what protects the card from a
+            // reassessment. A freeze that failed is taken at verification.
+            Err(e) => tracing::warn!(
+                target: "permagentd::growth",
+                "could not freeze the baseline for \"{}\" at Start: {e}",
+                updated.title
+            ),
+        }
+    }
 
     // Emitted for the same reason as the verify path: this moves the card
     // between two lists. The tab that pressed the button refetches on its own
@@ -2810,6 +3043,68 @@ async fn set_action_status(
         "growth_actions",
     ));
     Ok(Json(identity_of(&pool, &updated).await))
+}
+
+/// The site's goal event, as the plan's conversion default.
+fn goal_event(project: &Project) -> Option<String> {
+    GrowthGoal::from_metadata(&project.metadata_json).and_then(|g| g.event)
+}
+
+/// What a started action is measured on, frozen now (investigation §12.1):
+/// the claim and its scope pre-registered on the row, the guardrails chosen,
+/// and the before-windows read ending the day before Start. An action with
+/// nothing computable is still recorded — with the reason — so its card
+/// says it will not get an automatic verdict rather than promising one.
+async fn start_tracking(
+    pool: &Pool<Sqlite>,
+    project: &Project,
+    row: &growth_store::GrowthActionRow,
+) -> anyhow::Result<Option<growth_store::GrowthActionRow>> {
+    let started_at = row
+        .started_at
+        .as_deref()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map(|t| t.with_timezone(&chrono::Utc))
+        .unwrap_or_else(chrono::Utc::now);
+    let goal = goal_event(project);
+    let (record, target, scope_json) = match tracking::spec_for(row, goal.as_deref()) {
+        Ok(spec) => {
+            let spec = sweep::complete_spec(pool, &project.id, spec, started_at.date_naive()).await;
+            let baseline = sweep::freeze_at_start(pool, &project.id, &spec, started_at).await?;
+            let scope_json = spec
+                .scope
+                .as_ref()
+                .and_then(|scope| serde_json::to_string(scope).ok());
+            (
+                TrackingRecord {
+                    started_at: started_at.to_rfc3339(),
+                    not_measurable: baseline.not_measurable.clone(),
+                    baseline: Some(baseline),
+                },
+                Some((spec.metric, spec.dir)),
+                scope_json,
+            )
+        }
+        Err(reason) => (
+            TrackingRecord {
+                started_at: started_at.to_rfc3339(),
+                baseline: None,
+                not_measurable: Some(format!("Not measured automatically: {reason}.")),
+            },
+            None,
+            None,
+        ),
+    };
+    let encoded = serde_json::to_string(&record)?;
+    growth_store::record_tracking(
+        pool,
+        &project.id,
+        &row.id,
+        &encoded,
+        target.as_ref().map(|(m, d)| (m, *d)),
+        scope_json.as_deref(),
+    )
+    .await
 }
 
 /// Put a verified action back on the board as a suggestion.
@@ -2933,13 +3228,13 @@ async fn verify_action(
     // already in view.
     let supplied = parse_target(body.target_metric.as_deref(), body.target_dir.as_deref())
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    reject_late_reregistration(&action, supplied)?;
+    reject_late_reregistration(&action, supplied.clone())?;
     let existing = parse_target(
         action.target_metric.as_deref(),
         action.target_dir.as_deref(),
     )
     .unwrap_or(None);
-    let Some((metric, dir)) = supplied.or(existing) else {
+    let Some((metric, dir)) = supplied.clone().or(existing) else {
         return Err((
             StatusCode::BAD_REQUEST,
             "This action has no pre-registered metric, so a verdict computed for it could not be \
@@ -2958,7 +3253,7 @@ async fn verify_action(
             &project.id,
             &action.id,
             growth_store::STATUS_DONE,
-            supplied,
+            supplied.clone(),
         )
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
@@ -3020,7 +3315,23 @@ async fn verify_action(
     let (baseline, encoded) = match existing_baseline {
         Some(frozen) => (frozen, None),
         None => {
-            let fresh = sweep::snapshot_baseline(&pool, &project.id, metric, dir, verified_at)
+            // The windows frozen at Start, when the owner started it; the
+            // after-windows start the day after now, the ship day. The
+            // pre-registered claim always wins over the plan's.
+            let start = json_col::<TrackingRecord>(action.tracking_json.as_deref())
+                .and_then(|t| t.baseline);
+            let mut spec = tracking::spec_for(&action, goal_event(&project).as_deref())
+                .unwrap_or_else(|_| tracking::MeasureSpec {
+                    metric: metric.clone(),
+                    dir,
+                    scope: None,
+                    guardrails: Vec::new(),
+                });
+            spec.metric = metric.clone();
+            spec.dir = dir;
+            let spec =
+                sweep::complete_spec(&pool, &project.id, spec, verified_at.date_naive()).await;
+            let fresh = sweep::baseline_at_verify(&pool, &project.id, &spec, start, verified_at)
                 .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             let encoded = serde_json::to_string(&fresh)
@@ -3028,6 +3339,10 @@ async fn verify_action(
             (fresh, Some(encoded))
         }
     };
+    let scope_json = baseline
+        .scope
+        .as_ref()
+        .and_then(|scope| serde_json::to_string(scope).ok());
 
     let stamped_at = verified_at.to_rfc3339();
     let updated = growth_store::record_verification(
@@ -3038,6 +3353,7 @@ async fn verify_action(
             baseline_json: encoded.as_deref(),
             commit: outcome.commit.as_deref(),
             detail: outcome.detail.as_deref(),
+            scope_json: scope_json.as_deref(),
             ..growth_store::VerificationEvidence::new(verified_by, &stamped_at)
         },
     )
@@ -3099,7 +3415,137 @@ async fn identity_of(pool: &Pool<Sqlite>, row: &growth_store::GrowthActionRow) -
         Some(id) => growth_store::get_review(pool, id).await.ok().flatten(),
         None => None,
     };
-    identity_from(row, outcomes, review.as_ref())
+    let tracking = tracking_view(pool, row).await;
+    identity_from(row, outcomes, review.as_ref(), tracking)
+}
+
+/// Is this action still being measured — verified, with a window still owed?
+fn still_measuring(row: &growth_store::GrowthActionRow) -> bool {
+    row.verified_at.is_some()
+        && matches!(
+            row.status.as_str(),
+            growth_store::STATUS_VERIFIED | growth_store::STATUS_MEASURING
+        )
+}
+
+/// The day an action's last measurement window closes, `YYYY-MM-DD`.
+fn final_window_closes(baseline: &Baseline) -> Option<chrono::NaiveDate> {
+    let pivot = chrono::NaiveDate::parse_from_str(&baseline.pivot, "%Y-%m-%d").ok()?;
+    let last = baseline.windows().last().copied()?;
+    Some(pivot + chrono::Duration::days(i64::from(last)))
+}
+
+/// Where an action's measurement has got to, or `None` for one that was
+/// never started or verified.
+///
+/// Reads the shipped baseline when there is one, else what was frozen at
+/// Start. Whether the events it needs are arriving is read live — only while
+/// the action is still being measured, so a board of finished work costs
+/// nothing extra.
+async fn tracking_view(
+    pool: &Pool<Sqlite>,
+    row: &growth_store::GrowthActionRow,
+) -> Option<TrackingView> {
+    let record: Option<TrackingRecord> = json_col(row.tracking_json.as_deref());
+    let shipped: Option<Baseline> = json_col(row.baseline_json.as_deref());
+    let started_at = row
+        .started_at
+        .clone()
+        .or_else(|| record.as_ref().map(|r| r.started_at.clone()));
+    let baseline = shipped
+        .clone()
+        .or_else(|| record.as_ref().and_then(|r| r.baseline.clone()));
+    let Some(b) = baseline else {
+        // Started, but nothing could be frozen: say why.
+        let record = record?;
+        return Some(TrackingView {
+            metric: row.target_metric.clone().unwrap_or_default(),
+            metric_label: row
+                .target_metric
+                .as_deref()
+                .and_then(|m| TargetMetric::parse(m).ok())
+                .map(|m| m.label())
+                .unwrap_or_default(),
+            dir: row.target_dir.clone().unwrap_or_default(),
+            started_at,
+            not_measurable: record.not_measurable,
+            ..Default::default()
+        });
+    };
+    let pivot = chrono::NaiveDate::parse_from_str(&b.pivot, "%Y-%m-%d").ok();
+    let measuring = still_measuring(row);
+    let mut events: Vec<EventStatus> = b
+        .events_needed
+        .iter()
+        .map(|e| EventStatus {
+            event: e.clone(),
+            new_with_change: b.events_missing_before.contains(e),
+            arriving: None,
+            count: 0,
+            first_seen: None,
+        })
+        .collect();
+    let mut waiting_for = Vec::new();
+    let mut not_measurable = if shipped.is_some() {
+        None
+    } else {
+        b.not_measurable.clone()
+    };
+    if let (Some(pivot), true) = (pivot, measuring) {
+        if let Ok(arrivals) =
+            growth_metrics::event_arrivals(pool, &row.project_id, &b.events_needed, pivot).await
+        {
+            for (status, arrival) in events.iter_mut().zip(arrivals) {
+                status.arriving = Some(arrival.count > 0);
+                status.count = arrival.count;
+                status.first_seen = arrival.first_seen;
+            }
+        }
+        if let Ok(Some(block)) = sweep::blocker(pool, &row.project_id, &b, pivot).await {
+            if block.waiting_for.is_empty() {
+                not_measurable = Some(block.reason);
+            } else {
+                waiting_for = block.waiting_for;
+            }
+        }
+    }
+    Some(TrackingView {
+        metric: b.metric.canonical(),
+        metric_label: b.metric.label(),
+        dir: b.dir.as_str().to_string(),
+        scope: b.scope.as_ref().map(MetricScope::label),
+        started_at,
+        baseline_frozen_at: b
+            .frozen_at_start
+            .clone()
+            .or_else(|| Some(b.taken_at.clone())),
+        frozen_at_start: b.frozen_at_start.is_some(),
+        baseline: b.before.iter().next_back().map(|(days, w)| BaselineWindow {
+            window_days: *days,
+            start: w.start.clone(),
+            end: w.end.clone(),
+            value: w.value,
+            denominator: w.denominator,
+        }),
+        shipped_at: shipped.as_ref().and(row.verified_at.clone()),
+        measuring_from: pivot.map(|p| p.format("%Y-%m-%d").to_string()),
+        start_gap_days: b.start_gap_days,
+        final_window_closes: final_window_closes(&b).map(|d| d.format("%Y-%m-%d").to_string()),
+        guardrails: b
+            .guardrails
+            .iter()
+            .map(|g| GuardrailView {
+                metric: g.metric.canonical(),
+                label: g.metric.label(),
+                must_not: g.must_not.as_str().to_string(),
+                defaulted: g.defaulted,
+            })
+            .collect(),
+        events,
+        waiting_for,
+        not_measurable,
+        note: b.note.clone(),
+    })
 }
 
 /// The one place an `ActionIdentity` is assembled, so the board (which reads
@@ -3108,8 +3554,11 @@ fn identity_from(
     row: &growth_store::GrowthActionRow,
     outcomes: Vec<OutcomeView>,
     review: Option<&growth_store::GrowthReviewRow>,
+    tracking: Option<TrackingView>,
 ) -> ActionIdentity {
     ActionIdentity {
+        tracking,
+        calibration: json_col(row.calibration_json.as_deref()),
         id: row.id.clone(),
         status: row.status.clone(),
         target_metric: row.target_metric.clone(),
@@ -3177,6 +3626,10 @@ struct GrowthProjectResults {
     hindered: usize,
     no_effect: usize,
     inconclusive: usize,
+    /// Ended without a reading: the events it needed never arrived.
+    not_measurable: usize,
+    /// Started (Send or Start) and not yet shipped: tracked from Start.
+    started: usize,
     actions: Vec<GrowthResultRowView>,
 }
 
@@ -3213,6 +3666,9 @@ struct GrowthFleetResults {
     hindered: usize,
     no_effect: usize,
     inconclusive: usize,
+    not_measurable: usize,
+    /// Grow's predicted lifts against what was measured.
+    calibration: Option<calibration::CalibrationSummary>,
     categories: Vec<GrowthCategorySummary>,
     recent: Vec<GrowthResultRowView>,
     /// Last 12 weeks, padded with zeros, so two verdicts look like two spikes.
@@ -3276,22 +3732,32 @@ pub(crate) async fn fleet_outcome_rows(pool: &Pool<Sqlite>) -> Vec<FleetJoin> {
     kept
 }
 
-fn tally_verdicts(rows: &[FleetJoin]) -> (usize, usize, usize, usize, usize) {
-    let mut helped = 0;
-    let mut hindered = 0;
-    let mut no_effect = 0;
-    let mut inconclusive = 0;
+/// Fleet verdict counts, one per action.
+#[derive(Debug, Default, PartialEq)]
+struct Tally {
+    projects: usize,
+    helped: usize,
+    hindered: usize,
+    no_effect: usize,
+    inconclusive: usize,
+    not_measurable: usize,
+}
+
+fn tally_verdicts(rows: &[FleetJoin]) -> Tally {
+    let mut t = Tally::default();
     let mut projects = HashSet::new();
     for row in rows {
         projects.insert(row.7.clone());
         match row.2.as_str() {
-            "helped" => helped += 1,
-            "hindered" => hindered += 1,
-            "no_effect" => no_effect += 1,
-            _ => inconclusive += 1,
+            "helped" => t.helped += 1,
+            "hindered" => t.hindered += 1,
+            "no_effect" => t.no_effect += 1,
+            "not_measurable" => t.not_measurable += 1,
+            _ => t.inconclusive += 1,
         }
     }
-    (projects.len(), helped, hindered, no_effect, inconclusive)
+    t.projects = projects.len();
+    t
 }
 
 fn category_summaries(rows: &[FleetJoin]) -> Vec<GrowthCategorySummary> {
@@ -3529,6 +3995,12 @@ async fn project_results(
     let rows = growth_store::list_for_project(pool, &project.id)
         .await
         .unwrap_or_default();
+    // Started (Send or Start) and not yet shipped: already tracked, since
+    // the baseline is frozen at Start, but not implemented yet.
+    let started = rows
+        .iter()
+        .filter(|r| r.status == growth_store::STATUS_IN_PROGRESS)
+        .count();
     let implemented_rows: Vec<_> = rows
         .into_iter()
         .filter(|r| is_implemented(&r.status))
@@ -3542,6 +4014,7 @@ async fn project_results(
     let mut hindered = 0;
     let mut no_effect = 0;
     let mut inconclusive = 0;
+    let mut not_measurable = 0;
     let mut measuring = 0;
     let mut judged = 0;
     let mut actions = Vec::new();
@@ -3558,6 +4031,7 @@ async fn project_results(
                 "helped" => helped += 1,
                 "hindered" => hindered += 1,
                 "no_effect" => no_effect += 1,
+                "not_measurable" => not_measurable += 1,
                 _ => inconclusive += 1,
             }
             actions.push(fleet_row_view(outcome));
@@ -3589,6 +4063,8 @@ async fn project_results(
         hindered,
         no_effect,
         inconclusive,
+        not_measurable,
+        started,
         actions,
     }
 }
@@ -3603,7 +4079,9 @@ async fn get_results(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let fleet_rows = fleet_outcome_rows(&pool).await;
-    let (projects, helped, hindered, no_effect, inconclusive) = tally_verdicts(&fleet_rows);
+    let tally = tally_verdicts(&fleet_rows);
+    let calibration_summary =
+        calibration::summarize(&calibration::load(&pool).await.unwrap_or_default());
     let mut recent: Vec<_> = fleet_rows.iter().map(fleet_row_view).collect();
     recent.sort_by(|a, b| b.judged_at.cmp(&a.judged_at));
     recent.truncate(12);
@@ -3618,11 +4096,16 @@ async fn get_results(
         .collect();
     let (trend, by_project) = build_growth_trend(&seeds, chrono::Utc::now().date_naive());
     let fleet = GrowthFleetResults {
-        projects,
-        helped,
-        hindered,
-        no_effect,
-        inconclusive,
+        projects: tally.projects,
+        helped: tally.helped,
+        hindered: tally.hindered,
+        no_effect: tally.no_effect,
+        inconclusive: tally.inconclusive,
+        not_measurable: tally.not_measurable,
+        calibration: calibration_summary
+            .overall
+            .is_some()
+            .then_some(calibration_summary),
         categories: category_summaries(&fleet_rows),
         recent,
         trend,
@@ -4107,6 +4590,11 @@ mod tests {
                     .to_string(),
             ),
             learning: Some("Previously tried on this project (1 measured action):\n".to_string()),
+            calibration: Some(
+                "YOUR PAST PREDICTIONS VS MEASURED OUTCOMES (2 judged actions across this owner's \
+                 projects)\n"
+                    .to_string(),
+            ),
             pooled: Some(
                 "Across your other active projects, by category (one measured action per row, \
                  longest window):\n"
@@ -6058,6 +6546,357 @@ mod tests {
                 None,
                 "a review that panicked must not leave the panel spinning forever"
             );
+        }
+    }
+
+    /// Phase 4: every action is tracked from the moment the owner starts it.
+    mod self_measuring {
+        use super::*;
+        use permagent::projects::CreateProject;
+        use permagent::session::spectral_schema::init_spectral_db;
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        async fn pool() -> Pool<Sqlite> {
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .unwrap();
+            init_spectral_db(&pool).await.unwrap();
+            pool
+        }
+
+        async fn project(pool: &Pool<Sqlite>, name: &str) -> Project {
+            permagent::projects::create_project(
+                pool,
+                CreateProject {
+                    name: name.to_string(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+        }
+
+        /// Sixty days of /signup traffic ending yesterday, two signups a day.
+        async fn traffic(pool: &Pool<Sqlite>, project_id: &str) {
+            let today = chrono::Utc::now().date_naive();
+            for back in 1..=60 {
+                let day = today - chrono::Duration::days(back);
+                for i in 0..20 {
+                    let session = format!("{day}-s{i}");
+                    sqlx::query(
+                        "INSERT INTO analytics_events
+                            (project_id, kind, path, visitor_hash, session_id, is_bot, created_at)
+                         VALUES (?1, 'pageview', '/signup', ?2, ?2, 0, ?3)",
+                    )
+                    .bind(project_id)
+                    .bind(&session)
+                    .bind(format!("{day}T10:00:00Z"))
+                    .execute(pool)
+                    .await
+                    .unwrap();
+                    if i < 2 {
+                        sqlx::query(
+                            "INSERT INTO analytics_events
+                                (project_id, kind, path, name, visitor_hash, session_id, is_bot,
+                                 created_at)
+                             VALUES (?1, 'event', '/signup', 'signup_complete', ?2, ?2, 0, ?3)",
+                        )
+                        .bind(project_id)
+                        .bind(&session)
+                        .bind(format!("{day}T10:05:00Z"))
+                        .execute(pool)
+                        .await
+                        .unwrap();
+                    }
+                }
+            }
+        }
+
+        async fn seeded(
+            pool: &Pool<Sqlite>,
+            project_id: &str,
+            title: &str,
+            plan: serde_json::Value,
+            target: Option<(&str, &str)>,
+        ) -> growth_store::GrowthActionRow {
+            growth_store::upsert_suggested(
+                pool,
+                project_id,
+                &ActionSeed {
+                    title: title.into(),
+                    recommendation: format!("recommendation for {title}"),
+                    category: Some("conversion".into()),
+                    artifact_kind: Some("prompt".into()),
+                    artifact: None,
+                    target_metric: target.map(|(m, _)| m.to_string()),
+                    target_dir: target.map(|(_, d)| d.to_string()),
+                    detail: Some(ActionDetail {
+                        measurement_plan_json: Some(plan.to_string()),
+                        ..Default::default()
+                    }),
+                },
+            )
+            .await
+            .unwrap()
+        }
+
+        /// Items 2 and 3: Start pre-registers the plan's real claim (here
+        /// upgrading the proxy a phase-3 row had to settle for), its scope,
+        /// and freezes the baseline then — and the claim cannot be changed
+        /// afterwards.
+        #[tokio::test]
+        async fn starting_an_action_freezes_its_baseline_and_pre_registers_the_plan() {
+            let pool = pool().await;
+            let project = project(&pool, "Evntally").await;
+            traffic(&pool, &project.id).await;
+            let row = seeded(
+                &pool,
+                &project.id,
+                "Shorten the signup form",
+                serde_json::json!({
+                    "metric": "conversion_rate", "event": "signup_complete", "dir": "up",
+                    "scope": "page:/signup", "windows": [14, 28],
+                    "proxy": {"metric": "bounce_rate", "dir": "down"},
+                    "guardrail": {"metric": "sessions", "mustNot": "fall"}, "notes": []
+                }),
+                Some(("bounce_rate", "down")),
+            )
+            .await;
+            let started = growth_store::set_status(
+                &pool,
+                &project.id,
+                &row.id,
+                growth_store::STATUS_IN_PROGRESS,
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let tracked = start_tracking(&pool, &project, &started)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                tracked.target_metric.as_deref(),
+                Some("conversion_rate:signup_complete")
+            );
+            assert_eq!(tracked.target_dir.as_deref(), Some("up"));
+            let scope: MetricScope =
+                serde_json::from_str(tracked.target_scope.as_deref().unwrap()).unwrap();
+            assert_eq!(scope.path.as_deref(), Some("/signup"));
+
+            let record: TrackingRecord =
+                serde_json::from_str(tracked.tracking_json.as_deref().unwrap()).unwrap();
+            let frozen = record.baseline.as_ref().unwrap();
+            assert!(frozen.frozen_at_start.is_some());
+            assert!(frozen.pivot.is_empty(), "not shipped yet");
+            assert_eq!(frozen.events_needed, vec!["signup_complete".to_string()]);
+            assert!(frozen.events_missing_before.is_empty());
+            // 20 sessions a day, 2 converting: 10%.
+            let w28 = &frozen.before[&28];
+            assert_eq!(w28.denominator, 560.0);
+            assert!((w28.value - 0.1).abs() < 1e-9, "{w28:?}");
+            // The plan's guardrail plus the page's bounce rate.
+            let guards: Vec<String> = frozen
+                .guardrails
+                .iter()
+                .map(|g| g.metric.canonical())
+                .collect();
+            assert_eq!(guards, vec!["sessions", "bounce_rate"]);
+
+            let identity = identity_of(&pool, &tracked).await;
+            let view = identity.tracking.unwrap();
+            assert!(view.frozen_at_start);
+            assert_eq!(view.metric_label, "conversion to signup_complete");
+            assert_eq!(view.scope.as_deref(), Some("sessions viewing /signup"));
+            assert_eq!(view.baseline.as_ref().unwrap().window_days, 28);
+            assert!(view.shipped_at.is_none() && view.measuring_from.is_none());
+            assert_eq!(view.guardrails.len(), 2);
+
+            // Frozen at Start: the claim cannot be changed now…
+            let refused =
+                reject_late_reregistration(&tracked, Some((TargetMetric::Sessions, TargetDir::Up)));
+            assert_eq!(refused.unwrap_err().0, StatusCode::CONFLICT);
+            // …but re-sending the same claim is an idempotent retry.
+            assert!(reject_late_reregistration(
+                &tracked,
+                Some((
+                    TargetMetric::parse("conversion_rate:signup_complete").unwrap(),
+                    TargetDir::Up
+                )),
+            )
+            .is_ok());
+
+            // A second Start cannot move the freeze.
+            let again = start_tracking(&pool, &project, &tracked)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(again.tracking_json, tracked.tracking_json);
+        }
+
+        /// A plan no number can grade is still started — with the reason —
+        /// rather than promising a verdict it will never get.
+        #[tokio::test]
+        async fn a_qualitative_plan_is_started_with_its_reason_not_a_promise() {
+            let pool = pool().await;
+            let project = project(&pool, "Kinrows").await;
+            let row = seeded(
+                &pool,
+                &project.id,
+                "Watch ten replays of the checkout",
+                serde_json::json!({
+                    "metric": "qualitative", "qualitativeCheck": "10 replays", "windows": [],
+                    "notes": []
+                }),
+                None,
+            )
+            .await;
+            let tracked = start_tracking(&pool, &project, &row)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(tracked.target_metric.is_none());
+            let view = identity_of(&pool, &tracked).await.tracking.unwrap();
+            assert!(
+                view.not_measurable
+                    .as_deref()
+                    .unwrap()
+                    .contains("qualitative"),
+                "{view:?}"
+            );
+        }
+
+        /// Item 6 on the card: an action about to ship on pages already being
+        /// measured says so, with the date that measurement ends. One on other
+        /// pages does not.
+        #[tokio::test]
+        async fn a_card_on_pages_being_measured_says_shipping_now_would_confound_both() {
+            let pool = pool().await;
+            let project = project(&pool, "Evntally").await;
+            let measured = seeded(
+                &pool,
+                &project.id,
+                "Signup form, measured",
+                serde_json::json!({"metric": "sessions", "dir": "up", "windows": [], "notes": []}),
+                Some(("sessions", "up")),
+            )
+            .await;
+            let baseline = serde_json::json!({
+                "metric": "conversion_rate:signup_complete", "dir": "up",
+                "pivot": "2026-11-10", "takenAt": "2026-11-09T00:00:00Z",
+                "before": {}, "weekly": [], "earliestEvent": null,
+                "scope": {"path": "/signup", "entry": false}
+            })
+            .to_string();
+            growth_store::record_verification(
+                &pool,
+                &project.id,
+                &measured.id,
+                growth_store::VerificationEvidence {
+                    baseline_json: Some(&baseline),
+                    scope_json: Some(r#"{"path":"/signup","entry":false}"#),
+                    ..growth_store::VerificationEvidence::new(
+                        growth_store::VERIFIED_BY_GIT,
+                        "2026-11-09T12:00:00Z",
+                    )
+                },
+            )
+            .await
+            .unwrap();
+            seeded(
+                &pool,
+                &project.id,
+                "Add social proof to signup",
+                serde_json::json!({"metric": "sessions", "dir": "up", "scope": "page:/signup",
+                                   "windows": [], "notes": []}),
+                None,
+            )
+            .await;
+            seeded(
+                &pool,
+                &project.id,
+                "Answer-first blog intros",
+                serde_json::json!({"metric": "sessions", "dir": "up", "scope": "entry:/blog/*",
+                                   "windows": [], "notes": []}),
+                None,
+            )
+            .await;
+
+            let board = render_board(&pool, &project.id, &ActionsCache::default()).await;
+            let card = |title: &str| {
+                board
+                    .active
+                    .iter()
+                    .find(|a| a.title == title)
+                    .unwrap_or_else(|| panic!("{title} not on the board"))
+                    .clone()
+            };
+            let same = card("Add social proof to signup");
+            assert_eq!(same.overlap.len(), 1, "{:?}", same.overlap);
+            assert_eq!(same.overlap[0].title, "Signup form, measured");
+            assert_eq!(same.overlap[0].until, "2026-12-08");
+            assert_eq!(same.overlap[0].scope, "sessions viewing /signup");
+            assert!(card("Answer-first blog intros").overlap.is_empty());
+
+            let tracked = &board.tracking[0];
+            let view = tracked
+                .identity
+                .as_ref()
+                .unwrap()
+                .tracking
+                .as_ref()
+                .unwrap();
+            assert_eq!(view.measuring_from.as_deref(), Some("2026-11-10"));
+            assert_eq!(view.final_window_closes.as_deref(), Some("2026-12-08"));
+            assert!(view.shipped_at.is_some());
+            assert!(!view.frozen_at_start);
+        }
+
+        /// The card reads the interval and the guardrails off the outcome.
+        #[tokio::test]
+        async fn an_outcome_carries_its_interval_and_guardrails_to_the_card() {
+            let pool = pool().await;
+            let project = project(&pool, "Evntally").await;
+            let row = seeded(
+                &pool,
+                &project.id,
+                "Ads",
+                serde_json::json!({"metric": "sessions", "dir": "up", "windows": [], "notes": []}),
+                Some(("sessions", "up")),
+            )
+            .await;
+            let detail = serde_json::json!({
+                "intervalPct": [0.12, 0.38],
+                "primaryVerdict": "helped",
+                "guardrails": [{
+                    "metric": "bounce_rate", "label": "bounce_rate", "mustNot": "rise",
+                    "before": 0.5, "after": 0.7, "beforeN": 1400.0, "afterN": 2100.0,
+                    "deltaPct": 0.4, "thresholdPct": 0.08, "breached": true, "informative": true
+                }]
+            })
+            .to_string();
+            sqlx::query(
+                "INSERT INTO growth_action_outcomes
+                    (action_id, window_days, before_json, after_json, delta_pct, verdict,
+                     rationale, confounders, judged_at, detail_json)
+                 VALUES (?1, 7, '{}', '{}', 0.25, 'hindered', 'r', NULL,
+                         '2026-09-10T00:00:00Z', ?2)",
+            )
+            .bind(&row.id)
+            .bind(&detail)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let views = outcome_views(&pool, &row.id).await;
+            assert_eq!(views[0].interval_pct, Some([0.12, 0.38]));
+            assert_eq!(views[0].primary_verdict.as_deref(), Some("helped"));
+            assert!(views[0].guardrails[0].breached);
+            let json = serde_json::to_value(&views[0]).unwrap();
+            assert_eq!(json["guardrails"][0]["mustNot"], "rise");
+            assert_eq!(json["primaryVerdict"], "helped");
         }
     }
 }

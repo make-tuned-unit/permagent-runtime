@@ -4882,6 +4882,24 @@ pub async fn apply_growth_actions_schema(pool: &Pool<Sqlite>) -> Result<()> {
             "quick_wins_json",
             "ALTER TABLE growth_actions ADD COLUMN quick_wins_json TEXT",
         ),
+        // SELF-MEASURING ACTIONS (Grow phase 4, investigation §7.5 and the
+        // owner's decision §12.1). The pages a change reaches (`target_scope`,
+        // which also decides whether two changes confound each other), what
+        // was frozen the moment the owner started it (`tracking_json`: the
+        // baseline, guardrails and the events the plan needs), and Grow's
+        // predicted lift graded against the outcome (`calibration_json`).
+        (
+            "target_scope",
+            "ALTER TABLE growth_actions ADD COLUMN target_scope TEXT",
+        ),
+        (
+            "tracking_json",
+            "ALTER TABLE growth_actions ADD COLUMN tracking_json TEXT",
+        ),
+        (
+            "calibration_json",
+            "ALTER TABLE growth_actions ADD COLUMN calibration_json TEXT",
+        ),
     ] {
         let has_column: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pragma_table_info('growth_actions') WHERE name = ?",
@@ -4919,6 +4937,19 @@ pub async fn apply_growth_actions_schema(pool: &Pool<Sqlite>) -> Result<()> {
     )
     .execute(pool)
     .await?;
+    // Phase 4: the interval, the guardrails read and the primary verdict
+    // before a guardrail overrode it, JSON. Same every-boot guarded ADD
+    // COLUMN as above; NULL on every verdict written before it.
+    let has_detail: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('growth_action_outcomes') WHERE name = 'detail_json'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_detail == 0 {
+        sqlx::query("ALTER TABLE growth_action_outcomes ADD COLUMN detail_json TEXT")
+            .execute(pool)
+            .await?;
+    }
 
     // One row per press of Review: what data it read (the window, and
     // `data_through`, the newest event it could see), whether the fresh pull
