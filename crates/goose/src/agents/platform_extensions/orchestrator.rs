@@ -88400,11 +88400,11 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         );
     }
 
-    /// Empty diff + `NO_CHANGE_NEEDED` + REQUEST_CHANGES: the no-diff failure,
-    /// with the reviewer's findings in the retry brief.
+    /// Empty diff + `NO_CHANGE_NEEDED` + REQUEST_CHANGES with a finding: the
+    /// review repair round (step 2), with the reviewer's findings in the brief.
     #[tokio::test]
     #[serial_test::serial(headless_dispatch_policy, routing_env)]
-    async fn no_change_claim_rejected_is_a_no_diff_failure_with_the_findings() {
+    async fn no_change_claim_rejected_with_findings_gets_the_review_repair_round() {
         let _policy = take_headless_dispatch_policy_for_test();
         no_change_policy();
         let _env = no_change_env(None, None);
@@ -88424,7 +88424,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let meta = x4_meta(&pool, &card.id).await;
         assert_eq!(
             meta[single_owner::FAILURE_KEY]["kind"],
-            "no_candidate_diff",
+            "review_requested_changes",
             "{meta}"
         );
         let summary = meta[single_owner::FAILURE_KEY]["summary"]
@@ -88447,10 +88447,42 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let brief = single_owner::brief(&card);
         assert!(brief.starts_with(NO_CHANGE_ISSUE), "{brief}");
         assert!(
+            brief.contains("The independent review of your previous attempt did not approve it"),
+            "{brief}"
+        );
+        assert!(
             brief.contains("did not confirm the goal is already met"),
             "{brief}"
         );
         assert!(brief.contains("RATE_LIMIT export"), "{brief}");
+    }
+
+    /// Empty diff + `NO_CHANGE_NEEDED` + REQUEST_CHANGES with no finding: the
+    /// reviewer named nothing to repair, so it stays the no-diff failure.
+    #[tokio::test]
+    #[serial_test::serial(headless_dispatch_policy, routing_env)]
+    async fn no_change_claim_rejected_without_findings_is_a_no_diff_failure() {
+        let _policy = take_headless_dispatch_policy_for_test();
+        no_change_policy();
+        let _env = no_change_env(None, None);
+        let _pipeline = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
+        let _score = acceptance_wiring::stub_reviewer_score(Some(0.0), vec![]);
+        let (_tmp, repo, baseline, pool, card) =
+            no_change_fixture("no-change-rejected-bare", NO_CHANGE_CLAIM_MESSAGE).await;
+        acceptance_wiring::settle_single_owner_attempt(&pool, &card, true)
+            .await
+            .unwrap();
+        assert_eq!(acceptance_wiring::reviewer_score_calls(), 1);
+        assert_ne!(state_binding_of(&pool, &card.id).await, "complete");
+        assert_eq!(git_v1(&repo, &["rev-parse", "HEAD"]), baseline);
+        let meta = x4_meta(&pool, &card.id).await;
+        assert_eq!(
+            meta[single_owner::FAILURE_KEY]["kind"],
+            "no_candidate_diff",
+            "{meta}"
+        );
+        assert!(meta[single_owner::REVIEW_REPAIR_KEY].is_null(), "{meta}");
+        assert_eq!(meta["no_change_review"]["outcome"], "not_confirmed");
     }
 
     /// Empty diff, no marker: exactly today's no-diff failure; the reviewer is

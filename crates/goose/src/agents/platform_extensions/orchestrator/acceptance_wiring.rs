@@ -2140,9 +2140,19 @@ async fn settle_claimed_single_owner_attempt(
         // (`NO_CHANGE_NEEDED`); the review ladder verifies the claim. Without
         // the claim (or in a benchmark run) this is the no-diff failure as
         // before.
+        let mut failure = single_owner::Failure::NoDiff;
         match verify_no_change_claim(pool, &fresh, &dir, &tip, auto_land_allowed).await {
             NoChangeSettle::NotClaimed => {}
-            NoChangeSettle::NotVerified(lines) => facts.extend(lines),
+            NoChangeSettle::NotVerified { lines, concrete } => {
+                // A claim the reviewer rejected by naming what is missing is as
+                // concrete as a REQUEST_CHANGES on a change: it gets the same
+                // one review repair round (step 2), whose brief carries the
+                // findings. Without findings it stays the no-diff failure.
+                if concrete && single_owner::repair_available(&fresh.metadata_json) {
+                    failure = single_owner::Failure::ReviewRequestedChanges;
+                }
+                facts.extend(lines);
+            }
             NoChangeSettle::Verified { record, trunk } => {
                 return complete_verified_no_change(
                     pool,
@@ -2155,8 +2165,7 @@ async fn settle_claimed_single_owner_attempt(
                 .await;
             }
         }
-        return single_owner::fail_attempt(pool, &fresh, single_owner::Failure::NoDiff, &facts)
-            .await;
+        return single_owner::fail_attempt(pool, &fresh, failure, &facts).await;
     }
     let coordinator =
         headless_dispatch_policy_config().map(|config| config.coordinator_session_id.clone());
@@ -2274,9 +2283,10 @@ pub(super) fn no_change_verification_active(auto_land: bool) -> bool {
 enum NoChangeSettle {
     /// No claim (or verification is off): the ordinary no-diff failure.
     NotClaimed,
-    /// A claim that was not verified; the lines join the no-diff failure's
-    /// facts, so the retry brief says what the reviewer found missing.
-    NotVerified(Vec<String>),
+    /// A claim that was not verified; the lines join the failure's facts, so
+    /// the retry brief says what the reviewer found missing. `concrete`: the
+    /// reviewer named supported findings, which earns the review repair round.
+    NotVerified { lines: Vec<String>, concrete: bool },
     /// The final reviewer APPROVEd the claim. `record` goes on the card;
     /// `trunk` is the trunk head the attempt's head is already part of.
     Verified {
@@ -2580,7 +2590,10 @@ async fn verify_no_change_claim(
              file:line that meets each part of the goal, or implement what is missing"
         );
         record_no_change_review(pool, &card.id, not_reviewed(why.clone())).await;
-        return NoChangeSettle::NotVerified(vec![why]);
+        return NoChangeSettle::NotVerified {
+            lines: vec![why],
+            concrete: false,
+        };
     }
     let trunk = match commits_unlanded_at_trunk(pool, card, dir).await {
         Ok((0, trunk)) => trunk,
@@ -2590,7 +2603,10 @@ async fn verify_no_change_claim(
                  it was not reviewed as a no-change completion"
             );
             record_no_change_review(pool, &card.id, not_reviewed(why.clone())).await;
-            return NoChangeSettle::NotVerified(vec![why]);
+            return NoChangeSettle::NotVerified {
+                lines: vec![why],
+                concrete: false,
+            };
         }
         Err(e) => {
             let why = format!(
@@ -2598,7 +2614,10 @@ async fn verify_no_change_claim(
                  ({e}), so the claim was not reviewed"
             );
             record_no_change_review(pool, &card.id, not_reviewed(why.clone())).await;
-            return NoChangeSettle::NotVerified(vec![why]);
+            return NoChangeSettle::NotVerified {
+                lines: vec![why],
+                concrete: false,
+            };
         }
     };
     let clean = git_in_worktree(dir, &["status", "--porcelain"])
@@ -2609,7 +2628,10 @@ async fn verify_no_change_claim(
             "{CLAIMED}, but its worktree holds uncommitted changes, so the claim was not reviewed"
         );
         record_no_change_review(pool, &card.id, not_reviewed(why.clone())).await;
-        return NoChangeSettle::NotVerified(vec![why]);
+        return NoChangeSettle::NotVerified {
+            lines: vec![why],
+            concrete: false,
+        };
     }
     let body = no_change_claim_body(dir, tip, &claim).await;
     let coordinator =
@@ -2666,7 +2688,10 @@ async fn verify_no_change_claim(
             .iter()
             .map(|finding| format!("- {finding}")),
     );
-    NoChangeSettle::NotVerified(lines)
+    NoChangeSettle::NotVerified {
+        lines,
+        concrete: !verdict.findings.is_empty(),
+    }
 }
 
 /// Complete a goal whose no-change claim the final reviewer APPROVEd: Review
