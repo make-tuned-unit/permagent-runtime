@@ -386,6 +386,16 @@ const TELEMETRY_ROW_CAP: i64 = 50_000;
 /// Pages per v3 signal handed to the diagnosis (it reports at most three).
 const TELEMETRY_PAGES: usize = 8;
 
+/// A numeric property as REAL, or NULL. A bare CAST would read a string
+/// ("fast") as 0.0 — a perfect score — so only JSON numbers count. `field`
+/// is one of the fixed names below, never input.
+fn number_sql(field: &str) -> String {
+    format!(
+        "CASE WHEN json_type(properties, '$.{field}') IN ('integer', 'real') \
+         THEN CAST(json_extract(properties, '$.{field}') AS REAL) END"
+    )
+}
+
 /// Distinct human sessions with a pageview on `path` in the window.
 async fn sessions_viewing(
     pool: &Pool<Sqlite>,
@@ -437,8 +447,9 @@ async fn telemetry(
     }
 
     // ── Core Web Vitals, by page and site-wide by device ──
-    // CAST so an integer and a real decode alike; a missing field is NULL.
+    // REAL so an integer and a real decode alike; a missing field is NULL.
     let device = if has_device { "device" } else { "NULL" };
+    let (lcp, inp, cls) = (number_sql("lcp"), number_sql("inp"), number_sql("cls"));
     let vitals: Vec<(
         String,
         Option<String>,
@@ -446,17 +457,15 @@ async fn telemetry(
         Option<f64>,
         Option<f64>,
     )> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT path, {device},
-                    CAST(json_extract(properties, '$.lcp') AS REAL),
-                    CAST(json_extract(properties, '$.inp') AS REAL),
-                    CAST(json_extract(properties, '$.cls') AS REAL)
+        "SELECT path, {device}, {lcp}, {inp}, {cls}
                FROM analytics_events
               WHERE project_id = ?1 AND is_bot = 0 AND kind = 'event' AND name = 'web_vitals'
                 AND created_at >= ?2 AND created_at < ?3
               ORDER BY id DESC
               LIMIT {TELEMETRY_ROW_CAP}"
     )))
-    // `device` is one of two literals above; every value is bound.
+    // `device` is one of two literals and the rest come from `number_sql`
+    // over fixed names; every value is bound.
     .bind(project_id)
     .bind(from)
     .bind(to)
@@ -493,11 +502,10 @@ async fn telemetry(
     vitals_pages.truncate(TELEMETRY_PAGES);
 
     // ── Engagement per page ──
+    let (active, scroll) = (number_sql("active_ms"), number_sql("scroll"));
     let visits: Vec<(String, Option<f64>, Option<f64>)> =
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT path,
-                    CAST(json_extract(properties, '$.active_ms') AS REAL),
-                    CAST(json_extract(properties, '$.scroll') AS REAL)
+            "SELECT path, {active}, {scroll}
                FROM analytics_events
               WHERE project_id = ?1 AND is_bot = 0 AND kind = 'event' AND name = 'engagement'
                 AND created_at >= ?2 AND created_at < ?3
@@ -634,14 +642,18 @@ async fn telemetry(
     let mut page_sessions: HashMap<String, i64> = HashMap::new();
     let mut frustration = Vec::with_capacity(clicks.len());
     for (path, kind, element, sessions, count) in clicks {
-        if !page_sessions.contains_key(&path) {
-            let n = sessions_viewing(pool, project_id, from, to, &path)
-                .await
-                .len() as i64;
-            page_sessions.insert(path.clone(), n);
-        }
+        let viewing = match page_sessions.get(&path) {
+            Some(n) => *n,
+            None => {
+                let n = sessions_viewing(pool, project_id, from, to, &path)
+                    .await
+                    .len() as i64;
+                page_sessions.insert(path.clone(), n);
+                n
+            }
+        };
         frustration.push(FrustrationRow {
-            page_sessions: page_sessions.get(&path).copied().unwrap_or(0),
+            page_sessions: viewing,
             path,
             kind,
             element,
@@ -1400,6 +1412,14 @@ mod tests {
                 None,
             ),
         ]);
+        // A pre-v3 row with a string where a number belongs is not a 0 ms load.
+        rows.push(telemetry_row(
+            "c6",
+            "web_vitals",
+            "/checkout",
+            serde_json::json!({ "lcp": "fast" }),
+            None,
+        ));
         rows.push(Row {
             bot: true,
             ..telemetry_row(
@@ -1431,7 +1451,11 @@ mod tests {
             .iter()
             .find(|v| v.scope == "/checkout")
             .unwrap();
-        assert_eq!(page.lcp_ms.len(), 2, "the bot's sample is excluded");
+        assert_eq!(
+            page.lcp_ms.len(),
+            2,
+            "the bot's sample and the string are excluded"
+        );
         assert!(page.lcp_ms.contains(&1800.5));
         assert_eq!(page.inp_ms, vec![180.0]);
         let mobile = t.vitals_site.iter().find(|v| v.scope == "mobile").unwrap();

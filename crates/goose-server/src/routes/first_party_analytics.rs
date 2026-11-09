@@ -425,6 +425,16 @@ async fn project_and_pool(
     Ok((pool, project))
 }
 
+/// Snippet v3's own event names as a SQL list (`'engagement', …`), for the
+/// views that show the site's own events. Fixed literals, never input.
+fn telemetry_names_sql() -> String {
+    classify::TELEMETRY_EVENTS
+        .iter()
+        .map(|n| format!("'{n}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn mint_site_key() -> String {
     let bytes: [u8; 16] = rand::random();
     hex::encode(bytes)
@@ -1397,12 +1407,15 @@ async fn first_party_step_options(
 
     // 200 is a deliberate ceiling, not a round number: it is far past what any
     // real site names by hand, and it keeps a runaway autocapture bug from
-    // rendering a dropdown with ten thousand entries.
+    // rendering a dropdown with ten thousand entries. Snippet v3's own
+    // telemetry is not a funnel step, and would top the list.
+    let telemetry = telemetry_names_sql();
     let events = options(
         &pool,
         &format!(
             "SELECT name, count(*) FROM analytics_events
              WHERE project_id = ?1 AND kind = 'event' AND name IS NOT NULL AND name <> ''
+               AND name NOT IN ({telemetry})
                AND created_at >= datetime('now', ?2){bot_filter}
              GROUP BY name ORDER BY count(*) DESC LIMIT 200"
         ),
@@ -1846,11 +1859,7 @@ async fn first_party_stats(
     // The site's own events. Snippet v3's telemetry (one engagement and one
     // web_vitals event per page) would otherwise fill the whole list; Grow's
     // diagnosis reads it instead.
-    let telemetry = classify::TELEMETRY_EVENTS
-        .iter()
-        .map(|n| format!("'{n}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let telemetry = telemetry_names_sql();
     let top_events = named(
         sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(format!(
             "SELECT coalesce(name, '(unnamed)'), count(*) FROM analytics_events
@@ -3691,6 +3700,26 @@ mod tests {
             1,
         )
         .await;
+        // Snippet v3's own telemetry outnumbers every site event, and is
+        // neither a funnel step nor one of the site's events.
+        for i in 0..5 {
+            insert_event(
+                &pool,
+                &project.id,
+                "event",
+                "/p",
+                Some(if i % 2 == 0 {
+                    "engagement"
+                } else {
+                    "web_vitals"
+                }),
+                Some(&format!("t{i}")),
+                &format!("vt{i}"),
+                &stamp(base, 200 + i),
+                0,
+            )
+            .await;
+        }
 
         let (status, opts) = request(
             &app,
@@ -3713,8 +3742,31 @@ mod tests {
             !names.contains(&"bot_only_event"),
             "bot rows are excluded by default: {names:?}"
         );
+        assert!(
+            !names.contains(&"engagement") && !names.contains(&"web_vitals"),
+            "snippet telemetry is not a funnel step: {names:?}"
+        );
         assert_eq!(opts["paths"][0]["name"], serde_json::json!("/pricing"));
         assert_eq!(opts["includingBots"], serde_json::json!(false));
+
+        let (_, stats) = request(
+            &app,
+            "GET",
+            &format!(
+                "/api/projects/{}/analytics/first_party/stats?days=7",
+                project.id
+            ),
+            None,
+        )
+        .await;
+        let top: Vec<&str> = stats["topEvents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(top.first(), Some(&"cta_click"), "{top:?}");
+        assert!(!top.contains(&"engagement"), "{top:?}");
     }
 
     /// The funnel's numbers have to say what they count and what they left out.

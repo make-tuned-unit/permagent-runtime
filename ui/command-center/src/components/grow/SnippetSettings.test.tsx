@@ -7,7 +7,6 @@
  */
 
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
