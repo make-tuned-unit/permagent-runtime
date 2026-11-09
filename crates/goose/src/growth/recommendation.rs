@@ -655,7 +655,7 @@ fn parse_plan(v: &Value) -> Option<MeasurementPlan> {
                 let prefix =
                     obj.get("entryPathPrefix").is_some() || obj.get("pathPrefix").is_some();
                 let p = if prefix && !p.ends_with('*') {
-                    format!("{}*", p)
+                    format!("{p}*")
                 } else {
                     p
                 };
