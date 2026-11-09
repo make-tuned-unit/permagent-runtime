@@ -960,20 +960,51 @@ pub async fn run_round1(
     out
 }
 
-pub async fn run_round1_parallel(
+/// One member call through the debate's dispatch seam and timeout guard, for
+/// a consultation that brings its own prompts (Grow's, `council::grow`).
+pub async fn call_member(
+    caller: &dyn MemberCaller,
+    member: &Member,
+    kind: CallKind,
+    system: &str,
+    user: &str,
+) -> MemberResult {
+    call_one(caller, member, kind, system, user).await
+}
+
+/// Every member answers `user` under `system`, in parallel, unparsed. The
+/// portfolio's round 1 is this plus its own parse; a consultation with its
+/// own reply shape parses for itself.
+pub async fn run_round_parallel(
     caller: &dyn MemberCaller,
     members: &[Member],
-    brief_markdown: &str,
+    kind: CallKind,
+    system: &str,
+    user: &str,
 ) -> Vec<MemberResult> {
     let handles: Vec<_> = members
         .iter()
         .map(|m| {
             let m = m.clone();
-            let brief = brief_markdown.to_string();
-            async move { call_one(caller, &m, CallKind::Round1, round1_system(), &brief).await }
+            async move { call_one(caller, &m, kind, system, user).await }
         })
         .collect();
-    let mut out = futures::future::join_all(handles).await;
+    futures::future::join_all(handles).await
+}
+
+pub async fn run_round1_parallel(
+    caller: &dyn MemberCaller,
+    members: &[Member],
+    brief_markdown: &str,
+) -> Vec<MemberResult> {
+    let mut out = run_round_parallel(
+        caller,
+        members,
+        CallKind::Round1,
+        round1_system(),
+        brief_markdown,
+    )
+    .await;
     for r in &mut out {
         if r.status == "ok" {
             if let Some(raw) = &r.raw {
@@ -1036,6 +1067,23 @@ pub async fn run_chair(
     round1: &[MemberResult],
     round2: &[MemberResult],
 ) -> Result<ChairReport, String> {
+    let user = render_rounds(brief_markdown, round1, round2);
+    let raw = caller
+        // permagent-dispatch: seam=council_chair_dispatch_v1 class=excluded reason=caller_owned_dispatch authority=council_member_caller
+        .complete_slot(CallKind::Chair, chair, &chair_system(), &user)
+        .await?;
+    let mut report = parse_chair(&raw.text);
+    apply_verdict_gate(caller, chair, &mut report).await;
+    Ok(report)
+}
+
+/// What a chair reads: the brief, then every round-1 take and round-2 reply
+/// with its member and status.
+pub fn render_rounds(
+    brief_markdown: &str,
+    round1: &[MemberResult],
+    round2: &[MemberResult],
+) -> String {
     let mut user = String::from("## Brief\n\n");
     user.push_str(brief_markdown);
     user.push_str("\n\n## Round 1\n\n");
@@ -1060,13 +1108,7 @@ pub async fn run_chair(
             ));
         }
     }
-    let raw = caller
-        // permagent-dispatch: seam=council_chair_dispatch_v1 class=excluded reason=caller_owned_dispatch authority=council_member_caller
-        .complete_slot(CallKind::Chair, chair, &chair_system(), &user)
-        .await?;
-    let mut report = parse_chair(&raw.text);
-    apply_verdict_gate(caller, chair, &mut report).await;
-    Ok(report)
+    user
 }
 
 /// The nag. A chair report whose ruling is absent or unparseable is never

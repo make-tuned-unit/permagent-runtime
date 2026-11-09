@@ -20,6 +20,8 @@ pub mod convene_plan;
 pub mod debate;
 pub mod deliver;
 pub mod due;
+/// Grow's consultation: a debate over one review's candidate actions.
+pub mod grow;
 pub mod membership;
 pub mod plan;
 pub mod preparation;
