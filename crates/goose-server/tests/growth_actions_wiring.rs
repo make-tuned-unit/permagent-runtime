@@ -725,4 +725,154 @@ async fn the_growth_action_lifecycle_holds_through_the_router() {
     assert_eq!(handed_back["goal"]["source"], "inferred", "{handed_back}");
     assert!(handed_back["goal"]["event"].is_null(), "{handed_back}");
     assert!(handed_back["candidates"].is_array(), "{handed_back}");
+
+    // ── A review through the route, behind stub seams (Grow phase 3) ──
+    //
+    // POST /generate spawns the review and answers at once; GET then reports
+    // it running until the spawned task finishes. With the seams installed the
+    // analyst is a stub and the Council is off: nothing here can reach a
+    // provider, and nothing does. What comes back must be the analyst's
+    // validated, ranked set — an invented play ID dropped and counted — with
+    // the header naming the model, the spend against the cap, and why the
+    // Council did not sit.
+    let reviewed = projects::create_project(
+        &pool,
+        CreateProject {
+            name: "Evntally".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    for i in 0..30 {
+        sqlx::query(
+            "INSERT INTO analytics_events (project_id, kind, path, session_id, is_bot)
+             VALUES (?1, 'pageview', '/', ?2, 0)",
+        )
+        .bind(&reviewed.id)
+        .bind(format!("s{}", i % 9))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let stale =
+        growth_store::upsert_suggested(&pool, &reviewed.id, &seed("Rewrite the homepage hero"))
+            .await
+            .unwrap();
+    let rec = |title: &str, play: &str| {
+        serde_json::json!({
+            "title": title,
+            "bucket": "traffic",
+            "category": "acquisition",
+            "hypothesis": "The pages that should earn search traffic are not indexable.",
+            "change": format!("recommendation for {title}"),
+            "evidence": "30 pageviews over 9 sessions",
+            "diagnosisRefs": ["D-TREND-sessions"],
+            "playbookRefs": [{"id": play, "claim": "make the pages indexable"}],
+            "artifactKind": "prompt",
+            "artifact": format!("In this repo, {title}."),
+            "effort": "S",
+            "impact": {"reach": 9, "liftLow": 0.1, "liftHigh": 0.3},
+            "measurementPlan": {"metric": "sessions", "dir": "up", "target": 20}
+        })
+    };
+    let reply = serde_json::json!({
+        "diagnoses": [{"question": "drop_off", "answer": "Too little traffic to tell.",
+                       "refs": ["D-TREND-sessions"]}],
+        "recommendations": [
+            rec("Make the blog indexable and linked", "ACQ-INDEXATION-FIX"),
+            rec("Invented advice", "GEP-UX-04")
+        ]
+    })
+    .to_string();
+    use permagent::council::debate::{MemberCallResult, MemberCaller};
+    use permagent_daemon::routes::growth_actions::{
+        install_review_seams, AnalystRequest, GenerateFuture, Generated, ReviewSeams,
+    };
+    struct NoSeat;
+    #[async_trait::async_trait]
+    impl MemberCaller for NoSeat {
+        async fn complete(
+            &self,
+            _provider: &str,
+            _model: &str,
+            _system: &str,
+            _user: &str,
+        ) -> Result<MemberCallResult, String> {
+            panic!("the Council is off; no seat may be called")
+        }
+    }
+    install_review_seams(Some(ReviewSeams {
+        analyst: std::sync::Arc::new(move |_req: AnalystRequest| -> GenerateFuture {
+            let text = reply.clone();
+            Box::pin(async move {
+                Ok(Generated {
+                    text,
+                    model: Some("anthropic/claude-opus-5-5".into()),
+                    input_tokens: Some(2_000),
+                    output_tokens: Some(500),
+                })
+            })
+        }),
+        route: Ok(permagent::growth::analyst::AnalystRoute {
+            route: permagent::growth::analyst::ModelRoute {
+                provider: "anthropic".into(),
+                model: "claude-opus-5-5".into(),
+            },
+            requested: permagent::growth::analyst::DEFAULT_ANALYST_MODEL.into(),
+            fallback: None,
+        }),
+        cap_usd: 1.0,
+        council: std::sync::Arc::new(NoSeat),
+        roster: permagent::council::grow::Roster::default(),
+    }));
+
+    let board_uri = format!("/api/projects/{}/growth-actions", reviewed.id);
+    let resp = app
+        .clone()
+        .oneshot(req("POST", &format!("{board_uri}/generate"), None))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut board = serde_json::Value::Null;
+    for _ in 0..300 {
+        let resp = app
+            .clone()
+            .oneshot(req("GET", &board_uri, None))
+            .await
+            .unwrap();
+        board = body_json(resp).await;
+        if board["generating"] == false && board["lastReview"].is_object() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    install_review_seams(None);
+    let header = &board["lastReview"];
+    assert_eq!(header["outcome"], "ok", "{board}");
+    assert_eq!(header["model"], "anthropic/claude-opus-5-5", "{board}");
+    assert_eq!(header["capUsd"], 1.0, "{board}");
+    // 2,000 in at $4/M plus 500 out at $20/M.
+    let spent = header["spendUsd"].as_f64().unwrap();
+    assert!((spent - 0.018).abs() < 1e-6, "{board}");
+    assert_eq!(header["council"]["status"], "not_debated", "{board}");
+    assert_eq!(header["validation"]["droppedBadCitation"], 1, "{board}");
+    assert_eq!(header["supersededCount"], 1, "{board}");
+    assert_eq!(board["droppedByValidation"], 1, "{board}");
+    let actions = board["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 1, "{board}");
+    let card = &actions[0];
+    assert_eq!(card["title"], "Make the blog indexable and linked");
+    assert_eq!(card["bucket"], "traffic");
+    assert_eq!(card["playbookRefs"][0]["id"], "ACQ-INDEXATION-FIX");
+    assert!(card["playbookRefs"][0]["title"].is_string(), "{card}");
+    assert_eq!(card["evidenceRefs"][0]["key"], "D-TREND-sessions");
+    assert_eq!(card["measurementPlan"]["metric"], "sessions");
+    assert_eq!(card["council"]["status"], "not_debated");
+    assert!(card["impactDetail"]["score"].is_number(), "{card}");
+    let replaced = growth_store::get(&pool, &reviewed.id, &stale.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(replaced.status, growth_store::STATUS_SUPERSEDED);
 }

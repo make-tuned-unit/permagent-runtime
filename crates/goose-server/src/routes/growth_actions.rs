@@ -30,21 +30,33 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use permagent::conversation::message::Message;
+use permagent::council::debate::MemberCaller;
+use permagent::council::grow::{self as council_grow, ConsultOutcome};
+use permagent::growth::analyst;
 use permagent::growth::diagnosis::{self as growth_diagnosis_core, Diagnosis};
 use permagent::growth::goal::{self as growth_goal, GrowthGoal};
 use permagent::growth::metrics::{self as growth_metrics, TargetDir, TargetMetric};
+use permagent::growth::playbook;
 use permagent::growth::pooled;
 use permagent::growth::power::Confounder;
-use permagent::growth::store::{self as growth_store, ActionSeed};
+use permagent::growth::ranking;
+use permagent::growth::recommendation::{
+    self, CouncilVerdict, EvidenceRef, Impact, InstrumentationItem, MeasurementPlan, PlaybookRef,
+    QuickWin, ValidationReport,
+};
+use permagent::growth::spend::{CallSpend, SpendMeter};
+use permagent::growth::store::{self as growth_store, ActionDetail, ActionSeed};
 use permagent::growth::sweep::{self, Baseline};
 use permagent::projects::{self, Project, UpdateProject};
+use permagent::providers::base::Usage;
+use permagent::session::SessionManager;
 use serde::{Deserialize, Serialize};
 use sqlx::{Pool, Sqlite};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// A refusal the user can read.
@@ -273,6 +285,50 @@ pub struct ReviewView {
     /// The deterministic diagnosis the review read (`diagnosis_json`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnosis: Option<Diagnosis>,
+    /// `provider/model` the analyst actually ran on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Why that is not the configured analyst model, when it is not. Shown
+    /// in the header: a cheaper model standing in is never silent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_fallback: Option<String>,
+    /// What the review spent across the analyst and the Council, USD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spend_usd: Option<f64>,
+    /// The cap it was held to, USD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap_usd: Option<f64>,
+    /// One line per model call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spend: Vec<CallSpend>,
+    /// Whether the Council sat, who, and what it ruled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub council: Option<ConsultOutcome>,
+    /// The analyst's answers to the owner's four questions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub analysis: Vec<recommendation::DiagnosisNote>,
+    /// What validation dropped and flagged, and what ranking batched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validation: Option<ValidationView>,
+}
+
+/// Stage C's report plus what ranking did with the survivors.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidationView {
+    #[serde(flatten)]
+    pub report: ValidationReport,
+    /// Minor tweaks folded into the quick-wins card.
+    #[serde(default)]
+    pub batched: usize,
+    /// Kept out because more survived than a board should carry.
+    #[serde(default)]
+    pub over_cap: usize,
+}
+
+/// Decode a JSON column, absent rather than defaulted when it does not parse.
+fn json_col<T: serde::de::DeserializeOwned>(raw: Option<&str>) -> Option<T> {
+    serde_json::from_str(raw?).ok()
 }
 
 impl From<growth_store::GrowthReviewRow> for ReviewView {
@@ -288,7 +344,19 @@ impl From<growth_store::GrowthReviewRow> for ReviewView {
             .and_then(|d| d.bottleneck.bucket)
             .and_then(|b| serde_json::to_value(b).ok())
             .and_then(|v| v.as_str().map(str::to_string));
+        let spend: Vec<CallSpend> = json_col(row.spend_json.as_deref()).unwrap_or_default();
+        let council: Option<ConsultOutcome> = json_col(row.council_json.as_deref());
+        let analysis = json_col(row.analysis_json.as_deref()).unwrap_or_default();
+        let validation = json_col(row.validation_json.as_deref());
         ReviewView {
+            model: row.model,
+            model_fallback: row.model_fallback,
+            spend_usd: row.spend_usd,
+            cap_usd: row.cap_usd,
+            spend,
+            council,
+            analysis,
+            validation,
             id: row.id,
             started_at: row.started_at,
             finished_at: row.finished_at,
@@ -480,7 +548,7 @@ pub struct TransferNote {
     pub examples: Vec<TransferExample>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct GrowthAction {
     /// Short imperative headline.
@@ -537,6 +605,47 @@ pub struct GrowthAction {
     /// only when the row could not be reached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<ActionIdentity>,
+    // ── Phase 3: the recommendation schema (investigation §7.4) ─────────────
+    // All read from the row's own columns, so they survive the prose cache.
+    // Absent on every action minted before phase 3.
+    /// traffic | conversion | retention | measurement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bucket: Option<String>,
+    /// S | M | L.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hypothesis: Option<String>,
+    /// Reach × lift in plain numbers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why_it_moves: Option<String>,
+    /// The server's score, its inputs and the leverage class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impact_detail: Option<Impact>,
+    /// The diagnosis findings it rests on, titled and with their figures.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence_refs: Vec<EvidenceRef>,
+    /// The playbook plays it follows, with titles, grades and sources.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub playbook_refs: Vec<PlaybookRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measurement_plan: Option<MeasurementPlan>,
+    /// The events it needs, and which already arrive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instrumentation: Vec<InstrumentationItem>,
+    /// What the Council did with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub council: Option<CouncilVerdict>,
+    /// Set on the one quick-wins card: the minor fixes it batches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quick_wins: Vec<QuickWin>,
+    /// What validation repaired or flagged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<String>,
+    /// The durable columns a fresh recommendation is written with. Never on
+    /// the wire: the fields above are its rendering.
+    #[serde(skip)]
+    pub detail: Option<ActionDetail>,
 }
 
 /// The whole panel, assembled from the durable `growth_actions` rows.
@@ -597,6 +706,11 @@ pub struct GrowthActionsData {
     /// restatement count: a silent dismiss looks like the review did nothing.
     #[serde(default)]
     pub dropped_as_already_present: usize,
+    /// How many recommendations the last review's validation dropped — for
+    /// evidence keys that do not exist, plays the playbook does not hold, or
+    /// no measurement plan. The breakdown is on `lastReview.validation`.
+    #[serde(default)]
+    pub dropped_by_validation: usize,
     /// A review is running for this project RIGHT NOW.
     ///
     /// Server truth, and the whole point of it: the button's spinner used to be
@@ -679,451 +793,12 @@ pub fn readiness(summary: &AnalyticsSummary) -> Result<(), String> {
     Ok(())
 }
 
-/// Render the summary as the compact factual brief the model reasons over.
-///
-/// Every qualification the data carries is stated here, so the model cannot
-/// silently upgrade a device count into a headcount or read a bot-filtered
-/// figure as a traffic drop.
-pub fn render_summary(project_name: &str, s: &AnalyticsSummary) -> String {
-    let list = |label: &str, rows: &[(String, i64)]| -> String {
-        if rows.is_empty() {
-            return format!("{label}: none recorded\n");
-        }
-        let body = rows
-            .iter()
-            .take(8)
-            .map(|(name, count)| format!("  {name} — {count}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        format!("{label}:\n{body}\n")
-    };
-    let pct = |v: Option<f64>| match v {
-        Some(v) => format!("{:.0}%", v * 100.0),
-        None => "not measurable (no sessions recorded)".to_string(),
-    };
-    let num = |v: Option<f64>| match v {
-        Some(v) => format!("{v:.1}"),
-        None => "not measurable".to_string(),
-    };
-
-    let mut out = format!(
-        "Project: {project_name}\nWindow: last {} days ({} days had traffic)\n\n\
-         Pageviews: {}\n\
-         Device signatures: {} (NOT a headcount — the hash merges people sharing a browser \
-         build, OS and language, so this UNDERCOUNTS, badly on mobile)\n\
-         Sessions: {}\n\
-         Bounce rate: {}\n\
-         Pages per session: {}\n\
-         Bot hits excluded from all of the above: {}\n\n",
-        s.period_days,
-        s.days_with_traffic,
-        s.pageviews,
-        s.device_signatures,
-        s.sessions,
-        pct(s.bounce_rate),
-        num(s.pages_per_session),
-        s.bots_excluded,
-    );
-    out.push_str(&list("Top pages", &s.top_pages));
-    out.push_str(&list("Entry pages", &s.top_entry_pages));
-    out.push_str(&list("Traffic sources", &s.top_sources));
-    out.push_str(&list("Referrers", &s.top_referrers));
-    out.push_str(&list("Campaigns", &s.top_campaigns));
-    out.push_str(&list("Product events", &s.top_events));
-    if s.top_events.is_empty() {
-        out.push_str(
-            "\nNOTE: no product events are instrumented, so conversion and retention cannot be \
-             measured at all — only traffic shape is visible.\n",
-        );
-    }
-    if s.sessions == 0 {
-        out.push_str(
-            "\nNOTE: no session ids recorded, so bounce rate, pages per session and entry pages \
-             are unavailable. The site's relay predates session support.\n",
-        );
-    }
-
-    // Content and answer-engine signals, called out explicitly. Buried in a
-    // referrer list a single chatgpt.com hit reads as noise; named, it is the
-    // strongest AEO signal a small site gets — proof the content is being cited
-    // by an answer engine and worth making more quotable.
-    let answer_engines: Vec<&str> = growth_metrics::ANSWER_ENGINE_HOSTS
-        .iter()
-        .copied()
-        .filter(|host| {
-            s.top_referrers
-                .iter()
-                .any(|(r, _)| r.to_ascii_lowercase().contains(host))
-                || s.top_sources.iter().any(|(n, _)| {
-                    let n = n.to_ascii_lowercase();
-                    n.contains(host) || n.contains(" / aeo")
-                })
-        })
-        .collect();
-    if s.aeo_visits > 0 || !answer_engines.is_empty() {
-        let engines = if answer_engines.is_empty() {
-            "aeo".to_string()
-        } else {
-            answer_engines.join(", ")
-        };
-        out.push_str(&format!(
-            "\nAEO SIGNAL: {} answer-engine visit(s); sources include ({}). The content is being \
-             cited in generated answers — worth making more quotable and structured.\n",
-            s.aeo_visits, engines,
-        ));
-    }
-
-    let content_pages: Vec<&(String, i64)> = s
-        .top_pages
-        .iter()
-        .filter(|(p, _)| growth_metrics::is_content_path(p))
-        .collect();
-    if !content_pages.is_empty() {
-        let total_content: i64 = content_pages.iter().map(|(_, c)| *c).sum();
-        out.push_str(&format!(
-            "\nCONTENT: {} of {} pageviews land on written content ({}). Expanding, \
-             interlinking and structuring the strongest of these is available as an action.\n",
-            total_content,
-            s.pageviews,
-            content_pages
-                .iter()
-                .map(|(p, c)| format!("{p} — {c}"))
-                .collect::<Vec<_>>()
-                .join("; ")
-        ));
-    }
-    out
-}
-
-const SYSTEM: &str = "You are a growth analyst reviewing one product's own first-party web \
-    analytics. Propose concrete moves that would strengthen the product: increase conversion, \
-    reduce churn, improve retention, improve UX, or grow qualified traffic through content, SEO \
-    and AEO (answer-engine optimisation — being cited by ChatGPT, Perplexity, Claude, Copilot).\n\n\
-    HARD RULES:\n\
-    - Ground EVERY action in a figure from the data. Quote the number in `evidence`.\n\
-    - Never invent metrics that are not present. If something cannot be measured, an action \
-      that says so — e.g. instrumenting a missing event — is more valuable than a guess.\n\
-    - Do not treat device signatures as a headcount; they undercount.\n\
-    - Do not explain a number by traffic the bot filter already removed.\n\
-    - Prefer few strong actions over many weak ones. Between two and five.\n\
-    - If the data genuinely does not support any specific action, return an empty list.\n\n\
-    EVERY ACTION MUST BE DOABLE. Give ordered `steps`, and wherever the work is writing code or \
-    writing copy, include a ready-to-use `artifact`:\n\
-    - artifactKind \"prompt\": a complete, self-contained instruction to paste into a coding \
-      agent working in that repo. Name the concrete change — the route, the meta tags, the \
-      schema.org type, the heading structure. Assume the agent cannot see this dashboard, so \
-      restate what it needs.\n\
-    - artifactKind \"post\": still a coding-agent instruction. Include the drafted copy AND name \
-      the file, collection or route to write it to (e.g. content/blog/....md). A bare blog post \
-      with no path and no instruction is not an artifact — the UI will wrap it, but you must \
-      still say where it belongs.\n\
-    - artifactKind \"none\": only when the work is a human decision, not a deliverable.\n\n\
-    Content, SEO and AEO specifics worth acting on when the data shows them: a blog post pulling \
-    disproportionate traffic is worth expanding and interlinking; search referrals concentrated \
-    on one engine suggest the others are unindexed; a referral from an ANSWER ENGINE means the \
-    content is being cited and is worth making more quotable (clear headings, direct answers, \
-    FAQ and structured data); an entry page with high bounce needs its first screen rewritten.\n\n\
-    State what each action should MOVE, and which way, as `targetMetric` and `targetDir`. This \
-    is your prediction and it is how your advice gets graded: the change is measured against \
-    that metric over 7, 14 and 28 days, and the verdict feeds back into how future strategies \
-    are ranked. Pick the one metric the action most directly targets, from exactly \
-    pageviews | sessions | aeo_visits | bounce_rate — nothing else can be measured. Mind the \
-    direction: for bounce_rate an improvement is DOWN. EVERY action must carry both fields. An \
-    action you cannot tie to one of those four metrics is not an action this system can grade, \
-    so propose a different one instead — anything that arrives without both is discarded and \
-    never reaches the user.\n\n\
-    You will be shown the actions already on this project's board. They are live work, not \
-    history. Do NOT restate one — not reworded, not narrowed, not broadened. If the only strong \
-    moves left are already on the board, return fewer actions, or an empty list. Two genuinely \
-    new actions beat five with three restatements: a restatement cannot be measured separately \
-    from the action it copies, and it costs the user the attention they would have spent on the \
-    original.\n\n\
-    You will also be shown this project's git repo as it is right now — recent commits, and any \
-    suggested action the Steward dismissed because the change is already in the tree. Do NOT \
-    propose a change that is already shipped. Rewording \"add FAQPage schema\" when FAQPage is \
-    already in the files is a restatement of work that is done, not a new action. If the only \
-    strong moves left are already in the repo or on the board, return fewer actions, or an empty \
-    list.\n\n\
-    Reply ONLY with JSON:\n\
-    {\"actions\":[{\"title\":\"...\",\"evidence\":\"...\",\"recommendation\":\"...\",\
-    \"steps\":[\"...\"],\"artifactKind\":\"prompt|post|none\",\"artifact\":\"...\",\
-    \"category\":\"conversion|retention|churn|ux|acquisition|measurement|content|seo|aeo\",\
-    \"impact\":\"high|medium|low\",\"confidence\":\"high|medium|low\",\
-    \"targetMetric\":\"pageviews|sessions|aeo_visits|bounce_rate\",\
-    \"targetDir\":\"up|down\"}]}";
-
-/// Longest action title kept, in characters. Titles are headlines, but the
-/// model writes full sentences often enough ("…to capture answer-engine traffic
-/// (ChatGPT, Perplexity)") that the old 120-char cut landed mid-word on real
-/// rows. The UI clamps to three lines, so the cap is only a guard.
-const TITLE_MAX_CHARS: usize = 200;
-
-/// Cut `text` to at most `max` characters at a word boundary, with "…" when
-/// anything was dropped. Never splits a word: the QA walk of 2026-09-24 found
-/// titles ending "…single-event funnel and" and "…(ChatGPT, Perplexit".
-fn clip_at_word(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    // Leave room for the ellipsis.
-    let head: String = text.chars().take(max.saturating_sub(1)).collect();
-    let next_is_boundary = text
-        .chars()
-        .nth(max.saturating_sub(1))
-        .is_some_and(char::is_whitespace);
-    let kept = if next_is_boundary {
-        head.as_str()
-    } else {
-        match head.rfind(char::is_whitespace) {
-            Some(i) if i > 0 => head.get(..i).unwrap_or(head.as_str()),
-            _ => head.as_str(),
-        }
-    };
-    let kept = kept.trim_end_matches(|c: char| c.is_whitespace() || ",;:-—(".contains(c));
-    format!("{kept}…")
-}
-
-/// Parse and sanitize the model's reply.
-///
-/// Drops any action missing evidence or a recommendation: an ungrounded action
-/// is exactly the failure mode this module exists to avoid, and a plausible
-/// one is harder to spot than an absent one.
-pub fn parse_actions(text: &str) -> Vec<GrowthAction> {
-    let Some(start) = text.find('{') else {
-        return Vec::new();
-    };
-    let Some(end) = text.rfind('}') else {
-        return Vec::new();
-    };
-    let Some(slice) = text.get(start..=end) else {
-        return Vec::new();
-    };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(slice) else {
-        return Vec::new();
-    };
-    let Some(items) = v.get("actions").and_then(|a| a.as_array()) else {
-        return Vec::new();
-    };
-
-    let norm = |value: Option<&serde_json::Value>, allowed: &[&str], fallback: &str| -> String {
-        let raw = value
-            .and_then(|v| v.as_str())
-            .unwrap_or(fallback)
-            .trim()
-            .to_ascii_lowercase();
-        if allowed.contains(&raw.as_str()) {
-            raw
-        } else {
-            fallback.to_string()
-        }
-    };
-
-    items
-        .iter()
-        .filter_map(|item| {
-            let get = |k: &str| {
-                item.get(k)
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-            };
-            let title = get("title")?;
-            let evidence = get("evidence")?;
-            let recommendation = get("recommendation")?;
-            let steps: Vec<String> = item
-                .get("steps")
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str())
-                        .map(str::trim)
-                        .filter(|x| !x.is_empty())
-                        .map(|x| x.chars().take(300).collect::<String>())
-                        .take(8)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let artifact = get("artifact").map(|a| a.chars().take(4000).collect::<String>());
-            // An artifact kind with nothing attached would render an empty
-            // "copy" affordance, so the two are reconciled here rather than in
-            // the UI.
-            let artifact_kind = if artifact.is_some() {
-                norm(item.get("artifactKind"), &["prompt", "post"], "prompt")
-            } else {
-                "none".to_string()
-            };
-            Some(GrowthAction {
-                title: clip_at_word(&title, TITLE_MAX_CHARS),
-                evidence: evidence.chars().take(2000).collect(),
-                recommendation: recommendation.chars().take(2000).collect(),
-                steps,
-                artifact_kind,
-                artifact,
-                category: norm(
-                    item.get("category"),
-                    &[
-                        "conversion",
-                        "retention",
-                        "churn",
-                        "ux",
-                        "acquisition",
-                        "measurement",
-                        "content",
-                        "seo",
-                        "aeo",
-                    ],
-                    "ux",
-                ),
-                impact: norm(item.get("impact"), &["high", "medium", "low"], "medium"),
-                confidence: norm(item.get("confidence"), &["high", "medium", "low"], "medium"),
-                // Unlike the fields above, these do NOT get a default. `norm`
-                // substitutes a fallback when the model omits or garbles a
-                // value, which is right for impact ("medium" is a fair guess)
-                // and wrong here: defaulting the prediction would invent a
-                // claim the agent never made and then grade it against that.
-                // Absent stays absent, and the card asks instead.
-                target_metric: item
-                    .get("targetMetric")
-                    .and_then(|v| v.as_str())
-                    .and_then(|m| TargetMetric::parse(m).ok())
-                    .map(|m| m.as_str().to_string()),
-                target_dir: item
-                    .get("targetDir")
-                    .and_then(|v| v.as_str())
-                    .and_then(|d| TargetDir::parse(d).ok())
-                    .map(|d| d.as_str().to_string()),
-                // Both of these are derived server-side after parsing, never
-                // read from the reply: a model-authored transfer claim would be
-                // an assertion about other projects it has never seen.
-                transfer: None,
-                identity: None,
-            })
-        })
-        .take(5)
-        .collect()
-}
-
-/// Split a parsed batch into the actions that made a gradeable prediction and
-/// the ones that did not, with the reason each was refused.
-///
-/// `parse_actions` deliberately does not default `target_metric`/`target_dir`,
-/// because defaulting would invent a claim the agent never made and then grade
-/// it. That leaves the question of what to do with an untargeted action, and
-/// the answer is: drop it, count it, and say so. Keeping it would put a card on
-/// the board that can never be verified (the verify route refuses without a
-/// target) and would fall back to asking the USER what the agent's own
-/// prediction was — the inversion this whole loop exists to undo.
-pub fn split_targeted(
-    actions: Vec<GrowthAction>,
-) -> (Vec<GrowthAction>, Vec<(GrowthAction, String)>) {
-    let mut kept = Vec::new();
-    let mut dropped = Vec::new();
-    for action in actions {
-        let metric = action
-            .target_metric
-            .as_deref()
-            .and_then(|m| TargetMetric::parse(m).ok());
-        let dir = action
-            .target_dir
-            .as_deref()
-            .and_then(|d| TargetDir::parse(d).ok());
-        match (metric, dir) {
-            (Some(_), Some(_)) => kept.push(action),
-            // Half a prediction is not a prediction: "sessions" with no
-            // direction scores as a success whichever way sessions move.
-            (Some(metric), None) => {
-                let reason = format!("named {} but no direction", metric.as_str());
-                dropped.push((action, reason));
-            }
-            (None, Some(_)) => {
-                dropped.push((action, "named a direction but no metric".to_string()))
-            }
-            (None, None) => dropped.push((action, "named no target metric".to_string())),
-        }
-    }
-    (kept, dropped)
-}
-
-/// The one corrective the generator gets before an untargeted action is thrown
-/// away for good.
-///
-/// It names each offender and what was wrong with it rather than repeating the
-/// rule in the abstract, because the model already had the rule in SYSTEM and
-/// broke it; the new information is which of its own actions failed.
-pub fn retry_correction(dropped: &[(GrowthAction, String)]) -> String {
-    let mut out = String::from(
-        "Your previous reply contained actions this system cannot grade, so they were \
-         discarded:\n",
-    );
-    for (action, reason) in dropped {
-        out.push_str(&format!("- \"{}\" — {reason}.\n", action.title));
-    }
-    out.push_str(
-        "Reply again. Every action must carry `targetMetric`, exactly one of pageviews, \
-         sessions, aeo_visits or bounce_rate, AND `targetDir`, either up or down. For \
-         bounce_rate an improvement is down. If an action cannot be tied to one of those four \
-         metrics, replace it with one that can rather than sending it back untargeted.\n",
-    );
-    out
-}
-
-/// Keep the good actions from both attempts, deduplicated and capped.
-///
-/// Discarding the first attempt wholesale because one sibling was malformed
-/// would throw away advice the user could have used, and the retry is asked for
-/// the same analysis, so its overlap with the first is expected rather than a
-/// sign of anything.
-pub fn merge_attempts(
-    first: Vec<GrowthAction>,
-    second: Vec<GrowthAction>,
-    project_id: &str,
-) -> Vec<GrowthAction> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for action in first.into_iter().chain(second) {
-        if out.len() >= 5 {
-            break;
-        }
-        let fp = growth_store::fingerprint(project_id, &action.title, &action.recommendation);
-        if seen.insert(fp) {
-            out.push(action);
-        }
-    }
-    out
-}
-
-/// Rank so the most actionable surface first: impact, then confidence, then
-/// what actually worked on this project.
-///
-/// `history` is a per-category net score: `+1` per `helped`, `-1` per
-/// `hindered`, from confirmed outcomes only. It enters as the LAST sort key, so
-/// it can reorder two equally-rated actions and nothing else.
-///
-/// That placement is the proposal's guard, not a detail: "Never suppress a
-/// category outright on one bad outcome; downweight it in `rank()` … rather
-/// than hiding advice the user can judge." A category with one bad result must
-/// still be able to outrank a low-impact suggestion.
-pub fn rank_with_history(
-    mut actions: Vec<GrowthAction>,
-    history: &HashMap<String, i32>,
-) -> Vec<GrowthAction> {
-    let weight = |s: &str| match s {
-        "high" => 0,
-        "medium" => 1,
-        _ => 2,
-    };
-    actions.sort_by_key(|a| {
-        (
-            weight(&a.impact),
-            weight(&a.confidence),
-            // Clamped so a category with nine wins cannot bury everything else:
-            // the sample sizes here are single digits.
-            -history.get(&a.category).copied().unwrap_or(0).clamp(-1, 1),
-        )
-    });
-    actions
-}
+// The analyst's prompt, its output contract and the validation, ranking and
+// spending rules around it live in the core crate (`growth::analyst`,
+// `growth::recommendation`, `growth::ranking`, `growth::spend`), where they
+// are pure and unit-tested. `render_summary`, `parse_actions` and
+// `split_targeted` are retired: the prompt reads the diagnosis, and Stage C
+// validation replaces the four-metric target check.
 
 /// Net per-category score from this project's confirmed outcomes.
 async fn category_history(pool: &Pool<Sqlite>, project_id: &str) -> HashMap<String, i32> {
@@ -1320,7 +995,7 @@ async fn write_actions(
                 .as_deref()
                 .and_then(|d| TargetDir::parse(d).ok())
                 .map(|d| d.as_str().to_string()),
-            detail: None,
+            detail: action.detail.clone(),
         };
         if on_board.is_none() {
             board.push(planned_row(project_id, &fp, &seed));
@@ -1666,19 +1341,72 @@ async fn board_action(
     reviews: &HashMap<String, growth_store::GrowthReviewRow>,
 ) -> GrowthAction {
     let review = row.review_id.as_deref().and_then(|id| reviews.get(id));
+    // Phase 3 rows carry their evidence, plan and verdict in columns; the
+    // prose cache is preferred where it has an entry, and the columns fill
+    // in where it was pruned — so an old card no longer loses its evidence.
+    let evidence_doc: Option<serde_json::Value> = json_col(row.evidence_json.as_deref());
+    let doc_str = |key: &str| {
+        evidence_doc
+            .as_ref()
+            .and_then(|d| d.get(key))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let doc_vec = |key: &str| -> Vec<String> {
+        evidence_doc
+            .as_ref()
+            .and_then(|d| d.get(key))
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default()
+    };
+    let impact_detail: Option<Impact> = json_col(row.impact_json.as_deref());
+    let prose_evidence = prose.map(|p| p.evidence.clone()).filter(|e| !e.is_empty());
+    let prose_steps = prose.map(|p| p.steps.clone()).filter(|s| !s.is_empty());
+    let prose_impact = prose.map(|p| p.impact.clone()).filter(|i| !i.is_empty());
     GrowthAction {
+        bucket: row.bucket.clone(),
+        effort: row.effort.clone(),
+        hypothesis: doc_str("hypothesis"),
+        why_it_moves: doc_str("whyItMoves"),
+        evidence_refs: evidence_doc
+            .as_ref()
+            .and_then(|d| d.get("refs"))
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default(),
+        playbook_refs: json_col(row.playbook_refs_json.as_deref()).unwrap_or_default(),
+        measurement_plan: json_col(row.measurement_plan_json.as_deref()),
+        instrumentation: json_col(row.instrumentation_json.as_deref()).unwrap_or_default(),
+        council: json_col(row.council_json.as_deref()),
+        quick_wins: json_col(row.quick_wins_json.as_deref()).unwrap_or_default(),
+        flags: doc_vec("flags"),
+        detail: None,
         title: row.title.clone(),
-        evidence: prose.map(|p| p.evidence.clone()).unwrap_or_default(),
+        evidence: prose_evidence
+            .or_else(|| doc_str("evidence"))
+            .unwrap_or_default(),
         recommendation: row.recommendation.clone(),
-        steps: prose.map(|p| p.steps.clone()).unwrap_or_default(),
+        steps: prose_steps.unwrap_or_else(|| doc_vec("steps")),
         artifact_kind: row
             .artifact_kind
             .clone()
             .unwrap_or_else(|| "none".to_string()),
         artifact: row.artifact.clone(),
         category: row.category.clone().unwrap_or_else(|| "ux".to_string()),
-        impact: prose.map(|p| p.impact.clone()).unwrap_or_default(),
-        confidence: prose.map(|p| p.confidence.clone()).unwrap_or_default(),
+        impact: prose_impact
+            .or_else(|| {
+                impact_detail
+                    .as_ref()
+                    .map(|i| impact_label(&i.class).to_string())
+            })
+            .unwrap_or_default(),
+        confidence: row
+            .confidence
+            .clone()
+            .or_else(|| prose.map(|p| p.confidence.clone()))
+            .unwrap_or_default(),
+        impact_detail,
         target_metric: row.target_metric.clone(),
         target_dir: row.target_dir.clone(),
         transfer: row
@@ -1700,21 +1428,25 @@ async fn board_action(
     }
 }
 
-/// Everything the generator is shown, assembled from sources that cannot lie
-/// about each other: the analytics summary, the open board, this project's own
-/// measured outcomes, the same categories measured elsewhere, and the git repo
-/// as it is right now.
+/// Everything the analyst is shown, assembled from sources that cannot lie
+/// about each other: the deterministic diagnosis, the playbook plays it points
+/// at, the git repo as it is now, the open board, the suggestions this review
+/// is about to replace, this project's measured outcomes and the same
+/// categories measured elsewhere.
+///
+/// The traffic summary that used to lead it is gone (investigation §7.2): the
+/// diagnosis says the same things with keys the advice must cite, and the
+/// summary's SEO/AEO call-outs primed the model toward exactly the advice the
+/// Steward kept dismissing.
 pub struct GenerationBrief<'a> {
     pub project_name: &'a str,
-    pub summary: &'a AnalyticsSummary,
-    /// The deterministic diagnosis (`growth::diagnosis::render_diagnosis`):
-    /// its own data section, right after the summary, so the model reads where
-    /// people drop off and which bucket is the bottleneck before anything
-    /// else.
+    /// `growth::diagnosis::render_diagnosis` — first, so the model reads where
+    /// people drop off and which bucket is the bottleneck before anything else.
     pub diagnosis: Option<String>,
+    /// `growth::playbook::Playbook::render` over the diagnosis's selection.
+    pub playbook: Option<String>,
     /// The open board (`growth_store::render_board`). Its absence is why the
-    /// generator restated three of its own actions on 2026-08-19: nothing in
-    /// the prompt had ever mentioned that they existed.
+    /// generator restated three of its own actions on 2026-08-19.
     pub board: Option<String>,
     /// The untouched suggestions this review is about to replace
     /// (`growth_store::render_previous_suggestions`). Kept OUT of `board`:
@@ -1727,30 +1459,24 @@ pub struct GenerationBrief<'a> {
     /// (`pooled::render_pool`).
     pub pooled: Option<String>,
     /// The Steward's reading of the current tree (`render_codebase_brief`).
-    /// Without it, "Review again" is blind to work that has already landed,
-    /// which is why the same FAQPage / instrumentation cards kept coming back.
     pub codebase: Option<String>,
 }
 
-/// Render the brief. Pure, so the prompt can be asserted in a unit test without
-/// a provider — the same property `render_summary`'s tests already rely on.
-pub fn render_brief(brief: &GenerationBrief<'_>, correction: Option<&str>) -> String {
-    let mut out = render_summary(brief.project_name, brief.summary);
+/// Render the brief. Pure, so the prompt can be asserted without a provider.
+pub fn render_brief(brief: &GenerationBrief<'_>) -> String {
+    let mut out = format!("Project: {}\n", brief.project_name);
     for block in [
         brief.diagnosis.as_deref(),
+        brief.playbook.as_deref(),
         brief.codebase.as_deref(),
         brief.board.as_deref(),
         brief.previous.as_deref(),
         brief.learning.as_deref(),
         brief.pooled.as_deref(),
-        correction,
     ] {
         let Some(block) = block.map(str::trim).filter(|b| !b.is_empty()) else {
             continue;
         };
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
         out.push('\n');
         out.push_str(block);
         out.push('\n');
@@ -1758,89 +1484,197 @@ pub fn render_brief(brief: &GenerationBrief<'_>, correction: Option<&str>) -> St
     out
 }
 
-/// What one generation call produced, and what it cost.
+/// One analyst call, as the review makes it.
+#[derive(Debug, Clone)]
+pub struct AnalystRequest {
+    pub route: analyst::ModelRoute,
+    pub system: String,
+    pub user: String,
+    pub max_output_tokens: u64,
+}
+
+/// What one analyst call produced, and what it consumed.
 #[derive(Debug, Clone, Default)]
 pub struct Generated {
-    pub actions: Vec<GrowthAction>,
-    /// `provider/model`, as configured.
+    /// The raw reply. Validation happens in the review, not behind the seam,
+    /// so a stubbed analyst is held to exactly the same rules.
+    pub text: String,
+    /// `provider/model`, as it actually ran.
     pub model: Option<String>,
     pub input_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
 }
 
-/// The model call, as a review sees it: the rendered brief in, actions out.
-///
-/// A seam rather than a direct call so a review can be exercised end to end —
-/// a generation that fails, one that succeeds — without a provider. The
-/// production value is [`provider_generate`]; the prompt, the model and the
-/// parsing behind it are unchanged.
+/// The analyst call, as a review sees it. A seam so a review can be run end
+/// to end — failing, answering, refused by the cap — without a provider.
 pub type GenerateFuture = Pin<Box<dyn Future<Output = Result<Generated, String>> + Send>>;
-pub type Generate = dyn Fn(String) -> GenerateFuture + Send + Sync;
+pub type Generate = dyn Fn(AnalystRequest) -> GenerateFuture + Send + Sync;
 
-fn provider_generate(user_text: String) -> GenerateFuture {
-    Box::pin(generate(user_text))
+/// Everything a review runs behind that can cost money or vary by install:
+/// the analyst call, the model it should use (or why it cannot), the cap, and
+/// the Council's seats and transport.
+#[derive(Clone)]
+pub struct ReviewSeams {
+    pub analyst: Arc<Generate>,
+    pub route: Result<analyst::AnalystRoute, String>,
+    pub cap_usd: f64,
+    pub council: Arc<dyn MemberCaller>,
+    pub roster: council_grow::Roster,
 }
 
-async fn generate(user_text: String) -> Result<Generated, String> {
-    let config = permagent::config::Config::global();
-    let provider_name = config
-        .get_goose_provider()
-        .map_err(|_| "No model provider configured — connect one in Settings.".to_string())?;
-    let model_name = config
-        .get_goose_model()
-        .map_err(|_| "No model configured — choose one in Settings.".to_string())?;
-    if provider_name.trim().is_empty() || model_name.trim().is_empty() {
-        return Err("No model provider configured — connect one in Settings.".to_string());
-    }
-    let provider =
-        permagent::providers::create_with_named_model(&provider_name, &model_name, Vec::new())
-            .await
-            .map_err(|e| format!("Could not reach the model provider: {e}"))?;
+static SEAMS_OVERRIDE: OnceLock<std::sync::Mutex<Option<ReviewSeams>>> = OnceLock::new();
 
-    // Only confirmed outcomes reach the prompt, and they arrive with their count
-    // and an explicit "weak evidence" caveat attached (see
-    // `growth::store::render_learning`) — a model shown one result without its
-    // sample size will over-generalise from it.
-    let user = Message::user().with_text(user_text);
-    let (response, usage) = provider
-        .complete_fast("growth-actions", SYSTEM, std::slice::from_ref(&user), &[])
+/// Replace the seams every review spawned by the generate route runs behind,
+/// or restore production with `None`. For integration tests that drive the
+/// route end to end: they must never make a paid call.
+#[doc(hidden)]
+pub fn install_review_seams(seams: Option<ReviewSeams>) {
+    let slot = SEAMS_OVERRIDE.get_or_init(|| std::sync::Mutex::new(None));
+    *slot.lock().unwrap_or_else(|p| p.into_inner()) = seams;
+}
+
+fn installed_seams() -> Option<ReviewSeams> {
+    SEAMS_OVERRIDE
+        .get()
+        .and_then(|slot| slot.lock().unwrap_or_else(|p| p.into_inner()).clone())
+}
+
+/// Production: the accounted analyst call on the configured (or fallback)
+/// model, the configured cap, and the live Council.
+async fn production_seams(manager: Arc<SessionManager>) -> ReviewSeams {
+    let for_analyst = Arc::clone(&manager);
+    let analyst_call: Arc<Generate> = Arc::new(move |req: AnalystRequest| -> GenerateFuture {
+        let manager = Arc::clone(&for_analyst);
+        Box::pin(async move {
+            let (text, usage) = analyst::complete_accounted(
+                manager,
+                &req.route,
+                req.max_output_tokens,
+                &req.system,
+                &req.user,
+            )
+            .await?;
+            let model = if usage.model.trim().is_empty() {
+                req.route.model.clone()
+            } else {
+                usage.model.clone()
+            };
+            Ok(Generated {
+                text,
+                model: Some(format!("{}/{model}", req.route.provider)),
+                input_tokens: usage.usage.input_tokens.map(i64::from),
+                output_tokens: usage.usage.output_tokens.map(i64::from),
+            })
+        })
+    });
+    ReviewSeams {
+        analyst: analyst_call,
+        route: analyst::configured_route().await,
+        cap_usd: analyst::review_cap_usd(),
+        council: Arc::new(council_grow::AccountedCaller { manager }),
+        roster: council_grow::live_roster().await,
+    }
+}
+
+/// The impact label the card's badge shows, from the server's leverage class.
+fn impact_label(class: &str) -> &'static str {
+    match class {
+        "needle_moving" => "high",
+        "worthwhile" => "medium",
+        "minor" => "low",
+        _ => "",
+    }
+}
+
+fn non_empty(s: &str) -> Option<String> {
+    let s = s.trim();
+    (!s.is_empty()).then(|| s.to_string())
+}
+
+/// A validated, ranked recommendation as the board writes and shows it.
+fn action_from(rec: &recommendation::Recommendation, d: &Diagnosis) -> GrowthAction {
+    let plan = &rec.measurement;
+    GrowthAction {
+        title: rec.title.clone(),
+        evidence: rec.evidence.clone(),
+        recommendation: rec.change.clone(),
+        steps: rec.steps.clone(),
+        artifact_kind: rec.artifact_kind.clone(),
+        artifact: rec.artifact.clone(),
+        category: rec.category.clone(),
+        impact: impact_label(&rec.impact.class).to_string(),
+        confidence: rec.confidence.clone(),
+        // What the sweep can pre-register today; phase 4 widens the set.
+        target_metric: plan.tracked_metric.clone(),
+        target_dir: plan.tracked_dir.clone(),
+        transfer: None,
+        identity: None,
+        bucket: Some(rec.bucket_str().to_string()),
+        effort: Some(rec.effort.clone()),
+        hypothesis: non_empty(&rec.hypothesis),
+        why_it_moves: non_empty(&rec.why_it_moves),
+        impact_detail: Some(rec.impact.clone()),
+        evidence_refs: rec.evidence_refs(d),
+        playbook_refs: rec.playbook_refs.clone(),
+        measurement_plan: Some(plan.clone()),
+        instrumentation: rec.instrumentation.clone(),
+        council: rec.council.clone(),
+        quick_wins: rec.quick_wins.clone(),
+        flags: rec.flags.clone(),
+        detail: Some(rec.detail(d)),
+    }
+}
+
+/// "3 cited no real play, 1 had no measurement plan".
+fn drop_summary(v: &ValidationReport) -> String {
+    let mut parts = Vec::new();
+    for (n, what) in [
+        (
+            v.dropped_bad_evidence,
+            "cited no diagnosis finding that exists",
+        ),
+        (v.dropped_bad_citation, "cited no play the playbook holds"),
+        (v.dropped_no_measurement, "had no usable measurement plan"),
+        (v.dropped_malformed, "were incomplete"),
+    ] {
+        if n > 0 {
+            parts.push(format!("{n} {what}"));
+        }
+    }
+    if parts.is_empty() {
+        "none was usable".to_string()
+    } else {
+        parts.join(", ")
+    }
+}
+
+/// Event names this project's analytics already receive, over both diagnosis
+/// periods — what an action's instrumentation is checked against.
+async fn collected_events(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    d: &Diagnosis,
+) -> BTreeSet<String> {
+    crate::growth_diagnosis::event_volumes(pool, project_id, &d.prior_start, &d.window_end)
         .await
-        .map_err(|e| format!("The model call failed: {e}"))?;
-    Ok(Generated {
-        actions: parse_actions(&response.as_concat_text()),
-        model: Some(if usage.model.trim().is_empty() {
-            format!("{provider_name}/{model_name}")
-        } else {
-            format!("{provider_name}/{}", usage.model)
-        }),
-        input_tokens: usage.usage.input_tokens.map(i64::from),
-        output_tokens: usage.usage.output_tokens.map(i64::from),
-    })
+        .into_iter()
+        .map(|e| e.name)
+        .collect()
 }
 
 // ── HTTP ─────────────────────────────────────────────────────────────────────
 
-async fn load_summary(pool: &Pool<Sqlite>, project_id: &str, period_days: u32) -> AnalyticsSummary {
+/// Just enough of the window to run the readiness check: pageviews and
+/// sessions. The full traffic summary is retired — the diagnosis carries the
+/// figures the analyst reads.
+async fn readiness_summary(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    period_days: u32,
+) -> AnalyticsSummary {
     let since = format!("-{period_days} days");
-    let rows = |sql: String| {
-        let pool = pool.clone();
-        let id = project_id.to_string();
-        let since = since.clone();
-        async move {
-            // Every call site below builds `sql` from fixed literal fragments
-            // (the `base` constant plus a hardcoded SELECT/GROUP BY/LIMIT) — no
-            // external data reaches the SQL text; project_id/since are bound.
-            sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(sql))
-                .bind(id)
-                .bind(since)
-                .fetch_all(&pool)
-                .await
-                .unwrap_or_default()
-        }
-    };
-
-    let (pageviews, device_signatures): (i64, i64) = sqlx::query_as(
-        "SELECT count(*), count(DISTINCT visitor_hash) FROM analytics_events
+    let (pageviews, sessions): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(DISTINCT session_id) FROM analytics_events
          WHERE project_id = ?1 AND kind = 'pageview' AND is_bot = 0
            AND created_at >= datetime('now', ?2)",
     )
@@ -1849,73 +1683,11 @@ async fn load_summary(pool: &Pool<Sqlite>, project_id: &str, period_days: u32) -
     .fetch_one(pool)
     .await
     .unwrap_or((0, 0));
-
-    let (sessions, session_views, bounced): (i64, i64, i64) = sqlx::query_as(
-        "SELECT count(*), coalesce(sum(views), 0), coalesce(sum(views = 1), 0) FROM (
-           SELECT session_id, count(*) AS views FROM analytics_events
-           WHERE project_id = ?1 AND kind = 'pageview' AND is_bot = 0
-             AND session_id IS NOT NULL AND created_at >= datetime('now', ?2)
-           GROUP BY session_id)",
-    )
-    .bind(project_id)
-    .bind(&since)
-    .fetch_one(pool)
-    .await
-    .unwrap_or((0, 0, 0));
-
-    let bots_excluded: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM analytics_events
-         WHERE project_id = ?1 AND is_bot = 1 AND created_at >= datetime('now', ?2)",
-    )
-    .bind(project_id)
-    .bind(&since)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0);
-
-    let days_with_traffic: i64 = sqlx::query_scalar(
-        "SELECT count(DISTINCT date(created_at)) FROM analytics_events
-         WHERE project_id = ?1 AND is_bot = 0 AND created_at >= datetime('now', ?2)",
-    )
-    .bind(project_id)
-    .bind(&since)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(0);
-
-    let base = "FROM analytics_events WHERE project_id = ?1 AND is_bot = 0                 AND created_at >= datetime('now', ?2)";
-    let traffic = attribution::rollup_traffic_sources(pool, project_id, &since, false).await;
     AnalyticsSummary {
         pageviews,
-        device_signatures,
         sessions,
-        bounce_rate: (sessions > 0).then(|| bounced as f64 / sessions as f64),
-        pages_per_session: (sessions > 0).then(|| session_views as f64 / sessions as f64),
-        bots_excluded,
-        top_pages: rows(format!(
-            "SELECT path, count(*) {base} AND kind = 'pageview' GROUP BY path ORDER BY count(*) DESC LIMIT 8"
-        ))
-        .await,
-        top_sources: traffic.top_sources,
-        top_referrers: rows(format!(
-            "SELECT referrer, count(*) {base} AND kind = 'pageview' AND referrer IS NOT NULL              AND referrer <> '' GROUP BY referrer ORDER BY count(*) DESC LIMIT 8"
-        ))
-        .await,
-        top_campaigns: rows(format!(
-            "SELECT coalesce(utm_campaign, utm_source), count(*) {base}              AND (utm_campaign IS NOT NULL OR utm_source IS NOT NULL)              GROUP BY coalesce(utm_campaign, utm_source) ORDER BY count(*) DESC LIMIT 8"
-        ))
-        .await,
-        top_entry_pages: rows(format!(
-            "SELECT path, count(*) FROM (SELECT path, session_id,              row_number() OVER (PARTITION BY session_id ORDER BY id) AS rn              {base} AND kind = 'pageview' AND session_id IS NOT NULL) WHERE rn = 1              GROUP BY path ORDER BY count(*) DESC LIMIT 8"
-        ))
-        .await,
-        top_events: rows(format!(
-            "SELECT coalesce(name, '(unnamed)'), count(*) {base} AND kind = 'event'              GROUP BY name ORDER BY count(*) DESC LIMIT 8"
-        ))
-        .await,
-        aeo_visits: traffic.aeo_visits,
-        days_with_traffic: days_with_traffic as usize,
         period_days,
+        ..Default::default()
     }
 }
 
@@ -1956,6 +1728,8 @@ pub struct ActionsCache {
     pub dropped_as_restatement: usize,
     #[serde(default)]
     pub dropped_as_already_present: usize,
+    #[serde(default)]
+    pub dropped_by_validation: usize,
 }
 
 /// The pre-change shape of the bag: the whole rendered list.
@@ -2015,6 +1789,7 @@ impl ActionsCache {
             dropped_for_no_target: 0,
             dropped_as_restatement: 0,
             dropped_as_already_present: 0,
+            dropped_by_validation: 0,
         }
     }
 }
@@ -2099,6 +1874,7 @@ async fn store(pool: &Pool<Sqlite>, project: &Project, fresh: &ActionsCache) -> 
         dropped_for_no_target: fresh.dropped_for_no_target,
         dropped_as_restatement: fresh.dropped_as_restatement,
         dropped_as_already_present: fresh.dropped_as_already_present,
+        dropped_by_validation: fresh.dropped_by_validation,
     };
 
     let mut metadata = if project.metadata_json.is_object() {
@@ -2159,6 +1935,7 @@ async fn assemble(
         dropped_for_no_target: cache.dropped_for_no_target,
         dropped_as_restatement: cache.dropped_as_restatement,
         dropped_as_already_present: cache.dropped_as_already_present,
+        dropped_by_validation: cache.dropped_by_validation,
         generating: started_at.is_some(),
         generation_started_at: started_at,
         last_review,
@@ -2220,11 +1997,12 @@ async fn regenerate(
     if let Some(slot) = begin_review(&project.id, started_at.clone()) {
         let pool = pool.clone();
         let id = project.id.clone();
+        let manager = state.agent_manager.session_manager_arc();
         tokio::spawn(async move {
             // Moved into the task so the slot is released when the review ends
             // — including by panic.
             let _slot = slot;
-            run_review(&pool, &id, &started_at).await;
+            run_review(&pool, &id, &started_at, manager).await;
         });
     }
 
@@ -2302,12 +2080,18 @@ async fn data_through(pool: &Pool<Sqlite>, project_id: &str) -> Option<String> {
     .flatten()
 }
 
-/// One review, end to end: pull fresh data, generate, swap, cache, announce.
+/// One review, end to end: pull fresh data, diagnose, analyse, debate, swap,
+/// cache, announce.
 ///
 /// Split out of the handler so it can outlive the request that asked for it.
 /// It re-reads the project rather than taking one captured before the spawn,
 /// because the metadata bag it merges into may have been written since.
-async fn run_review(pool: &Pool<Sqlite>, project_id: &str, started_at: &str) {
+async fn run_review(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    started_at: &str,
+    manager: Arc<SessionManager>,
+) {
     let project = match projects::get_project(pool, project_id).await {
         Ok(Some(project)) => project,
         Ok(None) => return,
@@ -2339,8 +2123,12 @@ async fn run_review(pool: &Pool<Sqlite>, project_id: &str, started_at: &str) {
         Ok(Some(fresh)) => fresh,
         _ => project,
     };
+    let seams = match installed_seams() {
+        Some(seams) => seams,
+        None => production_seams(manager).await,
+    };
     let run = ReviewRun { started_at, drain };
-    review(pool, &project, &run, &provider_generate).await;
+    review(pool, &project, &run, &seams).await;
     // Multi-client liveness (#629): the same seam every other project write
     // uses. The Grow panel refetches on it, so a review that finishes while the
     // user is on another tab shows its actions the moment they come back — and
@@ -2364,35 +2152,49 @@ pub struct ReviewRun<'a> {
 enum Attempt {
     /// Too little data to say anything grounded.
     NotReady(String),
-    /// The model call itself failed.
+    /// The model call itself failed, or no model could be chosen.
     Failed(String),
-    /// The model answered. `kept` is what survived validation; `reason` says
-    /// why it is empty when it is.
+    /// Even the analyst's worst case would have crossed the cap, so it was
+    /// never called.
+    Cap(String),
+    /// The analyst answered. `kept` is what survived validation, ranking and
+    /// the Council; `reason` says why it is empty when it is.
     Answered {
         kept: Vec<GrowthAction>,
         reason: Option<String>,
     },
 }
 
+/// What the review learned along the way, for its record.
+#[derive(Default)]
+struct ReviewNotes {
+    model: Option<String>,
+    input_tokens: Option<i64>,
+    output_tokens: Option<i64>,
+    fallback: Option<String>,
+    analysis: Vec<recommendation::DiagnosisNote>,
+    validation: Option<ValidationView>,
+    council: Option<ConsultOutcome>,
+}
+
 /// Review = a fresh reassessment
-/// (docs/research/GROW_ACTIONS_INVESTIGATION_2026-11-09.md §7.1).
+/// (docs/research/GROW_ACTIONS_INVESTIGATION_2026-11-09.md §7.1–7.4).
 ///
-/// The order is the design, and each step exists because its absence was a
-/// defect the owner saw:
+/// The order is the design:
 ///
 /// 1. Record the review — its window, the newest event it can see, whether the
-///    fresh pull worked. The header used to show only a time, which moved to
-///    "today" even when the review minted nothing.
-/// 2. Generate against the work that is genuinely live. The untouched
-///    suggestions this review will replace are shown to the model as
-///    "previously suggested", NOT as "do NOT restate" — that is what let
-///    August's advice block November's.
-/// 3. Only if generation SUCCEEDED and something survived validation: in one
-///    transaction, supersede the untouched suggestions and write the new ones.
-///    A review that failed, found too little data, or produced nothing usable
-///    leaves the board exactly as it was. A wipe that leaves the owner with
-///    nothing because a provider call failed is worse than staleness.
-async fn review(pool: &Pool<Sqlite>, project: &Project, run: &ReviewRun<'_>, generate: &Generate) {
+///    fresh pull worked.
+/// 2. Diagnose deterministically, and store it before any model is asked.
+/// 3. Analyse (see [`analyse`]): the strongest configured model reads the
+///    diagnosis and the playbook plays it points at, under the review's cap;
+///    its reply is validated, scored and ranked server-side, and debated by
+///    the Council when it can sit.
+/// 4. Only if that produced something: in one transaction, supersede the
+///    untouched suggestions and write the new ones. A review that failed,
+///    found too little data, hit the cap or produced nothing usable leaves the
+///    board exactly as it was. A wipe that leaves the owner with nothing
+///    because a provider call failed is worse than staleness.
+async fn review(pool: &Pool<Sqlite>, project: &Project, run: &ReviewRun<'_>, seams: &ReviewSeams) {
     // Twenty-eight days, the diagnosis's window: every weekday four times
     // (playbook A.0.6), and the same span the review records and compares.
     let period_days: u32 = growth_diagnosis_core::WINDOW_DAYS as u32;
@@ -2456,7 +2258,7 @@ async fn review(pool: &Pool<Sqlite>, project: &Project, run: &ReviewRun<'_>, gen
     }
     let diagnosis_text = growth_diagnosis_core::render_diagnosis(&diagnosis);
 
-    let summary = load_summary(pool, &project.id, period_days).await;
+    let summary = readiness_summary(pool, &project.id, period_days).await;
 
     // The Steward reads the repo BEFORE the model does. Suggested work that is
     // already in the tree comes off the board so the prompt cannot treat it as
@@ -2478,122 +2280,48 @@ async fn review(pool: &Pool<Sqlite>, project: &Project, run: &ReviewRun<'_>, gen
         .filter(|row| !replaceable_ids.contains(row.id.as_str()))
         .collect();
 
-    let mut dropped_for_no_target = 0usize;
-    let mut spend = Generated::default();
+    let meter = SpendMeter::new(seams.cap_usd);
+    let mut notes = ReviewNotes::default();
     let attempt = match readiness(&summary) {
         Err(reason) => Attempt::NotReady(reason),
-        Ok(()) => {
-            // The live board is rendered from the same rows a new suggestion is
-            // then checked against, so the prompt and the guard can never
-            // describe different sets of open work.
-            let learning = growth_store::render_learning(
-                &growth_store::learnable_outcomes(pool, &project.id, 8)
-                    .await
-                    .unwrap_or_default(),
-            );
-            let pooled_block = pooled_learning(pool, &project.id).await;
-            let codebase = growth_verify::render_codebase_brief(project, &dismissed_before).await;
-            let brief = GenerationBrief {
-                project_name: &project.name,
-                summary: &summary,
-                diagnosis: Some(diagnosis_text.clone()),
-                board: growth_store::render_board(&in_flight),
-                previous: growth_store::render_previous_suggestions(&replaceable),
-                learning,
-                pooled: pooled_block,
-                codebase,
-            };
-
-            match generate(render_brief(&brief, None)).await {
-                Err(reason) => Attempt::Failed(reason),
-                Ok(first) => {
-                    spend.add(&first);
-                    let proposed = first.actions.len();
-                    let (mut kept, dropped) = split_targeted(first.actions);
-                    let mut refused: BTreeSet<String> = BTreeSet::new();
-                    for (action, why) in &dropped {
-                        tracing::warn!(
-                            target: "permagentd::growth",
-                            "dropped \"{}\": {why}", action.title
-                        );
-                        refused.insert(action.title.clone());
-                    }
-                    if !dropped.is_empty() {
-                        // Exactly one corrective. A second would be a loop, and
-                        // a model that ignores a correction naming its own
-                        // offending titles will ignore the next one too.
-                        match generate(render_brief(&brief, Some(&retry_correction(&dropped))))
-                            .await
-                        {
-                            Ok(second) => {
-                                spend.add(&second);
-                                let (kept_again, dropped_again) = split_targeted(second.actions);
-                                for (action, why) in &dropped_again {
-                                    tracing::warn!(
-                                        target: "permagentd::growth",
-                                        "dropped on retry \"{}\": {why}", action.title
-                                    );
-                                    refused.insert(action.title.clone());
-                                }
-                                kept = merge_attempts(kept, kept_again, &project.id);
-                            }
-                            Err(e) => tracing::warn!(
-                                target: "permagentd::growth",
-                                "the corrective retry failed: {e}"
-                            ),
-                        }
-                    }
-                    // A title the retry brought back correctly was not dropped:
-                    // the user got the advice, which is what the counter is
-                    // reporting on.
-                    for action in &kept {
-                        refused.remove(&action.title);
-                    }
-                    dropped_for_no_target = refused.len();
-
-                    let reason = if kept.is_empty() && proposed > 0 {
-                        Some(format!(
-                            "This review proposed {proposed} action(s) but none of them named a \
-                             metric this system can measure, so none were kept. Run it again — \
-                             that is the agent's failure, not your data's."
-                        ))
-                    } else if kept.is_empty() {
-                        Some(
-                            "The data does not support a specific action right now — nothing here \
-                             is strong enough to act on."
-                                .to_string(),
-                        )
-                    } else {
-                        None
-                    };
-                    Attempt::Answered { kept, reason }
-                }
+        Ok(()) => match &seams.route {
+            Err(reason) => Attempt::Failed(reason.clone()),
+            Ok(route) => {
+                notes.fallback = route.fallback.clone();
+                let context = AnalysisContext {
+                    project,
+                    diagnosis: &diagnosis,
+                    diagnosis_text: &diagnosis_text,
+                    in_flight: &in_flight,
+                    replaceable: &replaceable,
+                    dismissed_before: &dismissed_before,
+                    route,
+                };
+                analyse(pool, &context, seams, &meter, &mut notes).await
             }
-        }
+        },
     };
 
     let (actions, mut reason, mut outcome) = match attempt {
         Attempt::NotReady(reason) => (Vec::new(), Some(reason), growth_store::REVIEW_NOT_READY),
         Attempt::Failed(reason) => (Vec::new(), Some(reason), growth_store::REVIEW_FAILED),
+        Attempt::Cap(reason) => (Vec::new(), Some(reason), growth_store::REVIEW_CAP),
         Attempt::Answered { kept, reason } if kept.is_empty() => {
             (Vec::new(), reason, growth_store::REVIEW_EMPTY)
         }
         Attempt::Answered { kept, reason } => (kept, reason, growth_store::REVIEW_OK),
     };
 
-    // Identity first, then rank, then cache: ranking reads what actually worked
-    // on this project, which only exists once the rows are there.
-    let ranked = rank_with_history(actions, &category_history(pool, &project.id).await);
     let stamp = ReviewStamp {
         review_id: &review_id,
         before: run.started_at,
     };
     // Nothing to write is nothing to swap: `write_actions` replaces untouched
     // suggestions only when at least one fresh action survives the guard.
-    let persisted = if ranked.is_empty() {
+    let persisted = if actions.is_empty() {
         PersistOutcome::default()
     } else {
-        write_actions(pool, &project.id, &ranked, in_flight, Some(&stamp)).await
+        write_actions(pool, &project.id, &actions, in_flight, Some(&stamp)).await
     };
     let minted = persisted
         .rows
@@ -2622,17 +2350,29 @@ async fn review(pool: &Pool<Sqlite>, project: &Project, run: &ReviewRun<'_>, gen
     let dismissed_after = growth_verify::dismiss_already_present(pool, project).await;
     let dropped_as_already_present = dismissed_before.len() + dismissed_after.len();
 
+    let council = notes.council.as_ref();
     if let Err(e) = growth_store::finish_review_record(
         pool,
         &review_id,
         &growth_store::ReviewFinish {
             outcome: outcome.to_string(),
             reason: reason.clone(),
-            model: spend.model.clone(),
-            input_tokens: spend.input_tokens,
-            output_tokens: spend.output_tokens,
+            model: notes.model.clone(),
+            input_tokens: notes.input_tokens,
+            output_tokens: notes.output_tokens,
             superseded_count: persisted.superseded,
             minted_count: minted,
+            model_fallback: notes.fallback.clone(),
+            spend_usd: Some(meter.spent_usd()),
+            cap_usd: Some(meter.cap_usd()),
+            spend_json: json_string(&meter.calls()),
+            council_status: council.map(|c| c.status.clone()),
+            council_reason: council.and_then(|c| c.reason.clone()),
+            council_json: council.and_then(json_string),
+            analysis_json: (!notes.analysis.is_empty())
+                .then(|| json_string(&notes.analysis))
+                .flatten(),
+            validation_json: notes.validation.as_ref().and_then(json_string),
         },
     )
     .await
@@ -2640,11 +2380,12 @@ async fn review(pool: &Pool<Sqlite>, project: &Project, run: &ReviewRun<'_>, gen
         tracing::warn!(target: "permagentd::growth", "could not finish the review record: {e}");
     }
 
+    let validation = notes.validation.as_ref().map(|v| &v.report);
     let cache = ActionsCache {
         // Only actions that reached a row contribute prose. A restatement was
         // refused, so its evidence would be an orphan the next merge deletes
-        // anyway.
-        prose: ranked
+        // anyway. The order is the ranked order the board sorts by.
+        prose: actions
             .iter()
             .filter_map(|action| {
                 let fingerprint =
@@ -2664,27 +2405,186 @@ async fn review(pool: &Pool<Sqlite>, project: &Project, run: &ReviewRun<'_>, gen
         generated_at: Some(now),
         reason,
         period_days: Some(period_days),
-        dropped_for_no_target,
+        dropped_for_no_target: validation.map(|v| v.dropped_no_measurement).unwrap_or(0),
         dropped_as_restatement: persisted.restated,
         dropped_as_already_present,
+        dropped_by_validation: validation.map(ValidationReport::dropped).unwrap_or(0),
     };
     if let Err(e) = store(pool, project, &cache).await {
         tracing::warn!(target: "permagentd::growth", "could not cache growth actions: {e}");
     }
 }
 
-impl Generated {
-    /// Accumulate a call's spend into a review's total.
-    fn add(&mut self, call: &Generated) {
-        if call.model.is_some() {
-            self.model.clone_from(&call.model);
+/// A JSON column's text, or NULL when it will not serialise.
+fn json_string<T: Serialize>(value: &T) -> Option<String> {
+    serde_json::to_string(value).ok()
+}
+
+/// What the analysis step reads.
+struct AnalysisContext<'a> {
+    project: &'a Project,
+    diagnosis: &'a Diagnosis,
+    diagnosis_text: &'a str,
+    in_flight: &'a [growth_store::GrowthActionRow],
+    replaceable: &'a [growth_store::GrowthActionRow],
+    dismissed_before: &'a [growth_store::GrowthActionRow],
+    route: &'a analyst::AnalystRoute,
+}
+
+/// The analyst, under the cap; then validation, ranking and the Council.
+async fn analyse(
+    pool: &Pool<Sqlite>,
+    cx: &AnalysisContext<'_>,
+    seams: &ReviewSeams,
+    meter: &SpendMeter,
+    notes: &mut ReviewNotes,
+) -> Attempt {
+    let project = cx.project;
+    // The live board is rendered from the same rows a new suggestion is
+    // then checked against, so the prompt and the guard can never describe
+    // different sets of open work.
+    let learning = growth_store::render_learning(
+        &growth_store::learnable_outcomes(pool, &project.id, 8)
+            .await
+            .unwrap_or_default(),
+    );
+    let pooled_block = pooled_learning(pool, &project.id).await;
+    let codebase = growth_verify::render_codebase_brief(project, cx.dismissed_before).await;
+    let book = playbook::playbook();
+    let plays = book.select_for(cx.diagnosis);
+    let brief = GenerationBrief {
+        project_name: &project.name,
+        diagnosis: Some(cx.diagnosis_text.to_string()),
+        playbook: Some(book.render(&plays)),
+        board: growth_store::render_board(cx.in_flight),
+        previous: growth_store::render_previous_suggestions(cx.replaceable),
+        learning,
+        pooled: pooled_block,
+        codebase,
+    };
+    let user = render_brief(&brief);
+    let route = &cx.route.route;
+
+    // Never start a call that could cross the cap — not even the first.
+    let hold = match meter.hold(
+        "analyst",
+        &route.provider,
+        &route.model,
+        analyst::SYSTEM.len() + user.len(),
+        analyst::ANALYST_MAX_OUTPUT_TOKENS,
+    ) {
+        Ok(hold) => hold,
+        Err(why) => {
+            return Attempt::Cap(format!(
+                "This review stopped before calling the analyst: {why}. Nothing was replaced. \
+                 Raise {} or choose a cheaper {} to run it.",
+                analyst::CAP_KEY,
+                analyst::MODEL_KEY
+            ))
         }
-        let sum = |a: Option<i64>, b: Option<i64>| match (a, b) {
-            (None, None) => None,
-            (a, b) => Some(a.unwrap_or(0) + b.unwrap_or(0)),
+    };
+    notes.model = Some(route.to_string());
+    let reply = match (seams.analyst)(AnalystRequest {
+        route: route.clone(),
+        system: analyst::SYSTEM.to_string(),
+        user,
+        max_output_tokens: analyst::ANALYST_MAX_OUTPUT_TOKENS,
+    })
+    .await
+    {
+        Ok(reply) => reply,
+        Err(reason) => {
+            // It may have been sent: its worst case stays spent.
+            meter.fail(hold);
+            return Attempt::Failed(reason);
+        }
+    };
+    let tokens = |t: Option<i64>| t.and_then(|t| i32::try_from(t).ok());
+    meter.settle(
+        hold,
+        &Usage::new(
+            tokens(reply.input_tokens),
+            tokens(reply.output_tokens),
+            None,
+        ),
+    );
+    if reply.model.is_some() {
+        notes.model.clone_from(&reply.model);
+    }
+    notes.input_tokens = reply.input_tokens;
+    notes.output_tokens = reply.output_tokens;
+
+    // Stage C: validate against the diagnosis and the playbook.
+    let collected = collected_events(pool, &project.id, cx.diagnosis).await;
+    let ctx = recommendation::ValidationContext {
+        diagnosis: cx.diagnosis,
+        playbook: book,
+        collected_events: &collected,
+    };
+    let (analysis, recs, report) = recommendation::parse_reply(&reply.text, &ctx);
+    for line in &report.notes {
+        tracing::info!(target: "permagentd::growth", project = %project.name, "{line}");
+    }
+    notes.analysis = analysis;
+    let proposed = report.proposed;
+    let dropped_line = drop_summary(&report);
+
+    // Score, batch the minor tweaks, order.
+    let history = category_history(pool, &project.id).await;
+    let ranked = ranking::rank(
+        recs,
+        &ranking::RankContext {
+            diagnosis: cx.diagnosis,
+            playbook: book,
+            history: &history,
+        },
+    );
+    notes.validation = Some(ValidationView {
+        report,
+        batched: ranked.batched,
+        over_cap: ranked.over_cap,
+    });
+    if ranked.actions.is_empty() {
+        notes.council = Some(ConsultOutcome::not_debated("there was nothing to debate"));
+        let reason = if proposed > 0 {
+            format!(
+                "This review proposed {proposed} action(s) but none survived validation \
+                 ({dropped_line}), so your board was left as it was."
+            )
+        } else {
+            "The data does not support a specific action right now — nothing here is strong \
+             enough to act on."
+                .to_string()
         };
-        self.input_tokens = sum(self.input_tokens, call.input_tokens);
-        self.output_tokens = sum(self.output_tokens, call.output_tokens);
+        return Attempt::Answered {
+            kept: Vec::new(),
+            reason: Some(reason),
+        };
+    }
+
+    // The Council, inside what is left of the cap.
+    let council_brief =
+        council_grow::render_brief(&project.name, cx.diagnosis_text, &ranked.actions);
+    let mut outcome =
+        council_grow::consult(seams.council.as_ref(), meter, &seams.roster, &council_brief).await;
+    let candidates = ranked.actions.len();
+    let agreed = council_grow::apply(ranked.actions, &mut outcome);
+    notes.council = Some(outcome);
+    if agreed.is_empty() {
+        return Attempt::Answered {
+            kept: Vec::new(),
+            reason: Some(format!(
+                "The Council agreed none of the {candidates} candidate action(s), so your board \
+                 was left as it was."
+            )),
+        };
+    }
+    Attempt::Answered {
+        kept: agreed
+            .iter()
+            .map(|rec| action_from(rec, cx.diagnosis))
+            .collect(),
+        reason: None,
     }
 }
 
@@ -4040,204 +3940,6 @@ mod tests {
         assert!(readiness(&busy()).is_ok());
     }
 
-    /// The summary must carry the caveats, or the model will present a device
-    /// count as a headcount and read the bot filter as a traffic drop.
-    #[test]
-    fn the_summary_states_what_the_numbers_are_not() {
-        let text = render_summary("GrocerySaver", &busy());
-        assert!(text.contains("UNDERCOUNTS"), "{text}");
-        assert!(text.contains("NOT a headcount"), "{text}");
-        assert!(text.contains("Bot hits excluded"), "{text}");
-    }
-
-    #[test]
-    fn the_summary_names_what_cannot_be_measured() {
-        let mut s = busy();
-        s.top_events.clear();
-        s.sessions = 0;
-        s.bounce_rate = None;
-        s.pages_per_session = None;
-        let text = render_summary("X", &s);
-        assert!(
-            text.contains("no product events are instrumented"),
-            "{text}"
-        );
-        assert!(text.contains("no session ids recorded"), "{text}");
-        assert!(text.contains("not measurable"), "{text}");
-    }
-
-    /// A single answer-engine referral is the strongest AEO signal a small site
-    /// gets, and it is invisible buried in a referrer list. Taken from real
-    /// data: one chatgpt.com hit among 19 referrals.
-    #[test]
-    fn names_answer_engine_referrals_explicitly() {
-        let mut s = busy();
-        s.top_referrers = vec![
-            ("https://google.com/".into(), 12),
-            ("https://chatgpt.com/".into(), 1),
-        ];
-        s.aeo_visits = 1;
-        s.top_sources = vec![("chatgpt / aeo".into(), 1)];
-        let text = render_summary("GrocerySaver", &s);
-        assert!(text.contains("AEO SIGNAL"), "{text}");
-        assert!(text.contains("chatgpt.com"), "{text}");
-    }
-
-    #[test]
-    fn ordinary_search_referrals_are_not_an_aeo_signal() {
-        let mut s = busy();
-        s.top_referrers = vec![("https://google.com/".into(), 12)];
-        assert!(!render_summary("X", &s).contains("AEO SIGNAL"));
-    }
-
-    #[test]
-    fn calls_out_content_pages_so_they_can_be_expanded() {
-        let mut s = busy();
-        s.top_pages = vec![("/blog/canadian-grocery-stores".into(), 8), ("/".into(), 6)];
-        let text = render_summary("X", &s);
-        assert!(text.contains("CONTENT:"), "{text}");
-        assert!(text.contains("/blog/canadian-grocery-stores"), "{text}");
-    }
-
-    #[test]
-    fn captures_steps_and_a_usable_artifact() {
-        let reply = r#"{"actions":[{"title":"Expand the grocery-stores post",
-            "evidence":"8 of 37 pageviews","recommendation":"Expand and structure it",
-            "steps":["Add an FAQ section","Add schema.org FAQPage"],
-            "artifactKind":"prompt","artifact":"In this repo, open the blog post at …",
-            "category":"aeo","impact":"high","confidence":"medium"}]}"#;
-        let a = &parse_actions(reply)[0];
-        assert_eq!(a.steps.len(), 2);
-        assert_eq!(a.category, "aeo");
-        assert_eq!(a.artifact_kind, "prompt");
-        assert!(a.artifact.as_deref().unwrap().starts_with("In this repo"));
-    }
-
-    /// An artifactKind with nothing attached would render an empty copy button.
-    #[test]
-    fn an_artifact_kind_without_an_artifact_becomes_none() {
-        let reply = r#"{"actions":[{"title":"t","evidence":"e","recommendation":"r",
-            "artifactKind":"post"}]}"#;
-        let a = &parse_actions(reply)[0];
-        assert_eq!(a.artifact_kind, "none");
-        assert!(a.artifact.is_none());
-    }
-
-    /// Q14/N17: evidence and recommendation were cut at 400/600 characters, so
-    /// the UI showed sentences ending mid-word. Text up to 2000 characters
-    /// survives whole; the UI clamps and expands on its side.
-    #[test]
-    fn long_evidence_and_recommendation_are_not_cut_mid_sentence() {
-        let evidence = format!("{} end-of-evidence.", "word ".repeat(150));
-        let recommendation = format!("{} end-of-recommendation.", "word ".repeat(200));
-        assert!(evidence.chars().count() > 400 && recommendation.chars().count() > 600);
-        let reply = serde_json::json!({"actions":[{
-            "title":"t","evidence":evidence,"recommendation":recommendation
-        }]})
-        .to_string();
-        let a = &parse_actions(&reply)[0];
-        assert_eq!(a.evidence, evidence);
-        assert_eq!(a.recommendation, recommendation);
-        let huge = "x".repeat(5000);
-        let reply = serde_json::json!({"actions":[{
-            "title":"t","evidence":huge,"recommendation":huge
-        }]})
-        .to_string();
-        let a = &parse_actions(&reply)[0];
-        assert_eq!(a.evidence.chars().count(), 2000);
-        assert_eq!(a.recommendation.chars().count(), 2000);
-    }
-
-    #[test]
-    fn an_action_with_no_steps_still_parses() {
-        let reply = r#"{"actions":[{"title":"t","evidence":"e","recommendation":"r"}]}"#;
-        let a = &parse_actions(reply)[0];
-        assert!(a.steps.is_empty());
-        assert_eq!(a.artifact_kind, "none");
-    }
-
-    #[test]
-    fn parses_a_well_formed_reply() {
-        let reply = r#"Sure! {"actions":[{"title":"Cut the deals bounce",
-            "evidence":"72% bounce over 400 sessions","recommendation":"Show three deals above the fold",
-            "category":"conversion","impact":"high","confidence":"medium"}]}"#;
-        let actions = parse_actions(reply);
-        assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0].category, "conversion");
-        assert_eq!(actions[0].impact, "high");
-    }
-
-    /// An ungrounded action is the exact failure this module exists to avoid,
-    /// and a plausible one is harder to notice than an absent one.
-    #[test]
-    fn drops_actions_with_no_evidence() {
-        let reply = r#"{"actions":[
-            {"title":"Improve onboarding","recommendation":"Make it better","category":"ux"},
-            {"title":"Real one","evidence":"1200 pageviews","recommendation":"Do X","category":"ux"}
-        ]}"#;
-        let actions = parse_actions(reply);
-        assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0].title, "Real one");
-    }
-
-    /// QA 2026-09-24: `take(120)` cut real titles mid-word with no ellipsis.
-    #[test]
-    fn long_titles_are_kept_whole_or_cut_at_a_word_with_an_ellipsis() {
-        let full = "Create and optimize structured answer content on a blog or FAQ page to \
-                    capture answer-engine traffic (ChatGPT, Perplexity)";
-        assert!(full.chars().count() > 120);
-        let reply = serde_json::json!({ "actions": [
-            { "title": full, "evidence": "e", "recommendation": "r" }
-        ]})
-        .to_string();
-        assert_eq!(
-            parse_actions(&reply)[0].title,
-            full,
-            "fits the cap → kept whole"
-        );
-
-        let long = "word ".repeat(60);
-        let clipped = clip_at_word(long.trim(), TITLE_MAX_CHARS);
-        assert!(clipped.ends_with("word…"), "{clipped}");
-        assert!(clipped.chars().count() <= TITLE_MAX_CHARS);
-
-        assert_eq!(clip_at_word("alpha beta gamma", 12), "alpha beta…");
-        assert_eq!(clip_at_word("alpha beta, gamma", 13), "alpha beta…");
-        assert_eq!(clip_at_word("short", 12), "short");
-    }
-
-    #[test]
-    fn normalizes_unknown_enum_values() {
-        let reply = r#"{"actions":[{"title":"t","evidence":"e","recommendation":"r",
-            "category":"vibes","impact":"enormous","confidence":"???"}]}"#;
-        let a = &parse_actions(reply)[0];
-        assert_eq!(a.category, "ux");
-        assert_eq!(a.impact, "medium");
-        assert_eq!(a.confidence, "medium");
-    }
-
-    #[test]
-    fn junk_and_empty_replies_yield_nothing() {
-        for reply in [
-            "",
-            "I cannot help with that",
-            "{}",
-            "{\"actions\":[]}",
-            "not json",
-        ] {
-            assert!(parse_actions(reply).is_empty(), "{reply}");
-        }
-    }
-
-    #[test]
-    fn caps_the_list_so_the_panel_stays_actionable() {
-        let items: Vec<String> = (0..12)
-            .map(|i| format!(r#"{{"title":"t{i}","evidence":"e","recommendation":"r"}}"#))
-            .collect();
-        let reply = format!(r#"{{"actions":[{}]}}"#, items.join(","));
-        assert_eq!(parse_actions(&reply).len(), 5);
-    }
-
     fn action(impact: &str, confidence: &str, category: &str, title: &str) -> GrowthAction {
         GrowthAction {
             title: title.into(),
@@ -4249,10 +3951,7 @@ mod tests {
             category: category.into(),
             impact: impact.into(),
             confidence: confidence.into(),
-            target_metric: None,
-            target_dir: None,
-            transfer: None,
-            identity: None,
+            ..Default::default()
         }
     }
 
@@ -4270,60 +3969,12 @@ mod tests {
             confidence: "medium".into(),
             target_metric: metric.map(str::to_string),
             target_dir: dir.map(str::to_string),
-            transfer: None,
-            identity: None,
+            ..Default::default()
         }
     }
 
     fn titles(actions: &[GrowthAction]) -> Vec<&str> {
         actions.iter().map(|a| a.title.as_str()).collect()
-    }
-
-    #[test]
-    fn ranks_high_impact_first_then_confidence() {
-        let ranked = rank_with_history(
-            vec![
-                action("low", "high", "ux", "third"),
-                action("high", "low", "ux", "second"),
-                action("high", "high", "ux", "first"),
-            ],
-            &HashMap::new(),
-        );
-        assert_eq!(titles(&ranked), vec!["first", "second", "third"]);
-    }
-
-    /// What worked here breaks ties between equally-rated actions.
-    #[test]
-    fn a_category_that_worked_here_wins_a_tie() {
-        let history = HashMap::from([("seo".to_string(), 2), ("social".to_string(), -1)]);
-        let ranked = rank_with_history(
-            vec![
-                action("high", "high", "social", "hindered-here"),
-                action("high", "high", "ux", "never-tried"),
-                action("high", "high", "seo", "helped-here"),
-            ],
-            &history,
-        );
-        assert_eq!(
-            titles(&ranked),
-            vec!["helped-here", "never-tried", "hindered-here"]
-        );
-    }
-
-    /// The proposal's guard: "Never suppress a category outright on one bad
-    /// outcome … rather than hiding advice the user can judge." A bad result
-    /// must not push a high-impact action below a low-impact one.
-    #[test]
-    fn a_bad_outcome_downweights_a_category_it_does_not_bury_it() {
-        let history = HashMap::from([("social".to_string(), -9)]);
-        let ranked = rank_with_history(
-            vec![
-                action("low", "high", "ux", "low-impact"),
-                action("high", "high", "social", "burned-but-strong"),
-            ],
-            &history,
-        );
-        assert_eq!(titles(&ranked), vec!["burned-but-strong", "low-impact"]);
     }
 
     /// Both halves of a pre-registration or neither: a metric with no direction
@@ -4377,12 +4028,14 @@ mod tests {
     /// verification, measurement and the whole loop behind it.
     #[test]
     fn the_system_prompt_no_longer_offers_a_way_to_skip_the_target() {
+        let system = analyst::SYSTEM;
         assert!(
-            !SYSTEM.contains("omit both fields"),
+            !system.contains("omit both fields"),
             "the escape hatch is back"
         );
-        assert!(SYSTEM.contains("EVERY action must carry both fields"));
-        assert!(SYSTEM.contains("discarded and never reaches the user"));
+        // A measurement plan is required now, not four traffic metrics.
+        assert!(system.contains("carry a `measurementPlan`"));
+        assert!(system.contains("an action citing none is dropped"));
     }
 
     /// REGRESSION. SYSTEM never mentioned that the project already had open
@@ -4392,8 +4045,8 @@ mod tests {
     /// rule the board reads as background rather than as a constraint.
     #[test]
     fn the_system_prompt_forbids_restating_an_open_action() {
-        assert!(SYSTEM.contains("already on this project's board"));
-        assert!(SYSTEM.contains("Do NOT restate"));
+        assert!(analyst::SYSTEM.contains("already on this project's board"));
+        assert!(analyst::SYSTEM.contains("Do NOT restate"));
     }
 
     /// REGRESSION. `post` used to mean "bare copy, ready to publish". Copying
@@ -4401,8 +4054,8 @@ mod tests {
     /// the repo. SEO/content artifacts have to name where the copy goes.
     #[test]
     fn post_artifacts_are_coding_agent_instructions() {
-        assert!(SYSTEM.contains("artifactKind \"post\": still a coding-agent instruction"));
-        assert!(SYSTEM.contains("where it belongs"));
+        assert!(analyst::SYSTEM.contains("artifactKind \"post\": still a coding-agent instruction"));
+        assert!(analyst::SYSTEM.contains("it belongs in"));
     }
 
     #[test]
@@ -4463,100 +4116,20 @@ mod tests {
     /// proposing them again in the same turn.
     #[test]
     fn the_system_prompt_forbids_proposing_work_already_in_the_repo() {
-        assert!(SYSTEM.contains("already in the tree"));
-        assert!(SYSTEM.contains("Steward dismissed"));
-        assert!(SYSTEM.contains("already shipped"));
-    }
-
-    #[test]
-    fn an_action_with_no_target_is_dropped_not_persisted_untargeted() {
-        let (kept, dropped) = split_targeted(vec![
-            targeted("no prediction", None, None),
-            targeted("real one", Some("bounce_rate"), Some("down")),
-        ]);
-        assert_eq!(titles(&kept), vec!["real one"]);
-        assert_eq!(dropped.len(), 1);
-        assert_eq!(dropped[0].0.title, "no prediction");
-        assert_eq!(dropped[0].1, "named no target metric");
-        // The dropped action never reaches the seed list: `persist` is only ever
-        // handed the kept vec.
-        assert!(!kept.iter().any(|a| a.title == "no prediction"));
-    }
-
-    /// Half a prediction is not a prediction: "sessions" with no direction
-    /// scores as a success whichever way sessions move.
-    #[test]
-    fn a_metric_without_a_direction_is_not_half_kept() {
-        let (kept, dropped) = split_targeted(vec![targeted("half", Some("sessions"), None)]);
-        assert!(kept.is_empty());
-        assert_eq!(dropped[0].1, "named sessions but no direction");
-
-        let (kept, dropped) = split_targeted(vec![targeted("other half", None, Some("up"))]);
-        assert!(kept.is_empty());
-        assert_eq!(dropped[0].1, "named a direction but no metric");
-    }
-
-    #[test]
-    fn the_retry_correction_names_every_offender_and_the_legal_values() {
-        let (_, dropped) = split_targeted(vec![
-            targeted("first offender", None, None),
-            targeted("second offender", Some("sessions"), None),
-        ]);
-        let text = retry_correction(&dropped);
-        assert!(text.contains("first offender"), "{text}");
-        assert!(text.contains("second offender"), "{text}");
-        assert!(text.contains("named no target metric"), "{text}");
-        assert!(text.contains("named sessions but no direction"), "{text}");
-        for metric in ["pageviews", "sessions", "aeo_visits", "bounce_rate"] {
-            assert!(text.contains(metric), "{metric} missing from {text}");
-        }
-        assert!(text.contains("up"), "{text}");
-        assert!(text.contains("down"), "{text}");
-    }
-
-    /// Discarding the first attempt because one sibling was malformed would
-    /// lose advice the user could have used.
-    #[test]
-    fn merging_two_attempts_keeps_the_first_attempts_good_actions() {
-        let first = vec![
-            targeted("kept from the first pass", Some("sessions"), Some("up")),
-            targeted("proposed twice", Some("pageviews"), Some("up")),
-        ];
-        let second = vec![
-            targeted("proposed twice", Some("pageviews"), Some("up")),
-            targeted("fixed on retry", Some("bounce_rate"), Some("down")),
-        ];
-        let merged = merge_attempts(first, second, "p1");
-        assert_eq!(
-            titles(&merged),
-            vec![
-                "kept from the first pass",
-                "proposed twice",
-                "fixed on retry"
-            ]
-        );
-
-        // The panel stays actionable: five is the cap the parser already
-        // enforces per reply, and two replies must not double it.
-        let many: Vec<GrowthAction> = (0..4)
-            .map(|i| targeted(&format!("a{i}"), Some("sessions"), Some("up")))
-            .collect();
-        let more: Vec<GrowthAction> = (0..4)
-            .map(|i| targeted(&format!("b{i}"), Some("sessions"), Some("up")))
-            .collect();
-        assert_eq!(merge_attempts(many, more, "p1").len(), 5);
+        assert!(analyst::SYSTEM.contains("already in the tree"));
+        assert!(analyst::SYSTEM.contains("Steward dismissed"));
+        assert!(analyst::SYSTEM.contains("already shipped"));
     }
 
     #[test]
     fn the_brief_carries_the_board_the_learning_and_the_pool() {
-        let summary = busy();
         let brief = GenerationBrief {
             project_name: "GrocerySaver",
-            summary: &summary,
             diagnosis: Some(
                 "DIAGNOSIS — computed deterministically\nBOTTLENECK: TRAFFIC (R6_traffic)\n"
                     .to_string(),
             ),
+            playbook: Some("PLAYBOOK — the research plays this diagnosis points at\n".to_string()),
             board: Some(
                 "Already on this project's board (1). Do NOT restate any of these:\n- \"x\" (seo) \
                  — being measured\n"
@@ -4578,28 +4151,24 @@ mod tests {
                     .to_string(),
             ),
         };
-        let text = render_brief(&brief, None);
+        let text = render_brief(&brief);
         let at = |needle: &str| {
             text.find(needle)
                 .unwrap_or_else(|| panic!("{needle}\n{text}"))
         };
-        // The diagnosis is its own section, straight after the summary.
-        assert!(at("Pageviews:") < at("DIAGNOSIS"));
-        assert!(at("DIAGNOSIS") < at("already in the tree"));
+        // The diagnosis leads; the traffic summary and its SEO/AEO call-outs
+        // are gone.
+        assert!(text.starts_with("Project: GrocerySaver"));
+        assert!(!text.contains("Pageviews:"));
+        assert!(!text.contains("AEO SIGNAL"));
+        assert!(at("DIAGNOSIS") < at("PLAYBOOK"));
+        assert!(at("PLAYBOOK") < at("already in the tree"));
         assert!(at("already in the tree") < at("Already on this project's board"));
         // The replaced suggestions follow the live board as their own block,
         // never inside its "do NOT restate" list.
         assert!(at("Already on this project's board") < at("Previously suggested and never"));
         assert!(at("Previously suggested and never") < at("Previously tried on this project"));
         assert!(at("Previously tried on this project") < at("Across your other active projects"));
-
-        let corrected = render_brief(&brief, Some("Your previous reply was wrong."));
-        assert!(
-            corrected
-                .trim_end()
-                .ends_with("Your previous reply was wrong."),
-            "{corrected}"
-        );
     }
 
     /// MIGRATION regression. The bag changed shape from `{actions:[…]}` to
@@ -5466,27 +5035,150 @@ mod tests {
             }
         }
 
-        fn failing(_: String) -> GenerateFuture {
+        fn failing(_: AnalystRequest) -> GenerateFuture {
             Box::pin(async { Err("The model call failed: boom".to_string()) })
         }
 
-        /// A generator that answers with `actions` and records every prompt
-        /// it was sent.
-        fn answering(
-            actions: Vec<GrowthAction>,
+        /// One recommendation in the analyst's JSON shape, resting on the
+        /// sessions trend every fixture with traffic has, following a real
+        /// play, measured by a real metric. `overrides` replaces fields.
+        fn rec_json(title: &str, overrides: serde_json::Value) -> serde_json::Value {
+            let mut rec = serde_json::json!({
+                "title": title,
+                "bucket": "conversion",
+                "category": "conversion",
+                "hypothesis": "Visitors leave before they see why it matters.",
+                "change": format!("recommendation for {title}"),
+                "evidence": "1200 pageviews",
+                "whyItMoves": "every session lands here",
+                "diagnosisRefs": ["D-TREND-sessions"],
+                "playbookRefs": [{"id": "UX-FIRST-SCREEN", "claim": "value plus action first"}],
+                "steps": ["Change it", "Ship it"],
+                "artifactKind": "prompt",
+                "artifact": format!("In this repo, {title}."),
+                "effort": "S",
+                "impact": {"reach": 100, "liftLow": 0.1, "liftHigh": 0.2},
+                "measurementPlan": {"metric": "sessions", "dir": "up"}
+            });
+            if let (Some(base), Some(o)) = (rec.as_object_mut(), overrides.as_object()) {
+                for (k, v) in o {
+                    base.insert(k.clone(), v.clone());
+                }
+            }
+            rec
+        }
+
+        fn reply_json(recs: Vec<serde_json::Value>) -> String {
+            serde_json::json!({
+                "diagnoses": [{"question": "drop_off", "answer": "Too little traffic to tell.",
+                               "refs": ["D-TREND-sessions"]}],
+                "recommendations": recs
+            })
+            .to_string()
+        }
+
+        /// The analyst's reply for `actions`, field for field.
+        fn reply_for(actions: &[GrowthAction]) -> String {
+            reply_json(
+                actions
+                    .iter()
+                    .map(|a| {
+                        rec_json(
+                            &a.title,
+                            serde_json::json!({
+                                "bucket": null,
+                                "category": a.category,
+                                "change": a.recommendation,
+                                "evidence": a.evidence,
+                                "playbookRefs": [{"id": "ACQ-INDEXATION-FIX"}],
+                                "steps": a.steps,
+                                "artifactKind": a.artifact_kind,
+                                "artifact": a.artifact,
+                                "measurementPlan": {
+                                    "metric": a.target_metric.clone().unwrap_or_else(|| "sessions".into()),
+                                    "dir": a.target_dir.clone().unwrap_or_else(|| "up".into())
+                                }
+                            }),
+                        )
+                    })
+                    .collect(),
+            )
+        }
+
+        /// An analyst that answers `text` and records every prompt it was
+        /// sent.
+        fn replying(
+            text: String,
             prompts: Arc<Mutex<Vec<String>>>,
-        ) -> impl Fn(String) -> GenerateFuture + Send + Sync {
-            move |prompt: String| -> GenerateFuture {
-                prompts.lock().unwrap().push(prompt);
-                let actions = actions.clone();
+        ) -> impl Fn(AnalystRequest) -> GenerateFuture + Send + Sync + 'static {
+            move |req: AnalystRequest| -> GenerateFuture {
+                prompts.lock().unwrap().push(req.user.clone());
+                let text = text.clone();
                 Box::pin(async move {
                     Ok(Generated {
-                        actions,
+                        text,
                         model: Some("stub/model".into()),
                         input_tokens: Some(1200),
                         output_tokens: Some(300),
                     })
                 })
+            }
+        }
+
+        /// An analyst that answers with `actions`.
+        fn answering(
+            actions: Vec<GrowthAction>,
+            prompts: Arc<Mutex<Vec<String>>>,
+        ) -> impl Fn(AnalystRequest) -> GenerateFuture + Send + Sync + 'static {
+            replying(reply_for(&actions), prompts)
+        }
+
+        /// A Council transport that must never be reached.
+        struct Unreachable;
+
+        #[async_trait::async_trait]
+        impl MemberCaller for Unreachable {
+            async fn complete(
+                &self,
+                _provider: &str,
+                _model: &str,
+                _system: &str,
+                _user: &str,
+            ) -> Result<permagent::council::debate::MemberCallResult, String> {
+                panic!("a Council seat was called when none should sit")
+            }
+        }
+
+        fn stub_route(fallback: Option<&str>) -> analyst::AnalystRoute {
+            analyst::AnalystRoute {
+                route: analyst::ModelRoute {
+                    provider: "anthropic".into(),
+                    model: "claude-opus-5-5".into(),
+                },
+                requested: analyst::DEFAULT_ANALYST_MODEL.into(),
+                fallback: fallback.map(str::to_string),
+            }
+        }
+
+        /// The seams a test review runs behind: this analyst on the default
+        /// model, a $1 cap, and the Council off.
+        fn seams(
+            generate: impl Fn(AnalystRequest) -> GenerateFuture + Send + Sync + 'static,
+        ) -> ReviewSeams {
+            ReviewSeams {
+                analyst: Arc::new(generate),
+                route: Ok(stub_route(None)),
+                cap_usd: 1.0,
+                council: Arc::new(Unreachable),
+                roster: council_grow::Roster::default(),
+            }
+        }
+
+        fn member(provider: &str, model: &str) -> permagent::council::membership::Member {
+            permagent::council::membership::Member {
+                provider: provider.into(),
+                display_name: provider.into(),
+                model: model.into(),
             }
         }
 
@@ -5529,7 +5221,7 @@ mod tests {
             let b = seed(&pool, &project.id, "Expand the coupon post", "suggested").await;
 
             let at = started();
-            review(&pool, &project, &run(&at), &failing).await;
+            review(&pool, &project, &run(&at), &seams(failing)).await;
 
             for id in [&a, &b] {
                 assert_eq!(
@@ -5578,7 +5270,7 @@ mod tests {
             );
 
             let at = started();
-            review(&pool, &project, &run(&at), &generate).await;
+            review(&pool, &project, &run(&at), &seams(generate)).await;
 
             assert!(
                 prompts.lock().unwrap().is_empty(),
@@ -5634,7 +5326,7 @@ mod tests {
                 prompts.clone(),
             );
             let at = started();
-            review(&pool, &project, &run(&at), &generate).await;
+            review(&pool, &project, &run(&at), &seams(generate)).await;
 
             let last = growth_store::last_finished_review(&pool, &project.id)
                 .await
@@ -5734,7 +5426,7 @@ mod tests {
                 prompts.clone(),
             );
             let at = started();
-            review(&pool, &project, &run(&at), &generate).await;
+            review(&pool, &project, &run(&at), &seams(generate)).await;
 
             let prompt = prompts.lock().unwrap()[0].clone();
             let (before_previous, previous) = prompt
@@ -5786,7 +5478,7 @@ mod tests {
 
             let generate = answering(vec![reword.clone()], Arc::new(Mutex::new(Vec::new())));
             let at = started();
-            review(&pool, &project, &run(&at), &generate).await;
+            review(&pool, &project, &run(&at), &seams(generate)).await;
 
             let board = growth_store::board(&pool, &project.id).await.unwrap();
             assert_eq!(titles_of(&board), vec![reword.title.as_str()]);
@@ -5811,7 +5503,7 @@ mod tests {
 
             let generate = answering(vec![in_flight.clone()], Arc::new(Mutex::new(Vec::new())));
             let at = started();
-            review(&pool, &project, &run(&at), &generate).await;
+            review(&pool, &project, &run(&at), &seams(generate)).await;
 
             assert_eq!(
                 status_of(&pool, &project.id, &stale).await,
@@ -5846,7 +5538,7 @@ mod tests {
                 started_at: &at,
                 drain: DrainReport::Failed("network error: relay unreachable".into()),
             };
-            review(&pool, &project, &run, &generate).await;
+            review(&pool, &project, &run, &seams(generate)).await;
 
             let last = growth_store::last_finished_review(&pool, &project.id)
                 .await
@@ -5907,7 +5599,7 @@ mod tests {
                 prompts.clone(),
             );
             let at = started();
-            review(&pool, &project, &run(&at), &generate).await;
+            review(&pool, &project, &run(&at), &seams(generate)).await;
 
             let last = growth_store::last_finished_review(&pool, &project.id)
                 .await
@@ -5922,10 +5614,15 @@ mod tests {
             assert!(stored.finding("D-GATE-identity").is_some());
 
             let prompt = prompts.lock().unwrap()[0].clone();
-            let (_, after_summary) = prompt
-                .split_once("Pageviews:")
-                .unwrap_or_else(|| panic!("no summary:\n{prompt}"));
-            assert!(after_summary.contains("DIAGNOSIS"), "{prompt}");
+            // The diagnosis leads the prompt now; the traffic summary is gone.
+            assert!(prompt.starts_with("Project: GetLadle"), "{prompt}");
+            assert!(!prompt.contains("Pageviews:"), "{prompt}");
+            let at = |needle: &str| {
+                prompt
+                    .find(needle)
+                    .unwrap_or_else(|| panic!("{needle} missing:\n{prompt}"))
+            };
+            assert!(at("DIAGNOSIS") < at("PLAYBOOK"), "{prompt}");
             assert!(prompt.contains("BOTTLENECK:"), "{prompt}");
             assert!(prompt.contains("[D-TREND-sessions]"), "{prompt}");
             assert!(prompt.contains("Retention not measurable"), "{prompt}");
@@ -5978,6 +5675,355 @@ mod tests {
                 .detail()
                 .unwrap()
                 .contains("did not answer"));
+        }
+
+        // ── Phase 3: analyst, validation, cap and Council ────────────────
+
+        /// Owner decision §12.2 end to end: the model the review ran on and
+        /// why it was not the configured one, what it spent against which
+        /// cap, why the Council did not sit — on the record, in the header
+        /// and on every card — and the card's own evidence, plays, plan and
+        /// the events its prompt now adds.
+        #[tokio::test]
+        async fn the_review_records_its_model_fallback_spend_and_why_the_council_did_not_sit() {
+            let pool = pool().await;
+            let project = project(&pool, "Evntally").await;
+            traffic(&pool, &project.id).await;
+            let reply = reply_json(vec![rec_json(
+                "Show the pricing table above the fold",
+                serde_json::json!({
+                    "measurementPlan": {"metric": "event_count", "event": "pricing_view"},
+                    "instrumentation": [{"event": "pricing_view", "properties": ["plan"],
+                        "when": "when the pricing table renders", "side": "client"}]
+                }),
+            )]);
+            let mut s = seams(replying(reply, Arc::new(Mutex::new(Vec::new()))));
+            s.route = Ok(stub_route(Some(
+                "The Grow analyst model anthropic/claude-opus-5-5 was not used (anthropic is not \
+                 connected), so this review ran on your main model openai/gpt-6-mini instead.",
+            )));
+            let at = started();
+            review(&pool, &project, &run(&at), &s).await;
+
+            let last = growth_store::last_finished_review(&pool, &project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(last.outcome, growth_store::REVIEW_OK, "{last:?}");
+            assert!(last
+                .model_fallback
+                .as_deref()
+                .unwrap_or("")
+                .contains("not connected"));
+            assert_eq!(last.cap_usd, Some(1.0));
+            // 1,200 in at $4/M plus 300 out at $20/M.
+            let spent = last.spend_usd.expect("spend recorded");
+            assert!((spent - 0.0108).abs() < 1e-6, "{spent}");
+            assert_eq!(last.council_status.as_deref(), Some("not_debated"));
+            assert!(last
+                .council_reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("Council is off"));
+
+            let project = permagent::projects::get_project(&pool, &project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let data = assemble(&pool, &project, &cached(&project)).await;
+            let header = data.last_review.expect("a review");
+            assert!(header.model_fallback.is_some());
+            assert_eq!(header.model.as_deref(), Some("stub/model"));
+            assert_eq!(header.spend.len(), 1);
+            assert_eq!(header.spend[0].role, "analyst");
+            assert_eq!(header.council.as_ref().unwrap().status, "not_debated");
+            assert_eq!(header.analysis.len(), 1, "the analyst's diagnosis notes");
+
+            let card = data
+                .actions
+                .iter()
+                .find(|a| a.title == "Show the pricing table above the fold")
+                .expect("the card");
+            assert_eq!(card.bucket.as_deref(), Some("conversion"));
+            assert_eq!(card.evidence_refs[0].key, "D-TREND-sessions");
+            assert!(!card.evidence_refs[0].title.is_empty());
+            assert_eq!(card.playbook_refs[0].id, "UX-FIRST-SCREEN");
+            assert!(!card.playbook_refs[0].title.is_empty());
+            let plan = card.measurement_plan.as_ref().expect("a plan");
+            assert_eq!(plan.metric, "event_count");
+            assert!(plan.guardrail.is_some());
+            assert!(card
+                .instrumentation
+                .iter()
+                .any(|i| i.event == "pricing_view" && !i.collected));
+            let prompt = card.artifact.as_deref().unwrap();
+            assert!(prompt.contains("`pricing_view`"), "{prompt}");
+            let verdict = card.council.as_ref().expect("a council verdict");
+            assert_eq!(verdict.status, "not_debated");
+            assert!(verdict
+                .reason
+                .as_deref()
+                .unwrap()
+                .starts_with("Not debated by the Council"));
+            assert!(card.impact_detail.as_ref().unwrap().score.is_some());
+        }
+
+        /// Never start a call that could cross the cap: when even the
+        /// analyst's worst case does not fit, it is not called, and the board
+        /// is left exactly as it was.
+        #[tokio::test]
+        async fn an_analyst_that_could_cross_the_cap_is_never_called_and_nothing_is_replaced() {
+            let pool = pool().await;
+            let project = project(&pool, "GrocerySaver").await;
+            traffic(&pool, &project.id).await;
+            let stale = seed(&pool, &project.id, "Rewrite the homepage hero", "suggested").await;
+            let prompts = Arc::new(Mutex::new(Vec::new()));
+            let mut s = seams(answering(
+                vec![targeted("Fresh", Some("sessions"), Some("up"))],
+                prompts.clone(),
+            ));
+            s.cap_usd = 0.05;
+            let at = started();
+            review(&pool, &project, &run(&at), &s).await;
+
+            assert!(prompts.lock().unwrap().is_empty(), "the analyst was called");
+            assert_eq!(
+                status_of(&pool, &project.id, &stale).await,
+                growth_store::STATUS_SUGGESTED
+            );
+            let last = growth_store::last_finished_review(&pool, &project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(last.outcome, growth_store::REVIEW_CAP);
+            assert_eq!(last.superseded_count, 0);
+            assert_eq!(last.spend_usd, Some(0.0));
+            assert_eq!(last.cap_usd, Some(0.05));
+            assert!(
+                last.reason.as_deref().unwrap_or("").contains("cap"),
+                "{last:?}"
+            );
+        }
+
+        /// The analyst fits; a debate does not. The Council is skipped for
+        /// budget, the analyst's set stands, and every card says why.
+        #[tokio::test]
+        async fn a_council_the_cap_cannot_seat_is_skipped_and_says_so() {
+            let pool = pool().await;
+            let project = project(&pool, "Evntally").await;
+            traffic(&pool, &project.id).await;
+            let mut s = seams(replying(
+                reply_json(vec![rec_json(
+                    "Cut the signup form to two fields",
+                    serde_json::json!({}),
+                )]),
+                Arc::new(Mutex::new(Vec::new())),
+            ));
+            s.cap_usd = 0.35;
+            s.roster = council_grow::Roster {
+                enabled: true,
+                members: vec![
+                    member("anthropic", "claude-opus-5"),
+                    member("anthropic", "claude-opus-4-8"),
+                ],
+                chair: Some(member("anthropic", "claude-opus-5")),
+            };
+            let at = started();
+            review(&pool, &project, &run(&at), &s).await;
+
+            let last = growth_store::last_finished_review(&pool, &project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(last.outcome, growth_store::REVIEW_OK, "{last:?}");
+            assert_eq!(last.council_status.as_deref(), Some("not_debated"));
+            assert!(
+                last.council_reason.as_deref().unwrap_or("").contains("cap"),
+                "{last:?}"
+            );
+            assert!(last.spend_usd.unwrap() <= 0.35);
+            let project = permagent::projects::get_project(&pool, &project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let data = assemble(&pool, &project, &cached(&project)).await;
+            let card = &data.actions[0];
+            let verdict = card.council.as_ref().unwrap();
+            assert_eq!(verdict.status, "not_debated");
+            assert!(verdict.reason.as_deref().unwrap().contains("cap"));
+        }
+
+        /// A Council transport that answers by call kind.
+        struct Debate {
+            chair: String,
+        }
+
+        #[async_trait::async_trait]
+        impl MemberCaller for Debate {
+            async fn complete_slot(
+                &self,
+                kind: permagent::council::convene_plan::CallKind,
+                member: &permagent::council::membership::Member,
+                _system: &str,
+                _user: &str,
+            ) -> Result<permagent::council::debate::MemberCallResult, String> {
+                use permagent::council::convene_plan::CallKind;
+                let text = match kind {
+                    CallKind::Round1 => {
+                        r#"{"assessments":[{"id":"A2","verdict":"keep","reason":"broken"},
+                        {"id":"A1","verdict":"drop","reason":"cosmetic"}],"confidence":0.8}"#
+                            .to_string()
+                    }
+                    CallKind::Round2 => {
+                        r#"{"votes":["keep A2"],"dissent":"measure A2 first","revised":"same"}"#
+                            .to_string()
+                    }
+                    _ => self.chair.clone(),
+                };
+                Ok(permagent::council::debate::MemberCallResult {
+                    text,
+                    usage: permagent::providers::base::ProviderUsage::new(
+                        member.model.clone(),
+                        Usage::new(Some(2_000), Some(400), None),
+                    ),
+                })
+            }
+
+            async fn complete(
+                &self,
+                _provider: &str,
+                _model: &str,
+                _system: &str,
+                _user: &str,
+            ) -> Result<permagent::council::debate::MemberCallResult, String> {
+                unreachable!("Grow calls complete_slot")
+            }
+        }
+
+        /// The Council's agreed set is what reaches the board: its keeps, in
+        /// its order, each marked with its verdict and the dissent against
+        /// it; what it dropped stays off the board and on the record.
+        #[tokio::test]
+        async fn the_councils_agreed_set_replaces_the_board_with_its_dissent() {
+            let pool = pool().await;
+            let project = project(&pool, "GetLadle").await;
+            traffic(&pool, &project.id).await;
+            let stale = seed(&pool, &project.id, "Rewrite the homepage hero", "suggested").await;
+            let mut s = seams(replying(
+                reply_json(vec![
+                    rec_json("Rewrite the pricing headline", serde_json::json!({})),
+                    rec_json(
+                        "Fix the broken signup form",
+                        serde_json::json!({"playbookRefs": [{"id": "CRO-FORM-VALIDATION"}]}),
+                    ),
+                ]),
+                Arc::new(Mutex::new(Vec::new())),
+            ));
+            s.council = Arc::new(Debate {
+                chair: r#"{"headline":"Fix what is broken first","consensus":["A2"],
+                    "rulings":[
+                      {"id":"A2","verdict":"keep","reason":"fix what is broken first",
+                       "dissent":[{"model":"anthropic/claude-sonnet-5","claim":"measure it first"}]},
+                      {"id":"A1","verdict":"drop","reason":"cosmetic copy change"}
+                    ]}"#
+                .to_string(),
+            });
+            s.roster = council_grow::Roster {
+                enabled: true,
+                members: vec![
+                    member("anthropic", "claude-sonnet-5"),
+                    member("anthropic", "claude-opus-5-5"),
+                ],
+                chair: Some(member("anthropic", "claude-opus-5-5")),
+            };
+            let at = started();
+            review(&pool, &project, &run(&at), &s).await;
+
+            let last = growth_store::last_finished_review(&pool, &project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(last.outcome, growth_store::REVIEW_OK, "{last:?}");
+            assert_eq!(last.council_status.as_deref(), Some("debated"));
+            assert_eq!(last.superseded_count, 1);
+            assert_eq!(last.minted_count, 1);
+            assert_eq!(
+                status_of(&pool, &project.id, &stale).await,
+                growth_store::STATUS_SUPERSEDED
+            );
+            let spent = last.spend_usd.unwrap();
+            assert!(spent > 0.0108 && spent < 1.0, "{spent}");
+
+            let project = permagent::projects::get_project(&pool, &project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let data = assemble(&pool, &project, &cached(&project)).await;
+            assert_eq!(titles(&data.actions), vec!["Fix the broken signup form"]);
+            let verdict = data.actions[0].council.as_ref().unwrap();
+            assert_eq!(verdict.status, "agreed");
+            assert_eq!(verdict.reason.as_deref(), Some("fix what is broken first"));
+            assert_eq!(verdict.dissent[0].model, "anthropic/claude-sonnet-5");
+            assert_eq!(verdict.seats, 2);
+            let header = data.last_review.unwrap();
+            // Analyst, two seats twice, and the chair.
+            assert_eq!(header.spend.len(), 6, "{:?}", header.spend);
+            let council = header.council.unwrap();
+            assert_eq!(council.chair.as_deref(), Some("anthropic/claude-opus-5-5"));
+            assert_eq!(council.dropped.len(), 1);
+            assert_eq!(council.dropped[0].id, "A1");
+            assert_eq!(
+                council.dropped[0].title.as_deref(),
+                Some("Rewrite the pricing headline")
+            );
+        }
+
+        /// Stage C through the review: a reply whose evidence keys and play
+        /// IDs do not resolve is dropped and counted, and a review left with
+        /// nothing replaces nothing and says why.
+        #[tokio::test]
+        async fn a_reply_whose_citations_do_not_resolve_replaces_nothing_and_says_why() {
+            let pool = pool().await;
+            let project = project(&pool, "Kinrows").await;
+            traffic(&pool, &project.id).await;
+            let stale = seed(&pool, &project.id, "Rewrite the homepage hero", "suggested").await;
+            let generate = replying(
+                reply_json(vec![
+                    rec_json(
+                        "Invented evidence",
+                        serde_json::json!({"diagnosisRefs": ["D-NOPE-1"]}),
+                    ),
+                    rec_json(
+                        "Invented play",
+                        serde_json::json!({"playbookRefs": [{"id": "GEP-UX-04"}]}),
+                    ),
+                ]),
+                Arc::new(Mutex::new(Vec::new())),
+            );
+            let at = started();
+            review(&pool, &project, &run(&at), &seams(generate)).await;
+
+            assert_eq!(
+                status_of(&pool, &project.id, &stale).await,
+                growth_store::STATUS_SUGGESTED
+            );
+            let last = growth_store::last_finished_review(&pool, &project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(last.outcome, growth_store::REVIEW_EMPTY);
+            let reason = last.reason.clone().unwrap_or_default();
+            assert!(reason.contains("none survived validation"), "{reason}");
+            assert!(reason.contains("cited no play"), "{reason}");
+            let project = permagent::projects::get_project(&pool, &project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let data = assemble(&pool, &project, &cached(&project)).await;
+            assert_eq!(data.dropped_by_validation, 2);
+            let validation = data.last_review.unwrap().validation.unwrap();
+            assert_eq!(validation.report.dropped_bad_evidence, 1);
+            assert_eq!(validation.report.dropped_bad_citation, 1);
         }
 
         fn titles_of(rows: &[growth_store::GrowthActionRow]) -> Vec<&str> {

@@ -242,7 +242,8 @@ ARTIFACTS. Give ordered `steps`, and an `artifact`:
 - artifactKind \"prompt\": a complete, self-contained instruction for a coding agent working in \
 this repo — the files or routes, the exact change, the events to add with their exact names, and \
 how to check it. The agent cannot see this dashboard; restate what it needs.
-- artifactKind \"post\": copy to publish, with where it goes (file, collection or route).
+- artifactKind \"post\": still a coding-agent instruction: include the drafted copy AND name \
+the file, collection or route it belongs in. Bare copy with no path is not an artifact.
 - artifactKind \"brief\": a decision only the owner can make (pricing, the trial model, the \
 audience, the offer) — the options, what the data says about each, and how to decide.
 - artifactKind \"none\": only when nothing can be prepared.
@@ -251,9 +252,11 @@ or broken measurement is what blocks the diagnosis.
 
 GROUND RULES.
 - Ground every claim in the diagnosis. Never invent a figure. Device signatures are not people.
-- Do NOT restate work already in flight on the board, and do NOT propose a change the code \
-already has. Previously suggested advice may come back only if the fresh figures still support \
-it — cite them.
+- The actions already on this project's board are live work. Do NOT restate one — not \
+reworded, not narrowed, not broadened. Previously suggested advice that this review replaces may \
+come back only if the fresh figures still support it — cite them.
+- You are shown the git repo as it is now, including any suggestion the Steward dismissed \
+because the change is already in the tree. Do NOT propose a change that is already shipped.
 - Prefer fixing what is broken (failures, dead steps) over polishing what works.
 - If the data genuinely supports nothing specific, return an empty `recommendations` list and say \
 why in `diagnoses`.
