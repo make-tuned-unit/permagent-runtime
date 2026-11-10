@@ -38540,25 +38540,6 @@ enum ReviewerGateOutcome {
     },
 }
 
-/// Bounds how long ONE reviewer completion call attempt may run — independent
-/// of [`SALVAGE_TIME_BOX`] (the verify step's own budget, already spent by
-/// the time this runs).
-///
-/// Lane R68a (r68 s2, `harness-cli-argparse-log-filter`): this used to be a
-/// single 120s bound shared by every reviewer call. The unverified salvage
-/// path keeps that original value here — salvage already runs after the
-/// goal's own verify budget and attempt cap are spent, and (Lane R68a) a
-/// timeout is now retried once on the same reviewer before it errors, so a
-/// slow salvage reviewer still gets 240s of wall time before the harness
-/// gives up and parks honestly, which is proportionate to a goal that was
-/// already failing verification. The auto-land/escalation review before a
-/// VERIFIED goal lands (`GoalReviewKind::Verified`) is far higher-stakes —
-/// it is the only gate between "nothing verified this by a human" and
-/// landing unattended — so it uses the longer, env-overridable
-/// [`DEFAULT_REVIEWER_GATE_TIMEOUT_SECS`] instead (see
-/// [`review_kind_timeout`]).
-const REVIEWER_GATE_SALVAGE_TIMEOUT_SECS: u64 = 120;
-
 /// Env override (Lane R68a) for [`DEFAULT_REVIEWER_GATE_TIMEOUT_SECS`], the
 /// auto-land/escalation independent-review timeout. Same
 /// `PERMAGENT_<NAME>_ENV`/`DEFAULT_<NAME>` naming and raw-`std::env::var`
@@ -38575,9 +38556,12 @@ pub const PERMAGENT_REVIEWER_GATE_TIMEOUT_SECS_ENV: &str = "PERMAGENT_REVIEWER_G
 /// is allowed to land with no human in the loop at all, so a slow-but-
 /// working stronger reviewer should be given real time to answer rather
 /// than have its answer thrown away and the goal parked for nothing; 300s
-/// is 2.5x the old bound. A reviewer that still exceeds it is (Lane R68a)
-/// retried once on the SAME reviewer at the full timeout before the round
-/// is recorded as `errored` and the escalation ladder runs.
+/// is 2.5x the old bound. A reviewer that still exceeds it is recorded as
+/// `errored` and the escalation ladder moves on; it is retried once on the
+/// SAME reviewer (Lane R68a) only when the ladder has nowhere to move on to
+/// ([`run_reviewer_call_cycle`]).
+///
+/// Every review kind uses it ([`review_kind_timeout`]).
 pub const DEFAULT_REVIEWER_GATE_TIMEOUT_SECS: u64 = 300;
 
 /// Read [`PERMAGENT_REVIEWER_GATE_TIMEOUT_SECS_ENV`], falling back to
@@ -38593,20 +38577,20 @@ fn reviewer_gate_timeout_from_env() -> std::time::Duration {
     std::time::Duration::from_secs(secs)
 }
 
-/// The reviewer-call timeout for `kind`: the unverified salvage path's own
-/// fixed [`REVIEWER_GATE_SALVAGE_TIMEOUT_SECS`], or the auto-land/escalation
-/// path's longer, env-overridable [`DEFAULT_REVIEWER_GATE_TIMEOUT_SECS`].
+/// The reviewer-call timeout (one attempt's bound) for `kind`: the
+/// env-overridable [`DEFAULT_REVIEWER_GATE_TIMEOUT_SECS`] for every kind.
+///
+/// Trial 8 follow-up (2026-11-10): the unverified salvage review used to have
+/// its own fixed 120 s, on the grounds that it was lower-stakes. Since the
+/// 2026-11-08 ruling a salvage review lands its change only on an APPROVE, so
+/// it gates an unattended landing exactly as a verified goal's or a no-change
+/// claim's review does. 120 s also cut off reasoning reviewers that send
+/// nothing until their thinking ends: MiniMax-M3.1-Flash answered in 38 s and
+/// 60 s (4.4k and 10k thinking tokens) and timed out twice at 120 s, with no
+/// bytes, in two other growth trials.
 fn review_kind_timeout(kind: &GoalReviewKind<'_>) -> std::time::Duration {
-    match kind {
-        GoalReviewKind::Salvage { .. } => {
-            std::time::Duration::from_secs(REVIEWER_GATE_SALVAGE_TIMEOUT_SECS)
-        }
-        // A no-change approval completes the goal unattended, like a verified
-        // goal's approval lands it.
-        GoalReviewKind::Verified { .. } | GoalReviewKind::NoChange { .. } => {
-            reviewer_gate_timeout_from_env()
-        }
-    }
+    let _ = kind;
+    reviewer_gate_timeout_from_env()
 }
 
 /// Env override for [`DEFAULT_REVIEWER_GATE_TOTAL_BUDGET_SECS`]. Same
@@ -39110,8 +39094,9 @@ async fn call_reviewer_provider_checked(
 /// either a response (on the first try, or the one same-reviewer retry —
 /// `attempts` says which), or one of the four outcomes a single attempt (or
 /// the total review budget) can end in. [`Errored`](Self::Errored) is the
-/// Lane R68a case: BOTH the initial attempt and the retry timed out, so
-/// nothing was ever parsed. [`BudgetExhausted`](Self::BudgetExhausted) is
+/// Lane R68a case: the call timed out (both the initial attempt and the
+/// retry, or the one attempt when no retry was wanted), so nothing was ever
+/// parsed. [`BudgetExhausted`](Self::BudgetExhausted) is
 /// the (also Lane R68a) case where the goal's total review budget
 /// ([`ReviewTimeBudget`]) ran out before this cycle could even make a call
 /// worth attempting — neither reads as an UNCERTAIN verdict downstream.
@@ -39124,6 +39109,8 @@ enum ReviewCycleOutcome {
     Errored {
         reason: String,
         elapsed_secs: u64,
+        /// Raw calls made: 2 after the same-reviewer retry, 1 without it.
+        attempts: u32,
     },
     /// The goal's total review budget had under
     /// [`REVIEWER_GATE_MIN_USEFUL_BUDGET_SECS`] left when this cycle asked
@@ -39140,7 +39127,15 @@ enum ReviewCycleOutcome {
 /// SAME reviewer with the SAME prompt exactly once when the attempt is
 /// [`ReviewerCallFailure::TimedOut`] — a timeout is an infrastructure
 /// failure, never a verdict (r68 s2 evidence: the cost ledger billed for a
-/// call this same class of timeout had already given up on). A provider-
+/// call this same class of timeout had already given up on).
+///
+/// Trial 8 follow-up (2026-11-10): the retry runs only when
+/// `retry_on_timeout`, which the caller sets when the review ladder has
+/// nowhere to move on to (no free skip or slot left, or no reviewer ranks
+/// above this one). Otherwise a timeout is `errored` after the one attempt
+/// and the ladder asks another reviewer: a slow-reasoning reviewer that sends
+/// nothing until its thinking ends would only repeat the same wait, and two
+/// such waits used to take most of the shared review budget. A provider-
 /// unavailable or other failure is never retried here; those already have
 /// their own fallback ladders at the call site (the session-tier fallback,
 /// the reviewer escalation). Generic over `attempt_call` so tests can inject
@@ -39159,6 +39154,7 @@ enum ReviewCycleOutcome {
 async fn run_reviewer_call_cycle<F, Fut>(
     call_timeout: std::time::Duration,
     budget: &ReviewTimeBudget,
+    retry_on_timeout: bool,
     mut attempt_call: F,
 ) -> ReviewCycleOutcome
 where
@@ -39184,6 +39180,23 @@ where
             return ReviewCycleOutcome::Unavailable(reason);
         }
         Err(ReviewerCallFailure::Other(reason)) => return ReviewCycleOutcome::Other(reason),
+        Err(ReviewerCallFailure::TimedOut) if !retry_on_timeout => {
+            let elapsed_secs = started.elapsed().as_secs();
+            tracing::info!(
+                target: "permagentd::brain",
+                elapsed_secs,
+                "independent reviewer call timed out; not retrying it, the review moves on to \
+                 another reviewer",
+            );
+            return ReviewCycleOutcome::Errored {
+                reason: format!(
+                    "did not respond within {elapsed_secs}s (not retried: another reviewer can \
+                     be asked)"
+                ),
+                elapsed_secs,
+                attempts: 1,
+            };
+        }
         Err(ReviewerCallFailure::TimedOut) => {
             tracing::info!(
                 target: "permagentd::brain",
@@ -39209,6 +39222,7 @@ where
             ReviewCycleOutcome::Errored {
                 reason: format!("did not respond after 2 attempts ({elapsed_secs}s elapsed)"),
                 elapsed_secs,
+                attempts: 2,
             }
         }
     }
@@ -39216,6 +39230,7 @@ where
 
 /// [`run_reviewer_call_cycle`] wired to the real provider call
 /// ([`call_reviewer_provider_checked`]).
+#[allow(clippy::too_many_arguments)]
 async fn call_reviewer_provider_with_timeout_retry(
     session_id: Option<&str>,
     provider_id: &str,
@@ -39224,21 +39239,27 @@ async fn call_reviewer_provider_with_timeout_retry(
     prompt: &str,
     call_timeout: std::time::Duration,
     budget: &ReviewTimeBudget,
+    retry_on_timeout: bool,
 ) -> ReviewCycleOutcome {
-    run_reviewer_call_cycle(call_timeout, budget, move |attempt_timeout| {
-        let session = session.clone();
-        async move {
-            call_reviewer_provider_checked(
-                session_id,
-                provider_id,
-                model_id,
-                session,
-                prompt,
-                attempt_timeout,
-            )
-            .await
-        }
-    })
+    run_reviewer_call_cycle(
+        call_timeout,
+        budget,
+        retry_on_timeout,
+        move |attempt_timeout| {
+            let session = session.clone();
+            async move {
+                call_reviewer_provider_checked(
+                    session_id,
+                    provider_id,
+                    model_id,
+                    session,
+                    prompt,
+                    attempt_timeout,
+                )
+                .await
+            }
+        },
+    )
     .await
 }
 
@@ -41697,8 +41718,28 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
     let preferred_ref = &preferred;
     let available_ref = &available;
     let first_label = pick.label();
+    // 2026-11-10: the first round always has the free skip, so a timed-out
+    // first reviewer is retried only when no reviewer ranks above it.
+    let configured_ladder = configured_review_escalation_ladder();
+    let retry_first_on_timeout = |provider: &str, model: &str| {
+        !reviewer_ranks_above(
+            configured_ladder.as_deref(),
+            assignment_ref,
+            (provider, model),
+            worker_ref,
+            available_ref,
+        )
+    };
     let ladder = async {
-        let first = match obtain_reviewer_round(call_ref, &pick.provider, &pick.model, None).await {
+        let first = match obtain_reviewer_round(
+            call_ref,
+            &pick.provider,
+            &pick.model,
+            None,
+            retry_first_on_timeout(&pick.provider, &pick.model),
+        )
+        .await
+        {
             ReviewerCallResult::Round(attempt) => attempt,
             ReviewerCallResult::Other(reason) => {
                 return GoalReviewRun::single(ReviewerGateOutcome::Unreachable { reason });
@@ -41719,7 +41760,15 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
                 .await
                 {
                     Some((fb_provider, fb_model)) => {
-                        match obtain_reviewer_round(call_ref, &fb_provider, &fb_model, None).await {
+                        match obtain_reviewer_round(
+                            call_ref,
+                            &fb_provider,
+                            &fb_model,
+                            None,
+                            retry_first_on_timeout(&fb_provider, &fb_model),
+                        )
+                        .await
+                        {
                             ReviewerCallResult::Round(attempt) => attempt,
                             ReviewerCallResult::Unavailable(second_reason)
                             | ReviewerCallResult::Other(second_reason) => {
@@ -42182,13 +42231,18 @@ enum ReviewerCallResult {
 /// AC4: the round's record also names the model the provider reported having
 /// served (`reviewer_requested`, `reviewer_served`,
 /// `reviewer_served_as_requested`), read from the call itself.
+///
+/// `retry_on_timeout`: whether a timed-out call is retried on this same
+/// reviewer ([`run_reviewer_call_cycle`]); false when the review ladder can
+/// move on to another reviewer instead.
 async fn obtain_reviewer_round(
     ctx: &ReviewCallContext<'_>,
     provider: &str,
     model: &str,
     addendum: Option<&str>,
+    retry_on_timeout: bool,
 ) -> ReviewerCallResult {
-    let first = obtain_reviewer_round_once(ctx, provider, model, addendum).await;
+    let first = obtain_reviewer_round_once(ctx, provider, model, addendum, retry_on_timeout).await;
     with_one_evidence_round(
         first,
         ctx.evidence,
@@ -42202,7 +42256,7 @@ async fn obtain_reviewer_round(
             )
             .await
         },
-        || obtain_reviewer_round_once(ctx, provider, model, addendum),
+        || obtain_reviewer_round_once(ctx, provider, model, addendum, retry_on_timeout),
     )
     .await
 }
@@ -42335,6 +42389,7 @@ async fn obtain_reviewer_round_once(
     provider: &str,
     model: &str,
     addendum: Option<&str>,
+    retry_on_timeout: bool,
 ) -> ReviewerCallResult {
     let served = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
     // G1b: each reviewer round is a `Review` step: a `start` line now, and an
@@ -42351,7 +42406,7 @@ async fn obtain_reviewer_round_once(
     let result = step
         .scope(REVIEWER_SERVED_MODEL.scope(
             served.clone(),
-            obtain_reviewer_round_inner(ctx, provider, model, addendum),
+            obtain_reviewer_round_inner(ctx, provider, model, addendum, retry_on_timeout),
         ))
         .await;
     journal_review_round(
@@ -42430,6 +42485,7 @@ async fn obtain_reviewer_round_inner(
     provider: &str,
     model: &str,
     addendum: Option<&str>,
+    retry_on_timeout: bool,
 ) -> ReviewerCallResult {
     use crate::cost_router::review_gate;
     use crate::cost_router::reviewer_pick::{record_reviewer_reply, ReviewerReplyOutcome};
@@ -42467,6 +42523,7 @@ async fn obtain_reviewer_round_inner(
             &prompt,
             ctx.call_timeout,
             ctx.budget,
+            retry_on_timeout,
         )
         .await
     };
@@ -42475,13 +42532,14 @@ async fn obtain_reviewer_round_inner(
         ReviewCycleOutcome::Errored {
             reason,
             elapsed_secs,
+            attempts,
         } => {
             return ReviewerCallResult::Round(attempt(
                 ReviewRound::Errored {
                     reason,
                     elapsed_secs,
                 },
-                2,
+                attempts,
                 None,
             ));
         }
@@ -42851,6 +42909,114 @@ fn review_budget_exhausted_round(remaining_secs: u64) -> ReviewRound {
     }
 }
 
+/// Escalation record key (2026-11-10): why an escalation found no reviewer to
+/// run ([`escalation_failure_kind`]).
+const ESCALATION_FAILURE_KEY: &str = "failure";
+/// [`ESCALATION_FAILURE_KEY`]: nothing ranks above the reviewer the request
+/// came from, and the review had time left to have asked one. The only
+/// failure that lets the final rung's APPROVE settle a disputed rejection.
+const ESCALATION_NOTHING_ABOVE: &str = "nothing_above";
+
+/// Pure (2026-11-10): the [`ESCALATION_FAILURE_KEY`] value for an escalation
+/// that found no reviewer to run. A review out of time is `budget_exhausted`
+/// even when nothing ranks above the requester, so only a review that could
+/// still have asked an adjudicator reads [`ESCALATION_NOTHING_ABOVE`].
+fn escalation_failure_kind(nothing_above: bool, budget_left: bool) -> &'static str {
+    match (nothing_above, budget_left) {
+        (_, false) => "budget_exhausted",
+        (true, true) => ESCALATION_NOTHING_ABOVE,
+        (false, true) => "unavailable",
+    }
+}
+
+/// Whether an escalation record says nothing ranked above its requester.
+fn escalation_found_nothing_above(record: &serde_json::Value) -> bool {
+    record
+        .get(ESCALATION_FAILURE_KEY)
+        .and_then(serde_json::Value::as_str)
+        == Some(ESCALATION_NOTHING_ABOVE)
+}
+
+/// 2026-11-10: whether any reviewer ranks above `answered` in this review's
+/// pool, servable or not: a configured ladder entry after it whose provider
+/// is available ([`available_with_ladder`]), or (no ladder) an available
+/// reviewer the ranking puts above it. A reviewer with nothing above it is
+/// the final rung. A circuit-open, unbudgeted or spend-refused reviewer above
+/// still counts: its failure is not "nothing above".
+fn reviewer_ranks_above(
+    ladder: Option<&[crate::cost_router::RoleModel]>,
+    assignment: &crate::cost_router::recommend::ReviewerAssignment,
+    answered: (&str, &str),
+    worker_ref: Option<(&str, &str)>,
+    available: &[crate::cost_router::AvailableModel],
+) -> bool {
+    match ladder {
+        Some(ladder) => {
+            next_on_review_ladder(ladder, answered, &available_with_ladder(available, ladder))
+                .is_some()
+        }
+        None => crate::cost_router::recommend::escalate_reviewer_after_uncertain(
+            assignment, answered, worker_ref, available,
+        )
+        .pick_provider
+        .is_some(),
+    }
+}
+
+/// 2026-11-10: the final rung above `answered`, servable or not: the last
+/// configured ladder entry after it whose provider is available, or (no
+/// ladder) the reviewer the ranking reaches by escalating until nothing ranks
+/// higher. `None` when `answered` is the final rung itself.
+fn final_review_rung(
+    ladder: Option<&[crate::cost_router::RoleModel]>,
+    assignment: &crate::cost_router::recommend::ReviewerAssignment,
+    answered: (&str, &str),
+    worker_ref: Option<(&str, &str)>,
+    available: &[crate::cost_router::AvailableModel],
+) -> Option<crate::cost_router::RoleModel> {
+    match ladder {
+        Some(ladder) => {
+            let pool = available_with_ladder(available, ladder);
+            let start = ladder
+                .iter()
+                .position(|m| m.provider == answered.0 && m.model == answered.1)
+                .map_or(0, |i| i + 1);
+            ladder
+                .iter()
+                .skip(start)
+                .rev()
+                .find(|m| {
+                    pool.iter()
+                        .any(|a| a.provider == m.provider && a.model == m.model)
+                })
+                .cloned()
+        }
+        None => {
+            let mut from = crate::cost_router::RoleModel {
+                provider: answered.0.to_string(),
+                model: answered.1.to_string(),
+            };
+            let mut top = None;
+            // Every step ranks strictly stronger, so this ends well within
+            // the pool's size.
+            for _ in 0..=available.len() {
+                let Some(next) = crate::cost_router::recommend::escalate_reviewer_after_uncertain(
+                    assignment,
+                    (from.provider.as_str(), from.model.as_str()),
+                    worker_ref,
+                    available,
+                )
+                .pick_role_model() else {
+                    break;
+                };
+                top = Some(next.clone());
+                from = next;
+            }
+            top
+        }
+    }
+}
+
 /// Lane R65a: the one escalated review after an UNCERTAIN (see
 /// [`finish_goal_review_ladder`]): the next reviewer the same
 /// objective ranking puts above the one that was unsure
@@ -42865,6 +43031,16 @@ fn review_budget_exhausted_round(remaining_secs: u64) -> ReviewRound {
 /// are considered only when no other reviewer qualifies. The round comes
 /// from [`obtain_reviewer_round`], so the escalated reviewer is re-asked and
 /// host-checked exactly like the first.
+///
+/// 2026-11-10 (trial 8 follow-up):
+/// - `to_final_rung` asks the final rung ([`final_review_rung`]) directly.
+///   If it cannot be served, the escalation fails rather than asking a lower
+///   rung, whose answer could not decide. No final rung above the requester
+///   fails as [`ESCALATION_NOTHING_ABOVE`].
+/// - A failed escalation records why ([`ESCALATION_FAILURE_KEY`]).
+/// - A timed-out call is retried on the same reviewer only when the ladder
+///   cannot move on after it (`move_on_if_errored` is false, or nothing ranks
+///   above the pick).
 async fn escalated_goal_review(
     assignment: &crate::cost_router::recommend::ReviewerAssignment,
     request: EscalationRequest,
@@ -42878,6 +43054,8 @@ async fn escalated_goal_review(
         from_model: answered_model,
         addendum,
         cause,
+        to_final_rung,
+        move_on_if_errored,
     } = request;
     let changed_lines = call.changed_lines;
     let calling_session_id = call.calling_session_id;
@@ -42897,12 +43075,91 @@ async fn escalated_goal_review(
             serde_json::json!(ladder_label(ladder)),
         );
     }
+    let answered = (answered_provider.as_str(), answered_model.as_str());
+    // 2026-11-10: every failure records why, so the ladder can tell "nothing
+    // ranks above the requester" from the review running out of time or a
+    // reviewer that could not be served.
+    let failed = |mut record: serde_json::Value,
+                  reason: String|
+     -> (Result<ReviewAttempt, String>, serde_json::Value) {
+        let nothing_above = !reviewer_ranks_above(
+            ladder.as_deref(),
+            assignment,
+            answered,
+            worker_ref,
+            available,
+        );
+        let budget_left = call.budget.remaining()
+            >= std::time::Duration::from_secs(REVIEWER_GATE_MIN_USEFUL_BUDGET_SECS);
+        if let Some(obj) = record.as_object_mut() {
+            obj.insert(
+                ESCALATION_FAILURE_KEY.to_string(),
+                serde_json::json!(escalation_failure_kind(nothing_above, budget_left)),
+            );
+        }
+        (Err(reason), record)
+    };
+    // 2026-11-10: with one escalation left, a post-repair REQUEST_CHANGES goes
+    // straight to the final rung, so the one reviewer asked can decide.
+    let final_rung = if to_final_rung {
+        if let Some(obj) = record.as_object_mut() {
+            obj.insert("to_final_rung".to_string(), serde_json::json!(true));
+        }
+        match final_review_rung(
+            ladder.as_deref(),
+            assignment,
+            answered,
+            worker_ref,
+            available,
+        ) {
+            Some(rung) => Some(rung),
+            None => {
+                return failed(
+                    record,
+                    format!(
+                        "no reviewer ranks above {answered_provider}/{answered_model}: it is the \
+                         final rung itself"
+                    ),
+                );
+            }
+        }
+    } else {
+        None
+    };
     // Every pass excludes one more provider or model, so this ends.
     loop {
-        let answered = (answered_provider.as_str(), answered_model.as_str());
-        // 2026-11-08: a configured ladder names the escalation reviewers in
-        // order; the next servable entry after the one that answered is asked.
-        let (escalated, why) = if let Some(ladder) = ladder.as_deref() {
+        let (escalated, why) = if let Some(rung) = final_rung.as_ref() {
+            let pool = match ladder.as_deref() {
+                Some(ladder) => available_with_ladder(available, ladder),
+                None => available.to_vec(),
+            };
+            let servable = servable_reviewers(&pool, calling_session_id, &unservable);
+            if !servable
+                .iter()
+                .any(|a| a.provider == rung.provider && a.model == rung.model)
+            {
+                return failed(
+                    record,
+                    escalation_failure_reason(
+                        &format!(
+                            "the final review rung {}/{} cannot be served in this review",
+                            rung.provider, rung.model
+                        ),
+                        &skipped,
+                    ),
+                );
+            }
+            (
+                rung.clone(),
+                format!(
+                    "one review escalation left: the REQUEST_CHANGES of \
+                     {answered_provider}/{answered_model} goes straight to the final rung"
+                ),
+            )
+        } else if let Some(ladder) = ladder.as_deref() {
+            // 2026-11-08: a configured ladder names the escalation reviewers
+            // in order; the next servable entry after the one that answered
+            // is asked.
             let pool = available_with_ladder(available, ladder);
             let servable = servable_reviewers(&pool, calling_session_id, &unservable);
             match next_on_review_ladder(ladder, answered, &servable) {
@@ -42915,16 +43172,16 @@ async fn escalated_goal_review(
                     ),
                 ),
                 None => {
-                    return (
-                        Err(escalation_failure_reason(
+                    return failed(
+                        record,
+                        escalation_failure_reason(
                             &format!(
                                 "no servable reviewer is left on the configured escalation ladder \
                                  ({}) after {answered_provider}/{answered_model}",
                                 ladder_label(ladder)
                             ),
                             &skipped,
-                        )),
-                        record,
+                        ),
                     );
                 }
             }
@@ -42944,10 +43201,7 @@ async fn escalated_goal_review(
                 obj.insert("assignment".to_string(), escalation.to_json());
             }
             let Some(escalated) = escalation.pick_role_model() else {
-                return (
-                    Err(escalation_failure_reason(&escalation.why, &skipped)),
-                    record,
-                );
+                return failed(record, escalation_failure_reason(&escalation.why, &skipped));
             };
             (escalated, escalation.why.clone())
         };
@@ -42982,10 +43236,24 @@ async fn escalated_goal_review(
             }
         };
         pick.why = why;
+        // 2026-11-10: a timeout is retried on this reviewer only when the
+        // ladder could not move on after it.
+        let retry_on_timeout = !(move_on_if_errored
+            && reviewer_ranks_above(
+                ladder.as_deref(),
+                assignment,
+                (pick.provider.as_str(), pick.model.as_str()),
+                worker_ref,
+                available,
+            ));
         if let Some(obj) = record.as_object_mut() {
             obj.insert(
                 "to".to_string(),
                 serde_json::json!(format!("{}/{}", pick.provider, pick.model)),
+            );
+            obj.insert(
+                "retry_on_timeout".to_string(),
+                serde_json::json!(retry_on_timeout),
             );
         }
         // The spend cap applies to the escalation exactly as to the first
@@ -43005,19 +43273,26 @@ async fn escalated_goal_review(
                 .push((pick.provider.clone(), pick.model.clone()));
             continue;
         }
-        // Lane R68a: same retry-once-on-timeout treatment as the first review —
-        // a timeout is an infrastructure failure, not a verdict, so it becomes
-        // `ReviewRound::Errored` (recorded in `reviews`) rather than an
-        // immediate `Err` that would short-circuit past the ladder's own
-        // bookkeeping for this round.
-        match obtain_reviewer_round(call, &pick.provider, &pick.model, addendum.as_deref()).await {
+        // Lane R68a: a timeout is an infrastructure failure, not a verdict, so
+        // it becomes `ReviewRound::Errored` (recorded in `reviews`) rather
+        // than an immediate `Err` that would short-circuit past the ladder's
+        // own bookkeeping for this round.
+        match obtain_reviewer_round(
+            call,
+            &pick.provider,
+            &pick.model,
+            addendum.as_deref(),
+            retry_on_timeout,
+        )
+        .await
+        {
             ReviewerCallResult::Round(attempt) => return (Ok(attempt), record),
             ReviewerCallResult::Unavailable(reason) => {
                 open_provider_circuit(calling_session_id, &pick.provider, &reason);
                 skipped.push(format!("{}/{}: {reason}", pick.provider, pick.model));
                 unservable.providers.push(pick.provider.clone());
             }
-            ReviewerCallResult::Other(reason) => return (Err(reason), record),
+            ReviewerCallResult::Other(reason) => return failed(record, reason),
         }
     }
 }
@@ -43037,6 +43312,12 @@ const REJECTION_ESCALATED_KEY: &str = "rejection_escalated";
 /// Review run extras (2026-11-10): the escalated reviewer whose APPROVE of
 /// that REQUEST_CHANGES no final adjudicator confirmed (withheld).
 const APPROVAL_DISPUTED_KEY: &str = "approval_disputed";
+/// Review run extras (2026-11-10): that APPROVE came from the final rung
+/// (nothing ranked above it), so it was the final adjudication and landed.
+const APPROVAL_SETTLED_BY_TOP_RUNG_KEY: &str = "approval_settled_by_top_rung";
+/// Review run extras (2026-11-10): with one escalation left, the
+/// REQUEST_CHANGES went straight to the final rung, which answered.
+const JUDGED_BY_FINAL_RUNG_KEY: &str = "judged_by_final_rung";
 
 fn review_escalations_used(meta: &serde_json::Value) -> u8 {
     meta.get(REVIEW_ESCALATIONS_USED_KEY)
@@ -43344,7 +43625,9 @@ struct ReviewAttempt {
     /// Lane R68a: how many raw calls this round's outcome took — 1
     /// normally, 2 when the initial call timed out and the same reviewer
     /// was retried once (whether that retry produced a response or timed
-    /// out again, producing [`ReviewRound::Errored`]).
+    /// out again, producing [`ReviewRound::Errored`]). Since 2026-11-10 a
+    /// timeout the ladder can move on from is not retried: that errored
+    /// round took 1.
     attempts: u32,
     /// O1/O2: what the round's record adds — unreadable replies and the
     /// re-ask, the host's finding checks. Merged into [`Self::to_json`].
@@ -43720,6 +44003,14 @@ struct EscalationRequest {
     /// (the one escalation after an inconclusive judgement or an escalated
     /// REQUEST_CHANGES), or `adjudication` (the final reviewer).
     cause: &'static str,
+    /// 2026-11-10: ask the final rung directly ([`final_review_rung`]), not
+    /// the next one: the goal's one escalation left after a post-repair
+    /// REQUEST_CHANGES must reach a reviewer whose answer can decide.
+    to_final_rung: bool,
+    /// 2026-11-10: whether the ladder would ask another reviewer if this one's
+    /// call errored (a free skip or a slot is left). When it would, a
+    /// timed-out call is not retried on the same reviewer.
+    move_on_if_errored: bool,
 }
 
 /// Longest approving CHECKED line quoted to the final adjudicator.
@@ -43773,8 +44064,9 @@ fn disputed_approval_addendum(findings: &[String], approved_checked: &str) -> St
 ///
 /// - The free skip (O1; trial 8, GS-1 2026-11-10): a round with no readable
 ///   verdict ([`ReviewRound::Unparseable`], the reviewer was already re-asked
-///   once) or a failed call ([`ReviewRound::Errored`], the reviewer was
-///   already retried once) moves to the next reviewer WITHOUT counting as a
+///   once) or a failed call ([`ReviewRound::Errored`]; a timed-out call is
+///   retried on the same reviewer only when the ladder could not move on,
+///   `move_on_if_errored`) moves to the next reviewer WITHOUT counting as a
 ///   judgement. There is one skip per review, shared by both, so a review
 ///   cannot loop. The next reviewer answers what the skipped one was asked
 ///   (it is shown the same addendum): its round is judged as if it were the
@@ -43786,16 +44078,23 @@ fn disputed_approval_addendum(findings: &[String], approved_checked: &str) -> St
 ///   ([`ReviewRound::NoSupportedObjection`], every goal kind — it is not an
 ///   approval by itself); or (2026-11-10, `escalate_rejection`: the goal has
 ///   no review repair round left) after a REQUEST_CHANGES with findings, which
-///   the next reviewer is shown ([`rejected_findings_addendum`]). Without
-///   `escalate_rejection` a REQUEST_CHANGES settles the review, so a concrete
-///   one gets the worker's repair round first.
+///   the next reviewer is shown ([`rejected_findings_addendum`]). With only
+///   that one slot left (`max_judgements == 1`) it goes straight to the final
+///   rung (`to_final_rung`), whose verdict decides: its APPROVE lands, its
+///   REQUEST_CHANGES stands and its UNCERTAIN is withheld; when the rejecting
+///   reviewer is the final rung itself, nothing is asked and the rejection
+///   stands. Without `escalate_rejection` a REQUEST_CHANGES settles the
+///   review, so a concrete one gets the worker's repair round first.
 /// - The final adjudication (user ruling 2026-11-08, `max_judgements >= 2`):
 ///   when the escalated reviewer is unsure too, or (2026-11-10) when it
 ///   approves what the escalated REQUEST_CHANGES rejected
 ///   ([`disputed_approval_addendum`]). Only the adjudicator's APPROVE lands
-///   such a disagreement; with no adjudicator (no slot left, or none could
-///   run) it is withheld as not confident. An escalated REQUEST_CHANGES that
-///   agrees stands.
+///   such a disagreement — or the approver's own, when the adjudication found
+///   nothing ranked above it ([`ESCALATION_NOTHING_ABOVE`]: it is the final
+///   rung, `approval_settled_by_top_rung`). Any other adjudication failure
+///   (the review out of time, an unservable or refusing reviewer) leaves it
+///   withheld as not confident. An escalated REQUEST_CHANGES that agrees
+///   stands.
 ///
 /// Only an APPROVE lands. A judgement or an adjudication counts against the
 /// goal's cap (`judgement_escalations`) when it is asked for, and is given
@@ -43842,6 +44141,10 @@ where
     // A final adjudicator answered: the current round is its (or its skip
     // substitute's).
     let mut adjudication_ran = false;
+    // 2026-11-10: the judgement went straight to the final rung (one slot
+    // left after a post-repair REQUEST_CHANGES) and it answered, so its
+    // verdict decides.
+    let mut final_rung_answered = false;
     // Judgement escalations this review asked for (the goal's cap counts them).
     let mut judgements_used: u8 = 0;
     // What the last counted request showed the next reviewer; a skipped
@@ -43928,6 +44231,15 @@ where
             asked_addendum.clone_from(&addendum);
             addendum
         };
+        // 2026-11-10: with one slot left, the escalated REQUEST_CHANGES goes
+        // straight to the final rung, whose answer can decide.
+        let to_final_rung = cause == "judgement" && rejection_judged && max_judgements == 1;
+        // Whether an errored answer would still leave the ladder somewhere to
+        // go (a free skip, the judgement, or the adjudication).
+        let move_on_if_errored = free_skip_left
+            || (escalate_uncertain
+                && ((judged.is_none() && max_judgements >= 1)
+                    || (judged.is_some() && adjudication_left)));
         tracing::info!(
             target: "permagentd::brain",
             reviewer = %current.reviewer(),
@@ -43940,6 +44252,8 @@ where
             from_model: current.model.clone(),
             addendum,
             cause,
+            to_final_rung,
+            move_on_if_errored,
         })
         .await;
         escalations.push(record);
@@ -43954,6 +44268,7 @@ where
             }
             Ok(next) => {
                 adjudication_ran |= cause == "adjudication";
+                final_rung_answered |= to_final_rung;
                 reviews.push(next.to_json(reviews.len() + 1));
                 current = next;
             }
@@ -43974,10 +44289,19 @@ where
         .then(|| escalations.pop())
         .flatten();
     // 2026-11-10: an escalated APPROVE of an escalated REQUEST_CHANGES that no
-    // final adjudicator confirmed is a disagreement, never a landing.
-    let approval_disputed = rejection_judged
+    // final adjudicator confirmed is a disagreement, never a landing — unless
+    // the approver is the final rung: the judgement went straight to it, or
+    // the adjudication found nothing ranked above it (with review time left;
+    // any other failure to adjudicate keeps it withheld).
+    let unconfirmed_approval = rejection_judged
         && !adjudication_ran
+        && !final_rung_answered
         && matches!(current.round, ReviewRound::Approved { .. });
+    let approval_settled_by_top_rung = unconfirmed_approval
+        && adjudication_record
+            .as_ref()
+            .is_some_and(escalation_found_nothing_above);
+    let approval_disputed = unconfirmed_approval && !approval_settled_by_top_rung;
     let escalated_rejection: Option<(String, Vec<String>)> = judged
         .as_ref()
         .filter(|_| rejection_judged)
@@ -44154,19 +44478,16 @@ where
                     ),
                 },
                 // 2026-11-10: the reviewers disagree and no final adjudicator
-                // settled it: not confident, so nothing lands.
+                // settled it: not confident, so nothing lands. (With one slot
+                // left the judgement went to the final rung, which decides, so
+                // this needs an adjudication that could not run.)
                 ReviewRound::Approved { checked } if approval_disputed => {
                     ReviewerGateOutcome::Refused {
                         reason: format!(
                             "{judged_description}; the escalated reviewer {} approved ({checked}), \
-                             but no final adjudicator settled the disagreement{}, so the review is \
+                             but no final adjudicator settled the disagreement, so the review is \
                              not confident and the change is not landed",
                             second.reviewer(),
-                            if max_judgements < 2 {
-                                " (the goal has no review escalation left for one)"
-                            } else {
-                                ""
-                            }
                         ),
                     }
                 }
@@ -44300,6 +44621,18 @@ where
             serde_json::json!(current.reviewer()),
         );
     }
+    if approval_settled_by_top_rung {
+        extras.insert(
+            APPROVAL_SETTLED_BY_TOP_RUNG_KEY.to_string(),
+            serde_json::json!(true),
+        );
+    }
+    if final_rung_answered {
+        extras.insert(
+            JUDGED_BY_FINAL_RUNG_KEY.to_string(),
+            serde_json::json!(true),
+        );
+    }
     if escalations.len() > 1 {
         extras.insert("escalations".to_string(), serde_json::json!(escalations));
     }
@@ -44373,6 +44706,8 @@ where
                 from_model: model,
                 addendum: None,
                 cause: WEAK_EVIDENCE_SECOND_OPINION_CAUSE,
+                to_final_rung: false,
+                move_on_if_errored: false,
             })
             .await;
             run.extras
@@ -94538,13 +94873,36 @@ mod r65a_tests {
 
     /// [`ladder_capped`] with `escalate_rejection`, recording each request's
     /// cause, the model it came from and the addendum it carried. An
-    /// unexpected request (no answer queued) fails the test.
+    /// unexpected request (no answer queued) fails the test; `None` is an
+    /// escalation that found a reviewer above but could not serve it.
     async fn ladder_flagged(
         first: ReviewAttempt,
         answers: Vec<Option<ReviewAttempt>>,
         max: u8,
         escalate_rejection: bool,
     ) -> (GoalReviewRun, Vec<(&'static str, String, Option<String>)>) {
+        let answers = answers
+            .into_iter()
+            .map(|a| a.ok_or("unavailable"))
+            .collect();
+        let (run, requests) = ladder_scripted(first, answers, max, escalate_rejection).await;
+        let asked = requests
+            .into_iter()
+            .map(|r| (r.cause, r.from_model, r.addendum))
+            .collect();
+        (run, asked)
+    }
+
+    /// The ladder with a scripted escalation: each request takes the next
+    /// answer, a round or a failure whose record carries that
+    /// [`ESCALATION_FAILURE_KEY`] (`"nothing_above"`, `"budget_exhausted"`,
+    /// ...), as [`escalated_goal_review`] records it. Returns every request.
+    async fn ladder_scripted(
+        first: ReviewAttempt,
+        answers: Vec<Result<ReviewAttempt, &'static str>>,
+        max: u8,
+        escalate_rejection: bool,
+    ) -> (GoalReviewRun, Vec<EscalationRequest>) {
         let answers = std::sync::Mutex::new(answers);
         let asked = std::sync::Mutex::new(Vec::new());
         let run = finish_goal_review_ladder(
@@ -94553,18 +94911,20 @@ mod r65a_tests {
             max,
             escalate_rejection,
             |request: EscalationRequest| {
-                asked.lock().unwrap().push((
-                    request.cause,
-                    request.from_model.clone(),
-                    request.addendum.clone(),
-                ));
+                asked.lock().unwrap().push(request.clone());
                 let next = answers.lock().unwrap().remove(0);
                 async move {
                     match next {
-                        Some(attempt) => {
+                        Ok(attempt) => {
                             (Ok(attempt), serde_json::json!({"from": request.from_model}))
                         }
-                        None => (Err("none left".to_string()), serde_json::Value::Null),
+                        Err(kind) => (
+                            Err("none left".to_string()),
+                            serde_json::json!({
+                                "from": request.from_model,
+                                ESCALATION_FAILURE_KEY: kind,
+                            }),
+                        ),
                     }
                 }
             },
@@ -94988,45 +95348,12 @@ mod r65a_tests {
         assert_eq!(run.findings, vec![TRIAL8_FINDING.to_string()]);
     }
 
-    /// With no adjudication slot left (or no adjudicator to run), the
-    /// escalated APPROVE of a rejected change is a disagreement nobody
-    /// settled: it is withheld as not confident, never landed.
+    /// When no adjudicator can be run for a reviewer that is not the final
+    /// rung, the escalated APPROVE of a rejected change is a disagreement
+    /// nobody settled: it is withheld as not confident, never landed, and the
+    /// unanswered adjudication is given back.
     #[tokio::test]
     async fn a_disputed_post_repair_rejection_without_an_adjudicator_is_withheld() {
-        let (run, asked) = ladder_flagged(
-            deepseek(reject(&[TRIAL8_FINDING])),
-            vec![Some(minimax(approve("the comment matches the counting")))],
-            1,
-            true,
-        )
-        .await;
-        assert_eq!(asked.len(), 1, "no adjudication slot is left");
-        match &run.outcome {
-            ReviewerGateOutcome::Refused { reason } => {
-                assert!(reason.contains("requested changes"), "{reason}");
-                assert!(!reason.contains("UNCERTAIN"), "{reason}");
-                assert!(
-                    reason.contains("no final adjudicator settled the disagreement"),
-                    "{reason}"
-                );
-                assert!(reason.contains("not landed"), "{reason}");
-                assert!(reason.contains("no review escalation left"), "{reason}");
-            }
-            other => panic!("a disagreement must not land, got {other:?}"),
-        }
-        assert_eq!(run.findings, vec![TRIAL8_FINDING.to_string()]);
-        assert_eq!(run.extras[JUDGEMENT_ESCALATIONS_KEY], 1);
-        assert_eq!(
-            run.extras[APPROVAL_DISPUTED_KEY],
-            "minimax/MiniMax-M3.1-Flash"
-        );
-        assert_eq!(
-            goal_review_standing(&run),
-            crate::cost_router::review_gate::ReviewStanding::Objection
-        );
-
-        // The slot is there but no adjudicator can run: withheld, and the
-        // unanswered adjudication is given back.
         let (run, asked) = ladder_flagged(
             deepseek(reject(&[TRIAL8_FINDING])),
             vec![Some(minimax(approve("the comment"))), None],
@@ -95037,10 +95364,13 @@ mod r65a_tests {
         assert_eq!(asked.len(), 2);
         match &run.outcome {
             ReviewerGateOutcome::Refused { reason } => {
+                assert!(reason.contains("requested changes"), "{reason}");
+                assert!(!reason.contains("UNCERTAIN"), "{reason}");
                 assert!(
                     reason.contains("no final adjudicator settled the disagreement"),
                     "{reason}"
                 );
+                assert!(reason.contains("not landed"), "{reason}");
                 assert!(
                     reason.contains("no final adjudicator could run: none left"),
                     "{reason}"
@@ -95048,8 +95378,272 @@ mod r65a_tests {
             }
             other => panic!("a disagreement must not land, got {other:?}"),
         }
+        assert_eq!(run.findings, vec![TRIAL8_FINDING.to_string()]);
         assert_eq!(run.extras[JUDGEMENT_ESCALATIONS_KEY], 1);
-        assert!(run.extras.contains_key(APPROVAL_DISPUTED_KEY));
+        assert_eq!(
+            run.extras[APPROVAL_DISPUTED_KEY],
+            "minimax/MiniMax-M3.1-Flash"
+        );
+        assert!(!run.extras.contains_key(APPROVAL_SETTLED_BY_TOP_RUNG_KEY));
+        assert_eq!(
+            goal_review_standing(&run),
+            crate::cost_router::review_gate::ReviewStanding::Objection
+        );
+    }
+
+    /// The adjudication of a disputed approval finds nothing ranked above the
+    /// approver: it is the final rung, so its APPROVE is the final
+    /// adjudication and lands. Any other adjudication failure keeps it
+    /// withheld, even from the top rung (here the review is out of time).
+    #[tokio::test]
+    async fn a_final_rung_approval_settles_a_dispute_only_when_nothing_ranks_above_it() {
+        let scripted = |adjudication: &'static str| {
+            vec![
+                Ok(minimax(timed_out())),
+                Ok(opus(approve("both counting paths and the comment"))),
+                Err(adjudication),
+            ]
+        };
+        let (run, requests) = ladder_scripted(
+            deepseek(reject(&[TRIAL8_FINDING])),
+            scripted(ESCALATION_NOTHING_ABOVE),
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            true,
+        )
+        .await;
+        assert_eq!(
+            requests.iter().map(|r| r.cause).collect::<Vec<_>>(),
+            vec!["judgement", "errored", "adjudication"]
+        );
+        assert!(!requests[0].to_final_rung, "two slots: the next rung first");
+        match &run.outcome {
+            ReviewerGateOutcome::Approved {
+                reviewer_provider,
+                reviewer_model,
+                ..
+            } => assert_eq!(
+                (reviewer_provider.as_str(), reviewer_model.as_str()),
+                ("anthropic", "claude-opus-5-5")
+            ),
+            other => panic!("the final rung's approval should land, got {other:?}"),
+        }
+        assert_eq!(run.extras[APPROVAL_SETTLED_BY_TOP_RUNG_KEY], true);
+        assert!(!run.extras.contains_key(APPROVAL_DISPUTED_KEY));
+        assert!(run.findings.is_empty());
+        assert_eq!(run.extras[JUDGEMENT_ESCALATIONS_KEY], 1);
+
+        for failure in ["budget_exhausted", "unavailable"] {
+            let (run, _) = ladder_scripted(
+                deepseek(reject(&[TRIAL8_FINDING])),
+                scripted(failure),
+                MAX_REVIEW_ESCALATIONS_PER_GOAL,
+                true,
+            )
+            .await;
+            match &run.outcome {
+                ReviewerGateOutcome::Refused { reason } => assert!(
+                    reason.contains("no final adjudicator settled the disagreement"),
+                    "{failure}: {reason}"
+                ),
+                other => panic!("{failure}: a disagreement must not land, got {other:?}"),
+            }
+            assert_eq!(
+                run.extras[APPROVAL_DISPUTED_KEY],
+                "anthropic/claude-opus-5-5"
+            );
+            assert!(!run.extras.contains_key(APPROVAL_SETTLED_BY_TOP_RUNG_KEY));
+            assert_eq!(run.findings, vec![TRIAL8_FINDING.to_string()]);
+        }
+
+        // The escalation records the kind: out of time beats nothing above.
+        assert_eq!(
+            escalation_failure_kind(true, true),
+            ESCALATION_NOTHING_ABOVE
+        );
+        assert_eq!(escalation_failure_kind(true, false), "budget_exhausted");
+        assert_eq!(escalation_failure_kind(false, false), "budget_exhausted");
+        assert_eq!(escalation_failure_kind(false, true), "unavailable");
+        assert!(escalation_found_nothing_above(
+            &serde_json::json!({ESCALATION_FAILURE_KEY: ESCALATION_NOTHING_ABOVE})
+        ));
+        assert!(!escalation_found_nothing_above(&serde_json::Value::Null));
+    }
+
+    /// With one escalation slot left, a post-repair REQUEST_CHANGES goes
+    /// straight to the final rung, whose verdict decides: APPROVE lands,
+    /// REQUEST_CHANGES stands, UNCERTAIN is withheld. When the rejecting
+    /// reviewer is the final rung, no reviewer is asked and the rejection
+    /// stands.
+    #[tokio::test]
+    async fn a_post_repair_rejection_with_one_slot_left_goes_straight_to_the_final_rung() {
+        let (run, requests) = ladder_scripted(
+            deepseek(reject(&[TRIAL8_FINDING])),
+            vec![Ok(opus(approve("the comment and both counting paths")))],
+            1,
+            true,
+        )
+        .await;
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].cause, "judgement");
+        assert!(requests[0].to_final_rung);
+        assert!(requests[0]
+            .addendum
+            .as_deref()
+            .unwrap()
+            .contains(TRIAL8_FINDING));
+        assert!(matches!(
+            run.outcome,
+            ReviewerGateOutcome::Approved { ref reviewer_model, .. }
+                if reviewer_model == "claude-opus-5-5"
+        ));
+        assert_eq!(run.extras[JUDGED_BY_FINAL_RUNG_KEY], true);
+        assert_eq!(run.extras[JUDGEMENT_ESCALATIONS_KEY], 1);
+        assert!(!run.extras.contains_key(APPROVAL_DISPUTED_KEY));
+
+        let (run, _) = ladder_scripted(
+            deepseek(reject(&[TRIAL8_FINDING])),
+            vec![Ok(opus(reject(&[TRIAL8_FINDING])))],
+            1,
+            true,
+        )
+        .await;
+        assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
+        assert_eq!(run.findings, vec![TRIAL8_FINDING.to_string()]);
+
+        let (run, _) = ladder_scripted(
+            deepseek(reject(&[TRIAL8_FINDING])),
+            vec![Ok(opus(uncertain()))],
+            1,
+            true,
+        )
+        .await;
+        match &run.outcome {
+            ReviewerGateOutcome::Refused { reason } => {
+                assert!(reason.contains("which was UNCERTAIN"), "{reason}")
+            }
+            other => panic!("an UNCERTAIN final rung must not land, got {other:?}"),
+        }
+        assert_eq!(run.findings, vec![TRIAL8_FINDING.to_string()]);
+
+        // The final rung itself rejected: nothing ranks above it, so no
+        // reviewer is asked, nothing is spent and the rejection stands.
+        let (run, requests) = ladder_scripted(
+            opus(reject(&[TRIAL8_FINDING])),
+            vec![Err(ESCALATION_NOTHING_ABOVE)],
+            1,
+            true,
+        )
+        .await;
+        assert!(requests[0].to_final_rung);
+        match &run.outcome {
+            ReviewerGateOutcome::Refused { reason } => {
+                assert!(reason.contains("the objection stands"), "{reason}")
+            }
+            other => panic!("the rejection must stand, got {other:?}"),
+        }
+        assert_eq!(run.findings, vec![TRIAL8_FINDING.to_string()]);
+        assert!(!run.extras.contains_key(JUDGEMENT_ESCALATIONS_KEY));
+    }
+
+    /// The ladder tells each request whether it could move on if that
+    /// reviewer's call errored; when it could, a timeout is not retried on
+    /// the same reviewer (`escalated_goal_review`).
+    #[tokio::test]
+    async fn each_request_says_whether_an_errored_answer_could_move_on() {
+        // A free skip or a slot is left after the judgement and the skip;
+        // after the adjudication nothing is.
+        let (_, requests) = ladder_scripted(
+            deepseek(uncertain()),
+            vec![
+                Ok(minimax(timed_out())),
+                Ok(opus(uncertain())),
+                Err(ESCALATION_NOTHING_ABOVE),
+            ],
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            false,
+        )
+        .await;
+        assert_eq!(
+            requests
+                .iter()
+                .map(|r| (r.cause, r.move_on_if_errored))
+                .collect::<Vec<_>>(),
+            vec![
+                ("judgement", true),
+                ("errored", true),
+                ("adjudication", false)
+            ]
+        );
+        // The skip used by an unreadable reply and no adjudication slot: the
+        // judgement's reviewer has nowhere to move on to.
+        let (_, requests) = ladder_scripted(
+            deepseek(ReviewRound::Unparseable {
+                reason: "no VERDICT line".to_string(),
+            }),
+            vec![Ok(minimax(uncertain())), Ok(opus(approve("x")))],
+            1,
+            false,
+        )
+        .await;
+        assert_eq!(
+            requests
+                .iter()
+                .map(|r| (r.cause, r.move_on_if_errored))
+                .collect::<Vec<_>>(),
+            vec![("unparseable", true), ("judgement", false)]
+        );
+    }
+
+    /// The final rung is the last available ladder entry above the requester;
+    /// a reviewer with nothing above it has none.
+    #[test]
+    fn the_final_rung_is_the_last_available_ladder_entry_above() {
+        let ladder =
+            parse_review_escalation_ladder("minimax/MiniMax-M3.1-Flash,anthropic/claude-opus-5-5")
+                .unwrap();
+        let available = vec![
+            crate::cost_router::AvailableModel::new("custom_deepseek", "deepseek-flash"),
+            crate::cost_router::AvailableModel::new("minimax", "MiniMax-M2.5"),
+            crate::cost_router::AvailableModel::new("anthropic", "claude-sonnet-x"),
+        ];
+        let assignment = crate::cost_router::recommend::assign_reviewer(
+            crate::cost_router::recommend::ReviewFacts::from_diff("", 0),
+            None,
+            &available,
+        );
+        let label = |m: Option<crate::cost_router::RoleModel>| {
+            m.map(|m| format!("{}/{}", m.provider, m.model))
+        };
+        let top = |from: (&str, &str), pool: &[crate::cost_router::AvailableModel]| {
+            label(final_review_rung(
+                Some(ladder.as_slice()),
+                &assignment,
+                from,
+                None,
+                pool,
+            ))
+        };
+        assert_eq!(
+            top(("custom_deepseek", "deepseek-flash"), &available).as_deref(),
+            Some("anthropic/claude-opus-5-5")
+        );
+        assert_eq!(
+            top(("minimax", "MiniMax-M3.1-Flash"), &available).as_deref(),
+            Some("anthropic/claude-opus-5-5")
+        );
+        assert_eq!(top(("anthropic", "claude-opus-5-5"), &available), None);
+        let above = |from: (&str, &str), pool: &[crate::cost_router::AvailableModel]| {
+            reviewer_ranks_above(Some(ladder.as_slice()), &assignment, from, None, pool)
+        };
+        assert!(above(("custom_deepseek", "deepseek-flash"), &available));
+        assert!(!above(("anthropic", "claude-opus-5-5"), &available));
+        // No anthropic provider configured: MiniMax is this run's final rung.
+        let no_anthropic = &available[..2];
+        assert_eq!(
+            top(("custom_deepseek", "deepseek-flash"), no_anthropic).as_deref(),
+            Some("minimax/MiniMax-M3.1-Flash")
+        );
+        assert!(!above(("minimax", "MiniMax-M3.1-Flash"), no_anthropic));
     }
 
     /// Without the flag (the first attempt, or any other pipeline) a
@@ -95133,30 +95727,84 @@ mod r65a_tests {
         );
     }
 
-    /// Trial 8, GS-1, attempt 2, as the settle path's review sees the goal:
-    /// single-owner, the repair round already ran, one escalation used (the
-    /// first attempt's, now that MiniMax's timeout spends none). deepseek's
-    /// new REQUEST_CHANGES reaches the next reviewer instead of withholding
-    /// the change unseen. On the first attempt the same rejection stands for
-    /// the repair round, and outside single-owner it never escalates.
+    /// Trial 8, GS-1, end to end as the settle path's reviews see the goal.
+    /// Attempt 1: deepseek UNCERTAIN; MiniMax-M3.1-Flash times out (the free
+    /// skip, no judgement spent); claude-opus-5-5 UNCERTAIN with host-checked
+    /// findings and nothing ranked above it. One escalation is used, and step
+    /// 2c gives the worker its repair round. Attempt 2 (the repair):
+    /// deepseek's new REQUEST_CHANGES goes straight to claude-opus-5-5 (one
+    /// slot left), whose APPROVE lands and whose REQUEST_CHANGES withholds.
     #[tokio::test]
-    async fn trial8_a_post_repair_rejection_reaches_the_next_reviewer() {
+    async fn trial8_full_shape_is_decided_by_the_final_rung_after_the_repair() {
+        use crate::agents::platform_extensions::acceptance_landing::{
+            CandidateAcceptance, WithholdReason, REVIEW_SCORE_UNCERTAIN,
+        };
+        const OPUS_FINDING: &str = "[SPEC] src/lib/wordCount.ts:30: estimateWordCount counts the \
+                                    summary table [host check: the table text is added to the count]";
+        let mode = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
+        let attempt_one = serde_json::json!({
+            "pipeline_mode": "single_owner",
+            "single_owner_attempts": 1,
+        });
+        let allowance = GoalReviewAllowance::for_goal(&attempt_one);
+        assert_eq!(
+            allowance,
+            GoalReviewAllowance {
+                used: 0,
+                max_judgements: 2,
+                escalate_rejection: false,
+            }
+        );
+        let mut opus_unsure = opus(uncertain());
+        opus_unsure.notes = Some(serde_json::json!({ UNCERTAIN_FINDINGS_KEY: [OPUS_FINDING] }));
+        let (run, requests) = ladder_scripted(
+            deepseek(uncertain()),
+            vec![
+                Ok(minimax(timed_out())),
+                Ok(opus_unsure),
+                Err(ESCALATION_NOTHING_ABOVE),
+            ],
+            allowance.max_judgements,
+            allowance.escalate_rejection,
+        )
+        .await;
+        assert_eq!(
+            requests.iter().map(|r| r.cause).collect::<Vec<_>>(),
+            vec!["judgement", "errored", "adjudication"]
+        );
+        assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
+        assert_eq!(run.extras[JUDGEMENT_ESCALATIONS_KEY], 1);
+        assert_eq!(run.reviews.len(), 3);
+        assert_eq!(run.reviews[2][UNCERTAIN_FINDINGS_KEY][0], OPUS_FINDING);
+        // Step 2c: a final UNCERTAIN with host-checked findings earns the
+        // repair round.
+        let acceptance = CandidateAcceptance {
+            score: Some(REVIEW_SCORE_UNCERTAIN),
+            findings: vec![OPUS_FINDING.to_string()],
+            findings_checked: true,
+            ..Default::default()
+        };
+        let (failure, facts) = single_owner::withheld_failure(
+            &acceptance,
+            WithholdReason::ReviewedBelowBar,
+            &attempt_one,
+            "withheld",
+        );
+        assert_eq!(failure, single_owner::Failure::ReviewRequestedChanges);
+        assert_eq!(facts, vec![format!("- {OPUS_FINDING}")]);
+
+        let used = allowance.used
+            + u8::try_from(run.extras[JUDGEMENT_ESCALATIONS_KEY].as_u64().unwrap()).unwrap();
         let attempt_two = serde_json::json!({
             "pipeline_mode": "single_owner",
             "single_owner_attempts": 2,
             single_owner::FAILURE_KEY: {
                 "kind": single_owner::REVIEW_REPAIR_KIND,
-                "summary": "- [SPEC] estimateWordCount counts the summary table",
+                "summary": format!("- {OPUS_FINDING}"),
             },
             single_owner::REVIEW_REPAIR_KEY: {"round": 1},
-            REVIEW_ESCALATIONS_USED_KEY: 1,
+            REVIEW_ESCALATIONS_USED_KEY: used,
         });
-        let attempt_one = serde_json::json!({
-            "pipeline_mode": "single_owner",
-            "single_owner_attempts": 1,
-            REVIEW_ESCALATIONS_USED_KEY: 1,
-        });
-        let mode = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
         let allowance = GoalReviewAllowance::for_goal(&attempt_two);
         assert_eq!(
             allowance,
@@ -95166,31 +95814,38 @@ mod r65a_tests {
                 escalate_rejection: true,
             }
         );
-        let (run, asked) = ladder_flagged(
+        let (run, requests) = ladder_scripted(
             deepseek(reject(&[TRIAL8_FINDING])),
-            vec![Some(minimax(reject(&[TRIAL8_FINDING])))],
+            vec![Ok(opus(approve(
+                "the comment now matches both counting paths",
+            )))],
             allowance.max_judgements,
             allowance.escalate_rejection,
         )
         .await;
-        assert_eq!(asked.len(), 1, "the next reviewer is asked");
-        assert_eq!(asked[0].0, "judgement");
-        assert!(asked[0].2.as_deref().unwrap().contains(TRIAL8_FINDING));
-        assert_eq!(run.reviews.len(), 2);
-        assert_eq!(run.reviews[1]["reviewer"], "minimax/MiniMax-M3.1-Flash");
-        assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
+        assert_eq!(requests.len(), 1, "one reviewer is asked");
+        assert_eq!(requests[0].cause, "judgement");
+        assert!(requests[0].to_final_rung);
+        assert!(requests[0]
+            .addendum
+            .as_deref()
+            .unwrap()
+            .contains(TRIAL8_FINDING));
+        assert!(matches!(
+            run.outcome,
+            ReviewerGateOutcome::Approved { ref reviewer_model, .. }
+                if reviewer_model == "claude-opus-5-5"
+        ));
         assert_eq!(run.extras[JUDGEMENT_ESCALATIONS_KEY], 1);
 
-        let first = GoalReviewAllowance::for_goal(&attempt_one);
-        assert!(!first.escalate_rejection, "the repair round comes first");
-        let (run, asked) = ladder_flagged(
+        let (run, _) = ladder_scripted(
             deepseek(reject(&[TRIAL8_FINDING])),
-            vec![],
-            first.max_judgements,
-            first.escalate_rejection,
+            vec![Ok(opus(reject(&[TRIAL8_FINDING])))],
+            allowance.max_judgements,
+            allowance.escalate_rejection,
         )
         .await;
-        assert!(asked.is_empty());
+        assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
         assert_eq!(run.findings, vec![TRIAL8_FINDING.to_string()]);
         drop(mode);
 
@@ -96471,8 +97126,7 @@ mod r68a_tests {
     }
 
     /// The env knob is named the way its siblings are and falls back to the
-    /// documented default, at least 300s (2.5x the pre-R68a 120s bound the
-    /// salvage path keeps).
+    /// documented default, at least 300s (2.5x the pre-R68a 120s bound).
     #[test]
     fn reviewer_gate_timeout_env_name_and_default_match_the_family() {
         assert_eq!(
@@ -96480,36 +97134,36 @@ mod r68a_tests {
             "PERMAGENT_REVIEWER_GATE_TIMEOUT_SECS"
         );
         assert_eq!(DEFAULT_REVIEWER_GATE_TIMEOUT_SECS, 300);
-        assert_eq!(REVIEWER_GATE_SALVAGE_TIMEOUT_SECS, 120);
     }
 
-    /// Pure: `review_kind_timeout` picks the salvage constant for a salvage
-    /// review and the (possibly env-overridden) auto-land default for a
-    /// verified one, never sharing a single bound between the two.
+    /// Trial 8 follow-up (2026-11-10): a salvage review lands its change only
+    /// on an APPROVE, so it gets the same 300 s per-call timeout (and env
+    /// override) as a verified goal's and a no-change claim's review, not the
+    /// old fixed 120 s that cut off MiniMax-M3.1-Flash mid-reasoning.
     #[test]
     #[serial_test::serial]
-    fn review_kind_timeout_is_proportionate_to_the_kind_and_the_env_overrides_the_default() {
+    fn a_salvage_review_uses_the_same_300s_timeout_as_every_other_kind() {
         std::env::remove_var(PERMAGENT_REVIEWER_GATE_TIMEOUT_SECS_ENV);
-        assert_eq!(
-            review_kind_timeout(&GoalReviewKind::Salvage { verify_note: "x" }),
-            std::time::Duration::from_secs(REVIEWER_GATE_SALVAGE_TIMEOUT_SECS)
-        );
-        assert_eq!(
-            review_kind_timeout(&GoalReviewKind::Verified { verification: None }),
-            std::time::Duration::from_secs(DEFAULT_REVIEWER_GATE_TIMEOUT_SECS)
-        );
+        let kinds = [
+            GoalReviewKind::Salvage { verify_note: "x" },
+            GoalReviewKind::Verified { verification: None },
+            GoalReviewKind::NoChange { claim: "x" },
+        ];
+        for kind in &kinds {
+            assert_eq!(
+                review_kind_timeout(kind),
+                std::time::Duration::from_secs(300)
+            );
+        }
 
         std::env::set_var(PERMAGENT_REVIEWER_GATE_TIMEOUT_SECS_ENV, "45");
-        assert_eq!(
-            review_kind_timeout(&GoalReviewKind::Verified { verification: None }),
-            std::time::Duration::from_secs(45),
-            "the env knob overrides the default"
-        );
-        // The salvage path is unaffected by the auto-land knob.
-        assert_eq!(
-            review_kind_timeout(&GoalReviewKind::Salvage { verify_note: "x" }),
-            std::time::Duration::from_secs(REVIEWER_GATE_SALVAGE_TIMEOUT_SECS)
-        );
+        for kind in &kinds {
+            assert_eq!(
+                review_kind_timeout(kind),
+                std::time::Duration::from_secs(45),
+                "the env knob overrides the default for every kind"
+            );
+        }
         std::env::remove_var(PERMAGENT_REVIEWER_GATE_TIMEOUT_SECS_ENV);
     }
 
@@ -96530,7 +97184,7 @@ mod r68a_tests {
         let call_timeout = std::time::Duration::from_secs(300);
         let budget = ample_budget();
         let calls = AtomicUsize::new(0);
-        let outcome = run_reviewer_call_cycle(call_timeout, &budget, |_timeout| {
+        let outcome = run_reviewer_call_cycle(call_timeout, &budget, true, |_timeout| {
             let n = calls.fetch_add(1, Ordering::SeqCst);
             async move {
                 if n == 0 {
@@ -96549,7 +97203,7 @@ mod r68a_tests {
 
         let budget = ample_budget();
         let calls = AtomicUsize::new(0);
-        let outcome = run_reviewer_call_cycle(call_timeout, &budget, |_timeout| {
+        let outcome = run_reviewer_call_cycle(call_timeout, &budget, true, |_timeout| {
             calls.fetch_add(1, Ordering::SeqCst);
             async move { Ok(Message::assistant().with_text("VERDICT: APPROVE\nCHECKED: it")) }
         })
@@ -96574,6 +97228,7 @@ mod r68a_tests {
         let outcome = run_reviewer_call_cycle(
             std::time::Duration::from_secs(300),
             &budget,
+            true,
             |_timeout| async {
                 Err::<crate::conversation::message::Message, _>(ReviewerCallFailure::TimedOut)
             },
@@ -96583,7 +97238,11 @@ mod r68a_tests {
             ReviewCycleOutcome::Errored {
                 reason,
                 elapsed_secs,
-            } => (reason, elapsed_secs),
+                attempts,
+            } => {
+                assert_eq!(attempts, 2);
+                (reason, elapsed_secs)
+            }
             other => panic!("expected both timeouts to error, got {other:?}"),
         };
         let round = ReviewRound::Errored {
@@ -96747,13 +97406,84 @@ mod r68a_tests {
         }
     }
 
-    /// Guard against a future edit reintroducing a single shared timeout:
-    /// the two constants must stay independent values.
-    #[test]
-    fn salvage_and_auto_land_timeouts_are_independent_constants() {
-        assert_ne!(
-            REVIEWER_GATE_SALVAGE_TIMEOUT_SECS,
-            DEFAULT_REVIEWER_GATE_TIMEOUT_SECS
+    /// Trial 8 follow-up (2026-11-10): when the ladder can move on, a
+    /// timed-out call is `errored` after its one attempt and NOT retried on
+    /// the same reviewer, so a slow-reasoning reviewer cannot take two full
+    /// waits from the shared budget. Other failures, and a timeout with
+    /// nowhere to move on, behave as before.
+    #[tokio::test]
+    async fn a_timeout_moves_on_without_a_same_reviewer_retry_when_it_can() {
+        let calls = AtomicUsize::new(0);
+        let outcome = run_reviewer_call_cycle(
+            std::time::Duration::from_secs(300),
+            &ample_budget(),
+            false,
+            |_timeout| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async { Err::<Message, _>(ReviewerCallFailure::TimedOut) }
+            },
+        )
+        .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "no same-reviewer retry");
+        match outcome {
+            ReviewCycleOutcome::Errored {
+                reason, attempts, ..
+            } => {
+                assert_eq!(attempts, 1);
+                assert!(reason.contains("not retried"), "{reason}");
+                assert!(!reason.contains("UNCERTAIN"), "{reason}");
+            }
+            other => panic!("expected an errored cycle, got {other:?}"),
+        }
+
+        // A provider that is unavailable is never retried here either way.
+        let calls = AtomicUsize::new(0);
+        let outcome = run_reviewer_call_cycle(
+            std::time::Duration::from_secs(300),
+            &ample_budget(),
+            false,
+            |_timeout| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async { Err::<Message, _>(ReviewerCallFailure::Unavailable("billing".into())) }
+            },
+        )
+        .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(matches!(outcome, ReviewCycleOutcome::Unavailable(_)));
+
+        // With nowhere to move on, the one same-reviewer retry still runs and
+        // can answer.
+        let calls = AtomicUsize::new(0);
+        let outcome = run_reviewer_call_cycle(
+            std::time::Duration::from_secs(300),
+            &ample_budget(),
+            true,
+            |_timeout| {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if n == 0 {
+                        Err(ReviewerCallFailure::TimedOut)
+                    } else {
+                        Ok(Message::assistant().with_text("VERDICT: APPROVE\nCHECKED: it"))
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(matches!(
+            outcome,
+            ReviewCycleOutcome::Responded { attempts: 2, .. }
+        ));
+
+        // The salvage review's first attempt now gets the whole 300 s when
+        // the shared 600 s budget is fresh (half of what is left).
+        assert_eq!(
+            reviewer_gate_attempt_timeout_from(
+                std::time::Duration::from_secs(300),
+                std::time::Duration::from_secs(600)
+            ),
+            Some(std::time::Duration::from_secs(300))
         );
     }
 
@@ -96807,7 +97537,7 @@ mod r68a_tests {
             std::time::Duration::from_secs(55),
         );
         let calls = AtomicUsize::new(0);
-        let outcome = run_reviewer_call_cycle(call_timeout, &budget, |_timeout| {
+        let outcome = run_reviewer_call_cycle(call_timeout, &budget, true, |_timeout| {
             calls.fetch_add(1, Ordering::SeqCst);
             async move { Ok(Message::assistant().with_text("VERDICT: APPROVE\nCHECKED: it")) }
         })
