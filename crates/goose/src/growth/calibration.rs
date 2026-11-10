@@ -78,6 +78,11 @@ pub struct ActionCalibration {
 /// when there is nothing to grade: no learnable verdict, no measured change,
 /// or no positive prediction on the row.
 pub fn evaluate(row: &GrowthActionRow, outcome: &OutcomeRow) -> Option<ActionCalibration> {
+    // A change that never shipped tested no prediction (a two-step action
+    // whose tracking never arrived).
+    if super::two_step::ended_unshipped(row) {
+        return None;
+    }
     if !matches!(
         outcome.verdict.as_str(),
         "helped" | "hindered" | "no_effect"
@@ -318,6 +323,9 @@ pub async fn load(pool: &Pool<Sqlite>) -> anyhow::Result<Vec<CalibrationSample>>
     let rows: Vec<(Option<String>, Option<String>, String)> = sqlx::query_as(
         "SELECT category, playbook_refs_json, calibration_json FROM growth_actions
           WHERE calibration_json IS NOT NULL
+            -- Only a change that shipped tested a prediction: a two-step
+            -- action whose tracking never arrived is never graded.
+            AND verified_at IS NOT NULL
           ORDER BY id",
     )
     .fetch_all(pool)

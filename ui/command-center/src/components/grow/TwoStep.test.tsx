@@ -23,6 +23,8 @@ import { ActionCard } from './ActionCard';
 import { ActionVerify } from './ActionVerify';
 import { TrackingRail } from './TrackingRail';
 import { TwoStepStepper } from './TwoStepStepper';
+import { GrowResults } from './GrowResults';
+import { NEVER_SHIPPED_LABEL, groupByVerdict, type GrowthResultRow } from './growthResults';
 import { codingAgentDirective, instrumentationDirective } from './codingAgentDirective';
 import {
   SHIP_TOGETHER_LABEL,
@@ -391,5 +393,81 @@ describe('the card at each step', () => {
     expect(text('tracking-ship-together')).toBe(
       `Shipped together with its tracking (“plan_selected”). ${SHIP_TOGETHER_LABEL}`,
     );
+  });
+});
+
+describe('Results: tracking that never arrived', () => {
+  function row(id: string, verdict: string | null, extra: Partial<GrowthResultRow> = {}): GrowthResultRow {
+    return {
+      actionId: id, projectId: 'p1', projectName: 'Evntally', title: `Action ${id}`,
+      category: 'conversion', status: verdict ? 'judged' : 'measuring', verdict, deltaPct: null,
+      windowDays: verdict ? 28 : null, judgedAt: verdict ? '2026-09-10' : null,
+      targetMetric: 'conversion_rate:plan_selected', targetDir: 'up', ...extra,
+    };
+  }
+
+  it('is grouped apart from a change that shipped but could not be judged', () => {
+    const g = groupByVerdict([
+      row('shipped', 'not_measurable'),
+      row('never', 'not_measurable', { notShipped: true }),
+      row('won', 'helped', { deltaPct: 0.2 }),
+    ]);
+    expect(g.notMeasurable.map((r) => r.actionId)).toEqual(['shipped']);
+    expect(g.neverShipped.map((r) => r.actionId)).toEqual(['never']);
+    expect(g.helped.map((r) => r.actionId)).toEqual(['won']);
+  });
+
+  it('is shown under its own label, never as taken, and the fleet line splits the two', async () => {
+    apiFetch.mockResolvedValue({
+      project: {
+        projectId: 'p1', name: 'Evntally', segmentLabel: 'app', implemented: 2, measuring: 0,
+        judged: 2, helped: 1, hindered: 0, noEffect: 0, inconclusive: 0,
+        notMeasurable: 2, trackingNeverArrived: 1, started: 0,
+        actions: [
+          row('won', 'helped', { deltaPct: 0.2 }),
+          row('shipped', 'not_measurable'),
+          row('never', 'not_measurable', { notShipped: true }),
+        ],
+      },
+      fleet: {
+        projects: 1, helped: 1, hindered: 0, noEffect: 0, inconclusive: 0,
+        notMeasurable: 2, trackingNeverArrived: 1,
+        calibration: null, categories: [], recent: [], trend: [], byProject: [],
+      },
+    });
+    await act(async () => { root.render(<GrowResults project={project} colors={colors} />); });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const history = text('results-history');
+    expect(history).toContain('1 not measurable (shipped, but the events they needed never arrived)');
+    expect(history).toContain('1 tracking never arrived; the change was not shipped');
+    expect(text('history-not-measurable')).toContain('Action shipped');
+    expect(text('history-not-measurable')).not.toContain('Action never');
+    expect(text('history-never-shipped')).toContain(`${NEVER_SHIPPED_LABEL} · 1`);
+    expect(text('history-never-shipped')).toContain('Action never');
+    // The tally's "Taken" is the server's implemented count, which excludes it.
+    expect(text('results-tally')).toContain('Taken2');
+    expect(text('fleet-not-measurable')).toBe(
+      'Not measurable: 1 shipped but could not be judged · 1 tracking never arrived; the change was not shipped.',
+    );
+  });
+
+  it('still shows the history when a never-shipped action is the only one', async () => {
+    apiFetch.mockResolvedValue({
+      project: {
+        projectId: 'p1', name: 'Evntally', segmentLabel: 'app', implemented: 0, measuring: 0,
+        judged: 0, helped: 0, hindered: 0, noEffect: 0, inconclusive: 0,
+        notMeasurable: 1, trackingNeverArrived: 1, started: 0,
+        actions: [row('never', 'not_measurable', { notShipped: true })],
+      },
+      fleet: {
+        projects: 1, helped: 0, hindered: 0, noEffect: 0, inconclusive: 0,
+        notMeasurable: 1, trackingNeverArrived: 1,
+        calibration: null, categories: [], recent: [], trend: [], byProject: [],
+      },
+    });
+    await act(async () => { root.render(<GrowResults project={project} colors={colors} />); });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(text('history-never-shipped')).toContain('Action never');
+    expect(container.textContent).toContain(NEVER_SHIPPED_LABEL);
   });
 });

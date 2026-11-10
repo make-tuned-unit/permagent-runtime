@@ -249,6 +249,26 @@ impl TwoStep {
     }
 }
 
+/// How Results names an action that ended because its tracking never
+/// arrived. Its change never shipped, so it is never counted as implemented,
+/// judged or graded — only as not measurable, under this label, apart from a
+/// change that shipped and could not be judged.
+pub const NEVER_ARRIVED_LABEL: &str = "tracking never arrived; the change was not shipped";
+
+/// Did this two-step action end because its tracking never arrived, with its
+/// change never shipped? Such an action is not "implemented": Results counts
+/// it only as not measurable ([`NEVER_ARRIVED_LABEL`]) and calibration never
+/// grades it — there was no prediction to test.
+pub fn ended_unshipped(row: &GrowthActionRow) -> bool {
+    row.verified_at.is_none()
+        && row
+            .tracking_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<TrackingRecord>(raw).ok())
+            .and_then(|record| record.two_step)
+            .is_some_and(|two| two.phase == Phase::NotMeasurable)
+}
+
 // ── Which actions take two steps ────────────────────────────────────────────
 
 /// Is this action's whole job adding measurement? Measuring it first would be
@@ -1344,6 +1364,62 @@ mod tests {
         // Off the candidates: nothing more happens.
         let after = advance(&pool, at("2026-08-20T03:00:00Z")).await.unwrap();
         assert_eq!(after.considered, 0);
+    }
+
+    /// An action whose tracking never arrived shipped no change, so it tested
+    /// no prediction: calibration never grades it, even if a learnable
+    /// outcome or a stored grade were somehow on the row.
+    #[tokio::test]
+    async fn an_action_whose_tracking_never_arrived_is_never_graded() {
+        use crate::growth::calibration;
+        let pool = pool().await;
+        traffic(&pool, day("2026-07-01"), 60, 100, 10, None).await;
+        let row = started(&pool, "2026-08-01T09:00:00Z").await;
+        ship_step1(&pool, &row, "2026-08-03T15:00:00Z").await;
+        advance(&pool, at("2026-08-17T03:00:00Z")).await.unwrap();
+        let (ended, _) = record_of(&pool, &row.id).await;
+        assert!(ended_unshipped(&ended));
+        let outcome = store::outcomes_for(&pool, &row.id).await.unwrap().remove(0);
+        assert_eq!(outcome.verdict, "not_measurable");
+
+        // Give the row a prediction and the outcome a learnable verdict: the
+        // guard, not the verdict filter, is what refuses it.
+        let predicted = GrowthActionRow {
+            impact_json: Some(r#"{"liftLow":0.1,"liftHigh":0.3}"#.to_string()),
+            ..ended.clone()
+        };
+        let learnable = store::OutcomeRow {
+            verdict: "helped".into(),
+            delta_pct: Some(0.2),
+            ..outcome
+        };
+        assert!(calibration::evaluate(&predicted, &learnable).is_none());
+        // The same prediction on a change that shipped is graded.
+        let shipped = GrowthActionRow {
+            verified_at: Some("2026-08-15T14:00:00Z".into()),
+            ..predicted.clone()
+        };
+        assert!(calibration::evaluate(&shipped, &learnable).is_some());
+
+        // The sweep never writes it a grade; one forced onto the row is still
+        // left out of every summary and damping factor.
+        sweep::record_calibration(&pool, &ended).await.unwrap();
+        let (row_now, _) = record_of(&pool, &row.id).await;
+        assert!(row_now.calibration_json.is_none());
+        let forced = calibration::evaluate(&shipped, &learnable).unwrap();
+        store::set_calibration(
+            &pool,
+            &row.id,
+            Some(&serde_json::to_string(&forced).unwrap()),
+        )
+        .await
+        .unwrap();
+        assert!(calibration::load(&pool).await.unwrap().is_empty());
+        assert!(
+            calibration::summarize(&calibration::load(&pool).await.unwrap())
+                .overall
+                .is_none()
+        );
     }
 
     /// Events that start arriving count as step 1 shipping, by event.

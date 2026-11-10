@@ -29,6 +29,7 @@ import {
   formatDeltaPct,
   formatLift,
   groupByVerdict,
+  NEVER_SHIPPED_LABEL,
   type CalibrationSummary,
   type GrowthCategorySummary,
   type GrowthFleetResults,
@@ -241,7 +242,7 @@ export function GrowResults({ project, colors }: { project: Project; colors: The
         )}
       </div>
 
-      {projectResults && projectResults.implemented > 0 ? (
+      {projectResults && (projectResults.implemented > 0 || (projectResults.trackingNeverArrived ?? 0) > 0) ? (
         <>
           <TallyRow
             colors={colors}
@@ -305,6 +306,14 @@ function FleetSection({ fleet, colors }: { fleet: GrowthFleetResults; colors: Th
               { label: 'Too little data', value: fleet.inconclusive },
             ]}
           />
+          {(fleet.notMeasurable ?? 0) > 0 && (
+            <p data-testid="fleet-not-measurable" style={{ fontSize: textSize.micro, color: colors.textDim, margin: `${space.md}px 0 0`, lineHeight: 1.5 }}>
+              Not measurable: {(fleet.notMeasurable ?? 0) - (fleet.trackingNeverArrived ?? 0)} shipped but could not be judged
+              {(fleet.trackingNeverArrived ?? 0) > 0
+                ? ` · ${fleet.trackingNeverArrived} ${NEVER_SHIPPED_LABEL.charAt(0).toLowerCase()}${NEVER_SHIPPED_LABEL.slice(1)}`
+                : ''}.
+            </p>
+          )}
           {(fleet.trend?.length ?? 0) > 0 && (
             <div style={{ marginTop: space.xxl }}>
               <h4 style={{
@@ -408,7 +417,8 @@ export function AdviceHistory({
         {judged === 0
           ? 'Nothing judged yet. Each action is tracked from the moment you send or start it, and lands here as its 7, 14 and 28-day windows close.'
           : `${groups.helped.length} helped · ${groups.hindered.length} hindered · ${groups.noChange.length} no detectable change`}
-        {groups.notMeasurable.length > 0 ? ` · ${groups.notMeasurable.length} not measurable (the events they needed never arrived)` : ''}
+        {groups.notMeasurable.length > 0 ? ` · ${groups.notMeasurable.length} not measurable (shipped, but the events they needed never arrived)` : ''}
+        {groups.neverShipped.length > 0 ? ` · ${groups.neverShipped.length} ${NEVER_SHIPPED_LABEL.charAt(0).toLowerCase()}${NEVER_SHIPPED_LABEL.slice(1)}` : ''}
         {groups.undecided.length > 0 ? ` · ${groups.undecided.length} with too little data to say` : ''}
       </p>
       {judged > 0 && (
@@ -418,6 +428,18 @@ export function AdviceHistory({
           {list('Helped', groups.helped, colors.success, 'history-helped')}
           {list('Hindered', groups.hindered, colors.danger, 'history-hindered')}
           {list('No detectable change', groups.noChange, colors.textDim, 'history-no-change')}
+        </div>
+      )}
+      {/* Not measurable, two different ways, never merged: a change that
+          shipped and could not be judged, and a two-step action whose
+          tracking never arrived — whose change was never shipped at all. */}
+      {(groups.notMeasurable.length > 0 || groups.neverShipped.length > 0) && (
+        <div style={{
+          display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: space.lg,
+          marginTop: space.md,
+        }}>
+          {list('Shipped, not measurable', groups.notMeasurable, colors.textDim, 'history-not-measurable')}
+          {list(NEVER_SHIPPED_LABEL, groups.neverShipped, colors.textDim, 'history-never-shipped')}
         </div>
       )}
       {overall && overall.n > 0 && (
@@ -500,7 +522,9 @@ export function ResultRowCard({
   colors: ThemeColors;
   showProject: boolean;
 }) {
-  const v = verdictLabel(row.verdict, colors);
+  const v = row.notShipped
+    ? { label: NEVER_SHIPPED_LABEL, color: colors.textDim }
+    : verdictLabel(row.verdict, colors);
   const delta = formatDeltaPct(row.deltaPct);
   const cat = ACTION_CATEGORY_LABELS[normalizeActionCategory(row.category)] ?? row.category;
   return (

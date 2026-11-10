@@ -4124,6 +4124,11 @@ struct GrowthResultRowView {
     judged_at: Option<String>,
     target_metric: Option<String>,
     target_dir: Option<String>,
+    /// A two-step action whose tracking never arrived: its change was never
+    /// shipped. Its verdict is `not_measurable`, and it is shown apart from a
+    /// change that shipped and could not be judged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    not_shipped: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -4143,6 +4148,8 @@ struct GrowthProjectResults {
     project_id: String,
     name: String,
     segment_label: String,
+    /// Actions whose change shipped (or was marked done). A two-step action
+    /// whose tracking never arrived is not among them: nothing shipped.
     implemented: usize,
     measuring: usize,
     judged: usize,
@@ -4150,8 +4157,13 @@ struct GrowthProjectResults {
     hindered: usize,
     no_effect: usize,
     inconclusive: usize,
-    /// Ended without a reading: the events it needed never arrived.
+    /// Ended without a reading — a shipped change whose events never arrived,
+    /// and every one counted in `tracking_never_arrived`.
     not_measurable: usize,
+    /// Of `not_measurable`: two-step actions whose tracking never arrived, so
+    /// the change was never shipped ("tracking never arrived; the change was
+    /// not shipped"). Never implemented, judged or graded.
+    tracking_never_arrived: usize,
     /// Started (Send or Start) and not yet shipped: tracked from Start.
     started: usize,
     actions: Vec<GrowthResultRowView>,
@@ -4190,7 +4202,12 @@ struct GrowthFleetResults {
     hindered: usize,
     no_effect: usize,
     inconclusive: usize,
+    /// Every action that ended without a reading, `tracking_never_arrived`
+    /// included.
     not_measurable: usize,
+    /// Of `not_measurable`: the change was never shipped, because its
+    /// two-step tracking never arrived.
+    tracking_never_arrived: usize,
     /// Grow's predicted lifts against what was measured.
     calibration: Option<calibration::CalibrationSummary>,
     categories: Vec<GrowthCategorySummary>,
@@ -4220,6 +4237,7 @@ pub(crate) type FleetJoin = (
     Option<String>, // a.target_metric
     Option<String>, // a.target_dir
     String,         // a.status
+    bool,           // a.verified_at IS NULL: the change never shipped
 );
 
 fn is_implemented(status: &str) -> bool {
@@ -4236,7 +4254,8 @@ pub(crate) async fn fleet_outcome_rows(pool: &Pool<Sqlite>) -> Vec<FleetJoin> {
     let rows = sqlx::query_as::<_, FleetJoin>(
         "SELECT o.action_id, o.window_days, o.verdict, o.delta_pct, o.judged_at,
                 a.category, a.title, a.project_id, p.name,
-                a.target_metric, a.target_dir, a.status
+                a.target_metric, a.target_dir, a.status,
+                (a.verified_at IS NULL) AS unshipped
            FROM growth_action_outcomes o
            JOIN growth_actions a ON a.id = o.action_id
            JOIN projects p ON p.id = a.project_id
@@ -4265,6 +4284,14 @@ struct Tally {
     no_effect: usize,
     inconclusive: usize,
     not_measurable: usize,
+    /// Of `not_measurable`: the change never shipped.
+    tracking_never_arrived: usize,
+}
+
+/// Is this outcome a two-step action's end — tracking never arrived, change
+/// never shipped? Only such an action has an outcome without a verification.
+fn never_shipped(row: &FleetJoin) -> bool {
+    row.12 && row.2 == "not_measurable"
 }
 
 fn tally_verdicts(rows: &[FleetJoin]) -> Tally {
@@ -4276,7 +4303,12 @@ fn tally_verdicts(rows: &[FleetJoin]) -> Tally {
             "helped" => t.helped += 1,
             "hindered" => t.hindered += 1,
             "no_effect" => t.no_effect += 1,
-            "not_measurable" => t.not_measurable += 1,
+            "not_measurable" => {
+                t.not_measurable += 1;
+                if never_shipped(row) {
+                    t.tracking_never_arrived += 1;
+                }
+            }
             _ => t.inconclusive += 1,
         }
     }
@@ -4506,6 +4538,7 @@ fn fleet_row_view(row: &FleetJoin) -> GrowthResultRowView {
         judged_at: Some(row.4.clone()),
         target_metric: row.9.clone(),
         target_dir: row.10.clone(),
+        not_shipped: never_shipped(row),
     }
 }
 
@@ -4525,6 +4558,15 @@ async fn project_results(
         .iter()
         .filter(|r| r.status == growth_store::STATUS_IN_PROGRESS)
         .count();
+    // A two-step action whose tracking never arrived ended `judged`, but its
+    // change never shipped: it is not implemented, not judged, and counted
+    // only as not measurable, under its own label.
+    let (never_arrived_rows, rows): (Vec<_>, Vec<_>) =
+        rows.into_iter().partition(two_step::ended_unshipped);
+    let never_arrived_rows: Vec<_> = never_arrived_rows
+        .into_iter()
+        .filter(|r| r.status == growth_store::STATUS_JUDGED)
+        .collect();
     let implemented_rows: Vec<_> = rows
         .into_iter()
         .filter(|r| is_implemented(&r.status))
@@ -4573,8 +4615,34 @@ async fn project_results(
                 judged_at: None,
                 target_metric: row.target_metric.clone(),
                 target_dir: row.target_dir.clone(),
+                not_shipped: false,
             });
         }
+    }
+    let tracking_never_arrived = never_arrived_rows.len();
+    not_measurable += tracking_never_arrived;
+    for row in &never_arrived_rows {
+        actions.push(match by_id.get(row.id.as_str()) {
+            Some(outcome) => GrowthResultRowView {
+                not_shipped: true,
+                ..fleet_row_view(outcome)
+            },
+            None => GrowthResultRowView {
+                action_id: row.id.clone(),
+                project_id: project.id.clone(),
+                project_name: project.name.clone(),
+                title: row.title.clone(),
+                category: row.category.clone().unwrap_or_else(|| "ux".to_string()),
+                status: row.status.clone(),
+                verdict: Some("not_measurable".to_string()),
+                delta_pct: None,
+                window_days: None,
+                judged_at: None,
+                target_metric: row.target_metric.clone(),
+                target_dir: row.target_dir.clone(),
+                not_shipped: true,
+            },
+        });
     }
     GrowthProjectResults {
         project_id: project.id.clone(),
@@ -4588,6 +4656,7 @@ async fn project_results(
         no_effect,
         inconclusive,
         not_measurable,
+        tracking_never_arrived,
         started,
         actions,
     }
@@ -4626,6 +4695,7 @@ async fn get_results(
         no_effect: tally.no_effect,
         inconclusive: tally.inconclusive,
         not_measurable: tally.not_measurable,
+        tracking_never_arrived: tally.tracking_never_arrived,
         calibration: calibration_summary
             .overall
             .is_some()
@@ -7720,6 +7790,159 @@ mod tests {
                 step_two_subject(&changing, None).created_at,
                 changing.created_at
             );
+        }
+
+        /// A two-step action whose tracking never arrived shipped no change:
+        /// Results counts it only as not measurable, under its own label,
+        /// apart from a change that shipped and could not be judged — never
+        /// as implemented or judged, and calibration never grades it.
+        #[tokio::test]
+        async fn tracking_that_never_arrived_is_not_counted_as_implemented() {
+            let pool = pool().await;
+            let project = project(&pool, "Evntally").await;
+            traffic(&pool, &project.id).await;
+
+            // Step 1 shipped 20 days ago; plan_selected never came.
+            let picker = seeded(
+                &pool,
+                &project.id,
+                "Simplify the plan picker",
+                conversion_plan("plan_selected"),
+                None,
+            )
+            .await;
+            let tracked = start(&pool, &project, &picker, false).await;
+            let raw = tracked.tracking_json.clone().unwrap();
+            let mut record = record_of(&tracked);
+            let mut two = record.two_step.clone().unwrap();
+            let shipped = (chrono::Utc::now() - chrono::Duration::days(20)).to_rfc3339();
+            two.step1_shipped(&shipped, growth_store::VERIFIED_BY_GIT, None);
+            record.two_step = Some(two);
+            assert!(growth_store::swap_tracking(
+                &pool,
+                &project.id,
+                &picker.id,
+                &raw,
+                &serde_json::to_string(&record).unwrap()
+            )
+            .await
+            .unwrap());
+            let pass = two_step::advance(&pool, chrono::Utc::now()).await.unwrap();
+            assert_eq!(pass.ended, 1, "{pass:?}");
+
+            // A change that shipped, whose events then never arrived.
+            let form = seeded(
+                &pool,
+                &project.id,
+                "Shorten the signup form",
+                conversion_plan("signup_complete"),
+                None,
+            )
+            .await;
+            growth_store::set_status(
+                &pool,
+                &project.id,
+                &form.id,
+                growth_store::STATUS_DONE,
+                Some((
+                    TargetMetric::parse("conversion_rate:signup_complete").unwrap(),
+                    TargetDir::Up,
+                )),
+            )
+            .await
+            .unwrap();
+            growth_store::record_verification(
+                &pool,
+                &project.id,
+                &form.id,
+                growth_store::VerificationEvidence::new(
+                    growth_store::VERIFIED_BY_SELF,
+                    "2026-09-01T10:00:00Z",
+                ),
+            )
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO growth_action_outcomes
+                    (action_id, window_days, before_json, after_json, delta_pct, verdict,
+                     rationale, confounders, judged_at, detail_json)
+                 VALUES (?1, 28, '{}', '{}', NULL, 'not_measurable',
+                         'Not measurable: `signup_complete` has not arrived', NULL,
+                         '2026-09-30T00:00:00Z', NULL)",
+            )
+            .bind(&form.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            growth_store::set_status(
+                &pool,
+                &project.id,
+                &form.id,
+                growth_store::STATUS_JUDGED,
+                None,
+            )
+            .await
+            .unwrap();
+
+            // Fleet: both are not measurable; one of them never shipped.
+            let fleet = fleet_outcome_rows(&pool).await;
+            let tally = tally_verdicts(&fleet);
+            assert_eq!((tally.not_measurable, tally.tracking_never_arrived), (2, 1));
+            assert_eq!(
+                (
+                    tally.helped,
+                    tally.hindered,
+                    tally.no_effect,
+                    tally.inconclusive
+                ),
+                (0, 0, 0, 0)
+            );
+
+            // Project: only the shipped change is implemented or judged.
+            let results = project_results(&pool, &project, &fleet).await;
+            assert_eq!(
+                results.implemented, 1,
+                "a change never shipped is not implemented"
+            );
+            assert_eq!(results.judged, 1);
+            assert_eq!(
+                (results.not_measurable, results.tracking_never_arrived),
+                (2, 1)
+            );
+            assert_eq!(results.actions.len(), 2, "each counted once");
+            let never = results
+                .actions
+                .iter()
+                .find(|a| a.action_id == picker.id)
+                .unwrap();
+            assert!(never.not_shipped);
+            assert_eq!(never.verdict.as_deref(), Some("not_measurable"));
+            let unjudged = results
+                .actions
+                .iter()
+                .find(|a| a.action_id == form.id)
+                .unwrap();
+            assert!(!unjudged.not_shipped);
+            let json = serde_json::to_value(&results).unwrap();
+            assert_eq!(json["trackingNeverArrived"], 1);
+            assert_eq!(
+                json["actions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|a| a["notShipped"] == true)
+                    .count(),
+                1
+            );
+
+            // Calibration: nothing graded, nothing in the summary.
+            let ended = growth_store::get(&pool, &project.id, &picker.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(two_step::ended_unshipped(&ended));
+            assert!(ended.calibration_json.is_none());
+            assert!(calibration::load(&pool).await.unwrap().is_empty());
         }
     }
 }
