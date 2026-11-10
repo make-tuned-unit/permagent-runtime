@@ -87876,7 +87876,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     async fn single_owner_rejected_candidate_gets_the_review_repair_round() {
         let _policy = take_headless_dispatch_policy_for_test();
         install_headless_dispatch_policy_config(HeadlessDispatchPolicyConfig {
-            pipeline_mode: PipelineMode::SingleOwner,
+            pipeline_mode: PipelineMode::Default,
             coordinator_session_id: "coord-session-1".to_string(),
             restrict_ranked_selection_to_internal_engine: false,
             auto_land: true,
@@ -87917,7 +87917,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     async fn single_owner_settle_path_gives_a_rejected_candidate_the_repair_round() {
         let _policy = take_headless_dispatch_policy_for_test();
         install_headless_dispatch_policy_config(HeadlessDispatchPolicyConfig {
-            pipeline_mode: PipelineMode::SingleOwner,
+            pipeline_mode: PipelineMode::Default,
             coordinator_session_id: "coord-session-1".to_string(),
             restrict_ranked_selection_to_internal_engine: false,
             auto_land: true,
@@ -87958,7 +87958,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     async fn single_owner_uncertain_with_checked_findings_gets_the_repair_round() {
         let _policy = take_headless_dispatch_policy_for_test();
         install_headless_dispatch_policy_config(HeadlessDispatchPolicyConfig {
-            pipeline_mode: PipelineMode::SingleOwner,
+            pipeline_mode: PipelineMode::Default,
             coordinator_session_id: "coord-session-1".to_string(),
             restrict_ranked_selection_to_internal_engine: false,
             auto_land: true,
