@@ -72,6 +72,7 @@ use std::time::Duration;
 /// was thrown away one layer above the person it was written for.
 ///
 /// The field name is `message` because that is what `apiFetch` reads.
+#[derive(Debug)]
 pub struct ApiError(pub StatusCode, pub String);
 
 impl From<(StatusCode, String)> for ApiError {
