@@ -358,7 +358,17 @@ impl ShellTool {
         // default cap, if one is set (b31 sphinx-9320: a worker's repro looped
         // ~16 min on an unfixed re-prompt and ate the attempt).
         let caller_timeout_secs = params.timeout_secs.filter(|value| *value > 0);
-        let effective_timeout_secs = caller_timeout_secs.or_else(default_shell_timeout_secs);
+        // r53 (2026-11-10): and it ends before the run's wall reserve, the
+        // time kept for review and landing (verify's checks already do).
+        let wall_timeout = shell_timeout_within_run_wall(
+            caller_timeout_secs.or_else(default_shell_timeout_secs),
+            crate::agents::platform_extensions::goal_engine::remaining_run_wall(),
+            crate::agents::platform_extensions::goal_engine::run_wall_reserve(),
+        );
+        if wall_timeout.no_time_left() {
+            return Self::error_result(SHELL_NO_WALL_TIME, None);
+        }
+        let effective_timeout_secs = wall_timeout.secs;
         let (timeout_source, timeout_secs) =
             shell_call_log::timeout_source(caller_timeout_secs, effective_timeout_secs);
         let call_id = shell_call_log::begin(&params.command, timeout_source, timeout_secs);
@@ -456,7 +466,14 @@ impl ShellTool {
         .collect();
 
         let is_error = if execution.timed_out {
-            if let Some(timeout_secs) = params.timeout_secs.filter(|value| *value > 0) {
+            if wall_timeout.by_run_wall {
+                rendered.push_str(&format!(
+                    "\n\nCommand stopped after {} seconds: the run's remaining wall clock reached \
+                     the reserve kept for review and landing. This is not a code failure. Commit \
+                     what you have and finish.",
+                    effective_timeout_secs.unwrap_or(0)
+                ));
+            } else if let Some(timeout_secs) = params.timeout_secs.filter(|value| *value > 0) {
                 rendered.push_str(&format!(
                     "\n\nCommand timed out after {} seconds",
                     timeout_secs
@@ -568,6 +585,50 @@ impl Drop for GroupKillOnDrop {
 
 /// Cap for shell commands that carry no `timeout_secs`, from
 /// `PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS`. Unset (the default) means no cap.
+/// What a shell call is refused with once the run is inside its wall reserve.
+const SHELL_NO_WALL_TIME: &str = "NOT RUN - the run's remaining wall clock is inside the reserve \
+     kept for review and landing, so no command was started. This is not a code failure. Commit \
+     what you have and finish.";
+
+/// A shell call's timeout once the run's wall reserve is accounted for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RunWallShellTimeout {
+    /// The timeout to run with (`None`: none at all).
+    secs: Option<u64>,
+    /// The run's wall, not the caller or the default cap, set it.
+    by_run_wall: bool,
+}
+
+impl RunWallShellTimeout {
+    /// The run is already inside its reserve: no command may start.
+    fn no_time_left(&self) -> bool {
+        self.by_run_wall && self.secs == Some(0)
+    }
+}
+
+/// Pure (r53, 2026-11-10): `effective` (the caller's timeout or the default
+/// cap; `None`: none) bounded so the command ends before the run's wall
+/// reserve, `goal_engine::check_time_box`'s rule for verify's checks. In r53
+/// workers ran sympy test commands under their own 2500 s timeouts into the
+/// last minutes of the run, leaving the review no time. `remaining` is the
+/// run's remaining wall (`None`: unbounded, nothing changes).
+fn shell_timeout_within_run_wall(
+    effective: Option<u64>,
+    remaining: Option<std::time::Duration>,
+    reserve: std::time::Duration,
+) -> RunWallShellTimeout {
+    let bounded = crate::agents::platform_extensions::goal_engine::check_time_box(
+        effective.map(std::time::Duration::from_secs),
+        remaining,
+        reserve,
+    )
+    .map(|bound| bound.as_secs());
+    RunWallShellTimeout {
+        secs: bounded,
+        by_run_wall: bounded != effective,
+    }
+}
+
 fn default_shell_timeout_secs() -> Option<u64> {
     std::env::var("PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS")
         .ok()
@@ -1039,6 +1100,50 @@ fn save_full_output(
 mod tests {
     use super::*;
     use rmcp::model::RawContent;
+
+    /// r53 (2026-11-10): a shell call ends before the run's wall reserve. A
+    /// worker's own 2500 s timeout is cut to the line; a shorter one stands;
+    /// inside the reserve no command starts; an unbounded run is untouched.
+    #[test]
+    fn a_shell_call_ends_before_the_run_wall_reserve() {
+        let secs = std::time::Duration::from_secs;
+        let reserve = secs(180);
+        let cut = shell_timeout_within_run_wall(Some(2500), Some(secs(500)), reserve);
+        assert_eq!(
+            cut,
+            RunWallShellTimeout {
+                secs: Some(320),
+                by_run_wall: true,
+            }
+        );
+        assert!(!cut.no_time_left());
+        assert_eq!(
+            shell_timeout_within_run_wall(Some(60), Some(secs(500)), reserve),
+            RunWallShellTimeout {
+                secs: Some(60),
+                by_run_wall: false,
+            }
+        );
+        // No timeout of its own: the run's wall gives it one.
+        assert_eq!(
+            shell_timeout_within_run_wall(None, Some(secs(500)), reserve),
+            RunWallShellTimeout {
+                secs: Some(320),
+                by_run_wall: true,
+            }
+        );
+        assert!(shell_timeout_within_run_wall(Some(2500), Some(secs(170)), reserve).no_time_left());
+        assert!(shell_timeout_within_run_wall(None, Some(secs(180)), reserve).no_time_left());
+        for effective in [None, Some(2500)] {
+            assert_eq!(
+                shell_timeout_within_run_wall(effective, None, reserve),
+                RunWallShellTimeout {
+                    secs: effective,
+                    by_run_wall: false,
+                }
+            );
+        }
+    }
 
     #[test]
     fn network_fence_wraps_only_goal_worktree_children_when_enabled() {

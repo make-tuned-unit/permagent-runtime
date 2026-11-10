@@ -4157,6 +4157,25 @@ pub fn land_before_wall_stop(
     reserve: std::time::Duration,
 ) -> Option<String> {
     let remaining = remaining.filter(|remaining| *remaining < reserve)?;
+    wall_reserve_stop_notice(messages, remaining, reserve)
+}
+
+/// r53 (2026-11-10): whether this attempt has changed a file — the attempt
+/// [`land_before_wall_stop`] stops at the reserve, and whose in-flight model
+/// call the agent bounds by the reserve too (`agents::agent::turn_call_wall`).
+pub fn attempt_holds_change(messages: &[Message]) -> bool {
+    scan_verify_positions(messages).last_mutation.is_some()
+}
+
+/// The notice an attempt holding a change stops with at the run's wall
+/// reserve, verified or not (`None`: no change, nothing to stop for). Shared
+/// by the between-turn stop ([`land_before_wall_stop`]) and (r53, 2026-11-10)
+/// a model call cut mid-flight at the reserve.
+pub fn wall_reserve_stop_notice(
+    messages: &[Message],
+    remaining: std::time::Duration,
+    reserve: std::time::Duration,
+) -> Option<String> {
     let positions = scan_verify_positions(messages);
     let verified_candidate = positions.last_mutation.is_some()
         && positions.last_verify.is_some()
@@ -5377,6 +5396,35 @@ mod tests {
         let read_only = vec![tool_exchange("developer__verify", "v1", true)];
         assert_eq!(
             land_before_wall_stop(&read_only, Some(secs(90)), reserve),
+            None
+        );
+    }
+
+    /// r53 (2026-11-10): a model call cut mid-flight at the reserve ends the
+    /// attempt with the between-turn stop's own notice, for a change verified
+    /// or not; only an attempt holding a change is bounded that way.
+    #[test]
+    fn a_call_cut_at_the_reserve_stops_with_the_between_turn_notice() {
+        let secs = std::time::Duration::from_secs;
+        let verified = vec![
+            tool_exchange("developer__edit", "e1", true),
+            tool_exchange("developer__verify", "v1", true),
+        ];
+        let unverified = vec![tool_exchange("developer__edit", "e1", true)];
+        let read_only = vec![tool_exchange("developer__verify", "v1", true)];
+        assert!(attempt_holds_change(&verified));
+        assert!(attempt_holds_change(&unverified));
+        assert!(!attempt_holds_change(&read_only));
+        assert_eq!(
+            wall_reserve_stop_notice(&verified, secs(180), secs(180)),
+            land_before_wall_stop(&verified, Some(secs(179)), secs(180))
+                .map(|t| t.replace("179s", "180s"))
+        );
+        assert!(wall_reserve_stop_notice(&unverified, secs(180), secs(180))
+            .expect("an unverified change stops too")
+            .contains("not verified yet"));
+        assert_eq!(
+            wall_reserve_stop_notice(&read_only, secs(180), secs(180)),
             None
         );
     }

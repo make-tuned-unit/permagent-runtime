@@ -1137,33 +1137,118 @@ fn run_wall_call_error(wall: std::time::Duration) -> ProviderError {
     ))
 }
 
-/// Start a provider call, cancelling it with [`run_wall_call_error`] when it
-/// has not produced a stream within `wall` (the run's remaining wall clock;
-/// `None`: an unbounded run, no bound added).
-async fn start_within_run_wall<F>(
-    start: F,
+/// r53 (2026-11-10): the named cause a goal worker's model call cut at the
+/// run's wall reserve carries — the time kept back for review and landing
+/// ([`crate::agents::platform_extensions::goal_engine::run_wall_reserve`]).
+/// The between-turn stop (`after_turn::land_before_wall_stop`) never saw a
+/// turn that started just outside the reserve: in r53 one deepseek-reasoner
+/// call ran 22.6 minutes (keep-alives held the stream open), the run ended
+/// with no review time left, and a correct change was withheld unreviewed.
+/// The agent ends the attempt on it as the between-turn stop does
+/// ([`is_run_wall_reserve_cut`]); it never fails over or retries.
+pub(crate) const RUN_WALL_RESERVE_REACHED: &str = "run wall reserve reached";
+
+/// The error a goal worker's model call cut at the run's wall reserve returns.
+fn run_wall_reserve_call_error(wall: std::time::Duration) -> ProviderError {
+    ProviderError::NetworkError(format!(
+        "{RUN_WALL_RESERVE_REACHED}: the call ran into the part of the run's wall clock kept for \
+         review and landing ({}s were left before it at the call's start), so it was stopped",
+        wall.as_secs()
+    ))
+}
+
+/// Whether `error` is a model call cut at the run's wall reserve.
+fn is_run_wall_reserve_cut(error: &ProviderError) -> bool {
+    matches!(error, ProviderError::NetworkError(msg) if msg.starts_with(RUN_WALL_RESERVE_REACHED))
+}
+
+/// What bounds one provider call of a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TurnCallWall {
+    /// How long the call may run (`None`: an unbounded run, no bound added).
     wall: Option<std::time::Duration>,
-) -> Result<crate::providers::base::MessageStream, ProviderError>
-where
-    F: Future<Output = Result<crate::providers::base::MessageStream, ProviderError>>,
-{
-    match wall {
-        None => start.await,
-        Some(wall) => match tokio::time::timeout(wall, start).await {
-            Ok(result) => result,
-            Err(_) => Err(run_wall_call_error(wall)),
+    /// The bound is the run's wall LESS its reserve (a goal worker holding a
+    /// change), so the cut ends the attempt rather than the run.
+    at_reserve: bool,
+}
+
+impl TurnCallWall {
+    fn cut_error(&self, wall: std::time::Duration) -> ProviderError {
+        if self.at_reserve {
+            run_wall_reserve_call_error(wall)
+        } else {
+            run_wall_call_error(wall)
+        }
+    }
+}
+
+/// Pure (r53, 2026-11-10): a goal worker holding a change (`holds_change`)
+/// stops its model call where the run's wall reserve begins, the same line
+/// the between-turn stop draws; any other call keeps the run's remaining wall
+/// as its bound. `remaining` is the run's remaining wall (`None`: unbounded).
+fn turn_call_wall(
+    remaining: Option<std::time::Duration>,
+    reserve: std::time::Duration,
+    holds_change: bool,
+) -> TurnCallWall {
+    match remaining {
+        Some(remaining) if holds_change => TurnCallWall {
+            wall: Some(remaining.saturating_sub(reserve)),
+            at_reserve: true,
+        },
+        remaining => TurnCallWall {
+            wall: remaining,
+            at_reserve: false,
         },
     }
 }
 
-/// `stream`, with every item bounded by a deadline `wall` from now (the
-/// run's remaining wall clock; `None`: returned unchanged). An item that
-/// does not arrive by then ends the stream with [`run_wall_call_error`].
+/// The notice an attempt ends with when its model call was cut at the run's
+/// wall reserve: the between-turn stop's own wording.
+fn run_wall_reserve_stop_message(messages: &[Message]) -> Message {
+    let reserve = crate::agents::platform_extensions::goal_engine::run_wall_reserve();
+    let remaining = crate::agents::platform_extensions::goal_engine::remaining_run_wall()
+        .unwrap_or(reserve)
+        .min(reserve);
+    let text = crate::after_turn::wall_reserve_stop_notice(messages, remaining, reserve)
+        .unwrap_or_else(|| {
+            format!(
+                "Stopping here: the run has {}s of wall clock left, the {}s kept for review and \
+                 landing.",
+                remaining.as_secs(),
+                reserve.as_secs()
+            )
+        });
+    Message::assistant().with_text(text)
+}
+
+/// Start a provider call, cancelling it with the bound's error
+/// ([`TurnCallWall::cut_error`]) when it has not produced a stream within
+/// `bound.wall` (`None`: an unbounded run, no bound added).
+async fn start_within_run_wall<F>(
+    start: F,
+    bound: TurnCallWall,
+) -> Result<crate::providers::base::MessageStream, ProviderError>
+where
+    F: Future<Output = Result<crate::providers::base::MessageStream, ProviderError>>,
+{
+    match bound.wall {
+        None => start.await,
+        Some(wall) => match tokio::time::timeout(wall, start).await {
+            Ok(result) => result,
+            Err(_) => Err(bound.cut_error(wall)),
+        },
+    }
+}
+
+/// `stream`, with every item bounded by a deadline `bound.wall` from now
+/// (`None`: returned unchanged). An item that does not arrive by then ends
+/// the stream with the bound's error ([`TurnCallWall::cut_error`]).
 fn bound_stream_by_run_wall(
     stream: crate::providers::base::MessageStream,
-    wall: Option<std::time::Duration>,
+    bound: TurnCallWall,
 ) -> crate::providers::base::MessageStream {
-    let Some(wall) = wall else {
+    let Some(wall) = bound.wall else {
         return stream;
     };
     let deadline = tokio::time::Instant::now() + wall;
@@ -1176,7 +1261,7 @@ fn bound_stream_by_run_wall(
             match tokio::time::timeout_at(deadline, inner.next()).await {
                 Ok(Some(item)) => Some((item, (inner, false))),
                 Ok(None) => None,
-                Err(_) => Some((Err(run_wall_call_error(wall)), (inner, true))),
+                Err(_) => Some((Err(bound.cut_error(wall)), (inner, true))),
             }
         },
     ))
@@ -4214,8 +4299,15 @@ impl Agent {
                 let first_byte_wait_started = std::time::Instant::now();
                 // 2026-09-29 (b1 forensics, sympy-14711): no provider call may
                 // outlive the run's wall clock (`None` outside a bounded
-                // headless run: unchanged).
-                let call_wall = crate::agents::platform_extensions::goal_engine::remaining_run_wall();
+                // headless run: unchanged). r53 (2026-11-10): a goal worker
+                // holding a change stops at the run's wall reserve instead,
+                // so its change still gets reviewed.
+                let call_wall = turn_call_wall(
+                    crate::agents::platform_extensions::goal_engine::remaining_run_wall(),
+                    crate::agents::platform_extensions::goal_engine::run_wall_reserve(),
+                    turn_budget.nudges_apply()
+                        && crate::after_turn::attempt_holds_change(conversation.messages()),
+                );
                 // Carry the hold's count and extension authorizer into physical
                 // retries. Exhausting the count requires a new one-attempt grant.
                 // Unpaid work keeps the provider's retry policy unchanged.
@@ -4253,6 +4345,15 @@ impl Agent {
                                 ),
                             )
                             .await?;
+                        }
+                        // r53 (2026-11-10): cut at the run's wall reserve: the
+                        // attempt ends as the between-turn stop ends it.
+                        if is_run_wall_reserve_cut(&error) {
+                            let message = run_wall_reserve_stop_message(conversation.messages());
+                            persist_turn_ending_message(&session_manager, &session_config.id, &message)
+                                .await;
+                            yield AgentEvent::Message(message);
+                            break;
                         }
                         let message = Message::assistant()
                             .with_text(format!("Ran into this error: {error}."));
@@ -4324,6 +4425,9 @@ impl Agent {
                 // Any `Err` frame on this stream: an errored stream is never
                 // judged as an empty response.
                 let mut stream_error_seen = false;
+                // r53 (2026-11-10): this call was cut at the run's wall
+                // reserve; once its usage is settled the attempt ends.
+                let mut reserve_cut_this_iteration = false;
                 // N3: the provider refused this call (a rate limit the retry
                 // layer could not wait out, or a first-byte stall that
                 // outlasted its retry) and nothing reached the model. It is
@@ -4762,6 +4866,19 @@ impl Agent {
 
                                 no_tools_called = false;
                             }
+                        }
+                        // r53 (2026-11-10): cut at the run's wall reserve. First
+                        // among the error arms so no retry or failover sends a
+                        // new call into the reserve; the attempt ends below,
+                        // once this call's usage is settled.
+                        Err(ref provider_err) if is_run_wall_reserve_cut(provider_err) => {
+                            tracing::info!(
+                                session_id = %session_config.id,
+                                error = %provider_err,
+                                "goal worker's model call stopped at the run's wall reserve; the attempt ends for review and landing"
+                            );
+                            reserve_cut_this_iteration = true;
+                            break;
                         }
                         Err(ref provider_err @ ProviderError::ContextLengthExceeded(_)) => {
                             #[cfg(feature = "telemetry")]
@@ -5458,8 +5575,11 @@ impl Agent {
                                 error = %provider_err,
                                 "provider_stall: first-byte stall, retrying the identical request once (Lane R19a)"
                             );
-                            let retry_wall =
-                                crate::agents::platform_extensions::goal_engine::remaining_run_wall();
+                            let retry_wall = turn_call_wall(
+                                crate::agents::platform_extensions::goal_engine::remaining_run_wall(),
+                                crate::agents::platform_extensions::goal_engine::run_wall_reserve(),
+                                call_wall.at_reserve,
+                            );
                             match retry_first_byte_stall(
                                 &session_manager,
                                 &invocation,
@@ -5484,6 +5604,10 @@ impl Agent {
                                     continue;
                                 }
                                 Err(retry_error) => {
+                                    if is_run_wall_reserve_cut(&retry_error) {
+                                        reserve_cut_this_iteration = true;
+                                        break;
+                                    }
                                     if is_spend_governor_stop(&retry_error) {
                                         let message = Message::assistant().with_system_notification(
                                             SystemNotificationType::InlineMessage,
@@ -5889,6 +6013,23 @@ impl Agent {
                             )
                             .await;
                     }
+                }
+                // r53 (2026-11-10): the call was cut at the run's wall reserve
+                // and its usage is settled above: the attempt ends here, as the
+                // between-turn stop ends it, so its change goes to checkpoint,
+                // review and landing with the reserve still left.
+                if reserve_cut_this_iteration {
+                    let message = run_wall_reserve_stop_message(conversation.messages());
+                    persist_streamed_then_notice(
+                        &session_manager,
+                        &session_config.id,
+                        &mut messages_to_add,
+                        &mut conversation,
+                        &message,
+                    )
+                    .await;
+                    yield AgentEvent::Message(message);
+                    break;
                 }
                 // N2/N3 (B0 run 2026-09-29): whether the model actually
                 // replied this iteration. A call re-sent after a transient
@@ -7966,7 +8107,10 @@ mod tests {
     /// wall clock with its own named, transient cause.
     #[tokio::test]
     async fn a_silent_provider_call_is_cancelled_at_the_run_wall() {
-        let wall = Some(std::time::Duration::from_millis(100));
+        let wall = TurnCallWall {
+            wall: Some(std::time::Duration::from_millis(100)),
+            at_reserve: false,
+        };
         // A call that never starts a stream.
         let never =
             std::future::pending::<Result<crate::providers::base::MessageStream, ProviderError>>();
@@ -8004,9 +8148,93 @@ mod tests {
                 None::<Message>,
                 None::<ProviderUsage>,
             ))]));
-        let mut passthrough = bound_stream_by_run_wall(one, None);
+        let mut passthrough = bound_stream_by_run_wall(
+            one,
+            TurnCallWall {
+                wall: None,
+                at_reserve: false,
+            },
+        );
         assert!(passthrough.next().await.expect("the item").is_ok());
         assert!(passthrough.next().await.is_none());
+        assert!(
+            !is_run_wall_reserve_cut(&run_wall_call_error(std::time::Duration::from_secs(1))),
+            "the run's own wall is not the reserve"
+        );
+    }
+
+    /// r53 (2026-11-10): a goal worker holding a change stops its model call
+    /// where the run's wall reserve begins; any other call keeps the run's
+    /// remaining wall; an unbounded run adds no bound.
+    #[test]
+    fn a_goal_worker_holding_a_change_stops_its_call_at_the_wall_reserve() {
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(
+            turn_call_wall(Some(secs(214)), secs(180), true),
+            TurnCallWall {
+                wall: Some(secs(34)),
+                at_reserve: true,
+            }
+        );
+        // Already inside the reserve: no time at all.
+        assert_eq!(
+            turn_call_wall(Some(secs(100)), secs(180), true).wall,
+            Some(std::time::Duration::ZERO)
+        );
+        assert_eq!(
+            turn_call_wall(Some(secs(214)), secs(180), false),
+            TurnCallWall {
+                wall: Some(secs(214)),
+                at_reserve: false,
+            }
+        );
+        for holds_change in [true, false] {
+            assert_eq!(
+                turn_call_wall(None, secs(180), holds_change),
+                TurnCallWall {
+                    wall: None,
+                    at_reserve: false,
+                }
+            );
+        }
+    }
+
+    /// r53 (2026-11-10), sympy-18211: a reasoner call kept open by keep-alives
+    /// (no item for minutes) is cut at the reserve with the reserve's own
+    /// cause, which the turn loop ends the attempt on — never the run wall's,
+    /// which a failover or retry may act on.
+    #[tokio::test]
+    async fn a_call_cut_at_the_wall_reserve_carries_the_reserve_cause() {
+        let bound = turn_call_wall(
+            Some(std::time::Duration::from_millis(1100)),
+            std::time::Duration::from_secs(1),
+            true,
+        );
+        type Item = Result<(Option<Message>, Option<ProviderUsage>), ProviderError>;
+        let held_open: crate::providers::base::MessageStream =
+            Box::pin(futures::stream::pending::<Item>());
+        let mut bounded = bound_stream_by_run_wall(held_open, bound);
+        let started = tokio::time::Instant::now();
+        let error = bounded
+            .next()
+            .await
+            .expect("one error item")
+            .expect_err("an error, not a message");
+        assert!(started.elapsed() >= std::time::Duration::from_millis(100));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "cut at the reserve, not the run's wall"
+        );
+        assert!(is_run_wall_reserve_cut(&error), "{error}");
+        assert!(!error.is_permanent(), "{error}");
+        assert!(bounded.next().await.is_none());
+
+        let never =
+            std::future::pending::<Result<crate::providers::base::MessageStream, ProviderError>>();
+        match start_within_run_wall(never, bound).await {
+            Err(error) => assert!(is_run_wall_reserve_cut(&error), "{error}"),
+            Ok(_) => panic!("a call that never starts is cut too"),
+        }
     }
 
     #[derive(Clone, Copy)]
