@@ -27,16 +27,17 @@ export function twoStepStage(identity: ActionIdentity | null | undefined): TwoSt
   const two = identity?.tracking?.twoStep;
   if (!identity || !two) return null;
   if (two.phase === 'not_measurable') return 'ended';
-  // Shipped is read from the verification too: the record's own label is the
-  // last thing written, and a card must not say "being built" about a change
-  // the server has already verified.
-  if (identity.verifiedAt || two.phase === 'shipped') {
+  // Shipped is read from the verification, not the record's own label: that
+  // label is the last thing written, and a reopened change (verification
+  // withdrawn) is being built again whatever the record last said.
+  if (identity.verifiedAt) {
     return identity.status === 'judged' ? 'verdict' : 'measuring';
   }
   switch (two.phase) {
     case 'accruing': return 'arriving';
     case 'baseline_ready': return 'ready';
-    case 'change_started': return 'changing';
+    case 'change_started':
+    case 'shipped': return 'changing';
     default: return 'step1';
   }
 }

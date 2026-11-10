@@ -195,7 +195,7 @@ export function TrackingState({
           {started ? `Started ${started}` : ''}
           {started && frozen ? ' · ' : ''}
           {frozen
-            ? `baseline frozen ${tracking.frozenAtStart ? 'at Start' : 'when verified'} (${frozen})`
+            ? `baseline frozen ${tracking.twoStep ? 'from the step-1 pre-period' : tracking.frozenAtStart ? 'at Start' : 'when verified'} (${frozen})`
             : ''}
         </span>
       )}

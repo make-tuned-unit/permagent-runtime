@@ -162,6 +162,9 @@ describe('the stage a two-step action is at', () => {
     expect(twoStepStage(identity({
       status: 'judged', verifiedAt: '2026-08-15T14:00:00Z', tracking: tracking(two({ phase: 'shipped' })),
     }))).toBe('verdict');
+    // Reopened: the verification was withdrawn, so the change is being built again.
+    expect(twoStepStage(identity({ status: 'suggested', tracking: tracking(two({ phase: 'shipped' })) })))
+      .toBe('changing');
     expect(twoStepStage(identity({ status: 'judged', tracking: tracking(two({ phase: 'not_measurable' })) })))
       .toBe('ended');
   });
