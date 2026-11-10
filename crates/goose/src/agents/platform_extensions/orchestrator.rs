@@ -11016,7 +11016,7 @@ pub(crate) async fn dispatch_goal_fn(
     }
 
     if single_owner_mode()
-        && single_owner::attempts(&card.metadata_json) > 0
+        && single_owner::needs_escalation_worker(&card.metadata_json)
         && worker_escalation_applied.is_none()
     {
         return Err(

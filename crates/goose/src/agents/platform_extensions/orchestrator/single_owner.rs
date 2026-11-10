@@ -187,6 +187,16 @@ pub(super) fn withheld_failure(
     }
 }
 
+/// Whether this single-owner dispatch must run on the escalation worker: any
+/// attempt after the first except the one review repair round, which reruns
+/// the same worker with the review's findings (step 2). Trial 7, GS-1
+/// (2026-11-10): the dispatch gate asked for the escalation worker on every
+/// later attempt, so the repair round was refused ("could not be applied
+/// within the existing allowance") in every run without one configured.
+pub(super) fn needs_escalation_worker(meta: &serde_json::Value) -> bool {
+    attempts(meta) > 0 && repair_reason(meta).is_none()
+}
+
 pub(super) fn escalation_reason(meta: &serde_json::Value) -> Option<&str> {
     if meta.get("worker_escalated").is_some_and(|v| !v.is_null()) || attempts(meta) != 1 {
         return None;
@@ -848,6 +858,34 @@ pub(super) async fn settle_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_execution_escalation_needs_the_escalation_worker() {
+        let initial = serde_json::json!({"single_owner_attempts": 0});
+        assert!(!needs_escalation_worker(&initial));
+        let repair = serde_json::json!({
+            "single_owner_attempts": 1,
+            FAILURE_KEY: {"kind": REVIEW_REPAIR_KIND, "summary": "- [SPEC] x"},
+            REVIEW_REPAIR_KEY: {"round": 1},
+        });
+        assert!(
+            !needs_escalation_worker(&repair),
+            "the review repair round reruns the same worker"
+        );
+        assert!(may_dispatch(&repair, false));
+        let escalation = serde_json::json!({
+            "single_owner_attempts": 1,
+            FAILURE_KEY: {"kind": "no_candidate_diff", "summary": "x"},
+        });
+        assert!(needs_escalation_worker(&escalation));
+        let after_repair = serde_json::json!({
+            "single_owner_attempts": 2,
+            FAILURE_KEY: {"kind": REVIEW_REPAIR_KIND, "summary": "- [SPEC] x"},
+            REVIEW_REPAIR_KEY: {"round": 1},
+        });
+        assert!(needs_escalation_worker(&after_repair));
+        assert!(!may_dispatch(&after_repair, true), "one extra attempt only");
+    }
 
     #[test]
     fn mode_requires_the_exact_opt_in() {
