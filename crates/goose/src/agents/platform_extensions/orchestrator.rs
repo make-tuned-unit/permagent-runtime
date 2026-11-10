@@ -42733,8 +42733,17 @@ async fn obtain_reviewer_round_inner(
     };
     if let review_gate::CitedEvidenceCheck::Passed(check) = &cited {
         let outcome = crate::cost_router::parse_review(&text);
+        // Precision guard: only the ladder's final rung has its approval
+        // restored this way. A cheaper reviewer citing a check that merely
+        // exited 0 (a grep, the existing suite) stays UNCERTAIN, and the
+        // ladder asks the next reviewer, as before.
         if matches!(round, ReviewRound::Uncertain { .. })
             && review_gate::expected_behaviour_downgrade(&outcome, true).is_some()
+            && is_last_on_review_ladder(
+                configured_review_escalation_ladder().as_deref(),
+                provider,
+                model,
+            )
         {
             round = ReviewRound::Approved {
                 checked: outcome.checked.clone(),
@@ -43648,6 +43657,19 @@ fn available_with_ladder(
         }
     }
     pool
+}
+
+/// Pure: whether `(provider, model)` is the last entry of the configured
+/// review escalation `ladder`, the reviewer nothing ranks above. `false`
+/// without a ladder.
+fn is_last_on_review_ladder(
+    ladder: Option<&[crate::cost_router::RoleModel]>,
+    provider: &str,
+    model: &str,
+) -> bool {
+    ladder
+        .and_then(|ladder| ladder.last())
+        .is_some_and(|last| last.provider == provider && last.model == model)
 }
 
 /// Pure: the next entry of `ladder` after `answered` (or from the start when
@@ -95628,6 +95650,36 @@ mod r65a_tests {
         .await;
         assert_eq!(seen, Some(FirstByteWindow::Secs(timeout)));
         assert!(timeout.as_secs() > DEFAULT_FIRST_BYTE_SECS);
+    }
+
+    /// E3's precision guard: only the ladder's final rung may have an approval
+    /// restored on a passing harness check; a cheaper rung, or any reviewer
+    /// when no ladder is configured, may not.
+    #[test]
+    fn only_the_final_rung_is_last_on_the_review_ladder() {
+        let ladder =
+            parse_review_escalation_ladder("minimax/MiniMax-M3.1-Flash,anthropic/claude-opus-5-5")
+                .unwrap();
+        assert!(is_last_on_review_ladder(
+            Some(&ladder),
+            "anthropic",
+            "claude-opus-5-5"
+        ));
+        assert!(!is_last_on_review_ladder(
+            Some(&ladder),
+            "minimax",
+            "MiniMax-M3.1-Flash"
+        ));
+        assert!(!is_last_on_review_ladder(
+            Some(&ladder),
+            "custom_deepseek",
+            "deepseek-chat"
+        ));
+        assert!(!is_last_on_review_ladder(
+            None,
+            "anthropic",
+            "claude-opus-5-5"
+        ));
     }
 
     /// r53 (2026-11-10): the candidate log keeps every escalation request a
