@@ -31147,6 +31147,45 @@ pub(crate) async fn record_candidate_log(
 /// `decisions` item (outcome, refusal, discrimination, escalation facts) and
 /// one `reviews` item per round, each tagged with the head reviewed. `None`
 /// when the record names no head.
+/// r53 (2026-11-10): each escalation request a review made (every one in
+/// `escalations` when there were two or more, else the one `escalation`),
+/// compact: who asked, who answered, why, and why it failed. `None` when the
+/// review never escalated.
+fn candidate_log_escalation_trail(record: &serde_json::Value) -> Option<serde_json::Value> {
+    let requests: Vec<&serde_json::Value> = match record.get("escalations") {
+        Some(serde_json::Value::Array(all)) if !all.is_empty() => all.iter().collect(),
+        _ => record
+            .get("escalation")
+            .filter(|e| !e.is_null())
+            .into_iter()
+            .collect(),
+    };
+    if requests.is_empty() {
+        return None;
+    }
+    let text = |v: Option<&serde_json::Value>| v.and_then(|v| v.as_str()).map(candidate_log_clip);
+    Some(serde_json::Value::Array(
+        requests
+            .into_iter()
+            .map(|request| {
+                serde_json::json!({
+                    "from": request.get("from"),
+                    "to": request.get("to"),
+                    "cause": request.get("cause"),
+                    "failure": request.get(ESCALATION_FAILURE_KEY),
+                    "skipped": request
+                        .get("unservable_skipped")
+                        .and_then(|v| v.as_array())
+                        .map(|skipped| skipped
+                            .iter()
+                            .map(|s| text(Some(s)))
+                            .collect::<Vec<_>>()),
+                })
+            })
+            .collect(),
+    ))
+}
+
 pub(crate) fn candidate_log_update_for_review(
     record: &serde_json::Value,
 ) -> Option<(String, serde_json::Value)> {
@@ -31197,6 +31236,7 @@ pub(crate) fn candidate_log_update_for_review(
         "decision": discrimination.and_then(|d| d.get("decision")),
         "escalated": record.get("escalation").map(|v| !v.is_null()),
         "escalation_failed": clip(record.get("escalation_failed")),
+        "escalation_trail": candidate_log_escalation_trail(record),
         "second_opinion_skipped": record.get("second_opinion_skipped"),
         "send_back": record.get("send_back").map(|v| !v.is_null()),
         "at": record.get("recorded_at"),
@@ -38653,11 +38693,46 @@ fn reviewer_gate_total_budget(
     // first reviewer's two attempts took 180 s of its 240 s, the escalated
     // reviewer got 60 s, and the final adjudicator none.
     let _ = kind;
-    std::time::Duration::from_secs(reviewer_gate_total_budget_secs(
+    std::time::Duration::from_secs(reviewer_gate_budget_with_run_reserve(
         reviewer_gate_total_budget_from_env(),
         remaining_wall_budget_secs(metadata),
         remaining_headless_drain_secs(),
+        goal_engine::run_wall_reserve().as_secs(),
+        goal_engine::landing_check_wall_margin().as_secs(),
     ))
+}
+
+/// r53 (2026-11-10): a headless goal's wall cap is the drain less the run's
+/// wall reserve ([`headless_wallclock_cap_patch`]), and that reserve is kept
+/// back "for review and landing" ([`goal_engine::run_wall_reserve`]). The
+/// review budget was bounded by the goal's cap alone, so it could never use
+/// the reserve: in r53 `pylint-dev__pylint-7080` the worker used its whole cap
+/// and every reviewer was skipped with 0 s left while ~170 s of the run
+/// remained. Under a drain the review may now spend the reserve beyond the
+/// goal's cap, less the landing's own margin, and it stops that margin short
+/// of the drain. Without a drain (no reserve was taken) nothing changes.
+fn reviewer_gate_budget_with_run_reserve(
+    configured: u64,
+    wall: WallBudgetCeiling,
+    drain_remaining: Option<u64>,
+    run_reserve_secs: u64,
+    landing_margin_secs: u64,
+) -> u64 {
+    let Some(drain) = drain_remaining else {
+        return reviewer_gate_total_budget_secs(configured, wall, None);
+    };
+    let for_review = run_reserve_secs.saturating_sub(landing_margin_secs);
+    let wall = match wall {
+        WallBudgetCeiling::Remaining(left) => {
+            WallBudgetCeiling::Remaining(left.saturating_add(for_review))
+        }
+        WallBudgetCeiling::Unbounded => WallBudgetCeiling::Unbounded,
+    };
+    reviewer_gate_total_budget_secs(
+        configured,
+        wall,
+        Some(drain.saturating_sub(landing_margin_secs)),
+    )
 }
 
 /// Lane R71b (M55 r70 s2): how much of the headless drain is left, or `None`
@@ -38977,6 +39052,23 @@ fn bounded_reviewer_model_config(
     config
 }
 
+/// r53 (2026-11-10): a reviewer call waits for its first byte as long as its
+/// own `timeout`, not the stream layer's default
+/// ([`crate::providers::stream_budget::DEFAULT_FIRST_BYTE_SECS`], 180 s).
+/// MiniMax-M3.1-Flash streams nothing until its reasoning is done, so a long
+/// review was cut at 180 s inside a 300 s call; the cut came back as a
+/// provider error, which ended the escalation before the final rung was
+/// asked (5 of the 30 r53 tasks).
+fn with_reviewer_first_byte_window<F: std::future::Future>(
+    timeout: std::time::Duration,
+    call: F,
+) -> impl std::future::Future<Output = F::Output> {
+    crate::providers::stream_budget::FIRST_BYTE_WINDOW_OVERRIDE.scope(
+        crate::providers::stream_budget::FirstByteWindow::Secs(timeout),
+        call,
+    )
+}
+
 /// Build the model config + provider for `(provider_id, model_id)` and run
 /// ONE salvage-reviewer completion against it, classifying any failure for
 /// the caller's retry decision. Shared by the initial reviewer pick and the
@@ -39021,18 +39113,21 @@ async fn call_reviewer_provider(
     // not by purpose, so the purpose stays `Verification`.
     let completion = tokio::time::timeout(
         timeout,
-        AccountedFastCompletion::complete_fast_accounted_with_purpose(
-            std::sync::Arc::new(SessionManager::instance()),
-            session,
-            provider,
-            crate::cost_router::REVIEW_SYSTEM_PROMPT,
-            &[user_message],
-            &[],
-            false,
-            CallPurpose::Verification,
-            // The reviewer was PICKED (or escalated to) for its capability:
-            // it must be served by that model, never the provider's fast one.
-            FastModelPolicy::KeepRequestedModel,
+        with_reviewer_first_byte_window(
+            timeout,
+            AccountedFastCompletion::complete_fast_accounted_with_purpose(
+                std::sync::Arc::new(SessionManager::instance()),
+                session,
+                provider,
+                crate::cost_router::REVIEW_SYSTEM_PROMPT,
+                &[user_message],
+                &[],
+                false,
+                CallPurpose::Verification,
+                // The reviewer was PICKED (or escalated to) for its capability:
+                // it must be served by that model, never the provider's fast one.
+                FastModelPolicy::KeepRequestedModel,
+            ),
         ),
     )
     .await;
@@ -43277,23 +43372,61 @@ async fn escalated_goal_review(
         // it becomes `ReviewRound::Errored` (recorded in `reviews`) rather
         // than an immediate `Err` that would short-circuit past the ladder's
         // own bookkeeping for this round.
-        match obtain_reviewer_round(
+        let result = obtain_reviewer_round(
             call,
             &pick.provider,
             &pick.model,
             addendum.as_deref(),
             retry_on_timeout,
         )
-        .await
-        {
-            ReviewerCallResult::Round(attempt) => return (Ok(attempt), record),
-            ReviewerCallResult::Unavailable(reason) => {
-                open_provider_circuit(calling_session_id, &pick.provider, &reason);
+        .await;
+        match escalation_call_step(result) {
+            EscalationCallStep::Answered(attempt) => return (Ok(attempt), record),
+            EscalationCallStep::Skip {
+                reason,
+                provider_wide,
+            } => {
+                if provider_wide {
+                    open_provider_circuit(calling_session_id, &pick.provider, &reason);
+                    unservable.providers.push(pick.provider.clone());
+                } else {
+                    unservable
+                        .models
+                        .push((pick.provider.clone(), pick.model.clone()));
+                }
                 skipped.push(format!("{}/{}: {reason}", pick.provider, pick.model));
-                unservable.providers.push(pick.provider.clone());
             }
-            ReviewerCallResult::Other(reason) => return failed(record, reason),
         }
+    }
+}
+
+/// What [`escalated_goal_review`] does with one escalated reviewer's call.
+enum EscalationCallStep {
+    /// A round to judge (an errored one included: the ladder's free skip
+    /// handles it).
+    Answered(ReviewAttempt),
+    /// No round: this reviewer is skipped and the next servable one asked;
+    /// `provider_wide` skips its whole provider (billing, auth, outage).
+    Skip { reason: String, provider_wide: bool },
+}
+
+/// r53 (2026-11-10, user rule 2026-11-08: a review that fails escalates to a
+/// smarter model): a call that failed for any reason other than an outage
+/// skips that one model instead of ending the escalation. It used to end it,
+/// so a MiniMax call cut off by the stream layer left a post-repair
+/// REQUEST_CHANGES standing without asking the final rung. Each pass excludes
+/// one more model, so the loop still ends.
+fn escalation_call_step(result: ReviewerCallResult) -> EscalationCallStep {
+    match result {
+        ReviewerCallResult::Round(attempt) => EscalationCallStep::Answered(attempt),
+        ReviewerCallResult::Unavailable(reason) => EscalationCallStep::Skip {
+            reason,
+            provider_wide: true,
+        },
+        ReviewerCallResult::Other(reason) => EscalationCallStep::Skip {
+            reason,
+            provider_wide: false,
+        },
     }
 }
 
@@ -95225,6 +95358,135 @@ mod r65a_tests {
         );
     }
 
+    /// r53 (2026-11-10): the escalated reviewer of a post-repair
+    /// REQUEST_CHANGES never answers (MiniMax cut off); the free skip asks the
+    /// final rung with the same findings, and its APPROVE (nothing ranks above
+    /// it) lands.
+    #[tokio::test]
+    async fn an_errored_reviewer_of_a_post_repair_rejection_passes_it_to_the_final_rung() {
+        let (run, requests) = ladder_scripted(
+            deepseek(reject(&[TRIAL8_FINDING])),
+            vec![
+                Ok(minimax(ReviewRound::Errored {
+                    reason: "did not respond within 181s".to_string(),
+                    elapsed_secs: 181,
+                })),
+                Ok(opus(ReviewRound::Approved {
+                    checked: "checked".to_string(),
+                })),
+                Err(ESCALATION_NOTHING_ABOVE),
+            ],
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            true,
+        )
+        .await;
+        assert_eq!(
+            requests.iter().map(|r| r.cause).collect::<Vec<_>>(),
+            vec!["judgement", "errored", "adjudication"]
+        );
+        assert!(requests[1]
+            .addendum
+            .as_deref()
+            .is_some_and(|a| a.contains(TRIAL8_FINDING)));
+        assert!(
+            matches!(run.outcome, ReviewerGateOutcome::Approved { .. }),
+            "{:?}",
+            run.outcome
+        );
+        assert_eq!(run.reviews.len(), 3);
+    }
+
+    /// r53 (2026-11-10): an escalated reviewer whose call failed is skipped
+    /// (that model, or its provider on an outage) and the next one asked; only
+    /// a round goes back to the ladder.
+    #[test]
+    fn an_escalated_reviewer_that_fails_is_skipped_and_the_next_one_asked() {
+        assert!(matches!(
+            escalation_call_step(ReviewerCallResult::Other(
+                "the independent reviewer could not be reached: no first byte in 180s".into()
+            )),
+            EscalationCallStep::Skip {
+                provider_wide: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            escalation_call_step(ReviewerCallResult::Unavailable(
+                "402 insufficient balance".into()
+            )),
+            EscalationCallStep::Skip {
+                provider_wide: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            escalation_call_step(ReviewerCallResult::Round(minimax(uncertain()))),
+            EscalationCallStep::Answered(_)
+        ));
+    }
+
+    /// r53 (2026-11-10): a reviewer call's first-byte wait is its own call
+    /// timeout, longer than the stream layer's default.
+    #[tokio::test]
+    async fn a_reviewer_call_waits_for_its_first_byte_as_long_as_its_own_timeout() {
+        use crate::providers::stream_budget::{
+            FirstByteWindow, DEFAULT_FIRST_BYTE_SECS, FIRST_BYTE_WINDOW_OVERRIDE,
+        };
+        let timeout = std::time::Duration::from_secs(300);
+        let seen = with_reviewer_first_byte_window(timeout, async {
+            FIRST_BYTE_WINDOW_OVERRIDE.try_with(|window| *window).ok()
+        })
+        .await;
+        assert_eq!(seen, Some(FirstByteWindow::Secs(timeout)));
+        assert!(timeout.as_secs() > DEFAULT_FIRST_BYTE_SECS);
+    }
+
+    /// r53 (2026-11-10): the candidate log keeps every escalation request a
+    /// review made, so a failed escalation is visible after the run.
+    #[test]
+    fn the_candidate_log_keeps_each_escalation_request() {
+        let record = serde_json::json!({
+            "reviewed_head": "abc",
+            "reviews": [],
+            "outcome": "scored",
+            "escalations": [
+                {
+                    "from": "custom_deepseek/deepseek-flash",
+                    "cause": "judgement",
+                    "to": "minimax/MiniMax-M3.1-Flash",
+                },
+                {
+                    "from": "minimax/MiniMax-M3.1-Flash",
+                    "cause": "errored",
+                    ESCALATION_FAILURE_KEY: "budget_exhausted",
+                    "unservable_skipped": ["anthropic/claude-opus-5-5: cut off"],
+                },
+            ],
+        });
+        let (_, update) = candidate_log_update_for_review(&record).unwrap();
+        let trail = &update["decisions"][0]["escalation_trail"];
+        assert_eq!(trail[0]["to"], "minimax/MiniMax-M3.1-Flash");
+        assert_eq!(trail[1]["cause"], "errored");
+        assert_eq!(trail[1]["failure"], "budget_exhausted");
+        assert_eq!(trail[1]["skipped"][0], "anthropic/claude-opus-5-5: cut off");
+
+        // A single escalation is the record's `escalation`.
+        let one = serde_json::json!({
+            "reviewed_head": "abc",
+            "escalation": {"from": "custom_deepseek/deepseek-flash", "cause": "judgement"},
+        });
+        let (_, update) = candidate_log_update_for_review(&one).unwrap();
+        assert_eq!(
+            update["decisions"][0]["escalation_trail"][0]["cause"],
+            "judgement"
+        );
+        assert_eq!(update["decisions"][0]["escalated"], true);
+
+        let none = serde_json::json!({"reviewed_head": "abc"});
+        let (_, update) = candidate_log_update_for_review(&none).unwrap();
+        assert!(update["decisions"][0]["escalation_trail"].is_null());
+    }
+
     /// A post-repair REQUEST_CHANGES goes to the next reviewer, which is shown
     /// the findings. Its REQUEST_CHANGES agrees, so the change is withheld on
     /// one judgement, with the stronger reviewer's findings.
@@ -97656,6 +97918,69 @@ mod r68a_tests {
         assert_eq!(
             reviewer_gate_total_budget_secs(300, WallBudgetCeiling::Unbounded, None),
             300
+        );
+    }
+
+    /// r53 (2026-11-10), `pylint-dev__pylint-7080`: the worker used its goal's
+    /// whole wall cap, and ~170 s of the drain were left. Under a drain the
+    /// review may spend the run's wall reserve (180 s, kept back for review and
+    /// landing) less the landing's margin (30 s), and it stops that margin short
+    /// of the drain: 140 s, not 0.
+    #[test]
+    fn a_headless_review_may_spend_the_run_reserve_kept_for_it() {
+        assert_eq!(
+            reviewer_gate_budget_with_run_reserve(
+                600,
+                WallBudgetCeiling::Remaining(0),
+                Some(170),
+                180,
+                30
+            ),
+            140
+        );
+        // Bounded by the goal's cap plus the reserve when the drain has more.
+        assert_eq!(
+            reviewer_gate_budget_with_run_reserve(
+                600,
+                WallBudgetCeiling::Remaining(100),
+                Some(900),
+                180,
+                30
+            ),
+            250
+        );
+        // The configured total still caps it.
+        assert_eq!(
+            reviewer_gate_budget_with_run_reserve(
+                600,
+                WallBudgetCeiling::Remaining(1000),
+                Some(1200),
+                180,
+                30
+            ),
+            600
+        );
+        // No drain: no reserve was taken from the goal's cap, so none is added.
+        assert_eq!(
+            reviewer_gate_budget_with_run_reserve(
+                600,
+                WallBudgetCeiling::Remaining(0),
+                None,
+                180,
+                30
+            ),
+            0
+        );
+        // A reserve configured below the margin adds nothing.
+        assert_eq!(
+            reviewer_gate_budget_with_run_reserve(
+                600,
+                WallBudgetCeiling::Remaining(50),
+                Some(900),
+                0,
+                30
+            ),
+            50
         );
     }
 

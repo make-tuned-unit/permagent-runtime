@@ -762,10 +762,24 @@ async fn score_candidate(
     );
     // The rounds go on the candidate log as before, so the replay reads the
     // reviewer's verdict for this head.
+    // r53 (2026-11-10): the ladder's escalation records too, so a failed
+    // escalation reads on the log instead of leaving only the first round.
+    let refusal = match &run.outcome {
+        ReviewerGateOutcome::Refused { reason } | ReviewerGateOutcome::Unreachable { reason } => {
+            Some(reason.clone())
+        }
+        _ => None,
+    };
     let record = serde_json::json!({
         "reviewed_head": current.tip,
         "reviews": run.reviews,
         "outcome": if approved { "approved" } else { "scored" },
+        "refusal": refusal,
+        "escalation": run.escalation,
+        "escalation_failed": run
+            .extras
+            .get(crate::cost_router::review_gate::ESCALATION_FAILED_KEY),
+        "escalations": run.extras.get("escalations"),
         "recorded_at": chrono::Utc::now().to_rfc3339(),
     });
     if let Some((head, update)) = candidate_log_update_for_review(&record) {
