@@ -128,6 +128,16 @@ pub(super) fn repair_available(meta: &serde_json::Value) -> bool {
             .is_none_or(serde_json::Value::is_null)
 }
 
+/// Trial 8, GS-1 (2026-11-10): whether a REQUEST_CHANGES on this goal's
+/// candidate can no longer be answered with the review repair round. An
+/// attempt ran and [`repair_available`] says no: the round was already
+/// requested or used, this is a later attempt, or an escalated worker ran. The
+/// review ladder then has the next reviewer adjudicate the findings instead of
+/// withholding the change at once.
+pub(super) fn review_repair_spent(meta: &serde_json::Value) -> bool {
+    attempts(meta) >= 1 && !repair_available(meta)
+}
+
 /// `Some` while a requested review repair round waits for its dispatch.
 pub(super) fn repair_reason(meta: &serde_json::Value) -> Option<&'static str> {
     if attempts(meta) != 1 {
@@ -1203,6 +1213,35 @@ mod tests {
         let retry = brief_with(&card, true);
         assert!(retry.starts_with(&with_rule), "{retry}");
         assert!(retry.ends_with("the reviewer did not confirm the goal is already met"));
+    }
+
+    #[test]
+    fn the_review_repair_is_spent_once_requested_used_or_escalated_past() {
+        // The first attempt still has its repair round.
+        assert!(!review_repair_spent(
+            &serde_json::json!({"single_owner_attempts": 1})
+        ));
+        // No attempt has run yet.
+        assert!(!review_repair_spent(
+            &serde_json::json!({"single_owner_attempts": 0})
+        ));
+        // Trial 8, GS-1: attempt 2 is the repair round itself.
+        let repaired = serde_json::json!({
+            "single_owner_attempts": 2,
+            FAILURE_KEY: {"kind": REVIEW_REPAIR_KIND, "summary": "- [SPEC] x"},
+            REVIEW_REPAIR_KEY: {"round": 1},
+        });
+        assert!(review_repair_spent(&repaired));
+        // Requested but not yet dispatched.
+        assert!(review_repair_spent(&serde_json::json!({
+            "single_owner_attempts": 1,
+            REVIEW_REPAIR_KEY: {"round": 1},
+        })));
+        // An execution escalation used the pipeline's one extra attempt.
+        assert!(review_repair_spent(&serde_json::json!({
+            "single_owner_attempts": 2,
+            "worker_escalated": {"session": "second"},
+        })));
     }
 
     #[test]

@@ -41680,9 +41680,10 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
             | GoalReviewKind::NoChange { .. }
     );
     // Astra (2026-11-08): at most two reviewer escalations per goal, and a
-    // review repair round does not reset them.
-    let escalations_used = review_escalations_used(&card.metadata_json);
-    let max_judgements = MAX_REVIEW_ESCALATIONS_PER_GOAL.saturating_sub(escalations_used);
+    // review repair round does not reset them. Trial 8, GS-1 (2026-11-10): a
+    // goal with no review repair round left has its REQUEST_CHANGES
+    // adjudicated by the next reviewer instead of withheld at once.
+    let allowance = GoalReviewAllowance::for_goal(&card.metadata_json);
     // AM1: a partial (over-window) review never gets a second opinion; it
     // cannot approve a landing anyway.
     let weak_evidence_note = target
@@ -41748,7 +41749,8 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
         let run = finish_goal_review_ladder(
             first,
             escalate_uncertain,
-            max_judgements,
+            allowance.max_judgements,
+            allowance.escalate_rejection,
             move |request: EscalationRequest| async move {
                 escalated_goal_review(
                     assignment_ref,
@@ -41873,7 +41875,7 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
         .and_then(serde_json::Value::as_u64)
         .filter(|used| *used > 0)
     {
-        let total = u64::from(escalations_used) + used;
+        let total = u64::from(allowance.used) + used;
         if let Err(error) = cards::merge_card_metadata(
             pool,
             &card.id,
@@ -43027,11 +43029,44 @@ const MAX_REVIEW_ESCALATIONS_PER_GOAL: u8 = 2;
 pub(crate) const REVIEW_ESCALATIONS_USED_KEY: &str = "review_escalations_used";
 /// Review run extras: judgement escalations one review asked for.
 const JUDGEMENT_ESCALATIONS_KEY: &str = "judgement_escalations";
+/// Review run extras (2026-11-10): the errored reviewer the free skip passed.
+const ERRORED_REVIEWERS_SKIPPED_KEY: &str = "errored_reviewers_skipped";
+/// Review run extras (2026-11-10): the reviewer whose REQUEST_CHANGES was
+/// escalated because the goal had no review repair round left.
+const REJECTION_ESCALATED_KEY: &str = "rejection_escalated";
+/// Review run extras (2026-11-10): the escalated reviewer whose APPROVE of
+/// that REQUEST_CHANGES no final adjudicator confirmed (withheld).
+const APPROVAL_DISPUTED_KEY: &str = "approval_disputed";
 
 fn review_escalations_used(meta: &serde_json::Value) -> u8 {
     meta.get(REVIEW_ESCALATIONS_USED_KEY)
         .and_then(serde_json::Value::as_u64)
         .map_or(0, |used| u8::try_from(used).unwrap_or(u8::MAX))
+}
+
+/// What one review of a goal may escalate, read from its card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GoalReviewAllowance {
+    /// Escalations earlier reviews of the goal used.
+    used: u8,
+    /// Judgement escalations this review may still ask for.
+    max_judgements: u8,
+    /// Trial 8, GS-1 (2026-11-10): the goal has no review repair round left
+    /// (single-owner, [`single_owner::review_repair_spent`]), so a concrete
+    /// REQUEST_CHANGES goes to the next reviewer for adjudication instead of
+    /// withholding the change at once.
+    escalate_rejection: bool,
+}
+
+impl GoalReviewAllowance {
+    fn for_goal(meta: &serde_json::Value) -> Self {
+        let used = review_escalations_used(meta);
+        Self {
+            used,
+            max_judgements: MAX_REVIEW_ESCALATIONS_PER_GOAL.saturating_sub(used),
+            escalate_rejection: single_owner_mode() && single_owner::review_repair_spent(meta),
+        }
+    }
 }
 
 /// Config key (env or config): the review escalation ladder, comma-separated
@@ -43329,9 +43364,22 @@ impl ReviewAttempt {
     /// never be worded that way — callers use this instead of hand-rolling
     /// "was UNCERTAIN" so a parked refusal can never misreport a timeout as
     /// a real verdict.
+    ///
+    /// Trial 8, GS-1 (2026-11-10): a REQUEST_CHANGES the ladder escalated
+    /// (the goal had no review repair round left) reads "{reviewer} requested
+    /// changes (...)", never "was UNCERTAIN".
     fn describe_inconclusive(&self) -> String {
         match &self.round {
             ReviewRound::Errored { reason, .. } => format!("{} {reason}", self.reviewer()),
+            ReviewRound::RequestChanges { findings, reason } => format!(
+                "{} requested changes ({})",
+                self.reviewer(),
+                if findings.is_empty() {
+                    reason.clone()
+                } else {
+                    findings.join("; ")
+                }
+            ),
             ReviewRound::Unparseable { reason } => {
                 format!("{} gave no readable verdict ({reason})", self.reviewer())
             }
@@ -43609,8 +43657,10 @@ fn review_round_from_response_requiring(
 /// these call sites"), so the goal can be sent back rather than parked.
 ///
 /// Lane R68a: [`ReviewRound::Errored`] (the reviewer call timed out twice —
-/// an infrastructure failure, not a verdict) escalates through this SAME
-/// ladder, exactly like a real UNCERTAIN. The wording never conflates the
+/// an infrastructure failure, not a verdict) moves through this SAME ladder.
+/// Since 2026-11-10 it first takes the review's one free skip (the next
+/// reviewer is asked and no judgement is spent); once the skip is used it
+/// escalates exactly like a real UNCERTAIN. The wording never conflates the
 /// two: a genuine UNCERTAIN still reads "{reviewer} was UNCERTAIN (...)"
 /// (unchanged), while an errored round reads via
 /// [`ReviewAttempt::describe_inconclusive`] and the final refusal — when
@@ -43634,6 +43684,7 @@ where
         first,
         escalate_uncertain,
         MAX_REVIEW_ESCALATIONS_PER_GOAL,
+        false,
         move |request: EscalationRequest| {
             let next = escalate.take();
             async move {
@@ -43658,39 +43709,115 @@ struct EscalationRequest {
     from_model: String,
     /// O2: the host-checked findings the next reviewer must see
     /// (`BEGIN_HOST_CHECKED_FINDINGS`), when the previous round's objections
-    /// were all refuted or unsupported.
+    /// were all refuted or unsupported. 2026-11-10: also an escalated
+    /// REQUEST_CHANGES's findings ([`rejected_findings_addendum`]) and, for
+    /// the final adjudicator, the disagreement
+    /// ([`disputed_approval_addendum`]). A skipped reviewer's substitute is
+    /// shown what the skipped one was.
     addendum: Option<String>,
-    /// `unparseable` (O1: the previous reviewer never judged), or
-    /// `judgement` (the one escalation after an inconclusive judgement).
+    /// `unparseable` (O1: the previous reviewer never judged), `errored`
+    /// (2026-11-10: its call failed twice; the same free skip), `judgement`
+    /// (the one escalation after an inconclusive judgement or an escalated
+    /// REQUEST_CHANGES), or `adjudication` (the final reviewer).
     cause: &'static str,
 }
 
-/// THE review ladder (Lane R65a's one escalation, extended 2026-09-29):
+/// Longest approving CHECKED line quoted to the final adjudicator.
+const DISPUTED_APPROVAL_CHECKED_MAX_CHARS: usize = 600;
+
+/// The findings list of an escalated REQUEST_CHANGES's addendum.
+fn findings_list(findings: &[String]) -> String {
+    findings
+        .iter()
+        .map(|finding| format!("- {finding}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Trial 8, GS-1 (2026-11-10): the `BEGIN_HOST_CHECKED_FINDINGS` body the next
+/// reviewer sees when a REQUEST_CHANGES escalates because the goal has no
+/// review repair round left (`escalate_rejection`). Each finding keeps the
+/// host's check mark.
+fn rejected_findings_addendum(findings: &[String]) -> String {
+    format!(
+        "An earlier reviewer requested changes with the findings below. Each keeps the \
+         harness's check of it against the repository where one ran ([host check: ...]), or \
+         says the host could not check it. The goal has no repair round left, so your verdict \
+         decides whether they stand. Check each finding against the full code, not only the \
+         diff. Answer REQUEST_CHANGES with the findings that hold, each with a cited \
+         file:line; answer APPROVE only if none of them holds and the task is met.\n{}",
+        findings_list(findings)
+    )
+}
+
+/// Trial 8, GS-1 (2026-11-10): the body the final adjudicator sees when the
+/// escalated reviewer approved what an earlier reviewer rejected.
+fn disputed_approval_addendum(findings: &[String], approved_checked: &str) -> String {
+    let checked: String = approved_checked
+        .chars()
+        .take(DISPUTED_APPROVAL_CHECKED_MAX_CHARS)
+        .collect();
+    format!(
+        "An earlier reviewer requested changes with the findings below; each keeps the \
+         harness's check of it where one ran. A second reviewer then approved the change, \
+         saying it checked: {checked}. You are the final adjudicator of this disagreement. \
+         Check each finding against the full code, not only the diff. Answer REQUEST_CHANGES \
+         with the findings that hold, each with a cited file:line; answer APPROVE only if none \
+         of them holds and the task is met.\n{}",
+        findings_list(findings)
+    )
+}
+
+/// THE review ladder (Lane R65a's one escalation, extended 2026-09-29,
+/// 2026-11-08 and 2026-11-10):
 ///
-/// - O1: a round with no readable verdict ([`ReviewRound::Unparseable`], the
-///   reviewer was already re-asked once) moves to the next reviewer WITHOUT
-///   counting as a judgement — once per review. The next reviewer's round is
-///   then judged as if it were the first.
-/// - The one judgement escalation: after UNCERTAIN / an incomplete CALLSITE
-///   table / an errored call (verified goals only, `escalate_uncertain`), or
-///   (O2) after a REQUEST_CHANGES whose findings the host refuted or found
-///   unsupported ([`ReviewRound::NoSupportedObjection`], every goal kind —
-///   it is not an approval by itself). Only an APPROVE lands.
+/// - The free skip (O1; trial 8, GS-1 2026-11-10): a round with no readable
+///   verdict ([`ReviewRound::Unparseable`], the reviewer was already re-asked
+///   once) or a failed call ([`ReviewRound::Errored`], the reviewer was
+///   already retried once) moves to the next reviewer WITHOUT counting as a
+///   judgement. There is one skip per review, shared by both, so a review
+///   cannot loop. The next reviewer answers what the skipped one was asked
+///   (it is shown the same addendum): its round is judged as if it were the
+///   first, or as the escalated or the adjudicating round. Once the skip is
+///   used, an errored round reads as unsure, as before.
+/// - The judgement escalation: after UNCERTAIN / an incomplete CALLSITE table
+///   / an errored call (`escalate_uncertain`); after (O2) a REQUEST_CHANGES
+///   whose findings the host refuted or found unsupported
+///   ([`ReviewRound::NoSupportedObjection`], every goal kind — it is not an
+///   approval by itself); or (2026-11-10, `escalate_rejection`: the goal has
+///   no review repair round left) after a REQUEST_CHANGES with findings, which
+///   the next reviewer is shown ([`rejected_findings_addendum`]). Without
+///   `escalate_rejection` a REQUEST_CHANGES settles the review, so a concrete
+///   one gets the worker's repair round first.
+/// - The final adjudication (user ruling 2026-11-08, `max_judgements >= 2`):
+///   when the escalated reviewer is unsure too, or (2026-11-10) when it
+///   approves what the escalated REQUEST_CHANGES rejected
+///   ([`disputed_approval_addendum`]). Only the adjudicator's APPROVE lands
+///   such a disagreement; with no adjudicator (no slot left, or none could
+///   run) it is withheld as not confident. An escalated REQUEST_CHANGES that
+///   agrees stands.
 ///
-/// At most three reviewers answer one review (one unparseable skip plus one
-/// judgement escalation), all inside the one shared review time budget.
-/// Every round is recorded; the last escalation record is
-/// `escalation`, and every one is in `extras.escalations` when there were
-/// two.
+/// Only an APPROVE lands. A judgement or an adjudication counts against the
+/// goal's cap (`judgement_escalations`) when it is asked for, and is given
+/// back when no reviewer could be run for it. At most four reviewers answer
+/// one review (the first, the skip's substitute, the judgement, the
+/// adjudication), all inside the one shared review time budget, which every
+/// reviewer call checks. Every round is recorded; the last escalation record
+/// is `escalation`, and every one is in `extras.escalations` when there were
+/// two or more.
 ///
-/// The wording rules of the one-escalation ladder are kept: a genuine
-/// UNCERTAIN reads "{reviewer} was UNCERTAIN (...)", an errored round never
-/// does, two UNCERTAINs read "both reviewers were UNCERTAIN", and two
-/// incomplete CALLSITE tables send the harness's call-site list back.
+/// The wording rules are kept: a genuine UNCERTAIN reads "{reviewer} was
+/// UNCERTAIN (...)"; an errored round never does, skipped or not (it reads
+/// as what failed, [`ReviewAttempt::describe_inconclusive`], and a review no
+/// reviewer answered says it "could not be obtained"); an escalated
+/// REQUEST_CHANGES reads "{reviewer} requested changes (...)"; two
+/// UNCERTAINs read "both reviewers were UNCERTAIN"; and two incomplete
+/// CALLSITE tables send the harness's call-site list back.
 async fn finish_goal_review_ladder<E, Fut>(
     first: ReviewAttempt,
     escalate_uncertain: bool,
     max_judgements: u8,
+    escalate_rejection: bool,
     mut escalate: E,
 ) -> GoalReviewRun
 where
@@ -43699,51 +43826,107 @@ where
 {
     let mut reviews = vec![first.to_json(1)];
     let mut escalations: Vec<serde_json::Value> = Vec::new();
-    let mut unreadable_skip_left = true;
+    // O1, extended 2026-11-10: one free skip per review, shared by an
+    // unreadable reply and an errored call.
+    let mut free_skip_left = true;
     let mut unreadable: Vec<String> = Vec::new();
+    let mut errored_skipped: Vec<String> = Vec::new();
     // The judged round the one judgement escalation followed.
     let mut judged: Option<ReviewAttempt> = None;
+    // 2026-11-10: that judged round was a REQUEST_CHANGES
+    // (`escalate_rejection`).
+    let mut rejection_judged = false;
     // User ruling 2026-11-08 (Astra: at most two model escalations): when the
     // escalated reviewer is inconclusive too, one final reviewer adjudicates.
     let mut adjudication_left = max_judgements >= 2;
+    // A final adjudicator answered: the current round is its (or its skip
+    // substitute's).
+    let mut adjudication_ran = false;
     // Judgement escalations this review asked for (the goal's cap counts them).
     let mut judgements_used: u8 = 0;
+    // What the last counted request showed the next reviewer; a skipped
+    // reviewer's substitute is shown the same.
+    let mut asked_addendum: Option<String> = None;
     let mut current = first;
     let failed_escalation: Option<(String, &'static str)> = loop {
         let unparseable = matches!(current.round, ReviewRound::Unparseable { .. });
+        let errored = matches!(current.round, ReviewRound::Errored { .. });
         let unsure = matches!(
             current.round,
             ReviewRound::Uncertain { .. }
                 | ReviewRound::CallSiteTableIncomplete { .. }
                 | ReviewRound::Errored { .. }
         );
+        // 2026-11-10: with no review repair round left, a concrete
+        // REQUEST_CHANGES is adjudicated rather than final...
+        let rejection = escalate_rejection
+            && judged.is_none()
+            && max_judgements >= 1
+            && matches!(
+                &current.round,
+                ReviewRound::RequestChanges { findings, .. } if !findings.is_empty()
+            );
+        // ...and an escalated APPROVE of what it rejected goes to the final
+        // adjudicator.
+        let disputed = rejection_judged
+            && adjudication_left
+            && matches!(current.round, ReviewRound::Approved { .. });
+        let rejected_findings = || {
+            judged
+                .as_ref()
+                .filter(|_| rejection_judged)
+                .map(|j| round_findings(&j.round))
+        };
         let addendum = match &current.round {
             ReviewRound::NoSupportedObjection { addendum, .. } => Some(addendum.clone()),
+            ReviewRound::RequestChanges { findings, .. } if rejection => {
+                Some(rejected_findings_addendum(findings))
+            }
+            ReviewRound::Approved { checked } if disputed => {
+                rejected_findings().map(|f| disputed_approval_addendum(&f, checked))
+            }
+            // An escalated REQUEST_CHANGES's adjudicator sees its findings.
+            _ if unsure && adjudication_left => {
+                rejected_findings().map(|f| rejected_findings_addendum(&f))
+            }
             _ => None,
         };
-        let cause = if unparseable && unreadable_skip_left {
-            unreadable_skip_left = false;
+        let cause = if unparseable && free_skip_left {
+            free_skip_left = false;
             unreadable.push(current.describe_inconclusive());
             "unparseable"
+        } else if errored && free_skip_left {
+            // Trial 8, GS-1 (2026-11-10): a reviewer that never answered
+            // spends no judgement (Astra: "one transient retry, then an
+            // authorized alternative").
+            free_skip_left = false;
+            errored_skipped.push(current.describe_inconclusive());
+            "errored"
         } else if judged.is_none()
             && !unparseable
             && max_judgements >= 1
             && ((unsure && escalate_uncertain) || addendum.is_some())
         {
+            rejection_judged = rejection;
             judged = Some(current.clone());
             judgements_used += 1;
             "judgement"
         } else if judged.is_some()
             && adjudication_left
-            && escalate_uncertain
             && !unparseable
-            && unsure
+            && ((unsure && escalate_uncertain) || disputed)
         {
             adjudication_left = false;
             judgements_used += 1;
             "adjudication"
         } else {
             break None;
+        };
+        let addendum = if matches!(cause, "unparseable" | "errored") {
+            asked_addendum.clone()
+        } else {
+            asked_addendum.clone_from(&addendum);
+            addendum
         };
         tracing::info!(
             target: "permagentd::brain",
@@ -43761,32 +43944,50 @@ where
         .await;
         escalations.push(record);
         match next {
-            Err(why) => break Some((why, cause)),
+            Err(why) => {
+                // 2026-11-10: a request no reviewer could be run for spends
+                // nothing from the goal's cap.
+                if matches!(cause, "judgement" | "adjudication") {
+                    judgements_used = judgements_used.saturating_sub(1);
+                }
+                break Some((why, cause));
+            }
             Ok(next) => {
+                adjudication_ran |= cause == "adjudication";
                 reviews.push(next.to_json(reviews.len() + 1));
                 current = next;
             }
         }
     };
 
-    // AQ3: an objection (UNCERTAIN, an incomplete CALLSITE table, or a
-    // REQUEST_CHANGES) whose one escalation then failed (a refusal, a
-    // provider error, no readable verdict) is recorded (`escalation_failed`).
-    // AS3: only a REQUEST_CHANGES or an incomplete CALLSITE table still
-    // STANDS as an objection afterwards (`escalation_failed_stands`); an
-    // UNCERTAIN stays UNCERTAIN, so a discriminating check can still land it.
-    // A final adjudication that could not run leaves the review where the one
-    // escalation left it; the refusal says so.
-    let (failed_escalation, adjudication_failed) = match failed_escalation {
-        Some((why, "adjudication")) => (None, Some(why)),
-        other => (other, None),
+    // A final adjudication that could not run, and (2026-11-10) a skip past an
+    // errored escalated or adjudicating reviewer that found no other
+    // reviewer, leave the review where it was; the refusal says so.
+    let (failed_escalation, adjudication_failed, skip_failed) = match failed_escalation {
+        Some((why, "adjudication")) => (None, Some(why), None),
+        Some((why, "errored")) if judged.is_some() => (None, None, Some(why)),
+        other => (other, None, None),
     };
     // Its request record is kept apart, so `escalation` stays the one that ran.
     let adjudication_record = adjudication_failed
         .is_some()
         .then(|| escalations.pop())
         .flatten();
-    let adjudicated = judgements_used >= 2 && adjudication_failed.is_none();
+    // 2026-11-10: an escalated APPROVE of an escalated REQUEST_CHANGES that no
+    // final adjudicator confirmed is a disagreement, never a landing.
+    let approval_disputed = rejection_judged
+        && !adjudication_ran
+        && matches!(current.round, ReviewRound::Approved { .. });
+    let escalated_rejection: Option<(String, Vec<String>)> = judged
+        .as_ref()
+        .filter(|_| rejection_judged)
+        .map(|j| (j.reviewer(), round_findings(&j.round)));
+    // AQ3: an objection (UNCERTAIN, an incomplete CALLSITE table, or a
+    // REQUEST_CHANGES) whose one escalation then failed (a refusal, a
+    // provider error, no readable verdict) is recorded (`escalation_failed`).
+    // AS3: only a REQUEST_CHANGES or an incomplete CALLSITE table still
+    // STANDS as an objection afterwards (`escalation_failed_stands`); an
+    // UNCERTAIN stays UNCERTAIN, so a discriminating check can still land it.
     let escalation_failed_stands = judged.as_ref().is_some_and(|j| {
         matches!(
             j.round,
@@ -43810,27 +44011,37 @@ where
             }
             _ => None,
         });
-    // AS2: no reviewer could be run for the one judgement escalation.
+    // AS2: no reviewer could be run for the one judgement escalation (or, for
+    // an errored first round, for its skip).
     let escalation_skipped: Option<String> = failed_escalation
         .as_ref()
-        .filter(|(_, cause)| *cause == "judgement")
+        .filter(|(_, cause)| matches!(*cause, "judgement" | "errored"))
         .map(|(why, _)| why.clone());
     let mut findings = Vec::new();
     let outcome = match (failed_escalation, judged) {
-        // The ladder never escalated, or only skipped an unreadable reply
-        // and the next reviewer's round settles it on its own.
+        // The ladder never escalated, or only skipped and the next reviewer's
+        // round settles it on its own.
         (None, None) => match &current.round {
-            ReviewRound::Unparseable { .. } => ReviewerGateOutcome::Unreachable {
-                reason: format!(
-                    "no readable verdict was obtained: {}",
-                    unreadable
-                        .iter()
-                        .cloned()
-                        .chain(std::iter::once(current.describe_inconclusive()))
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                ),
-            },
+            ReviewRound::Unparseable { .. } | ReviewRound::Errored { .. }
+                if !unreadable.is_empty() || !errored_skipped.is_empty() =>
+            {
+                let tried = unreadable
+                    .iter()
+                    .chain(&errored_skipped)
+                    .cloned()
+                    .chain(std::iter::once(current.describe_inconclusive()))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                ReviewerGateOutcome::Unreachable {
+                    reason: if errored_skipped.is_empty()
+                        && matches!(current.round, ReviewRound::Unparseable { .. })
+                    {
+                        format!("no readable verdict was obtained: {tried}")
+                    } else {
+                        format!("{tried} — the review could not be obtained")
+                    },
+                }
+            }
             _ => {
                 findings = round_findings(&current.round);
                 current.clone().into_outcome()
@@ -43841,6 +44052,8 @@ where
             let tried = unreadable.join("; ");
             match judged {
                 Some(judged) if !matches!(judged.round, ReviewRound::Errored { .. }) => {
+                    // 2026-11-10: an escalated REQUEST_CHANGES stands.
+                    findings = round_findings(&judged.round);
                     ReviewerGateOutcome::Refused {
                         reason: format!(
                             "{}; escalated to {tried} and no further reviewer could run: {why}",
@@ -43856,29 +44069,47 @@ where
                 },
             }
         }
-        // The one judgement escalation could not run.
-        (Some((why, _)), Some(judged)) => ReviewerGateOutcome::Refused {
-            reason: match &judged.round {
-                // Lane R68a: `describe_inconclusive` already reads "{reviewer}
-                // did not respond..." — never "was UNCERTAIN" — so a park
-                // caused by a timeout can never be misread as a genuine
-                // UNCERTAIN verdict.
-                ReviewRound::Errored { .. } => format!(
-                    "{} and no escalation review could run: {why} — the review could not be \
-                     obtained",
-                    judged.describe_inconclusive()
-                ),
-                ReviewRound::NoSupportedObjection { .. } => format!(
-                    "{} and no escalation review could run: {why} — no reviewer approved",
-                    judged.describe_inconclusive()
-                ),
-                _ => format!(
-                    "{} was UNCERTAIN ({}) and no escalation review could run: {why}",
-                    judged.reviewer(),
-                    judged.round.reason()
-                ),
-            },
+        // 2026-11-10: the skip after an errored first round found no other
+        // reviewer — worded as an errored round whose escalation could not
+        // run always was.
+        (Some((why, "errored")), None) => ReviewerGateOutcome::Refused {
+            reason: format!(
+                "{} and no escalation review could run: {why} — the review could not be \
+                 obtained",
+                current.describe_inconclusive()
+            ),
         },
+        // The one judgement escalation could not run.
+        (Some((why, _)), Some(judged)) => {
+            // 2026-11-10: an escalated REQUEST_CHANGES stands.
+            findings = round_findings(&judged.round);
+            ReviewerGateOutcome::Refused {
+                reason: match &judged.round {
+                    // Lane R68a: `describe_inconclusive` already reads "{reviewer}
+                    // did not respond..." — never "was UNCERTAIN" — so a park
+                    // caused by a timeout can never be misread as a genuine
+                    // UNCERTAIN verdict.
+                    ReviewRound::Errored { .. } => format!(
+                        "{} and no escalation review could run: {why} — the review could not \
+                         be obtained",
+                        judged.describe_inconclusive()
+                    ),
+                    ReviewRound::NoSupportedObjection { .. } => format!(
+                        "{} and no escalation review could run: {why} — no reviewer approved",
+                        judged.describe_inconclusive()
+                    ),
+                    ReviewRound::RequestChanges { .. } => format!(
+                        "{} and no escalation review could run: {why} — the objection stands",
+                        judged.describe_inconclusive()
+                    ),
+                    _ => format!(
+                        "{} was UNCERTAIN ({}) and no escalation review could run: {why}",
+                        judged.reviewer(),
+                        judged.round.reason()
+                    ),
+                },
+            }
+        }
         (Some((why, _)), None) => ReviewerGateOutcome::Unreachable {
             reason: format!("no reviewer could run: {why}"),
         },
@@ -43922,6 +44153,23 @@ where
                         second.describe_inconclusive()
                     ),
                 },
+                // 2026-11-10: the reviewers disagree and no final adjudicator
+                // settled it: not confident, so nothing lands.
+                ReviewRound::Approved { checked } if approval_disputed => {
+                    ReviewerGateOutcome::Refused {
+                        reason: format!(
+                            "{judged_description}; the escalated reviewer {} approved ({checked}), \
+                             but no final adjudicator settled the disagreement{}, so the review is \
+                             not confident and the change is not landed",
+                            second.reviewer(),
+                            if max_judgements < 2 {
+                                " (the goal has no review escalation left for one)"
+                            } else {
+                                ""
+                            }
+                        ),
+                    }
+                }
                 _ => match second_uncertain {
                     Some((_, Some(sites))) if judged_omitted_table => {
                         let listed = sites.join(", ");
@@ -43938,7 +44186,7 @@ where
                             ),
                         }
                     }
-                    Some((reason, _)) if adjudicated => ReviewerGateOutcome::Refused {
+                    Some((reason, _)) if adjudication_ran => ReviewerGateOutcome::Refused {
                         reason: format!(
                             "{judged_description}; after two escalations the final \
                              adjudicator {} was UNCERTAIN ({reason})",
@@ -43968,13 +44216,28 @@ where
             }
         }
     };
-    let outcome = match (outcome, adjudication_failed.as_deref()) {
-        (ReviewerGateOutcome::Refused { reason }, Some(why)) => ReviewerGateOutcome::Refused {
-            reason: format!("{reason}; no final adjudicator could run: {why}"),
+    // 2026-11-10: an escalated REQUEST_CHANGES that no APPROVE overruled keeps
+    // its findings when the deciding round named none.
+    if let Some((_, rejected)) = &escalated_rejection {
+        if findings.is_empty() && !matches!(outcome, ReviewerGateOutcome::Approved { .. }) {
+            findings.clone_from(rejected);
+        }
+    }
+    let unsettled = adjudication_failed
+        .as_deref()
+        .map(|why| format!("; no final adjudicator could run: {why}"))
+        .or_else(|| {
+            skip_failed
+                .as_deref()
+                .map(|why| format!("; no other reviewer could run after it: {why}"))
+        });
+    let outcome = match (outcome, unsettled) {
+        (ReviewerGateOutcome::Refused { reason }, Some(tail)) => ReviewerGateOutcome::Refused {
+            reason: format!("{reason}{tail}"),
         },
-        (ReviewerGateOutcome::Unreachable { reason }, Some(why)) => {
+        (ReviewerGateOutcome::Unreachable { reason }, Some(tail)) => {
             ReviewerGateOutcome::Unreachable {
-                reason: format!("{reason}; no final adjudicator could run: {why}"),
+                reason: format!("{reason}{tail}"),
             }
         }
         (outcome, _) => outcome,
@@ -44014,6 +44277,27 @@ where
         extras.insert(
             "unreadable_replies_skipped".to_string(),
             serde_json::json!(unreadable),
+        );
+    }
+    if !errored_skipped.is_empty() {
+        extras.insert(
+            ERRORED_REVIEWERS_SKIPPED_KEY.to_string(),
+            serde_json::json!(errored_skipped),
+        );
+    }
+    if let Some(why) = &skip_failed {
+        extras.insert("errored_skip_failed".to_string(), serde_json::json!(why));
+    }
+    if let Some((reviewer, _)) = &escalated_rejection {
+        extras.insert(
+            REJECTION_ESCALATED_KEY.to_string(),
+            serde_json::json!(reviewer),
+        );
+    }
+    if approval_disputed {
+        extras.insert(
+            APPROVAL_DISPUTED_KEY.to_string(),
+            serde_json::json!(current.reviewer()),
         );
     }
     if escalations.len() > 1 {
@@ -86923,6 +87207,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             ),
             true,
             MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            false,
             move |request: EscalationRequest| {
                 let mut seen = seen.lock().unwrap();
                 seen.push((
@@ -86974,6 +87259,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             ),
             true,
             MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            false,
             |_request: EscalationRequest| async move {
                 (
                     Ok(review_fix_attempt(
@@ -87111,6 +87397,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             review_fix_attempt(first, "vendor-a", "small-1"),
             false,
             MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            false,
             move |request: EscalationRequest| {
                 counter.fetch_add(1, Ordering::SeqCst);
                 assert_eq!(request.cause, "judgement");
@@ -87152,6 +87439,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             review_fix_attempt(again, "vendor-a", "small-1"),
             false,
             MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            false,
             move |_request: EscalationRequest| {
                 let second = second.clone();
                 async move {
@@ -87213,6 +87501,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             review_fix_attempt(round, "vendor-a", "small-1"),
             true,
             MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            false,
             |_r: EscalationRequest| async { (Err("unused".to_string()), serde_json::Value::Null) },
         )
         .await;
@@ -87256,6 +87545,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             uncertain(),
             true,
             MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            false,
             |_r: EscalationRequest| async {
                 (
                     Err("Credits exhausted".to_string()),
@@ -87283,6 +87573,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             uncertain(),
             true,
             MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            false,
             |_r: EscalationRequest| async {
                 (
                     Ok(review_fix_attempt(
@@ -87310,6 +87601,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             uncertain(),
             true,
             MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            false,
             |_r: EscalationRequest| async {
                 (
                     Ok(review_fix_attempt(
@@ -94236,21 +94528,47 @@ mod r65a_tests {
         answers: Vec<Option<ReviewAttempt>>,
         max: u8,
     ) -> (GoalReviewRun, Vec<(&'static str, String)>) {
+        let (run, asked) = ladder_flagged(first, answers, max, false).await;
+        let asked = asked
+            .into_iter()
+            .map(|(cause, from, _)| (cause, from))
+            .collect();
+        (run, asked)
+    }
+
+    /// [`ladder_capped`] with `escalate_rejection`, recording each request's
+    /// cause, the model it came from and the addendum it carried. An
+    /// unexpected request (no answer queued) fails the test.
+    async fn ladder_flagged(
+        first: ReviewAttempt,
+        answers: Vec<Option<ReviewAttempt>>,
+        max: u8,
+        escalate_rejection: bool,
+    ) -> (GoalReviewRun, Vec<(&'static str, String, Option<String>)>) {
         let answers = std::sync::Mutex::new(answers);
         let asked = std::sync::Mutex::new(Vec::new());
-        let run = finish_goal_review_ladder(first, true, max, |request: EscalationRequest| {
-            asked
-                .lock()
-                .unwrap()
-                .push((request.cause, request.from_model.clone()));
-            let next = answers.lock().unwrap().remove(0);
-            async move {
-                match next {
-                    Some(attempt) => (Ok(attempt), serde_json::json!({"from": request.from_model})),
-                    None => (Err("none left".to_string()), serde_json::Value::Null),
+        let run = finish_goal_review_ladder(
+            first,
+            true,
+            max,
+            escalate_rejection,
+            |request: EscalationRequest| {
+                asked.lock().unwrap().push((
+                    request.cause,
+                    request.from_model.clone(),
+                    request.addendum.clone(),
+                ));
+                let next = answers.lock().unwrap().remove(0);
+                async move {
+                    match next {
+                        Some(attempt) => {
+                            (Ok(attempt), serde_json::json!({"from": request.from_model}))
+                        }
+                        None => (Err("none left".to_string()), serde_json::Value::Null),
+                    }
                 }
-            }
-        })
+            },
+        )
         .await;
         let asked = asked.into_inner().unwrap();
         (run, asked)
@@ -94381,6 +94699,503 @@ mod r65a_tests {
             1
         );
         assert_eq!(review_escalations_used(&serde_json::json!({})), 0);
+    }
+
+    // ── Trial 8, GS-1 (2026-11-10): errored reviewers and post-repair rejections ──
+
+    fn timed_out() -> ReviewRound {
+        ReviewRound::Errored {
+            reason: "did not respond after 2 attempts (240s elapsed)".to_string(),
+            elapsed_secs: 240,
+        }
+    }
+
+    fn approve(checked: &str) -> ReviewRound {
+        ReviewRound::Approved {
+            checked: checked.to_string(),
+        }
+    }
+
+    fn reject(findings: &[&str]) -> ReviewRound {
+        ReviewRound::RequestChanges {
+            reason: format!(
+                "the independent reviewer requested changes: {}",
+                findings.join("; ")
+            ),
+            findings: findings.iter().map(|f| f.to_string()).collect(),
+        }
+    }
+
+    const TRIAL8_FINDING: &str = "[CORRECTNESS] src/lib/wordCount.ts:12: the doc comment claims \
+         body and lifted tables count the same words (they do not) [host check: the comment \
+         and the two counting paths are in the diff]";
+
+    fn deepseek(round: ReviewRound) -> ReviewAttempt {
+        attempt(round, "custom_deepseek", "deepseek-flash")
+    }
+
+    fn minimax(round: ReviewRound) -> ReviewAttempt {
+        attempt(round, "minimax", "MiniMax-M3.1-Flash")
+    }
+
+    fn opus(round: ReviewRound) -> ReviewAttempt {
+        attempt(round, "anthropic", "claude-opus-5-5")
+    }
+
+    /// An errored reviewer takes the free skip: the next reviewer is asked
+    /// and no judgement is spent. Errored, then UNCERTAIN, then APPROVE
+    /// lands on one judgement.
+    #[tokio::test]
+    async fn an_errored_reviewer_is_skipped_without_spending_a_judgement() {
+        let (run, asked) = ladder_capped(
+            deepseek(timed_out()),
+            vec![
+                Some(minimax(uncertain())),
+                Some(opus(approve("both counting paths"))),
+            ],
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+        )
+        .await;
+        assert_eq!(
+            asked,
+            vec![
+                ("errored", "deepseek-flash".to_string()),
+                ("judgement", "MiniMax-M3.1-Flash".to_string()),
+            ]
+        );
+        assert!(
+            matches!(run.outcome, ReviewerGateOutcome::Approved { .. }),
+            "{:?}",
+            run.outcome
+        );
+        assert_eq!(run.extras[JUDGEMENT_ESCALATIONS_KEY], 1);
+        assert_eq!(run.reviews.len(), 3, "every round is recorded");
+        assert_eq!(run.reviews[0]["outcome"], "errored");
+        assert!(run.extras[ERRORED_REVIEWERS_SKIPPED_KEY][0]
+            .as_str()
+            .unwrap()
+            .contains("did not respond"));
+
+        // Trial 8's first attempt: deepseek UNCERTAIN, MiniMax times out,
+        // claude-opus-5-5 is UNCERTAIN, and nothing sits above it on the
+        // ladder. One judgement is spent, not two, and MiniMax never reads
+        // as having judged.
+        let (run, asked) = ladder_with(
+            deepseek(uncertain()),
+            vec![Some(minimax(timed_out())), Some(opus(uncertain())), None],
+        )
+        .await;
+        assert_eq!(
+            asked,
+            vec![
+                ("judgement", "deepseek-flash".to_string()),
+                ("errored", "MiniMax-M3.1-Flash".to_string()),
+                ("adjudication", "claude-opus-5-5".to_string()),
+            ]
+        );
+        assert_eq!(
+            run.extras[JUDGEMENT_ESCALATIONS_KEY], 1,
+            "an adjudication no reviewer could run is given back"
+        );
+        match &run.outcome {
+            ReviewerGateOutcome::Refused { reason } => {
+                assert!(reason.contains("both reviewers were UNCERTAIN"), "{reason}");
+                assert!(reason.contains("anthropic/claude-opus-5-5"), "{reason}");
+                assert!(!reason.contains("MiniMax-M3.1-Flash"), "{reason}");
+                assert!(
+                    reason.contains("no final adjudicator could run: none left"),
+                    "{reason}"
+                );
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert_eq!(run.reviews.len(), 3);
+        assert_eq!(run.reviews[1]["outcome"], "errored");
+    }
+
+    /// The free skip is one per review, shared with an unreadable reply:
+    /// once an unparseable round used it, an errored round counts as unsure
+    /// exactly as before.
+    #[tokio::test]
+    async fn an_errored_reviewer_counts_as_before_once_the_free_skip_is_used() {
+        let (run, asked) = ladder_capped(
+            deepseek(ReviewRound::Unparseable {
+                reason: "no VERDICT line; again after one re-ask: no VERDICT line".to_string(),
+            }),
+            vec![
+                Some(minimax(timed_out())),
+                Some(opus(uncertain())),
+                Some(attempt(approve("x"), "vendor-d", "largest-1")),
+            ],
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+        )
+        .await;
+        assert_eq!(
+            asked,
+            vec![
+                ("unparseable", "deepseek-flash".to_string()),
+                ("judgement", "MiniMax-M3.1-Flash".to_string()),
+                ("adjudication", "claude-opus-5-5".to_string()),
+            ]
+        );
+        assert!(matches!(run.outcome, ReviewerGateOutcome::Approved { .. }));
+        assert_eq!(run.extras[JUDGEMENT_ESCALATIONS_KEY], 2);
+        assert!(!run.extras.contains_key(ERRORED_REVIEWERS_SKIPPED_KEY));
+
+        // An errored first round whose skip finds no reviewer reads as it
+        // always did, and spends nothing.
+        let (run, asked) = ladder_capped(
+            deepseek(timed_out()),
+            vec![None],
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+        )
+        .await;
+        assert_eq!(asked, vec![("errored", "deepseek-flash".to_string())]);
+        match &run.outcome {
+            ReviewerGateOutcome::Refused { reason } => {
+                assert!(reason.contains("review could not be obtained"), "{reason}");
+                assert!(!reason.contains("UNCERTAIN"), "{reason}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert!(!run.extras.contains_key(JUDGEMENT_ESCALATIONS_KEY));
+        assert_eq!(
+            run.extras[crate::cost_router::review_gate::ESCALATION_SKIPPED_KEY],
+            "none left"
+        );
+    }
+
+    /// A post-repair REQUEST_CHANGES goes to the next reviewer, which is shown
+    /// the findings. Its REQUEST_CHANGES agrees, so the change is withheld on
+    /// one judgement, with the stronger reviewer's findings.
+    #[tokio::test]
+    async fn a_post_repair_rejection_that_the_next_reviewer_confirms_stands() {
+        let confirmed = "[CORRECTNESS] src/lib/wordCount.ts:12: the counts differ for a lifted \
+                         table [host check: both paths are in the diff]";
+        let (run, asked) = ladder_flagged(
+            deepseek(reject(&[TRIAL8_FINDING])),
+            vec![Some(minimax(reject(&[confirmed])))],
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            true,
+        )
+        .await;
+        assert_eq!(asked.len(), 1);
+        let (cause, from, addendum) = &asked[0];
+        assert_eq!((*cause, from.as_str()), ("judgement", "deepseek-flash"));
+        let addendum = addendum.as_deref().expect("the findings are shown");
+        assert!(
+            addendum.contains("An earlier reviewer requested changes"),
+            "{addendum}"
+        );
+        assert!(addendum.contains(TRIAL8_FINDING), "{addendum}");
+        assert!(addendum.contains("[host check:"), "{addendum}");
+        assert!(addendum.contains("against the full code"), "{addendum}");
+        assert!(
+            addendum.contains("APPROVE only if none of them holds and the task is met"),
+            "{addendum}"
+        );
+        assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
+        assert_eq!(run.findings, vec![confirmed.to_string()]);
+        assert_eq!(run.extras[JUDGEMENT_ESCALATIONS_KEY], 1);
+        assert_eq!(
+            run.extras[REJECTION_ESCALATED_KEY],
+            "custom_deepseek/deepseek-flash"
+        );
+        assert!(!run.extras.contains_key(APPROVAL_DISPUTED_KEY));
+        assert_eq!(run.reviews.len(), 2);
+
+        // An escalated UNCERTAIN goes to the final adjudicator as before, and
+        // it is shown the findings too.
+        let (run, asked) = ladder_flagged(
+            deepseek(reject(&[TRIAL8_FINDING])),
+            vec![Some(minimax(uncertain())), Some(opus(reject(&[confirmed])))],
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            true,
+        )
+        .await;
+        assert_eq!(
+            asked.iter().map(|(c, _, _)| *c).collect::<Vec<_>>(),
+            vec!["judgement", "adjudication"]
+        );
+        assert!(asked[1].2.as_deref().unwrap().contains(TRIAL8_FINDING));
+        assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
+        assert_eq!(run.findings, vec![confirmed.to_string()]);
+        assert_eq!(run.extras[JUDGEMENT_ESCALATIONS_KEY], 2);
+    }
+
+    /// The escalated reviewer approves what the first one rejected: the final
+    /// adjudicator decides, sees the disagreement, and only its APPROVE lands.
+    #[tokio::test]
+    async fn a_disputed_post_repair_rejection_lands_only_on_the_adjudicators_approve() {
+        let (run, asked) = ladder_flagged(
+            deepseek(reject(&[TRIAL8_FINDING])),
+            vec![
+                Some(minimax(approve("the comment matches the counting"))),
+                Some(opus(approve("both counting paths and the comment"))),
+            ],
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            true,
+        )
+        .await;
+        assert_eq!(
+            asked
+                .iter()
+                .map(|(c, f, _)| (*c, f.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("judgement", "deepseek-flash"),
+                ("adjudication", "MiniMax-M3.1-Flash"),
+            ]
+        );
+        let adjudication = asked[1].2.as_deref().expect("the disagreement is shown");
+        assert!(adjudication.contains(TRIAL8_FINDING), "{adjudication}");
+        assert!(
+            adjudication.contains("A second reviewer then approved"),
+            "{adjudication}"
+        );
+        assert!(
+            adjudication.contains("the comment matches the counting"),
+            "{adjudication}"
+        );
+        assert!(adjudication.contains("final adjudicator"), "{adjudication}");
+        match &run.outcome {
+            ReviewerGateOutcome::Approved {
+                reviewer_provider,
+                reviewer_model,
+                ..
+            } => assert_eq!(
+                (reviewer_provider.as_str(), reviewer_model.as_str()),
+                ("anthropic", "claude-opus-5-5")
+            ),
+            other => panic!("expected the adjudicator's approval, got {other:?}"),
+        }
+        assert!(run.findings.is_empty());
+        assert_eq!(run.extras[JUDGEMENT_ESCALATIONS_KEY], 2);
+        assert!(!run.extras.contains_key(APPROVAL_DISPUTED_KEY));
+
+        // The adjudicator agrees with the rejection: withheld with its findings.
+        let (run, _) = ladder_flagged(
+            deepseek(reject(&[TRIAL8_FINDING])),
+            vec![
+                Some(minimax(approve("the comment"))),
+                Some(opus(reject(&[TRIAL8_FINDING]))),
+            ],
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            true,
+        )
+        .await;
+        assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
+        assert_eq!(run.findings, vec![TRIAL8_FINDING.to_string()]);
+    }
+
+    /// With no adjudication slot left (or no adjudicator to run), the
+    /// escalated APPROVE of a rejected change is a disagreement nobody
+    /// settled: it is withheld as not confident, never landed.
+    #[tokio::test]
+    async fn a_disputed_post_repair_rejection_without_an_adjudicator_is_withheld() {
+        let (run, asked) = ladder_flagged(
+            deepseek(reject(&[TRIAL8_FINDING])),
+            vec![Some(minimax(approve("the comment matches the counting")))],
+            1,
+            true,
+        )
+        .await;
+        assert_eq!(asked.len(), 1, "no adjudication slot is left");
+        match &run.outcome {
+            ReviewerGateOutcome::Refused { reason } => {
+                assert!(reason.contains("requested changes"), "{reason}");
+                assert!(!reason.contains("UNCERTAIN"), "{reason}");
+                assert!(
+                    reason.contains("no final adjudicator settled the disagreement"),
+                    "{reason}"
+                );
+                assert!(reason.contains("not landed"), "{reason}");
+                assert!(reason.contains("no review escalation left"), "{reason}");
+            }
+            other => panic!("a disagreement must not land, got {other:?}"),
+        }
+        assert_eq!(run.findings, vec![TRIAL8_FINDING.to_string()]);
+        assert_eq!(run.extras[JUDGEMENT_ESCALATIONS_KEY], 1);
+        assert_eq!(
+            run.extras[APPROVAL_DISPUTED_KEY],
+            "minimax/MiniMax-M3.1-Flash"
+        );
+        assert_eq!(
+            goal_review_standing(&run),
+            crate::cost_router::review_gate::ReviewStanding::Objection
+        );
+
+        // The slot is there but no adjudicator can run: withheld, and the
+        // unanswered adjudication is given back.
+        let (run, asked) = ladder_flagged(
+            deepseek(reject(&[TRIAL8_FINDING])),
+            vec![Some(minimax(approve("the comment"))), None],
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            true,
+        )
+        .await;
+        assert_eq!(asked.len(), 2);
+        match &run.outcome {
+            ReviewerGateOutcome::Refused { reason } => {
+                assert!(
+                    reason.contains("no final adjudicator settled the disagreement"),
+                    "{reason}"
+                );
+                assert!(
+                    reason.contains("no final adjudicator could run: none left"),
+                    "{reason}"
+                );
+            }
+            other => panic!("a disagreement must not land, got {other:?}"),
+        }
+        assert_eq!(run.extras[JUDGEMENT_ESCALATIONS_KEY], 1);
+        assert!(run.extras.contains_key(APPROVAL_DISPUTED_KEY));
+    }
+
+    /// Without the flag (the first attempt, or any other pipeline) a
+    /// REQUEST_CHANGES settles the review exactly as before: no escalation,
+    /// its findings go to the worker's repair round.
+    #[tokio::test]
+    async fn a_rejection_does_not_escalate_without_the_flag() {
+        let (run, asked) = ladder_flagged(
+            deepseek(reject(&[TRIAL8_FINDING])),
+            vec![],
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            false,
+        )
+        .await;
+        assert!(asked.is_empty(), "{asked:?}");
+        assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
+        assert_eq!(run.findings, vec![TRIAL8_FINDING.to_string()]);
+        assert!(!run.extras.contains_key(JUDGEMENT_ESCALATIONS_KEY));
+        assert!(!run.extras.contains_key(REJECTION_ESCALATED_KEY));
+        // A REQUEST_CHANGES with no findings is not escalated by the flag.
+        let (_, asked) = ladder_flagged(
+            deepseek(reject(&[])),
+            vec![],
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            true,
+        )
+        .await;
+        assert!(asked.is_empty(), "{asked:?}");
+        // Nor with no escalation left for the goal.
+        let (run, asked) =
+            ladder_flagged(deepseek(reject(&[TRIAL8_FINDING])), vec![], 0, true).await;
+        assert!(asked.is_empty(), "{asked:?}");
+        assert_eq!(run.findings, vec![TRIAL8_FINDING.to_string()]);
+    }
+
+    /// A skipped reviewer's substitute answers the same request, so it is
+    /// shown the same findings; when no substitute can run, the rejection
+    /// stands.
+    #[tokio::test]
+    async fn a_skipped_reviewers_substitute_is_shown_the_same_findings() {
+        let (run, asked) = ladder_flagged(
+            deepseek(reject(&[TRIAL8_FINDING])),
+            vec![
+                Some(minimax(timed_out())),
+                Some(opus(reject(&[TRIAL8_FINDING]))),
+            ],
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            true,
+        )
+        .await;
+        assert_eq!(
+            asked.iter().map(|(c, _, _)| *c).collect::<Vec<_>>(),
+            vec!["judgement", "errored"]
+        );
+        assert_eq!(asked[0].2, asked[1].2, "the substitute sees what was asked");
+        assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
+        assert_eq!(run.extras[JUDGEMENT_ESCALATIONS_KEY], 1);
+
+        let (run, _) = ladder_flagged(
+            deepseek(reject(&[TRIAL8_FINDING])),
+            vec![Some(minimax(timed_out())), None],
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            true,
+        )
+        .await;
+        match &run.outcome {
+            ReviewerGateOutcome::Unreachable { reason } => {
+                assert!(reason.contains("requested changes"), "{reason}");
+                assert!(reason.contains("could not be obtained"), "{reason}");
+                assert!(
+                    reason.contains("no other reviewer could run after it: none left"),
+                    "{reason}"
+                );
+            }
+            other => panic!("expected the review to be unobtained, got {other:?}"),
+        }
+        assert_eq!(run.findings, vec![TRIAL8_FINDING.to_string()]);
+        assert_eq!(
+            run.extras[crate::cost_router::review_gate::ESCALATION_FAILED_STANDS_KEY],
+            true
+        );
+    }
+
+    /// Trial 8, GS-1, attempt 2, as the settle path's review sees the goal:
+    /// single-owner, the repair round already ran, one escalation used (the
+    /// first attempt's, now that MiniMax's timeout spends none). deepseek's
+    /// new REQUEST_CHANGES reaches the next reviewer instead of withholding
+    /// the change unseen. On the first attempt the same rejection stands for
+    /// the repair round, and outside single-owner it never escalates.
+    #[tokio::test]
+    async fn trial8_a_post_repair_rejection_reaches_the_next_reviewer() {
+        let attempt_two = serde_json::json!({
+            "pipeline_mode": "single_owner",
+            "single_owner_attempts": 2,
+            single_owner::FAILURE_KEY: {
+                "kind": single_owner::REVIEW_REPAIR_KIND,
+                "summary": "- [SPEC] estimateWordCount counts the summary table",
+            },
+            single_owner::REVIEW_REPAIR_KEY: {"round": 1},
+            REVIEW_ESCALATIONS_USED_KEY: 1,
+        });
+        let attempt_one = serde_json::json!({
+            "pipeline_mode": "single_owner",
+            "single_owner_attempts": 1,
+            REVIEW_ESCALATIONS_USED_KEY: 1,
+        });
+        let mode = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
+        let allowance = GoalReviewAllowance::for_goal(&attempt_two);
+        assert_eq!(
+            allowance,
+            GoalReviewAllowance {
+                used: 1,
+                max_judgements: 1,
+                escalate_rejection: true,
+            }
+        );
+        let (run, asked) = ladder_flagged(
+            deepseek(reject(&[TRIAL8_FINDING])),
+            vec![Some(minimax(reject(&[TRIAL8_FINDING])))],
+            allowance.max_judgements,
+            allowance.escalate_rejection,
+        )
+        .await;
+        assert_eq!(asked.len(), 1, "the next reviewer is asked");
+        assert_eq!(asked[0].0, "judgement");
+        assert!(asked[0].2.as_deref().unwrap().contains(TRIAL8_FINDING));
+        assert_eq!(run.reviews.len(), 2);
+        assert_eq!(run.reviews[1]["reviewer"], "minimax/MiniMax-M3.1-Flash");
+        assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
+        assert_eq!(run.extras[JUDGEMENT_ESCALATIONS_KEY], 1);
+
+        let first = GoalReviewAllowance::for_goal(&attempt_one);
+        assert!(!first.escalate_rejection, "the repair round comes first");
+        let (run, asked) = ladder_flagged(
+            deepseek(reject(&[TRIAL8_FINDING])),
+            vec![],
+            first.max_judgements,
+            first.escalate_rejection,
+        )
+        .await;
+        assert!(asked.is_empty());
+        assert_eq!(run.findings, vec![TRIAL8_FINDING.to_string()]);
+        drop(mode);
+
+        let _default = single_owner::ModeGuard::set(PipelineMode::Default);
+        assert!(!GoalReviewAllowance::for_goal(&attempt_two).escalate_rejection);
     }
 
     #[test]
@@ -97696,6 +98511,7 @@ mod as_review_ladder_tests {
             uncertain(),
             true,
             MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            false,
             |_r: EscalationRequest| async {
                 (
                     Err("every stronger reviewer is unservable".to_string()),
@@ -97722,6 +98538,7 @@ mod as_review_ladder_tests {
             approved,
             true,
             MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            false,
             |_r: EscalationRequest| async {
                 (Err("no reviewer".to_string()), serde_json::Value::Null)
             },
@@ -97741,6 +98558,7 @@ mod as_review_ladder_tests {
             uncertain(),
             true,
             MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            false,
             |_r: EscalationRequest| async {
                 (
                     Err("circuit-open this session (billing)".to_string()),
@@ -97782,6 +98600,7 @@ mod as_review_ladder_tests {
             incomplete,
             true,
             MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            false,
             |_r: EscalationRequest| async {
                 (
                     Err("Credits exhausted".to_string()),

@@ -638,6 +638,21 @@ impl Drop for ScoreStub {
     }
 }
 
+/// Pure: a candidate's soft score from its review rounds' labels (the last
+/// scored round's) and whether the review approved. An approval label never
+/// scores a review that did not approve (trial 8 follow-up, 2026-11-10): an
+/// escalated APPROVE of an escalated REQUEST_CHANGES that no final adjudicator
+/// confirmed is a disagreement, so it scores UNCERTAIN and cannot land.
+fn review_run_score(labels: &[String], approved: bool) -> Option<f64> {
+    match al::reviewer_score_from_labels(labels.iter().map(String::as_str)) {
+        Some(score) if !approved && score >= al::REVIEW_SCORE_APPROVE => {
+            Some(al::REVIEW_SCORE_UNCERTAIN)
+        }
+        Some(score) => Some(score),
+        None => approved.then_some(al::REVIEW_SCORE_APPROVE),
+    }
+}
+
 /// ONE reviewer round on the candidate, read as a soft score. It uses the
 /// existing reviewer pick (the cheapest reviewer that clears the floor) with
 /// the salvage-kind prompt, which has no uncertain-escalation, no
@@ -714,8 +729,7 @@ async fn score_candidate(
         .map(str::to_string)
         .collect();
     let approved = matches!(run.outcome, ReviewerGateOutcome::Approved { .. });
-    let score = al::reviewer_score_from_labels(labels.iter().map(String::as_str))
-        .or(approved.then_some(al::REVIEW_SCORE_APPROVE));
+    let score = review_run_score(&labels, approved);
     let mut findings = review_findings_for_worker(&run.findings);
     if findings.is_empty() {
         if let ReviewerGateOutcome::Refused { reason } = &run.outcome {
@@ -4278,6 +4292,43 @@ mod tests {
         assert!(deciding_uncertain_findings(&[]).is_empty());
         let approved = vec![serde_json::json!({"outcome": "approved"})];
         assert!(deciding_uncertain_findings(&approved).is_empty());
+    }
+
+    /// Trial 8 follow-up (2026-11-10): an escalated APPROVE that disputes an
+    /// escalated REQUEST_CHANGES, with no final adjudicator, leaves the last
+    /// scored label an approval on a review that did not approve. It scores
+    /// UNCERTAIN, never the landing score.
+    #[test]
+    fn an_approval_label_never_scores_a_review_that_did_not_approve() {
+        let labels = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let disputed = labels(&["request_changes", "approved"]);
+        assert_eq!(
+            review_run_score(&disputed, false),
+            Some(al::REVIEW_SCORE_UNCERTAIN)
+        );
+        let adjudicated = labels(&["request_changes", "approved", "approved"]);
+        assert_eq!(
+            review_run_score(&adjudicated, true),
+            Some(al::REVIEW_SCORE_APPROVE)
+        );
+        let unanswered = labels(&["request_changes", "approved", "errored"]);
+        assert_eq!(
+            review_run_score(&unanswered, false),
+            Some(al::REVIEW_SCORE_UNCERTAIN)
+        );
+        // Everything else scores as before.
+        let agreed = labels(&["request_changes", "request_changes"]);
+        assert_eq!(
+            review_run_score(&agreed, false),
+            Some(al::REVIEW_SCORE_REQUEST_CHANGES)
+        );
+        let unsure = labels(&["uncertain", "errored"]);
+        assert_eq!(
+            review_run_score(&unsure, false),
+            Some(al::REVIEW_SCORE_UNCERTAIN)
+        );
+        assert_eq!(review_run_score(&labels(&["errored"]), false), None);
+        assert_eq!(review_run_score(&[], true), Some(al::REVIEW_SCORE_APPROVE));
     }
 
     /// The worker's final text is read from a stored message's text items;
