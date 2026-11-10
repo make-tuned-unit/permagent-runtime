@@ -155,3 +155,53 @@ function deliverableInstructions(kind: string, artifact: string): string {
   }
   return 'There is no separate artifact. Implement the change described above, in the files this repo already uses for that kind of work.';
 }
+
+/**
+ * Step 1 of a two-step action: a prompt for the tracking alone.
+ *
+ * Deliberately NOT built on `codingAgentDirective`: that one carries the
+ * action's title, recommendation, steps and artifact — the change itself —
+ * and an agent shown the change is an agent that may make it. A change that
+ * ships with its tracking has no before-reading, which is the one thing step 1
+ * exists to prevent. So this carries only the server's tracking brief
+ * (`two_step::instrument_prompt`) and how to signal done.
+ */
+export function instrumentationDirective(args: {
+  projectName: string;
+  projectRoot?: string | null;
+  projectSlug?: string | null;
+  action: DirectiveAction;
+  /** The server's step-1 brief. */
+  prompt: string;
+  events: string[];
+}): string {
+  const { projectName, projectRoot, projectSlug, action, prompt, events } = args;
+  const id = action.identity?.id?.trim() || null;
+  const lines: string[] = [];
+  lines.push(`You are a coding agent working in the repository for "${projectName}".`);
+  if (projectRoot) lines.push(`Working directory: ${projectRoot}`);
+  if (projectSlug?.trim()) {
+    lines.push(
+      `Permagent project: ${projectSlug.trim()} (use this, not the path, wherever a Permagent tool asks for the project).`,
+    );
+  }
+  lines.push(
+    'This is a measurement-only task: add the tracking events below and change nothing else about what the product does.',
+  );
+  lines.push('');
+  lines.push('## Task');
+  lines.push(`Step 1 of 2: add tracking for ${events.map((e) => `\`${e}\``).join(', ') || 'the events below'}`);
+  lines.push('Category: measurement');
+  lines.push('');
+  lines.push('## Brief');
+  lines.push('-----');
+  lines.push(prompt.trim());
+  lines.push('-----');
+  lines.push('');
+  lines.push('## When finished');
+  lines.push('Reply with a short summary of the files you changed and where each event fires.');
+  if (id) {
+    lines.push(`Your last line MUST be exactly: ${GROW_ACTION_DONE_PREFIX} ${id}`);
+  }
+  return lines.join('\n').trimEnd() + '\n';
+}

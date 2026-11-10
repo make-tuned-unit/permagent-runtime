@@ -29,6 +29,7 @@ import {
   windowDueAt,
 } from './growthWindows';
 import type { GrowthAction, GrowthVerifyResponse } from './growTypes';
+import { twoStepStage } from './twoStep';
 
 /**
  * "Verify change" plus everything the verdict has to say — the honest half of
@@ -129,6 +130,24 @@ export function ActionVerify({
         <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
           This action has no saved record yet, so it can’t be verified. Run “Reassess with
           fresh data” to save it.
+        </span>
+      </div>
+    );
+  }
+
+  // A two-step action is verified one step at a time (`twoStep.ts`). While
+  // step 1's tracking builds a before-reading there is nothing to verify —
+  // the server refuses it — and an action whose tracking never arrived has
+  // ended. Both are said, not offered as a button that can only fail.
+  const stage = twoStepStage(identity);
+  if (stage === 'arriving' || stage === 'ended') {
+    const last = identity.outcomes.length > 0 ? identity.outcomes[identity.outcomes.length - 1] : null;
+    return (
+      <div style={rule}>
+        <span data-testid="verify-waits" style={{ fontSize: textSize.micro, color: colors.textDim, lineHeight: 1.5 }}>
+          {stage === 'arriving'
+            ? 'Nothing to verify yet: the change waits until the new tracking has built a before-reading.'
+            : last?.rationale ?? 'The tracking never arrived, so this action ended without a reading.'}
         </span>
       </div>
     );
@@ -319,13 +338,22 @@ export function ActionVerify({
               suggested before predictions existed). */}
           {predicted ? (
             <>
-              <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
-                I expect this to move{' '}
-                <strong style={{ color: colors.text }}>{predictedLabel}</strong>{' '}
-                <strong style={{ color: colors.text }}>
-                  {identity.targetDir === 'down' ? 'down' : 'up'}
-                </strong>. I’ll check at 7, 14 and 28 days and record whether I was right.
-              </span>
+              {stage === 'step1' ? (
+                <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
+                  Step 1 adds tracking only. I’ll check the events are in your code, then wait
+                  for a before-reading of{' '}
+                  <strong style={{ color: colors.text }}>{predictedLabel}</strong> before the
+                  change ships.
+                </span>
+              ) : (
+                <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
+                  I expect this to move{' '}
+                  <strong style={{ color: colors.text }}>{predictedLabel}</strong>{' '}
+                  <strong style={{ color: colors.text }}>
+                    {identity.targetDir === 'down' ? 'down' : 'up'}
+                  </strong>. I’ll check at 7, 14 and 28 days and record whether I was right.
+                </span>
+              )}
               {/* The one control here on purpose. There used to be a
                   "Measure something else" button beside it that revealed the
                   selects below and let the user replace the agent's target.
@@ -342,7 +370,13 @@ export function ActionVerify({
                   disabled={busy}
                   pending={busy}
                   style={button}
-                >{busy ? 'Checking…' : 'I did this — start measuring'}</Button>
+                >{busy
+                  ? 'Checking…'
+                  : stage === 'step1'
+                    ? 'Step 1 shipped — check the tracking'
+                    : stage === 'ready' || stage === 'changing'
+                      ? 'The change shipped — start measuring'
+                      : 'I did this — start measuring'}</Button>
               </div>
             </>
           ) : (

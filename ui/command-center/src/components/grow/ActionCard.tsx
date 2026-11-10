@@ -18,7 +18,7 @@ import { GLOSSARY } from '../../lib/vocabulary';
 import { Button } from '../common/Button';
 import { Tooltip } from '../common/Tooltip';
 import type { Project } from '../projects/types';
-import { codingAgentDirective } from './codingAgentDirective';
+import { codingAgentDirective, instrumentationDirective } from './codingAgentDirective';
 import { CODING_AGENTS, codingAgentById, codingAgentLaunchCommand, codingAgentSelectLabel } from './codingAgents';
 import { growSmall } from './growStyles';
 import { ARCHIVABLE, categoryColor, formatChange, settledVerdict, verdictMeta, type ActionLane } from './growthWindows';
@@ -28,6 +28,8 @@ import { CARD_INNER_R, CARD_PAD, CARD_R } from './growGeometry';
 import { ActionVerify } from './ActionVerify';
 import { ACTION_TITLE_CLAMP, displayActionTitle } from './growthResults';
 import { TrackingRail } from './TrackingRail';
+import { TwoStepStepper } from './TwoStepStepper';
+import { SHIP_TOGETHER_LABEL, cardFlow, eventNames, twoStepStage } from './twoStep';
 import { dataWindowLabel, startedLabel } from './reviewFreshness';
 import { ActionRecommendation } from './ActionRecommendation';
 import { bucketLabel, councilLine } from './recommendationFormat';
@@ -107,14 +109,11 @@ export function ActionCard({
     try { localStorage.setItem(agentKey(project.id), id); } catch { /* storage can be unavailable */ }
   }, [project.id]);
   const [sending, setSending] = useState(false);
+  /** "Ship together": start a suggestion that would take two steps as one,
+   *  the change and its tracking at once. Off by default — measuring first is
+   *  the only way the main metric gets a before-reading. */
+  const [shipTogether, setShipTogether] = useState(false);
   const setPendingTerminalLaunch = useCommandCenter((s) => s.setPendingTerminalLaunch);
-
-  const directive = codingAgentDirective({
-    projectName: project.name,
-    projectRoot: project.rootPath,
-    projectSlug: project.slug,
-    action,
-  });
 
   const copyArtifact = useCallback((text: string) => {
     navigator.clipboard?.writeText(text).then(() => {
@@ -125,6 +124,30 @@ export function ActionCard({
 
   const identity = action.identity ?? null;
   const actionId = identity?.id ?? null;
+
+  /** Measure first, then change (`twoStep.ts`): an action whose main metric
+   *  reads an event the site does not send yet ships that tracking first —
+   *  step 1's prompt asks for nothing else — and its change only once there
+   *  is a before-reading. Every other action's prompt is unchanged. */
+  const stage = twoStepStage(identity);
+  const twoStep = identity?.tracking?.twoStep ?? null;
+  const hint = identity?.status === 'suggested' ? (action.measureFirst ?? null) : null;
+  const flow = cardFlow({ hint, shipTogether, stage });
+  const where = { projectName: project.name, projectRoot: project.rootPath, projectSlug: project.slug };
+  const directive = flow === 'step1'
+    ? instrumentationDirective({
+      ...where,
+      action,
+      prompt: hint?.step1Prompt ?? twoStep?.step1Prompt ?? '',
+      events: hint?.events ?? twoStep?.events ?? [],
+    })
+    : codingAgentDirective({
+      ...where,
+      // Step 2 is the original prompt minus the tracking step 1 added.
+      action: (flow === 'step2' || flow === 'waiting') && twoStep
+        ? { ...action, artifactKind: 'prompt', artifact: twoStep.changePrompt }
+        : action,
+    });
 
   /** One lifecycle route, two exits, and they are not interchangeable.
    *
@@ -153,6 +176,28 @@ export function ActionCard({
       // A refused move says why. The server's refusals are written to be read
       // ("Nothing has happened to this action yet…"), and swallowing one would
       // look like a dead button.
+      .catch((e) => setMoveError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setMoving(null));
+  }, [project.id, actionId, onChanged]);
+
+  /** A Start that says more than its status — "Ship together" on a
+   *  suggestion that would take two steps, or step 2 of one that did. The
+   *  same route as `move`; the server refuses step 2 until the before-reading
+   *  is frozen, and says why. */
+  const startWith = useCallback((extra: { shipTogether?: boolean; step?: number }) => {
+    if (!actionId) return;
+    setMoving('in_progress');
+    setMoveError(null);
+    apiFetch(
+      `/api/projects/${encodeURIComponent(project.id)}/growth-actions/`
+      + `${encodeURIComponent(actionId)}/status`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'in_progress', ...extra }),
+      },
+    )
+      .then(() => onChanged())
       .catch((e) => setMoveError(e instanceof Error ? e.message : String(e)))
       .finally(() => setMoving(null));
   }, [project.id, actionId, onChanged]);
@@ -188,9 +233,17 @@ export function ActionCard({
    *  further along must not drag it back. */
   const isSuggestion = identity?.status === 'suggested';
   const markStarted = useCallback(() => {
-    if (!actionId || !isSuggestion) return;
-    move('in_progress');
-  }, [actionId, isSuggestion, move]);
+    if (!actionId) return;
+    if (isSuggestion) {
+      // Two steps is the default; "Ship together" is the owner's explicit
+      // choice to give up the before-reading.
+      if (hint && shipTogether) startWith({ shipTogether: true });
+      else move('in_progress');
+    } else if (stage === 'ready') {
+      // Step 2: the change, now that there is a before-reading.
+      startWith({ step: 2 });
+    }
+  }, [actionId, isSuggestion, hint, shipTogether, stage, move, startWith]);
 
   const sendToAgent = useCallback(() => {
     const agent = codingAgentById(agentId);
@@ -254,6 +307,11 @@ export function ActionCard({
    *  the 2026-08-14 funnel action. */
   const canDismiss = lane === 'actions' && !!actionId;
   const canStart = lane === 'actions' && isSuggestion && !!actionId;
+  /** A two-step action whose before-reading is frozen: its change may start. */
+  const canStartStepTwo = lane === 'actions' && stage === 'ready' && !!actionId;
+  /** Step 1 shipped and still building its before-reading, or ended: there
+   *  is nothing to send yet. */
+  const nothingToSend = flow === 'waiting' || flow === 'ended';
   /** How old the advice is, always on screen: the data it was drawn from, and
    *  when the owner started it. Hidden behind "Review action" it would not do
    *  its job, which is to stop an August card passing for a November one. */
@@ -363,6 +421,23 @@ export function ActionCard({
         </div>
       )}
 
+      {/* Measure first, then change, on the face of the card: where a two-step
+          action has got to, and — before Start — that it will take two. */}
+      {identity && stage && lane === 'actions' && (
+        <TwoStepStepper identity={identity} colors={colors} />
+      )}
+      {hint && lane === 'actions' && (
+        <div
+          data-testid="action-measure-first"
+          style={{ fontSize: textSize.micro, color: colors.textMuted, marginBottom: space.sm, lineHeight: 1.5 }}
+        >
+          {shipTogether
+            ? `Ship together. ${SHIP_TOGETHER_LABEL}`
+            : `Measure first. Step 1 of 2: add tracking for ${eventNames(hint.events)}. `
+              + 'The change itself waits until there is a before-reading.'}
+        </div>
+      )}
+
       {/* Shipping on pages already being measured makes both changes
           unattributable (investigation §7.5). Said on the face of the card,
           before the owner ships it — not discovered weeks later as a
@@ -466,6 +541,7 @@ export function ActionCard({
         <div style={{ marginTop: space.lg }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: space.md, marginBottom: space.xs, flexWrap: 'wrap' }}>
             <span style={growLabel(colors)}>
+              {flow === 'step1' ? 'Step 1 of 2 · ' : flow === 'step2' ? 'Step 2 of 2 · ' : ''}
               Prompt for your coding agent
             </span>
             <div style={{ flex: 1 }} />
@@ -475,6 +551,7 @@ export function ActionCard({
               colors={colors}
               onClick={() => copyArtifact(directive)}
               flashSuccess={false}
+              disabled={nothingToSend}
               style={smallBtn}
             >{copied ? 'Copied ✓' : 'Copy'}</Button>
             <span style={{ position: 'relative', display: 'inline-flex', maxWidth: '100%' }}>
@@ -502,11 +579,29 @@ export function ActionCard({
               <Button
                 colors={colors}
                 onClick={sendToAgent}
-                disabled={sending || !project.rootPath}
+                disabled={sending || !project.rootPath || nothingToSend}
                 style={smallBtn}
               >{sending ? 'Sending…' : 'Send'}</Button>
             </Tooltip>
           </div>
+          {flow === 'waiting' && (
+            <div data-testid="prompt-waits" style={{ fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs }}>
+              The change waits until the new tracking has built a before-reading. This is its prompt for then.
+            </div>
+          )}
+          {hint && (
+            <label
+              data-testid="ship-together"
+              style={{ display: 'flex', alignItems: 'baseline', gap: space.sm, fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs }}
+            >
+              <input
+                type="checkbox"
+                checked={shipTogether}
+                onChange={(e) => setShipTogether(e.target.checked)}
+              />
+              <span>Ship together instead (one step). {SHIP_TOGETHER_LABEL}</span>
+            </label>
+          )}
           <pre style={{
             margin: 0, background: colors.bgDeeper, border: `1px solid ${colors.border}`,
             borderRadius: CARD_INNER_R, padding: space.lg, fontSize: textSize.micro, fontFamily: font.mono,
@@ -533,7 +628,7 @@ export function ActionCard({
           baseline was frozen at Start, so the card shows what is being
           tracked before it ships. On the shelf the card is a record. */}
       {identity && (lane === 'tracking' || (lane === 'actions' && identity.tracking)) && (
-        <TrackingRail identity={identity} colors={colors} />
+        <TrackingRail identity={identity} colors={colors} stepper={lane === 'tracking'} />
       )}
 
       {canArchive && (
@@ -575,6 +670,21 @@ export function ActionCard({
           <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
             Marks it in progress, so a reassessment keeps it. Sending it to an agent does the
             same; copying the prompt does not.
+          </span>
+        </div>
+      )}
+      {canStartStepTwo && (
+        <div style={{ marginTop: space.md, display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+          <Button
+            colors={colors}
+            onClick={markStarted}
+            disabled={!!moving}
+            pending={moving === 'in_progress'}
+            style={smallBtn}
+          >{moving === 'in_progress' ? 'Starting…' : 'Start step 2'}</Button>
+          <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
+            Starts the change. Sending it to an agent does the same. Grow measures it from the day
+            after it ships, against the before-reading.
           </span>
         </div>
       )}

@@ -268,6 +268,76 @@ export interface TrackingView {
   /** Why it cannot be measured automatically, when it cannot. */
   notMeasurable?: string | null;
   note?: string | null;
+  /** Measure first, then change: where a two-step action has got to. Absent
+   *  on every one-step action. */
+  twoStep?: TwoStepView | null;
+  /** The owner chose "Ship together" for an action that qualified for two
+   *  steps: these events shipped with the change, so the main metric has no
+   *  before-reading and cannot be judged; the guardrails still are. */
+  shipTogether?: string[];
+}
+
+/** Whether a pre-period holds the sample a plan needs. Mirrors
+ *  `growth::two_step::SampleCheck`. */
+export interface TwoStepSample {
+  /** Whole days read (whole weeks, at most 28). */
+  days: number;
+  value: number;
+  /** What it rests on over those days: sessions for a rate, firings for a
+   *  count. */
+  denominator: number;
+  /** The same volume per 28 days. */
+  per28Days: number;
+  /** The relative change the before-reading must be able to show. */
+  neededRel: number;
+  /** The volume per 28 days that would show it. */
+  neededPer28Days?: number | null;
+  mdeRel?: number | null;
+  met: boolean;
+}
+
+/** A two-step action's progress. Mirrors `TwoStepView` in
+ *  routes/growth_actions.rs. */
+export interface TwoStepView {
+  /** instrumenting | accruing | baseline_ready | change_started | shipped |
+   *  not_measurable */
+  phase: string;
+  /** The events step 1 adds. */
+  events: string[];
+  /** Step 1's coding-agent prompt: the tracking, and no product change. */
+  step1Prompt: string;
+  /** Step 2's: the original prompt minus the tracking step 1 added. */
+  changePrompt: string;
+  step1ShippedAt?: string | null;
+  /** git | self | event */
+  step1VerifiedBy?: string | null;
+  step1Detail?: string | null;
+  /** Human firings of the new events since Start. */
+  eventsSoFar?: number;
+  /** `YYYY-MM-DD`: the first whole day every new event was arriving. */
+  arrivingFrom?: string | null;
+  daysArriving?: number;
+  /** Whole days still needed before a before-reading may be frozen. */
+  daysToGo?: number;
+  minDays?: number;
+  sample?: TwoStepSample | null;
+  /** `YYYY-MM-DD`: it ends "not measurable" then if nothing has arrived. */
+  givesUpOn?: string | null;
+  /** `YYYY-MM-DD`: the before-reading is frozen by then, sample or not. */
+  readyBy?: string | null;
+  baselineReadyAt?: string | null;
+  belowMinimumSample?: boolean;
+  step2StartedAt?: string | null;
+  endedReason?: string | null;
+}
+
+/** On a suggestion whose main metric reads an event the site has not sent in
+ *  the last 28 days: Start makes it two steps unless the owner ships them
+ *  together. Mirrors `MeasureFirstView`. */
+export interface MeasureFirstView {
+  events: string[];
+  metricLabel: string;
+  step1Prompt: string;
 }
 
 /** Grow's predicted lift graded against the measured outcome. Mirrors
@@ -806,6 +876,10 @@ export interface GrowthAction {
   /** Actions already being measured on pages this one would also change.
    *  Shipping it now would confound both. */
   overlap?: OverlapWarning[];
+  /** On a suggestion whose main metric reads an event the site does not send
+   *  yet: Start makes it two steps — the tracking first, the change once there
+   *  is a before-reading. */
+  measureFirst?: MeasureFirstView | null;
 }
 
 export interface GrowthActionsData {

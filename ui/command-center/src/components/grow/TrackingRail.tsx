@@ -19,6 +19,8 @@ import {
 import type { ActionIdentity, TrackingView } from './growTypes';
 import { growLabel } from './growChrome';
 import { CARD_INNER_R } from './growGeometry';
+import { TwoStepStepper } from './TwoStepStepper';
+import { SHIP_TOGETHER_LABEL, eventNames } from './twoStep';
 
 /**
  * The measurement rail on a Tracking card: the frozen baseline, and how far
@@ -30,7 +32,15 @@ import { CARD_INNER_R } from './growGeometry';
  * reported yet. An empty outcome list with no rail reads as "the measurement
  * found nothing"; the truth is almost always "it is not due until the 26th".
  */
-export function TrackingRail({ identity, colors }: { identity: ActionIdentity; colors: ThemeColors }) {
+export function TrackingRail({
+  identity, colors, stepper = true,
+}: {
+  identity: ActionIdentity;
+  colors: ThemeColors;
+  /** Render the two-step stepper here. False where the card face already
+   *  shows it, so an open card does not say the same thing twice. */
+  stepper?: boolean;
+}) {
   const metric = identity.targetMetric ?? identity.baseline?.metric ?? null;
   const progress = windowProgress(identity);
   const shipped = !!identity.verifiedBy;
@@ -77,6 +87,10 @@ export function TrackingRail({ identity, colors }: { identity: ActionIdentity; c
         <span style={{ fontSize: textSize.micro, color: colors.textDim, lineHeight: 1.5 }}>
           {identity.verifiedDetail}
         </span>
+      )}
+
+      {stepper && identity.tracking?.twoStep && (
+        <TwoStepStepper identity={identity} colors={colors} />
       )}
 
       {identity.tracking && (
@@ -202,6 +216,14 @@ export function TrackingState({
           : 'Not shipped yet. The measurement windows start the day after it is verified as shipped.'}
       </span>
       {tracking.note && <span style={line}>{tracking.note}</span>}
+      {(tracking.shipTogether ?? []).length > 0 && (
+        // The escape hatch, said where the measurement is: the change and its
+        // tracking shipped together, so the main metric has nothing to be
+        // compared against.
+        <span data-testid="tracking-ship-together" style={{ ...line, color: colors.warning ?? colors.textMuted }}>
+          Shipped together with its tracking ({eventNames(tracking.shipTogether ?? [])}). {SHIP_TOGETHER_LABEL}
+        </span>
+      )}
       {waiting.length > 0 && (
         <span data-testid="tracking-waiting" style={{ ...line, color: colors.warning ?? colors.textMuted }}>
           Waiting for {waiting.map((e) => `“${e}”`).join(', ')} to arrive. Nothing is judged until
