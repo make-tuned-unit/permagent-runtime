@@ -421,6 +421,123 @@ pub fn expected_behaviour_downgrade(outcome: &ReviewOutcome, required: bool) -> 
     ))
 }
 
+/// r53 (2026-11-10, E3): the record key of an approval whose expected-behaviour
+/// check is a harness evidence check (`CHECK <n>`) that passed on the
+/// candidate.
+pub const EBC_HARNESS_CHECK_KEY: &str = "ebc_harness_check";
+
+/// r53 (E3): what an `EXPECTED_BEHAVIOUR_CHECKED` line's citation of harness
+/// evidence checks (`CHECK <n>` from `BEGIN_REQUESTED_EVIDENCE`) settles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CitedEvidenceCheck {
+    /// The line cites no harness check.
+    NoneCited,
+    /// It cites this check, which ran on the candidate and exited 0.
+    Passed(usize),
+    /// It cites only checks that did not pass: refused, failed, timed out or
+    /// never run in this review.
+    NotPassed(Vec<usize>),
+}
+
+/// Pure: the `CHECK <n>` numbers `text` names, in order, without repeats.
+fn cited_check_numbers(text: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut parts = text.split("CHECK").peekable();
+    while let Some(before) = parts.next() {
+        let Some(after) = parts.peek() else {
+            break;
+        };
+        let standalone = before
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        let digits: String = after
+            .trim_start_matches([' ', '#'])
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        if let Ok(n) = digits.parse::<usize>() {
+            if standalone && n > 0 && !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    }
+    out
+}
+
+/// Pure (r53, E3): the harness checks a reply's first
+/// `EXPECTED_BEHAVIOUR_CHECKED` line cites, checked against `passing` (this
+/// review's checks that exited 0). The whole line is read, so django-12774's
+/// Opus line ("NONE in the diff (the diff adds no test); the behaviour is
+/// confirmed only by the harness's own CHECK 1 ... → PASS") still names its
+/// check.
+pub fn cited_evidence_check(reply: &str, passing: &[usize]) -> CitedEvidenceCheck {
+    let visible = strip_reasoning_blocks(reply);
+    let cited = visible
+        .lines()
+        .find_map(|line| {
+            labeled_value(line, EXPECTED_BEHAVIOUR_LABEL)
+                .or_else(|| labeled_value(line, "EXPECTED_BEHAVIOR_CHECKED"))
+                .filter(|rest| !undecorate(rest).is_empty())
+        })
+        .map(cited_check_numbers)
+        .unwrap_or_default();
+    if cited.is_empty() {
+        return CitedEvidenceCheck::NoneCited;
+    }
+    match cited.iter().find(|n| passing.contains(n)) {
+        Some(n) => CitedEvidenceCheck::Passed(*n),
+        None => CitedEvidenceCheck::NotPassed(cited),
+    }
+}
+
+/// Pure (r53, E3): `Some(reason)` when an APPROVE cites only harness checks
+/// that did not pass and names nothing else the host can trace (its check part,
+/// with the `CHECK <n>` citations taken out, holds no quoted span or code-like
+/// word that [`ebc_untraceable_named`] finds). Such an approval is recorded as
+/// UNCERTAIN, like one that names NONE: a refused or failing check proves
+/// nothing.
+pub fn approval_rests_on_failed_checks(
+    outcome: &ReviewOutcome,
+    cited: &CitedEvidenceCheck,
+    diff: &str,
+    sources: &[String],
+) -> Option<String> {
+    let CitedEvidenceCheck::NotPassed(numbers) = cited else {
+        return None;
+    };
+    if outcome.verdict != Verdict::Approve {
+        return None;
+    }
+    let check = outcome
+        .expected_behaviour_checked
+        .as_ref()
+        .and_then(|line| line.check.as_deref())
+        .unwrap_or_default();
+    let mut rest = check.to_string();
+    for n in numbers {
+        rest = rest.replace(&format!("CHECK {n}"), " ");
+    }
+    let rest = rest.trim();
+    let names_other = rest.contains('`')
+        || rest
+            .split_whitespace()
+            .any(|w| ebc_code_like(w.trim_matches(|c: char| !c.is_ascii_alphanumeric())));
+    if names_other && ebc_untraceable_named(rest, diff, sources).is_none() {
+        return None;
+    }
+    let list = numbers
+        .iter()
+        .map(|n| format!("CHECK {n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "the reviewer approved citing the harness's {list} as the check of the issue's expected \
+         behaviour, but that check did not pass on the candidate (refused, failed, timed out or \
+         not run): an approval resting on it is recorded as UNCERTAIN"
+    ))
+}
+
 /// AM2 (b8 dschat forensics, sphinx-7985): the record key of an approval whose
 /// `EXPECTED_BEHAVIOUR_CHECKED` line named something the host cannot find. One
 /// cheap reviewer's line "cited production code, so it should have been NONE"
@@ -788,7 +905,7 @@ fn parse_verdict_value(value: &str) -> Option<Verdict> {
 /// Grammar (one per line, order-free):
 /// - `VERDICT: APPROVE|REQUEST_CHANGES|UNCERTAIN`
 /// - `CHECKED: <one line: what was examined>`
-/// - `EXPECTED_BEHAVIOUR_CHECKED: <expected behaviour> — <assertion in the diff, or NONE>` (AG4)
+/// - `EXPECTED_BEHAVIOUR_CHECKED: <expected behaviour> — <assertion in the diff, a passing CHECK n, or NONE>` (AG4; r53 E3)
 /// - `FINDING <LENS> | <summary> | <concrete failing input or path>`
 /// - `CALLSITE <symbol> | <file:line> | UPDATED|UNAFFECTED|MISSED | <note>` (E7)
 /// - `EVIDENCE_NEEDED <what it would show> | <one shell command>` (step 2b)
@@ -1790,15 +1907,15 @@ Rules:
 - If you APPROVE, you MUST still state in one line what you actually checked — a bare approval with nothing checked is not acceptable. An APPROVE does not excuse you from the CALLSITE lines below — every listed symbol and file still needs one.
 - ENTRY POINTS: if a BEGIN_TOUCHED_SYMBOLS section appears, the harness gathered, for each function, attribute or option the diff touches, its other definitions and references across the repository and the test lines that use it. Check whether EVERY entry point that exhibits the reported behaviour (each public function, command or option path that reaches it) is covered by the change. A fix on one path while another path still misbehaves is a SPEC finding citing that file:line. If you cannot tell whether every entry point is covered, the verdict is UNCERTAIN. If you have no tools, judge only from the sections you were given.
 - VERIFICATION: if BEGIN_VERIFICATION shows only smoke checks (compile, parse, import, lint, type-check), no bound verify run, or acceptance criteria that did not run, nothing has shown that the changed behaviour works. Do not APPROVE on the strength of that verification, and never on checks you were told will run later. Answer UNCERTAIN when the diff and the sections do not let you confirm the behaviour yourself. The harness enforces this: an APPROVE over such verification is recorded as UNCERTAIN.
-- ISSUE BEHAVIOUR: if the task section carries "Issue expected behaviour", a check the worker wrote is worth only what it asserts. Find the assertion or command IN THE DIFF that checks that expected behaviour at the entry points the issue names, and quote it in the EXPECTED_BEHAVIOUR_CHECKED line. If none does, write NONE there; an APPROVE with NONE is recorded as UNCERTAIN. A check that asserts the worker's own reading of the issue, or calls an internal helper instead of what the issue calls, is NONE.
+- ISSUE BEHAVIOUR: if the task section carries "Issue expected behaviour", a check the worker wrote is worth only what it asserts. Find the assertion or command IN THE DIFF that checks that expected behaviour at the entry points the issue names, and quote it in the EXPECTED_BEHAVIOUR_CHECKED line. A harness check in BEGIN_REQUESTED_EVIDENCE that exercises it and passed (RESULT: exit 0, with output that shows it) also counts: cite it as `CHECK <n>`; a refused or failing check does not. If none does, write NONE there; an APPROVE with NONE is recorded as UNCERTAIN. A check that asserts the worker's own reading of the issue, or calls an internal helper instead of what the issue calls, is NONE.
 - SCOPE: every hunk of the diff must trace to a sentence of the issue. Name each hunk that does not (an option, a branch, a behaviour the issue never asks for) in a FINDING SPEC line whose claim starts with `SCOPE:`, citing its file:line.
-- EVIDENCE: you cannot run anything, but the harness can, once. When your verdict is UNCERTAIN because nothing you were shown proves the changed behaviour works, add up to 3 EVIDENCE_NEEDED lines, each naming what it would show and ONE shell command that shows it, run from the repository root of a throwaway copy of the candidate: a test file or test name, a `python -c` or `node -e` one-liner calling the changed code, a build. No network, no package installs, no paths outside the repository, under 2 minutes each. The harness runs them and asks you again with their output in a BEGIN_REQUESTED_EVIDENCE section. Those outputs are the harness's own runs, not the author's claims: judge with them, and if they still do not settle it, answer UNCERTAIN.
+- EVIDENCE: you cannot run anything, but the harness can, once. When your verdict is UNCERTAIN because nothing you were shown proves the changed behaviour works, add up to 3 EVIDENCE_NEEDED lines, each naming what it would show and ONE shell command that shows it, run from the repository root of a throwaway copy of the candidate: a test file or test name, a `python -c` or `node -e` one-liner calling the changed code, a build. No network, no package installs, under 2 minutes each. Write any scratch file under `.evtmp/` in the repository root (e.g. `mkdir -p .evtmp && printf '...' > .evtmp/t.py && python .evtmp/t.py`): a path outside the repository, such as /tmp, is refused and the check is lost. The harness runs them and asks you again with their output in a BEGIN_REQUESTED_EVIDENCE section. Those outputs are the harness's own runs, not the author's claims: judge with them, and if they still do not settle it, answer UNCERTAIN.
 
 Output EXACTLY this block and nothing else:
 
 VERDICT: APPROVE|REQUEST_CHANGES|UNCERTAIN
 CHECKED: <one line naming what you actually examined>
-EXPECTED_BEHAVIOUR_CHECKED: <the issue's expected behaviour in one line> — <the assertion or command in the diff that checks it, or NONE> (only when the task section carries "Issue expected behaviour"; otherwise omit this line)
+EXPECTED_BEHAVIOUR_CHECKED: <the issue's expected behaviour in one line> — <the assertion or command in the diff that checks it, a passing harness CHECK <n>, or NONE> (only when the task section carries "Issue expected behaviour"; otherwise omit this line)
 FINDING <LENS> | <file:line or symbol it concerns> | <one-line claim> | <the input that fails, or the file:line that should have changed>
 CALLSITE <symbol> | <file>[:line] | UPDATED|UNAFFECTED|MISSED | <one-line note>
 EVIDENCE_NEEDED <what it would show> | <one shell command> (only with UNCERTAIN; at most 3)
@@ -6185,6 +6302,91 @@ mod tests {
             "VERDICT: REQUEST_CHANGES\nCHECKED: x\nEXPECTED_BEHAVIOUR_CHECKED: it prints 2 \u{2014} NONE",
         );
         assert_eq!(expected_behaviour_downgrade(&reject, true), None);
+    }
+
+    /// r53 (E3), django-12774: Opus approved citing the harness's CHECK 1
+    /// inside a "NONE in the diff" line; the citation is read from the whole
+    /// line and counts only when that check passed.
+    #[test]
+    fn e3_an_approval_may_cite_a_passing_harness_check() {
+        let opus = "VERDICT: APPROVE\nCHECKED: the in_bulk change and harness CHECK 1\n\
+                    EXPECTED_BEHAVIOUR_CHECKED: in_bulk() should accept a field made unique by a \
+                    UniqueConstraint \u{2014} NONE in the diff (the diff adds no test); the \
+                    behaviour is confirmed only by the harness's own CHECK 1, \
+                    `assert result[\"one\"].pk == article.pk` \u{2192} PASS";
+        assert_eq!(
+            cited_evidence_check(opus, &[1]),
+            CitedEvidenceCheck::Passed(1)
+        );
+        assert_eq!(
+            cited_evidence_check(opus, &[2]),
+            CitedEvidenceCheck::NotPassed(vec![1])
+        );
+        let plain = "VERDICT: APPROVE\nEXPECTED_BEHAVIOUR_CHECKED: it prints 2 \u{2014} CHECK 2";
+        assert_eq!(
+            cited_evidence_check(plain, &[1, 2]),
+            CitedEvidenceCheck::Passed(2)
+        );
+        // Only the EXPECTED_BEHAVIOUR_CHECKED line cites; CHECKS / RECHECK do not.
+        let elsewhere = "VERDICT: APPROVE\nCHECKED: read CHECK 1's output\n\
+                         EXPECTED_BEHAVIOUR_CHECKED: it prints 2 \u{2014} RECHECK 1 and CHECKS 1";
+        assert_eq!(
+            cited_evidence_check(elsewhere, &[1]),
+            CitedEvidenceCheck::NoneCited
+        );
+        assert_eq!(
+            cited_evidence_check("VERDICT: APPROVE\nCHECKED: x", &[1]),
+            CitedEvidenceCheck::NoneCited
+        );
+    }
+
+    /// r53 (E3): an approval resting only on a harness check that did not pass
+    /// is UNCERTAIN; one that also names a test in the diff keeps its approval
+    /// (the AM2 rule judges that part).
+    #[test]
+    fn e3_an_approval_resting_on_a_failed_check_is_uncertain() {
+        let diff = "diff --git a/tests/test_x.py b/tests/test_x.py\n+++ b/tests/test_x.py\n\
+                    +    assert_prints_two(run())\n";
+        let only = parse_review(
+            "VERDICT: APPROVE\nCHECKED: x\nEXPECTED_BEHAVIOUR_CHECKED: it prints 2 \u{2014} CHECK 2 (harness run)",
+        );
+        let not_passed = CitedEvidenceCheck::NotPassed(vec![2]);
+        let reason =
+            approval_rests_on_failed_checks(&only, &not_passed, diff, &[]).expect("downgraded");
+        assert!(
+            reason.contains("CHECK 2") && reason.contains("UNCERTAIN"),
+            "{reason}"
+        );
+        let with_test = parse_review(
+            "VERDICT: APPROVE\nCHECKED: x\nEXPECTED_BEHAVIOUR_CHECKED: it prints 2 \u{2014} \
+             `assert_prints_two(run())` and CHECK 2",
+        );
+        assert_eq!(
+            approval_rests_on_failed_checks(&with_test, &not_passed, diff, &[]),
+            None
+        );
+        assert_eq!(
+            approval_rests_on_failed_checks(&only, &CitedEvidenceCheck::Passed(2), diff, &[]),
+            None
+        );
+        let unsure = parse_review(
+            "VERDICT: UNCERTAIN\nCHECKED: x\nEXPECTED_BEHAVIOUR_CHECKED: it prints 2 \u{2014} CHECK 2",
+        );
+        assert_eq!(
+            approval_rests_on_failed_checks(&unsure, &not_passed, diff, &[]),
+            None
+        );
+    }
+
+    /// r53 (E2, E3): the reviewer is told a passing `CHECK <n>` counts, and
+    /// where scratch files go (pytest-7432's first check wrote to /tmp and was
+    /// refused).
+    #[test]
+    fn e2_e3_the_prompt_names_passing_checks_and_the_scratch_dir() {
+        assert!(REVIEW_SYSTEM_PROMPT.contains("cite it as `CHECK <n>`"));
+        assert!(REVIEW_SYSTEM_PROMPT.contains("a passing harness CHECK <n>, or NONE"));
+        assert!(REVIEW_SYSTEM_PROMPT.contains("under `.evtmp/` in the repository root"));
+        assert!(REVIEW_SYSTEM_PROMPT.contains("such as /tmp, is refused"));
     }
 
     /// AG4: a missing line on an approval, when the prompt requires it, is the

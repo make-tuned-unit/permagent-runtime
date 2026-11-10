@@ -42274,25 +42274,67 @@ struct ReviewCallContext<'a> {
     evidence: &'a ReviewEvidenceSlot,
 }
 
-/// Step 2b: the one evidence round a review run gets. Holds the rendered
-/// `REQUESTED_EVIDENCE` section once the harness has run the checks an
-/// UNCERTAIN reviewer asked for; every later reviewer of the run is shown it.
+/// Step 2b: a review run's evidence rounds. Holds every check the harness ran
+/// for an UNCERTAIN reviewer of the run, numbered in order; every later
+/// reviewer of the run is shown them (`REQUESTED_EVIDENCE`).
+///
+/// r53 (2026-11-10, E1): one round per REVIEWER, not per run. In
+/// pytest-7432 the first reviewer's round was spent on a check the jail
+/// refused, and Opus's own precise checks were never run; with one round per
+/// reviewer, at most one per ladder rung runs, within the review's time.
 #[derive(Default)]
-struct ReviewEvidenceSlot(std::sync::Mutex<Option<String>>);
+struct ReviewEvidenceSlot(std::sync::Mutex<ReviewEvidence>);
+
+#[derive(Default)]
+struct ReviewEvidence {
+    /// Every check run so far; `CHECK <n>` is `runs[n - 1]`.
+    runs: Vec<super::baseline_tests::EvidenceRun>,
+    /// The reviewers (`provider/model`) that had their round.
+    reviewers: Vec<String>,
+}
 
 impl ReviewEvidenceSlot {
+    /// The `REQUESTED_EVIDENCE` section, once any round ran.
     fn section(&self) -> Option<String> {
-        self.0.lock().ok().and_then(|slot| slot.clone())
+        let evidence = self.0.lock().ok()?;
+        (!evidence.reviewers.is_empty())
+            .then(|| super::baseline_tests::render_review_evidence(&evidence.runs))
     }
 
+    #[cfg(test)]
     fn used(&self) -> bool {
         self.section().is_some()
     }
 
-    fn fill(&self, body: String) {
-        if let Ok(mut slot) = self.0.lock() {
-            *slot = Some(body);
+    /// Whether `reviewer` already had its round.
+    fn used_by(&self, reviewer: &str) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|evidence| evidence.reviewers.iter().any(|r| r == reviewer))
+    }
+
+    /// Record `reviewer`'s round; its checks number on from the earlier ones.
+    fn add(&self, reviewer: &str, runs: &[super::baseline_tests::EvidenceRun]) {
+        if let Ok(mut evidence) = self.0.lock() {
+            evidence.reviewers.push(reviewer.to_string());
+            evidence.runs.extend(runs.iter().cloned());
         }
+    }
+
+    /// r53 (E3): the `CHECK <n>` numbers whose command ran to `exit 0`.
+    fn passing_checks(&self) -> Vec<usize> {
+        self.0
+            .lock()
+            .map(|evidence| {
+                evidence
+                    .runs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, run)| run.outcome.trim() == "exit 0")
+                    .map(|(index, _)| index + 1)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -42366,8 +42408,8 @@ async fn obtain_reviewer_round(
 /// Step 2b (Astra 2026-11-08: "UNCERTAIN: collect the identified missing
 /// evidence once; if unresolved, escalate"). A reviewer has no tools, so an
 /// UNCERTAIN often means only that nothing it was shown proves the change
-/// works. When its reply names checks (`EVIDENCE_NEEDED`) and the review run
-/// has not had its evidence round yet:
+/// works. When its reply names checks (`EVIDENCE_NEEDED`) and this reviewer
+/// has not had its evidence round in the run yet (r53: one per reviewer):
 ///
 /// 1. `collect` runs them (on a throwaway checkout of the reviewed commit,
 ///    [`super::baseline_tests::run_review_evidence`]), within what the review
@@ -42402,7 +42444,8 @@ where
         return ReviewerCallResult::Round(first);
     };
     let requests = evidence_requests_in(first.notes.as_ref());
-    if requests.is_empty() || slot.used() {
+    let reviewer = format!("{}/{}", first.provider, first.model);
+    if requests.is_empty() || slot.used_by(&reviewer) {
         return ReviewerCallResult::Round(first);
     }
     let first_reason = reason.clone();
@@ -42424,11 +42467,11 @@ where
     }
     let asked = requests.len();
     let runs = collect(requests, std::time::Instant::now() + for_checks).await;
-    slot.fill(super::baseline_tests::render_review_evidence(&runs));
+    slot.add(&reviewer, &runs);
     let record = serde_json::json!({
         "first_verdict": "UNCERTAIN",
         "first_reason": first_reason,
-        "first_reviewer": format!("{}/{}", first.provider, first.model),
+        "first_reviewer": reviewer,
         "checks_asked": asked,
         "checks_ran": runs.iter().filter(|run| run.ran()).count(),
         "checks": runs,
@@ -42677,13 +42720,51 @@ async fn obtain_reviewer_round_inner(
             serde_json::json!(reasked.unreadable),
         );
     }
+    // r53 (2026-11-10, E3): an approval may name a harness evidence check
+    // (`CHECK <n>`) as its expected-behaviour check. One that passed on the
+    // candidate keeps or restores the approval (django-12774: Opus approved
+    // on CHECK 1 → PASS and was recorded UNCERTAIN for naming no test in the
+    // diff); one resting only on checks that did not pass is UNCERTAIN.
+    let expected_behaviour_required = review_gate::prompt_requires_expected_behaviour(ctx.prompt);
+    let cited = if expected_behaviour_required {
+        review_gate::cited_evidence_check(&text, &ctx.evidence.passing_checks())
+    } else {
+        review_gate::CitedEvidenceCheck::NoneCited
+    };
+    if let review_gate::CitedEvidenceCheck::Passed(check) = &cited {
+        let outcome = crate::cost_router::parse_review(&text);
+        if matches!(round, ReviewRound::Uncertain { .. })
+            && review_gate::expected_behaviour_downgrade(&outcome, true).is_some()
+        {
+            round = ReviewRound::Approved {
+                checked: outcome.checked.clone(),
+            };
+        }
+        if matches!(round, ReviewRound::Approved { .. }) {
+            notes.insert(
+                review_gate::EBC_HARNESS_CHECK_KEY.to_string(),
+                serde_json::json!(check),
+            );
+        }
+    } else if matches!(round, ReviewRound::Approved { .. }) {
+        if let Some(reason) = review_gate::approval_rests_on_failed_checks(
+            &crate::cost_router::parse_review(&text),
+            &cited,
+            ctx.diff,
+            ctx.ebc_sources,
+        ) {
+            round = ReviewRound::Uncertain { reason };
+        }
+    }
     // AM2 (AS1: never refuses): an approval whose `EXPECTED_BEHAVIOUR_CHECKED`
     // line names something the host cannot find (in an added or test line of
     // the diff, the verification record or the issue reproducer record) stays
     // an approval; the record says so (`ebc_untraceable`) and the weak-evidence
-    // second opinion reads it. Nothing to trace against skips the rule.
+    // second opinion reads it. Nothing to trace against skips the rule. r53
+    // (E3): a passing harness check it cites is traced.
     if matches!(round, ReviewRound::Approved { .. })
-        && review_gate::prompt_requires_expected_behaviour(ctx.prompt)
+        && expected_behaviour_required
+        && !matches!(cited, review_gate::CitedEvidenceCheck::Passed(_))
     {
         if let Some((named, _note)) = review_gate::expected_behaviour_untraceable(
             &crate::cost_router::parse_review(&text),
@@ -87494,7 +87575,8 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         );
         assert!(section.contains("RESULT: refused:"), "{section}");
 
-        // Once per run: a later UNCERTAIN with checks is not run again.
+        // Once per reviewer (r53): the same reviewer's later UNCERTAIN with
+        // checks is not run again.
         let again = with_one_evidence_round(
             ReviewerCallResult::Round(step2b_uncertain_attempt(Some(step2b_requests()))),
             &slot,
@@ -87589,6 +87671,91 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert_eq!(record["second_look_failed"], "billing");
         assert_eq!(record["checks"][0]["output"], "boom");
         assert!(slot.used());
+    }
+
+    /// r53 (E1), pytest-7432: each reviewer of a run gets its own evidence
+    /// round. The first reviewer's check was refused (it wrote to /tmp); the
+    /// escalated reviewer's own checks still run, numbered on from the first
+    /// one's, every later reviewer sees them all, and the same reviewer never
+    /// gets a second round.
+    #[tokio::test]
+    async fn e1_each_reviewer_gets_its_own_evidence_round() {
+        let slot = ReviewEvidenceSlot::default();
+        let roomy = std::time::Duration::from_secs(540);
+        let approve = |provider: &'static str, model: &'static str| {
+            move || async move {
+                ReviewerCallResult::Round(ReviewAttempt {
+                    round: ReviewRound::Approved {
+                        checked: "x".to_string(),
+                    },
+                    provider: provider.to_string(),
+                    model: model.to_string(),
+                    attempts: 1,
+                    notes: None,
+                })
+            }
+        };
+        let _ = with_one_evidence_round(
+            ReviewerCallResult::Round(step2b_uncertain_attempt(Some(step2b_requests()))),
+            &slot,
+            roomy,
+            |_, _| async {
+                vec![step2b_run(
+                    "skip location",
+                    "refused: `/tmp/t.py` resolves outside the candidate checkout",
+                    "",
+                )]
+            },
+            approve("vendor-a", "small-1"),
+        )
+        .await;
+        assert!(slot.passing_checks().is_empty());
+
+        let mut opus = step2b_uncertain_attempt(Some(step2b_requests()));
+        opus.provider = "anthropic".to_string();
+        opus.model = "claude-opus-5-5".to_string();
+        let ran = with_one_evidence_round(
+            ReviewerCallResult::Round(opus.clone()),
+            &slot,
+            roomy,
+            |_, _| async {
+                vec![
+                    step2b_run("skip location", "exit 0", "SKIPPED [1] test_it.py:3"),
+                    step2b_run("xfail unchanged", "exit 1", "boom"),
+                ]
+            },
+            approve("anthropic", "claude-opus-5-5"),
+        )
+        .await;
+        assert!(matches!(
+            ran,
+            ReviewerCallResult::Round(ReviewAttempt {
+                round: ReviewRound::Approved { .. },
+                ..
+            })
+        ));
+        let section = slot.section().expect("both rounds are shown");
+        assert!(section.contains("CHECK 1: skip location"), "{section}");
+        assert!(section.contains("RESULT: refused"), "{section}");
+        assert!(section.contains("CHECK 2: skip location"), "{section}");
+        assert!(section.contains("CHECK 3: xfail unchanged"), "{section}");
+        assert_eq!(slot.passing_checks(), vec![2]);
+
+        let again = with_one_evidence_round(
+            ReviewerCallResult::Round(opus),
+            &slot,
+            roomy,
+            |_, _| async { panic!("one evidence round per reviewer") },
+            || async { panic!("no second look") },
+        )
+        .await;
+        assert!(matches!(
+            again,
+            ReviewerCallResult::Round(ReviewAttempt {
+                round: ReviewRound::Uncertain { .. },
+                ..
+            })
+        ));
     }
 
     /// O1: a reply with no verdict (tool-call markup, prose, empty) is

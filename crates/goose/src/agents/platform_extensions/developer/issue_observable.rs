@@ -129,8 +129,9 @@ impl IssueObservable {
         }
         out.push_str(
             "\nAnswer with the required EXPECTED_BEHAVIOUR_CHECKED line: the expected behaviour \
-             in one line, then the assertion or command IN THE DIFF that checks it, or NONE. A \
-             check that never calls the entry points above does not check it.",
+             in one line, then the assertion or command IN THE DIFF that checks it, a harness \
+             `CHECK <n>` that exercised it and passed, or NONE. A check that never calls the \
+             entry points above does not check it.",
         );
         Some(out)
     }
