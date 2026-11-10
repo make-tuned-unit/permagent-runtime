@@ -41798,8 +41798,15 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
     // Astra (2026-11-08): at most two reviewer escalations per goal, and a
     // review repair round does not reset them. Trial 8, GS-1 (2026-11-10): a
     // goal with no review repair round left has its REQUEST_CHANGES
-    // adjudicated by the next reviewer instead of withheld at once.
+    // adjudicated by the next reviewer instead of withheld at once. r53: so
+    // does one whose repair round the run has no room left to dispatch.
     let allowance = GoalReviewAllowance::for_goal(&card.metadata_json);
+    let allowance = if single_owner_mode() && single_owner::repair_available(&card.metadata_json) {
+        let room = acceptance_wiring::redispatch_room(pool, card).await.is_ok();
+        allowance.with_repair_room(&card.metadata_json, room)
+    } else {
+        allowance
+    };
     // AM1: a partial (over-window) review never gets a second opinion; it
     // cannot approve a landing anyway.
     let weak_evidence_note = target
@@ -43480,6 +43487,21 @@ impl GoalReviewAllowance {
             max_judgements: MAX_REVIEW_ESCALATIONS_PER_GOAL.saturating_sub(used),
             escalate_rejection: single_owner_mode() && single_owner::review_repair_spent(meta),
         }
+    }
+
+    /// r53 (2026-11-10): the goal's review repair round is unspent but the
+    /// run has no room to dispatch it (`repair_room` false: wall time, budget
+    /// or dispatch allowance, [`acceptance_wiring::redispatch_room`]). A
+    /// concrete REQUEST_CHANGES is then adjudicated by the next reviewer, as a
+    /// post-repair one is, instead of being withheld on the first reviewer's
+    /// word alone: in r53 that withheld three correct patches
+    /// (django-12273, sphinx-10673, sympy-17318). Only an APPROVE the final
+    /// adjudicator confirms can land it.
+    fn with_repair_room(mut self, meta: &serde_json::Value, repair_room: bool) -> Self {
+        if single_owner_mode() && !repair_room && single_owner::repair_available(meta) {
+            self.escalate_rejection = true;
+        }
+        self
     }
 }
 
@@ -96113,6 +96135,44 @@ mod r65a_tests {
 
         let _default = single_owner::ModeGuard::set(PipelineMode::Default);
         assert!(!GoalReviewAllowance::for_goal(&attempt_two).escalate_rejection);
+    }
+
+    /// r53 (2026-11-10): a first-attempt REQUEST_CHANGES whose repair round
+    /// the run has no room for is adjudicated by the next reviewer; with room
+    /// the repair round answers it, as before.
+    #[test]
+    fn a_rejection_with_no_room_for_its_repair_round_is_adjudicated() {
+        let mode = single_owner::ModeGuard::set(PipelineMode::SingleOwner);
+        let attempt_one = serde_json::json!({
+            "pipeline_mode": "single_owner",
+            "single_owner_attempts": 1,
+        });
+        let base = GoalReviewAllowance::for_goal(&attempt_one);
+        assert!(!base.escalate_rejection);
+        assert!(!base.with_repair_room(&attempt_one, true).escalate_rejection);
+        let no_room = base.with_repair_room(&attempt_one, false);
+        assert!(no_room.escalate_rejection);
+        assert_eq!(no_room.max_judgements, MAX_REVIEW_ESCALATIONS_PER_GOAL);
+
+        // A spent repair round is adjudicated whatever the room.
+        let attempt_two = serde_json::json!({
+            "pipeline_mode": "single_owner",
+            "single_owner_attempts": 2,
+            single_owner::REVIEW_REPAIR_KEY: {"round": 1},
+        });
+        assert!(
+            GoalReviewAllowance::for_goal(&attempt_two)
+                .with_repair_room(&attempt_two, true)
+                .escalate_rejection
+        );
+        drop(mode);
+
+        let _default = single_owner::ModeGuard::set(PipelineMode::Default);
+        assert!(
+            !GoalReviewAllowance::for_goal(&attempt_one)
+                .with_repair_room(&attempt_one, false)
+                .escalate_rejection
+        );
     }
 
     #[test]
