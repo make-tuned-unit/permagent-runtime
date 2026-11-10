@@ -106,14 +106,36 @@ pub struct Baseline {
     /// A plain sentence about how this baseline was taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Set on a two-step action's baseline (`two_step`): the first whole day
+    /// the tracking step 1 added was arriving, `YYYY-MM-DD`. Nothing before
+    /// it was measured for the main metric, so no before-window reaches past
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_period_from: Option<String>,
 }
 
 impl Baseline {
-    /// The windows this metric is judged over: retention needs two weeks.
+    /// The windows this metric is judged over: retention needs two weeks, and
+    /// a baseline read over a step-1 pre-period holds only the windows that
+    /// pre-period could fill (see [`freeze`]), so only those are judged.
     pub fn windows(&self) -> Vec<u32> {
         let min = self.metric.min_window_days();
-        WINDOW_DAYS.into_iter().filter(|d| *d >= min).collect()
+        let pre_period = self.pre_period_from.is_some() && !self.before.is_empty();
+        WINDOW_DAYS
+            .into_iter()
+            .filter(|d| *d >= min)
+            .filter(|d| !pre_period || self.before.contains_key(d))
+            .collect()
     }
+}
+
+/// The whole weeks of a pre-period that starts on `from` and ends before
+/// `excluded_day`, in days, capped at the longest window: more than that
+/// cannot enlarge any before-window.
+pub fn covered_days(from: NaiveDate, excluded_day: NaiveDate) -> u32 {
+    let days = (excluded_day - from).num_days().max(0);
+    let longest = i64::from(WINDOW_DAYS[WINDOW_DAYS.len() - 1]);
+    u32::try_from((days / 7 * 7).min(longest)).unwrap_or(0)
 }
 
 fn iso(d: NaiveDate) -> String {
@@ -123,34 +145,86 @@ fn iso(d: NaiveDate) -> String {
 /// Freeze the before-windows ending the day before `excluded_day`, which
 /// itself is in neither window (it is half before, half after whatever
 /// happened on it).
+///
+/// `covered_from` is set for a two-step action: the first whole day the
+/// tracking step 1 added was arriving. Before it the main metric read zeros
+/// that were never measured, and a before-window reaching back into them
+/// would understate the before-reading and hand the change a lift it did not
+/// make. So every metric that reads those events is read over the pre-period
+/// only:
+///
+/// * a window the pre-period's whole weeks fill is read as usual;
+/// * a longer one, for a RATE, is read over those whole weeks — a rate over
+///   fewer whole weeks is the same quantity, its weekday mix still matches,
+///   and its denominator says how much it rests on;
+/// * a longer one, for a COUNT, is left out: a total over two weeks is not
+///   comparable with one over four, and [`Baseline::windows`] then judges only
+///   the windows that were frozen;
+/// * the variance history starts at the pre-period too, so weeks of
+///   never-measured zeros cannot inflate it.
 async fn freeze(
     pool: &Pool<Sqlite>,
     project_id: &str,
     spec: &MeasureSpec,
     excluded_day: NaiveDate,
+    covered_from: Option<NaiveDate>,
 ) -> anyhow::Result<Baseline> {
     let scope = spec.scope.as_ref();
-    let not_measurable =
+    let mut not_measurable =
         metrics::unmeasurable_reason(pool, project_id, &spec.metric, scope).await?;
-    let range_for = |days: u32| DateRange {
+    let full = |days: u32| DateRange {
         start: excluded_day - Duration::days(i64::from(days)),
         end: excluded_day,
+    };
+    let cover = covered_from.map(|from| covered_days(from, excluded_day));
+    let primary_events = spec.metric.events();
+    // Does this metric read the events the pre-period was waiting for?
+    let reads_new = |metric: &TargetMetric| {
+        cover.is_some() && metric.events().iter().any(|e| primary_events.contains(e))
+    };
+    // The before-window for `days` of `metric`, or `None` when the
+    // pre-period cannot fill one honestly.
+    let range_for = |days: u32, metric: &TargetMetric| -> Option<DateRange> {
+        match cover {
+            Some(c) if reads_new(metric) && days > c => {
+                (metric.is_ratio() && c >= WINDOW_DAYS[0]).then(|| full(c))
+            }
+            _ => Some(full(days)),
+        }
     };
     // History ends where the shortest before-window begins, so the variance
     // estimate and the comparison never read the same weeks — reusing them would
     // measure the delta against a yardstick built from itself.
     let history_end = excluded_day - Duration::days(i64::from(WINDOW_DAYS[0]));
+    let history_weeks = |metric: &TargetMetric| -> u32 {
+        match covered_from {
+            Some(from) if reads_new(metric) => {
+                u32::try_from((history_end - from).num_days().max(0) / 7)
+                    .unwrap_or(0)
+                    .min(HISTORY_WEEKS)
+            }
+            _ => HISTORY_WEEKS,
+        }
+    };
+    if not_measurable.is_none() && cover.is_some_and(|c| c < WINDOW_DAYS[0]) {
+        not_measurable = Some(
+            "the new tracking has not covered a whole week before this point, so there is no \
+             before-reading of it"
+                .to_string(),
+        );
+    }
 
     let mut before = BTreeMap::new();
     let mut weekly = Vec::new();
     let mut guardrails = Vec::new();
     if not_measurable.is_none() {
         for days in WINDOW_DAYS {
-            before.insert(
-                days,
-                metrics::load_window(pool, project_id, &spec.metric, scope, range_for(days))
-                    .await?,
-            );
+            if let Some(range) = range_for(days, &spec.metric) {
+                before.insert(
+                    days,
+                    metrics::load_window(pool, project_id, &spec.metric, scope, range).await?,
+                );
+            }
         }
         weekly = metrics::weekly_history(
             pool,
@@ -158,7 +232,7 @@ async fn freeze(
             &spec.metric,
             scope,
             history_end,
-            HISTORY_WEEKS,
+            history_weeks(&spec.metric),
         )
         .await?;
         for g in &spec.guardrails {
@@ -172,11 +246,12 @@ async fn freeze(
             }
             let mut gb = BTreeMap::new();
             for days in WINDOW_DAYS {
-                gb.insert(
-                    days,
-                    metrics::load_window(pool, project_id, &g.metric, scope, range_for(days))
-                        .await?,
-                );
+                if let Some(range) = range_for(days, &g.metric) {
+                    gb.insert(
+                        days,
+                        metrics::load_window(pool, project_id, &g.metric, scope, range).await?,
+                    );
+                }
             }
             guardrails.push(FrozenGuardrail {
                 metric: g.metric.clone(),
@@ -189,7 +264,7 @@ async fn freeze(
                     &g.metric,
                     scope,
                     history_end,
-                    HISTORY_WEEKS,
+                    history_weeks(&g.metric),
                 )
                 .await?,
             });
@@ -197,7 +272,10 @@ async fn freeze(
     }
 
     let events_needed = tracking::events_needed(spec);
-    let longest = range_for(WINDOW_DAYS[WINDOW_DAYS.len() - 1]);
+    let mut longest = full(WINDOW_DAYS[WINDOW_DAYS.len() - 1]);
+    if let Some(from) = covered_from {
+        longest.start = longest.start.max(from);
+    }
     let mut events_missing_before = Vec::new();
     for event in &events_needed {
         if metrics::event_count_between(pool, project_id, event, longest).await? == 0 {
@@ -221,6 +299,7 @@ async fn freeze(
         start_gap_days: None,
         not_measurable,
         note: None,
+        pre_period_from: covered_from.map(iso),
     })
 }
 
@@ -258,8 +337,36 @@ pub async fn freeze_at_start(
     spec: &MeasureSpec,
     started_at: DateTime<Utc>,
 ) -> anyhow::Result<Baseline> {
-    let mut baseline = freeze(pool, project_id, spec, started_at.date_naive()).await?;
+    let mut baseline = freeze(pool, project_id, spec, started_at.date_naive(), None).await?;
     baseline.frozen_at_start = Some(started_at.to_rfc3339());
+    Ok(baseline)
+}
+
+/// Freeze a two-step action's before-reading once its tracking has been
+/// arriving long enough (`two_step`): the windows end the day before
+/// `excluded_day` and reach no further back than `covered_from`, the first
+/// whole day that tracking was arriving. Stored like Start's freeze — its
+/// `frozen_at_start` is this moment — so [`baseline_at_verify`] reuses it
+/// when step 2 ships, and the gap from here to the ship day is in neither
+/// window.
+pub async fn freeze_pre_period(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    spec: &MeasureSpec,
+    excluded_day: NaiveDate,
+    covered_from: NaiveDate,
+    frozen_at: DateTime<Utc>,
+) -> anyhow::Result<Baseline> {
+    let mut baseline = freeze(pool, project_id, spec, excluded_day, Some(covered_from)).await?;
+    baseline.frozen_at_start = Some(frozen_at.to_rfc3339());
+    let last = excluded_day - Duration::days(1);
+    baseline.note = Some(format!(
+        "Before-reading taken over the step-1 pre-period, {} to {}: the {} days the new tracking \
+         had been arriving before the change.",
+        iso(covered_from),
+        iso(last),
+        (excluded_day - covered_from).num_days().max(0)
+    ));
     Ok(baseline)
 }
 
@@ -299,6 +406,12 @@ pub async fn baseline_at_verify(
     let verify_day = verified_at.date_naive();
     let mut stale_note = None;
     let mut stale_gap = None;
+    // A two-step action's before-reading never reaches back before its
+    // tracking began, however late the change ships.
+    let covered_from = start
+        .as_ref()
+        .and_then(|b| b.pre_period_from.as_deref())
+        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
     if let Some(mut frozen) = start {
         let start_day = frozen
             .frozen_at_start
@@ -311,17 +424,31 @@ pub async fn baseline_at_verify(
             if same_claim && (0..=MAX_START_GAP_DAYS).contains(&gap) {
                 frozen.pivot = iso(pivot);
                 frozen.start_gap_days = Some(gap);
-                if gap > 0 {
+                let days = if gap == 1 { "" } else { "s" };
+                if let Some(from) = covered_from {
                     frozen.note = Some(format!(
-                        "Baseline frozen at Start ({}); the change shipped {gap} day{} later, and \
-                         those days are in neither window.",
+                        "Before-reading taken over the step-1 pre-period, {} to {}, once the new \
+                         tracking had been arriving long enough; the change shipped {gap} day{days} \
+                         after it was frozen, and those days are in neither window.",
+                        iso(from),
+                        iso(start_day - Duration::days(1)),
+                    ));
+                } else if gap > 0 {
+                    frozen.note = Some(format!(
+                        "Baseline frozen at Start ({}); the change shipped {gap} day{days} later, \
+                         and those days are in neither window.",
                         iso(start_day),
-                        if gap == 1 { "" } else { "s" }
                     ));
                 }
                 return Ok(frozen);
             }
-            stale_note = Some(if same_claim {
+            stale_note = Some(if same_claim && covered_from.is_some() {
+                format!(
+                    "The change shipped {gap} days after its before-reading was frozen — more \
+                     than {MAX_START_GAP_DAYS} — so the before-windows were re-read ending at the \
+                     ship day, still no earlier than the new tracking began."
+                )
+            } else if same_claim {
                 format!(
                     "Started {gap} days before it shipped — more than {MAX_START_GAP_DAYS} — so \
                      the before-windows were re-read ending at the ship day rather than at Start \
@@ -337,7 +464,7 @@ pub async fn baseline_at_verify(
             }
         }
     }
-    let mut fresh = freeze(pool, project_id, spec, verify_day).await?;
+    let mut fresh = freeze(pool, project_id, spec, verify_day, covered_from).await?;
     fresh.pivot = iso(pivot);
     fresh.note = stale_note;
     fresh.start_gap_days = stale_gap;

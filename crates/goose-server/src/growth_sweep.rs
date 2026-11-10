@@ -18,7 +18,7 @@
 //! not a grade."
 
 use crate::state::AppState;
-use permagent::growth::sweep;
+use permagent::growth::{sweep, two_step};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -65,7 +65,13 @@ fn announce(state_label: &str) {
 /// tick-rate announcement would make every open client refetch four times a
 /// day to be told nothing changed.
 fn announce_measured(report: &sweep::SweepReport) {
-    for project_id in &report.projects_judged {
+    announce_changed(&report.projects_judged);
+}
+
+/// One `project_changed(_, "growth_actions")` per project, for any pass that
+/// moved something a card shows.
+fn announce_changed(projects: &[String]) {
+    for project_id in projects {
         permagent::events::emit(permagent::events::project_changed(
             project_id,
             "growth_actions",
@@ -82,7 +88,30 @@ async fn run_once(state: &AppState) {
         }
     };
     announce("working");
-    let outcome = sweep::run(&pool, chrono::Utc::now()).await;
+    let now = chrono::Utc::now();
+    // Two-step actions first (`two_step`): step 1's tracking seen arriving, a
+    // before-reading frozen once it is ready, or the action ended when the
+    // tracking never came. Its errors never stop the measurement pass.
+    match two_step::advance(&pool, now).await {
+        Ok(staged) => {
+            if staged.step1_seen + staged.baselines_ready + staged.ended > 0 {
+                tracing::info!(
+                    target: "permagentd::growth",
+                    considered = staged.considered,
+                    step1_seen = staged.step1_seen,
+                    baselines_ready = staged.baselines_ready,
+                    ended = staged.ended,
+                    "growth two-step pass"
+                );
+            }
+            for error in &staged.errors {
+                tracing::warn!(target: "permagentd::growth", "two-step error: {error}");
+            }
+            announce_changed(&staged.projects_changed);
+        }
+        Err(e) => tracing::warn!(target: "permagentd::growth", "two-step pass failed: {e}"),
+    }
+    let outcome = sweep::run(&pool, now).await;
     announce(if outcome.is_ok() {
         "available"
     } else {

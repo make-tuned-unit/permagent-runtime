@@ -61,6 +61,10 @@ pub mod sweep;
 /// What an action is measured on from the moment the owner starts it: the
 /// claim, its scope and its guardrails (phase 4).
 pub mod tracking;
+/// Measure first, then change: an action whose main metric reads an event the
+/// site does not send yet ships its tracking first, waits for a before-reading,
+/// and only then ships the change.
+pub mod two_step;
 
 /// Self-knowledge descriptor for the measurement worker. The behavior is the
 /// daemon's nightly pass (`growth_sweep.rs`, over [`sweep::run`]); the identity

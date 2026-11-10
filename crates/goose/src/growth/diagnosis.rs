@@ -555,6 +555,35 @@ pub fn rate_mde(p: f64, n: i64, improves: Improves) -> Option<f64> {
     Some(hi)
 }
 
+/// Sessions per period a rate `p` needs before a relative change of `rel` in
+/// the improving direction is detectable: [`rate_mde`] the other way round,
+/// for saying how much sample a reading still lacks. `None` when there is no
+/// rate yet or the change leaves the rate's range.
+pub fn rate_n_needed(p: f64, rel: f64, improves: Improves) -> Option<f64> {
+    if !(0.0..1.0).contains(&p) || p == 0.0 || rel.is_nan() || rel <= 0.0 || rel.is_infinite() {
+        return None;
+    }
+    let p2 = match improves {
+        Improves::Up => p * (1.0 + rel),
+        Improves::Down => p * (1.0 - rel),
+    };
+    if !(0.0..1.0).contains(&p2) {
+        return None;
+    }
+    let n = sessions_needed(p, p2);
+    n.is_finite().then_some(n)
+}
+
+/// The mean count per period a relative change of `rel` needs before two
+/// periods can detect it: [`count_mde`] the other way round.
+pub fn count_n_needed(rel: f64) -> Option<f64> {
+    if rel.is_nan() || rel <= 0.0 || rel.is_infinite() {
+        return None;
+    }
+    let k = Z_POWER * COUNT_OVERDISPERSION;
+    Some(k * k * (2.0 + rel) / (rel * rel))
+}
+
 /// The smallest relative change in a count averaging `n` per period that two
 /// periods could detect (Poisson, with the verdicts' over-dispersion).
 pub fn count_mde(n: i64) -> Option<f64> {

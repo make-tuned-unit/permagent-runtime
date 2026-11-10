@@ -864,13 +864,18 @@ fn parse_instrumentation(v: &Value) -> Vec<InstrumentationItem> {
         .collect()
 }
 
+/// How [`instrumentation_section`] opens. A two-step action's change prompt
+/// (`two_step::change_prompt`) cuts the artifact here, because step 1 has
+/// already added the tracking this section asks for.
+pub const INSTRUMENTATION_HEADING: &str = "Measurement events to add in the same change";
+
 /// The section appended to a coding-agent prompt so the change and its
 /// measurement ship together (owner decision §12.1).
 pub fn instrumentation_section(missing: &[&InstrumentationItem]) -> String {
-    let mut out = String::from(
-        "\n\nMeasurement events to add in the same change (Grow cannot measure this action \
-         until they arrive). Send each with `permagent.event(name, props)` — server-side where \
-         the outcome happens on the server:\n",
+    let mut out = format!(
+        "\n\n{INSTRUMENTATION_HEADING} (Grow cannot measure this action until they arrive). \
+         Send each with `permagent.event(name, props)` — server-side where the outcome happens \
+         on the server:\n",
     );
     for item in missing {
         out.push_str(&format!("- `{}`", item.event));

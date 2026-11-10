@@ -24,6 +24,7 @@ use super::power::MustNot;
 use super::recommendation::{Guardrail, MeasurementPlan};
 use super::store::GrowthActionRow;
 use super::sweep::Baseline;
+use super::two_step::TwoStep;
 use serde::{Deserialize, Serialize};
 
 /// The most guardrails one action is held to. Each is another chance for
@@ -58,19 +59,32 @@ pub struct MeasureSpec {
 
 /// `growth_actions.tracking_json`: what was frozen when the owner started
 /// the action.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackingRecord {
     /// When it was started (RFC3339).
     pub started_at: String,
     /// The baseline frozen at Start. Its `pivot` is empty until the change is
-    /// verified as shipped; the sweep never reads this copy directly.
+    /// verified as shipped; the sweep never reads this copy directly. On a
+    /// two-step action it is replaced, once the new tracking has been arriving
+    /// long enough, by the before-reading of that pre-period.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<Baseline>,
     /// Why nothing could be frozen — no computable metric, or one this site
     /// cannot read yet. The card says so instead of promising a verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_measurable: Option<String>,
+    /// Measure first, then change: the main metric reads an event the site
+    /// did not send before Start, so the tracking ships first and the change
+    /// waits for a before-reading (`two_step`). Absent on every one-step
+    /// action, including all started before this existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub two_step: Option<TwoStep>,
+    /// The owner chose "Ship together" for an action that qualified for two
+    /// steps: these events ship with the change, so the main metric has no
+    /// before-reading and cannot be judged; the guardrails still are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ship_together: Option<Vec<String>>,
 }
 
 /// The row's phase-3 measurement plan, when it has one that parses.

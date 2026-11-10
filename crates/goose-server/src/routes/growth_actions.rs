@@ -48,6 +48,7 @@ use permagent::growth::spend::{CallSpend, SpendMeter};
 use permagent::growth::store::{self as growth_store, ActionDetail, ActionSeed, OutcomeDetail};
 use permagent::growth::sweep::{self, Baseline};
 use permagent::growth::tracking::{self, TrackingRecord};
+use permagent::growth::two_step::{self, Phase as TwoStepPhase, TwoStep};
 use permagent::projects::{self, Project, UpdateProject};
 use permagent::providers::base::Usage;
 use permagent::session::SessionManager;
@@ -256,6 +257,87 @@ pub struct TrackingView {
     pub not_measurable: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Measure first, then change: where a two-step action has got to.
+    /// Absent on every one-step action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub two_step: Option<TwoStepView>,
+    /// The owner chose "Ship together" for an action that qualified for two
+    /// steps: these events shipped with the change, so the main metric has no
+    /// before-reading and cannot be judged; the guardrails still are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ship_together: Vec<String>,
+}
+
+/// A two-step action's progress, as the card's stepper renders it: the
+/// tracking shipped and arriving, the before-reading frozen, the change
+/// started, then phase 4's measurement. Every figure is read on the server.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TwoStepView {
+    /// instrumenting | accruing | baseline_ready | change_started | shipped |
+    /// not_measurable.
+    pub phase: String,
+    /// The events step 1 adds.
+    pub events: Vec<String>,
+    /// Step 1's coding-agent prompt: the tracking, and no product change.
+    pub step1_prompt: String,
+    /// Step 2's: the original prompt minus the tracking step 1 added.
+    pub change_prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step1_shipped_at: Option<String>,
+    /// git | self | event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step1_verified_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step1_detail: Option<String>,
+    /// Human firings of the new events since Start.
+    #[serde(default)]
+    pub events_so_far: i64,
+    /// The first whole day every new event was arriving, `YYYY-MM-DD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arriving_from: Option<String>,
+    #[serde(default)]
+    pub days_arriving: i64,
+    /// Whole days still needed before a before-reading may be frozen.
+    #[serde(default)]
+    pub days_to_go: i64,
+    /// The whole days of arrivals a before-reading needs.
+    #[serde(default)]
+    pub min_days: i64,
+    /// The pre-period's sample against the minimum the plan needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample: Option<two_step::SampleCheck>,
+    /// The day it ends "not measurable" if the tracking has still not
+    /// arrived, `YYYY-MM-DD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gives_up_on: Option<String>,
+    /// The day the before-reading is frozen at the latest, sample or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_ready_at: Option<String>,
+    /// Frozen at the four-week cap without the minimum sample.
+    #[serde(default)]
+    pub below_minimum_sample: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step2_started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_reason: Option<String>,
+}
+
+/// On a suggestion whose main metric reads an event this site has not sent
+/// in the last 28 days: Start makes it two steps — the tracking first, the
+/// change once there is a before-reading — unless the owner ships them
+/// together.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MeasureFirstView {
+    /// The events step 1 would add.
+    pub events: Vec<String>,
+    /// The main metric, as a sentence names it.
+    pub metric_label: String,
+    /// Step 1's coding-agent prompt.
+    pub step1_prompt: String,
 }
 
 /// Another action already being measured on pages this one would also
@@ -765,6 +847,10 @@ pub struct GrowthAction {
     /// Shipping it now would confound both, so the card says so.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlap: Vec<OverlapWarning>,
+    /// On a suggestion whose main metric reads an event the site does not
+    /// send yet: Start makes it two steps (`two_step`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measure_first: Option<MeasureFirstView>,
     /// The durable columns a fresh recommendation is written with. Never on
     /// the wire: the fields above are its rendering.
     #[serde(skip)]
@@ -1374,6 +1460,18 @@ async fn render_board(
         })
         .collect();
 
+    // Which suggestions Start would make two steps: read once per board, and
+    // only when there is a suggestion to ask about.
+    let mut hints: Option<(BTreeSet<String>, Option<String>)> = None;
+    if rows
+        .iter()
+        .any(|row| row.status == growth_store::STATUS_SUGGESTED)
+    {
+        if let Some(sent) = sent_events(pool, project_id).await {
+            hints = Some((sent, project_goal_event(pool, project_id).await));
+        }
+    }
+
     let mut active: Vec<(u8, usize, GrowthAction)> = Vec::new();
     let mut tracking: Vec<(u8, usize, GrowthAction)> = Vec::new();
     let mut archived: Vec<GrowthAction> = Vec::new();
@@ -1406,6 +1504,11 @@ async fn render_board(
                 | growth_store::STATUS_DONE
         ) {
             action.overlap = overlap_warnings(&row, &measuring);
+        }
+        if row.status == growth_store::STATUS_SUGGESTED {
+            if let Some((sent, goal)) = hints.as_ref() {
+                action.measure_first = measure_first_hint(&row, goal.as_deref(), sent);
+            }
         }
         // Four lists, because the user needs four different things from them:
         // work still asking for a decision, work whose effect is being
@@ -1485,6 +1588,63 @@ fn prospective_scope(row: &growth_store::GrowthActionRow) -> Option<MetricScope>
     })
 }
 
+/// The event names this site sent in the 28 days before today — the window
+/// Start's freeze checks a plan's events against (`events_missing_before`),
+/// so the card's hint and the Start decision ask the same question. `None`
+/// when it cannot be read: no hint beats a hint built on an empty set, which
+/// would call every event missing.
+async fn sent_events(pool: &Pool<Sqlite>, project_id: &str) -> Option<BTreeSet<String>> {
+    let today = chrono::Utc::now().date_naive();
+    let since = today - chrono::Duration::days(28);
+    sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT name FROM analytics_events
+          WHERE project_id = ?1 AND kind = 'event' AND is_bot = 0 AND name IS NOT NULL
+            AND date(created_at) >= ?2 AND date(created_at) < ?3",
+    )
+    .bind(project_id)
+    .bind(since.format("%Y-%m-%d").to_string())
+    .bind(today.format("%Y-%m-%d").to_string())
+    .fetch_all(pool)
+    .await
+    .ok()
+    .map(|names| names.into_iter().collect())
+}
+
+/// The site's goal event, for a conversion plan that names none.
+async fn project_goal_event(pool: &Pool<Sqlite>, project_id: &str) -> Option<String> {
+    projects::get_project_by_id_or_slug(pool, project_id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|project| goal_event(&project))
+}
+
+/// Would Start make this suggestion two steps? Its main metric, resolved the
+/// way Start resolves it (`tracking::spec_for`), against what the site sent.
+fn measure_first_hint(
+    row: &growth_store::GrowthActionRow,
+    goal: Option<&str>,
+    sent: &BTreeSet<String>,
+) -> Option<MeasureFirstView> {
+    let spec = tracking::spec_for(row, goal).ok()?;
+    let events = two_step::hint_events(row, &spec.metric, sent);
+    if events.is_empty() {
+        return None;
+    }
+    let items: Vec<InstrumentationItem> =
+        json_col(row.instrumentation_json.as_deref()).unwrap_or_default();
+    Some(MeasureFirstView {
+        metric_label: spec.metric.label(),
+        step1_prompt: two_step::instrument_prompt(
+            &spec.metric,
+            &events,
+            &items,
+            spec.scope.as_ref(),
+        ),
+        events,
+    })
+}
+
 /// Every action being measured on pages this one would also change
 /// (investigation §7.5, "serialise per scope"): shipping it now would make
 /// both unattributable, and the card says so rather than letting it happen
@@ -1561,6 +1721,7 @@ async fn board_action(
         quick_wins: json_col(row.quick_wins_json.as_deref()).unwrap_or_default(),
         flags: doc_vec("flags"),
         overlap: Vec::new(),
+        measure_first: None,
         detail: None,
         title: row.title.clone(),
         evidence: prose_evidence
@@ -1811,6 +1972,7 @@ fn action_from(rec: &recommendation::Recommendation, d: &Diagnosis) -> GrowthAct
         quick_wins: rec.quick_wins.clone(),
         flags: rec.flags.clone(),
         overlap: Vec::new(),
+        measure_first: None,
         detail: Some(rec.detail(d)),
     }
 }
@@ -2812,6 +2974,15 @@ pub struct StatusRequest {
     pub target_metric: Option<String>,
     /// up | down.
     pub target_dir: Option<String>,
+    /// "Ship together": start an action that qualifies for two steps as one
+    /// anyway — the change and its tracking at once, with no before-reading
+    /// for the main metric. Ignored for an action that does not qualify.
+    #[serde(default)]
+    pub ship_together: bool,
+    /// `2` starts step 2 of a two-step action, the change itself, once its
+    /// before-reading is frozen (`two_step`).
+    #[serde(default)]
+    pub step: Option<u8>,
 }
 
 /// Parse a pre-registration, or explain why it is not one.
@@ -2997,6 +3168,24 @@ async fn set_action_status(
     reject_pointless_archive(&action, &body.status)?;
     reject_lifecycle_move(&action, &body.status)?;
 
+    // Step 2 of a two-step action: the change itself, once there is a
+    // before-reading. The row stays `in_progress`; only its tracking moves.
+    if body.step == Some(2) {
+        if body.status != growth_store::STATUS_IN_PROGRESS {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Step 2 is started with status in_progress.".to_string(),
+            )
+                .into());
+        }
+        let updated = start_step_two(&pool, &project, &action).await?;
+        permagent::events::emit(permagent::events::project_changed(
+            &project.id,
+            "growth_actions",
+        ));
+        return Ok(Json(identity_of(&pool, &updated).await));
+    }
+
     let will_have_target =
         target.is_some() || (action.target_metric.is_some() && action.target_dir.is_some());
     if body.status == growth_store::STATUS_DONE && !will_have_target {
@@ -3021,7 +3210,7 @@ async fn set_action_status(
     // action is measured on now, not when it is later verified. Only the
     // first start; a re-send is an idempotent retry and must not move it.
     if body.status == growth_store::STATUS_IN_PROGRESS && action.tracking_json.is_none() {
-        match start_tracking(&pool, &project, &updated).await {
+        match start_tracking_as(&pool, &project, &updated, body.ship_together).await {
             Ok(Some(row)) => updated = row,
             Ok(None) => {}
             // The start itself stands: it is what protects the card from a
@@ -3055,10 +3244,26 @@ fn goal_event(project: &Project) -> Option<String> {
 /// and the before-windows read ending the day before Start. An action with
 /// nothing computable is still recorded — with the reason — so its card
 /// says it will not get an automatic verdict rather than promising one.
+#[cfg(test)]
 async fn start_tracking(
     pool: &Pool<Sqlite>,
     project: &Project,
     row: &growth_store::GrowthActionRow,
+) -> anyhow::Result<Option<growth_store::GrowthActionRow>> {
+    start_tracking_as(pool, project, row, false).await
+}
+
+/// `start_tracking`, deciding measure-first: an action whose main metric
+/// reads an event that never fired in the 28 days before Start becomes two
+/// steps (`two_step`) — the tracking first, the change once there is a
+/// before-reading — unless the owner chose `ship_together`, which keeps the
+/// one-step flow and records that its main metric has no before-reading.
+/// Every other action is started exactly as before.
+async fn start_tracking_as(
+    pool: &Pool<Sqlite>,
+    project: &Project,
+    row: &growth_store::GrowthActionRow,
+    ship_together: bool,
 ) -> anyhow::Result<Option<growth_store::GrowthActionRow>> {
     let started_at = row
         .started_at
@@ -3075,11 +3280,25 @@ async fn start_tracking(
                 .scope
                 .as_ref()
                 .and_then(|scope| serde_json::to_string(scope).ok());
+            let measure_first = two_step::qualifying_events(row, &baseline);
+            let (staged, shipped_together) = match (measure_first.is_empty(), ship_together) {
+                (true, _) => (None, None),
+                (false, true) => (None, Some(measure_first)),
+                (false, false) => (
+                    Some(TwoStep::begin(
+                        measure_first,
+                        two_step::plan_target(row, &spec.metric, goal.as_deref()),
+                    )),
+                    None,
+                ),
+            };
             (
                 TrackingRecord {
                     started_at: started_at.to_rfc3339(),
                     not_measurable: baseline.not_measurable.clone(),
                     baseline: Some(baseline),
+                    two_step: staged,
+                    ship_together: shipped_together,
                 },
                 Some((spec.metric, spec.dir)),
                 scope_json,
@@ -3090,6 +3309,7 @@ async fn start_tracking(
                 started_at: started_at.to_rfc3339(),
                 baseline: None,
                 not_measurable: Some(format!("Not measured automatically: {reason}.")),
+                ..Default::default()
             },
             None,
             None,
@@ -3105,6 +3325,121 @@ async fn start_tracking(
         scope_json.as_deref(),
     )
     .await
+}
+
+/// Move a two-step action's tracking along, compare-and-swap: written only if
+/// nobody (the sweep, a second window) moved it since `action` was read.
+async fn swap_two_step(
+    pool: &Pool<Sqlite>,
+    project: &Project,
+    action: &growth_store::GrowthActionRow,
+    change: impl FnOnce(&mut TwoStep) -> Result<(), String>,
+) -> Result<growth_store::GrowthActionRow, ApiError> {
+    let raw = action.tracking_json.clone().unwrap_or_default();
+    let not_two_step = || {
+        (
+            StatusCode::CONFLICT,
+            "This action is not a two-step action, so it has no step 2.".to_string(),
+        )
+    };
+    let mut record: TrackingRecord = json_col(Some(raw.as_str())).ok_or_else(not_two_step)?;
+    let mut two = record.two_step.clone().ok_or_else(not_two_step)?;
+    change(&mut two).map_err(|reason| (StatusCode::CONFLICT, reason))?;
+    record.two_step = Some(two);
+    let encoded = serde_json::to_string(&record)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let written = growth_store::swap_tracking(pool, &project.id, &action.id, &raw, &encoded)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !written {
+        return Err((
+            StatusCode::CONFLICT,
+            "This action moved on while you were looking at it. Reload it and try again."
+                .to_string(),
+        )
+            .into());
+    }
+    let row = growth_store::get(pool, &project.id, &action.id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or((StatusCode::NOT_FOUND, "unknown action".to_string()))?;
+    Ok(row)
+}
+
+/// Step 2 of a two-step action: the owner starts the change itself. Refused,
+/// with the reason, until the before-reading is frozen — the change shipped
+/// any earlier would have no before-reading, which is the whole point of
+/// measuring first. A second start is a retry and moves nothing.
+async fn start_step_two(
+    pool: &Pool<Sqlite>,
+    project: &Project,
+    action: &growth_store::GrowthActionRow,
+) -> Result<growth_store::GrowthActionRow, ApiError> {
+    let now = chrono::Utc::now().to_rfc3339();
+    swap_two_step(pool, project, action, |two| two.start_step2(&now)).await
+}
+
+/// Step 1's verify: are the new tracking events in the code? A pass records
+/// step 1 as shipped — which starts the 14-day clock for the events to
+/// arrive — and nothing else: `verified_at` stays empty, because it is the
+/// pivot the measurement windows are read from and the change has not
+/// shipped. The owner's word stands in when nothing can be read.
+async fn verify_step_one(
+    pool: &Pool<Sqlite>,
+    project: &Project,
+    action: &growth_store::GrowthActionRow,
+    events: &[String],
+    self_attested: bool,
+) -> Result<VerifyResponse, ApiError> {
+    let outcome = growth_verify::verify_instrumentation(project, events, self_attested).await;
+    let Some(verified_by) = outcome.verified_by else {
+        return Ok(VerifyResponse {
+            verified: false,
+            identity: identity_of(pool, action).await,
+            checks: outcome.checks,
+            baseline: None,
+            reason: Some(
+                "Step 1 is not confirmed yet: Grow looks for the new events in this project's \
+                 code. If the tracking did land, re-send with selfAttested: true and the card \
+                 will say it was your word. Either way the change waits for the before-reading."
+                    .to_string(),
+            ),
+        });
+    };
+    let now = chrono::Utc::now().to_rfc3339();
+    let detail = outcome.detail.clone();
+    let updated = swap_two_step(pool, project, action, |two| {
+        two.step1_shipped(&now, verified_by, detail);
+        Ok(())
+    })
+    .await?;
+    Ok(VerifyResponse {
+        verified: true,
+        identity: identity_of(pool, &updated).await,
+        checks: outcome.checks,
+        baseline: None,
+        reason: Some(
+            "Step 1 confirmed: the tracking is in the code. Grow now waits for it to arrive, and \
+             the change waits for the before-reading."
+                .to_string(),
+        ),
+    })
+}
+
+/// The row a step-2 verify checks: the action as it is, but with its
+/// `created_at` moved to when the change was started, so the commit check
+/// credits only the change's own work — never step 1's tracking commit.
+fn step_two_subject(
+    action: &growth_store::GrowthActionRow,
+    two: Option<&TwoStep>,
+) -> growth_store::GrowthActionRow {
+    match two.and_then(TwoStep::change_since) {
+        Some(since) => growth_store::GrowthActionRow {
+            created_at: since.to_string(),
+            ..action.clone()
+        },
+        None => action.clone(),
+    }
 }
 
 /// Put a verified action back on the board as a suggestion.
@@ -3223,6 +3558,51 @@ async fn verify_action(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or((StatusCode::NOT_FOUND, "unknown action".to_string()))?;
 
+    // A two-step action is verified one step at a time (`two_step`): step 1
+    // by its tracking being in the code; nothing while that tracking builds
+    // a before-reading; step 2 — the change — by the path below, against the
+    // before-reading step 1 made.
+    let two = json_col::<TrackingRecord>(action.tracking_json.as_deref())
+        .and_then(|record| record.two_step);
+    if let Some(two) = two.as_ref() {
+        match two.phase {
+            TwoStepPhase::Instrumenting => {
+                let reply =
+                    verify_step_one(&pool, &project, &action, &two.events, body.self_attested)
+                        .await?;
+                if reply.verified {
+                    permagent::events::emit(permagent::events::project_changed(
+                        &project.id,
+                        "growth_actions",
+                    ));
+                }
+                return Ok(Json(reply));
+            }
+            TwoStepPhase::Accruing => {
+                return Err((
+                    StatusCode::CONFLICT,
+                    "Step 1 has shipped, and the change waits until its tracking has built a \
+                     before-reading. There is nothing to verify until then."
+                        .to_string(),
+                )
+                    .into());
+            }
+            TwoStepPhase::NotMeasurable => {
+                return Err((
+                    StatusCode::CONFLICT,
+                    format!(
+                        "This action has ended: {}.",
+                        two.ended_reason
+                            .as_deref()
+                            .unwrap_or("its tracking never arrived")
+                    ),
+                )
+                    .into());
+            }
+            TwoStepPhase::BaselineReady | TwoStepPhase::ChangeStarted | TwoStepPhase::Shipped => {}
+        }
+    }
+
     // Pre-registration may arrive with the verify call, but it must exist before
     // a baseline is frozen — otherwise the metric is chosen with the outcome
     // already in view.
@@ -3259,10 +3639,13 @@ async fn verify_action(
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     }
 
+    // Step 2's commit check reads only commits since the change was started,
+    // so step 1's tracking commit cannot verify the change.
+    let subject = step_two_subject(&action, two.as_ref());
     let outcome = growth_verify::verify(
         &pool,
         &project,
-        &action,
+        &subject,
         body.expect_substring.as_deref(),
         body.self_attested,
     )
@@ -3361,6 +3744,36 @@ async fn verify_action(
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     .ok_or((StatusCode::NOT_FOUND, "unknown action".to_string()))?;
 
+    // Step 2 shipped: the two-step record says so. The measurement itself is
+    // already phase 4's, from `verified_at`; a lost race here costs only the
+    // stepper's label, which the card also reads from the verification.
+    let updated = match two.as_ref() {
+        Some(two)
+            if matches!(
+                two.phase,
+                TwoStepPhase::BaselineReady | TwoStepPhase::ChangeStarted
+            ) =>
+        {
+            match swap_two_step(&pool, &project, &updated, |two| {
+                two.change_shipped(&stamped_at);
+                Ok(())
+            })
+            .await
+            {
+                Ok(row) => row,
+                Err(ApiError(_, reason)) => {
+                    tracing::warn!(
+                        target: "permagentd::growth",
+                        "could not mark step 2 of \"{}\" shipped: {reason}",
+                        updated.title
+                    );
+                    updated
+                }
+            }
+        }
+        _ => updated,
+    };
+
     // ONE WRITER, ONE ANNOUNCEMENT (#1090). This write moves the action off the
     // Actions list and onto the Completed one — `render_board` buckets on
     // `status`, and `record_verification` has just set it to `verified` — but
@@ -3392,14 +3805,25 @@ async fn measure_now(
         .pool_clone()
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let report = sweep::run(&pool, chrono::Utc::now())
+    let now = chrono::Utc::now();
+    // Two-step actions first: a before-reading frozen now is one the
+    // measurement pass can use as soon as step 2 ships.
+    let staged = two_step::advance(&pool, now)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let report = sweep::run(&pool, now)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let mut errors = staged.errors;
+    errors.extend(report.errors);
     Ok(Json(serde_json::json!({
         "actionsConsidered": report.actions_considered,
         "windowsJudged": report.windows_judged,
         "actionsCompleted": report.actions_completed,
-        "errors": report.errors,
+        "twoStepConsidered": staged.considered,
+        "baselinesReady": staged.baselines_ready,
+        "trackingNeverArrived": staged.ended,
+        "errors": errors,
     })))
 }
 
@@ -3474,9 +3898,26 @@ async fn tracking_view(
     };
     let pivot = chrono::NaiveDate::parse_from_str(&b.pivot, "%Y-%m-%d").ok();
     let measuring = still_measuring(row);
+    let two = record.as_ref().and_then(|r| r.two_step.clone());
+    // Until a two-step action's before-reading is frozen, what Start froze
+    // read its new events as zeros nobody measured: that is not a
+    // before-reading, and the card must not show it as one. The stepper says
+    // where step 1 has got to instead.
+    let awaiting_reading = shipped.is_none()
+        && two.as_ref().is_some_and(|t| {
+            matches!(
+                t.phase,
+                TwoStepPhase::Instrumenting | TwoStepPhase::Accruing | TwoStepPhase::NotMeasurable
+            )
+        });
+    let stepper = match (record.as_ref(), two.as_ref()) {
+        (Some(record), Some(two)) => Some(two_step_view(pool, row, record, two).await),
+        _ => None,
+    };
     let mut events: Vec<EventStatus> = b
         .events_needed
         .iter()
+        .filter(|_| !awaiting_reading)
         .map(|e| EventStatus {
             event: e.clone(),
             new_with_change: b.events_missing_before.contains(e),
@@ -3519,15 +3960,21 @@ async fn tracking_view(
         baseline_frozen_at: b
             .frozen_at_start
             .clone()
-            .or_else(|| Some(b.taken_at.clone())),
-        frozen_at_start: b.frozen_at_start.is_some(),
-        baseline: b.before.iter().next_back().map(|(days, w)| BaselineWindow {
-            window_days: *days,
-            start: w.start.clone(),
-            end: w.end.clone(),
-            value: w.value,
-            denominator: w.denominator,
-        }),
+            .or_else(|| Some(b.taken_at.clone()))
+            .filter(|_| !awaiting_reading),
+        frozen_at_start: b.frozen_at_start.is_some() && !awaiting_reading,
+        baseline: b
+            .before
+            .iter()
+            .next_back()
+            .filter(|_| !awaiting_reading)
+            .map(|(days, w)| BaselineWindow {
+                window_days: *days,
+                start: w.start.clone(),
+                end: w.end.clone(),
+                value: w.value,
+                denominator: w.denominator,
+            }),
         shipped_at: shipped.as_ref().and(row.verified_at.clone()),
         measuring_from: pivot.map(|p| p.format("%Y-%m-%d").to_string()),
         start_gap_days: b.start_gap_days,
@@ -3545,8 +3992,83 @@ async fn tracking_view(
         events,
         waiting_for,
         not_measurable,
-        note: b.note.clone(),
+        note: b.note.clone().filter(|_| !awaiting_reading),
+        two_step: stepper,
+        ship_together: record
+            .as_ref()
+            .and_then(|r| r.ship_together.clone())
+            .unwrap_or_default(),
     })
+}
+
+/// A two-step action's stepper: its stored state, its two prompts, and —
+/// while step 1's tracking is still building a before-reading — the live
+/// progress the sweep would read (`two_step::read_progress`), so the card and
+/// the sweep never disagree.
+async fn two_step_view(
+    pool: &Pool<Sqlite>,
+    row: &growth_store::GrowthActionRow,
+    record: &TrackingRecord,
+    two: &TwoStep,
+) -> TwoStepView {
+    let items: Vec<InstrumentationItem> =
+        json_col(row.instrumentation_json.as_deref()).unwrap_or_default();
+    let start = record.baseline.as_ref();
+    let metric = start.map(|b| b.metric.clone()).or_else(|| {
+        row.target_metric
+            .as_deref()
+            .and_then(|m| TargetMetric::parse(m).ok())
+    });
+    let scope = start
+        .and_then(|b| b.scope.clone())
+        .or_else(|| json_col::<MetricScope>(row.target_scope.as_deref()));
+    let iso = |d: chrono::NaiveDate| d.format("%Y-%m-%d").to_string();
+    let mut view = TwoStepView {
+        phase: two.phase.as_str().to_string(),
+        events: two.events.clone(),
+        step1_prompt: metric
+            .as_ref()
+            .map(|m| two_step::instrument_prompt(m, &two.events, &items, scope.as_ref()))
+            .unwrap_or_default(),
+        change_prompt: two_step::change_prompt(
+            row.artifact.as_deref(),
+            &row.recommendation,
+            &two.events,
+        ),
+        step1_shipped_at: two.step1_shipped_at.clone(),
+        step1_verified_by: two.step1_verified_by.clone(),
+        step1_detail: two.step1_detail.clone(),
+        arriving_from: two.arriving_from.clone(),
+        min_days: two_step::MIN_ARRIVAL_DAYS,
+        sample: two.sample.clone(),
+        baseline_ready_at: two.baseline_ready_at.clone(),
+        below_minimum_sample: two.below_minimum_sample,
+        step2_started_at: two.step2_started_at.clone(),
+        ended_reason: two.ended_reason.clone(),
+        ..Default::default()
+    };
+    if matches!(
+        two.phase,
+        TwoStepPhase::Instrumenting | TwoStepPhase::Accruing
+    ) {
+        if let Ok(progress) =
+            two_step::read_progress(pool, &row.project_id, record, two, chrono::Utc::now()).await
+        {
+            view.events_so_far = progress.arrivals.iter().map(|a| a.count).sum();
+            view.arriving_from = progress.arriving_from.map(iso);
+            view.days_arriving = progress.days_arriving;
+            view.days_to_go = (two_step::MIN_ARRIVAL_DAYS - progress.days_arriving).max(0);
+            view.sample = progress.sample;
+            view.gives_up_on = progress
+                .gives_up_on
+                .filter(|_| !progress.all_arrived)
+                .map(iso);
+            view.ready_by = progress
+                .arriving_from
+                .map(|d| iso(d + chrono::Duration::days(two_step::MAX_ACCRUAL_DAYS)));
+        }
+    }
+    view
 }
 
 /// The one place an `ActionIdentity` is assembled, so the board (which reads
@@ -6898,6 +7420,305 @@ mod tests {
             let json = serde_json::to_value(&views[0]).unwrap();
             assert_eq!(json["guardrails"][0]["mustNot"], "rise");
             assert_eq!(json["primaryVerdict"], "helped");
+        }
+
+        // ── Measure first, then change (two-step actions) ───────────────────
+
+        fn conversion_plan(event: &str) -> serde_json::Value {
+            serde_json::json!({
+                "metric": "conversion_rate", "event": event, "dir": "up",
+                "scope": "page:/signup", "windows": [14, 28], "notes": []
+            })
+        }
+
+        async fn start(
+            pool: &Pool<Sqlite>,
+            project: &Project,
+            row: &growth_store::GrowthActionRow,
+            ship_together: bool,
+        ) -> growth_store::GrowthActionRow {
+            let started = growth_store::set_status(
+                pool,
+                &project.id,
+                &row.id,
+                growth_store::STATUS_IN_PROGRESS,
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            start_tracking_as(pool, project, &started, ship_together)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+
+        fn record_of(row: &growth_store::GrowthActionRow) -> TrackingRecord {
+            serde_json::from_str(row.tracking_json.as_deref().unwrap()).unwrap()
+        }
+
+        /// Which actions get two steps: a suggestion whose main metric reads
+        /// an event this site never sent is offered — and started — as two
+        /// steps. One on an event the site already sends is started exactly
+        /// as before.
+        #[tokio::test]
+        async fn a_main_metric_on_an_unsent_event_starts_as_two_steps() {
+            let pool = pool().await;
+            let project = project(&pool, "Evntally").await;
+            traffic(&pool, &project.id).await;
+            let picker = seeded(
+                &pool,
+                &project.id,
+                "Simplify the plan picker",
+                conversion_plan("plan_selected"),
+                None,
+            )
+            .await;
+            let form = seeded(
+                &pool,
+                &project.id,
+                "Shorten the signup form",
+                conversion_plan("signup_complete"),
+                None,
+            )
+            .await;
+
+            // The card says so before Start, with step 1's prompt.
+            let board = render_board(&pool, &project.id, &ActionsCache::default()).await;
+            let card = |title: &str| {
+                board
+                    .active
+                    .iter()
+                    .find(|a| a.title == title)
+                    .cloned()
+                    .unwrap()
+            };
+            let hint = card("Simplify the plan picker")
+                .measure_first
+                .expect("its main metric needs tracking first");
+            assert_eq!(hint.events, vec!["plan_selected".to_string()]);
+            assert_eq!(hint.metric_label, "conversion to plan_selected");
+            assert!(hint.step1_prompt.contains("`plan_selected`"));
+            assert!(
+                !hint.step1_prompt.contains("recommendation for"),
+                "{}",
+                hint.step1_prompt
+            );
+            assert!(card("Shorten the signup form").measure_first.is_none());
+
+            // Start: step 1.
+            let tracked = start(&pool, &project, &picker, false).await;
+            assert_eq!(tracked.status, growth_store::STATUS_IN_PROGRESS);
+            let record = record_of(&tracked);
+            let two = record.two_step.as_ref().expect("two steps");
+            assert_eq!(two.phase, TwoStepPhase::Instrumenting);
+            assert_eq!(two.events, vec!["plan_selected".to_string()]);
+            assert!(record.ship_together.is_none());
+            let view = identity_of(&pool, &tracked).await.tracking.unwrap();
+            let stepper = view.two_step.as_ref().unwrap();
+            assert_eq!(stepper.phase, "instrumenting");
+            assert!(stepper
+                .step1_prompt
+                .contains("Do not change any product behaviour"));
+            assert!(
+                stepper.change_prompt.starts_with(
+                    "In this project's repo: recommendation for Simplify the plan picker"
+                ),
+                "{}",
+                stepper.change_prompt
+            );
+            assert_eq!((stepper.days_to_go, stepper.events_so_far), (7, 0));
+            // Zeros nobody measured are not a before-reading.
+            assert!(view.baseline.is_none() && !view.frozen_at_start);
+            assert!(view.events.is_empty());
+            // The claim is pre-registered all the same.
+            assert_eq!(
+                reject_late_reregistration(&tracked, Some((TargetMetric::Sessions, TargetDir::Up)))
+                    .unwrap_err()
+                    .0,
+                StatusCode::CONFLICT
+            );
+            // The change cannot start before there is a before-reading.
+            let refused = start_step_two(&pool, &project, &tracked).await.unwrap_err();
+            assert_eq!(refused.0, StatusCode::CONFLICT);
+            assert!(
+                refused.1.contains("Step 1 has not shipped"),
+                "{}",
+                refused.1
+            );
+
+            // An event the site already sends: one step, unchanged.
+            let one = start(&pool, &project, &form, false).await;
+            let record = record_of(&one);
+            assert!(record.two_step.is_none() && record.ship_together.is_none());
+            let view = identity_of(&pool, &one).await.tracking.unwrap();
+            assert!(view.two_step.is_none() && view.ship_together.is_empty());
+            assert!(view.baseline.is_some() && view.frozen_at_start);
+        }
+
+        /// The escape hatch: "Ship together" keeps today's one-step flow, and
+        /// the card is told the main metric has no before-reading.
+        #[tokio::test]
+        async fn ship_together_keeps_one_step_and_records_why_the_main_metric_cannot_be_judged() {
+            let pool = pool().await;
+            let project = project(&pool, "Evntally").await;
+            traffic(&pool, &project.id).await;
+            let picker = seeded(
+                &pool,
+                &project.id,
+                "Simplify the plan picker",
+                conversion_plan("plan_selected"),
+                None,
+            )
+            .await;
+            let tracked = start(&pool, &project, &picker, true).await;
+            let record = record_of(&tracked);
+            assert!(record.two_step.is_none());
+            assert_eq!(
+                record.ship_together,
+                Some(vec!["plan_selected".to_string()])
+            );
+            let view = identity_of(&pool, &tracked).await.tracking.unwrap();
+            assert!(view.two_step.is_none());
+            assert_eq!(view.ship_together, vec!["plan_selected".to_string()]);
+            // Exactly the one-step freeze: the new event read as missing before.
+            let frozen = record.baseline.unwrap();
+            assert_eq!(
+                frozen.events_missing_before,
+                vec!["plan_selected".to_string()]
+            );
+            // And "Ship together" on an action that needs no new tracking is
+            // just a Start.
+            let form = seeded(
+                &pool,
+                &project.id,
+                "Shorten the signup form",
+                conversion_plan("signup_complete"),
+                None,
+            )
+            .await;
+            let plain = record_of(&start(&pool, &project, &form, true).await);
+            assert!(plain.two_step.is_none() && plain.ship_together.is_none());
+        }
+
+        fn sh(dir: &std::path::Path, cmd: &str) {
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(cmd)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{cmd}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        /// Step 1 is verified by its events being in the code and moves only
+        /// the two-step record; step 2 starts only once the before-reading is
+        /// frozen, and its commit check reads only the change's own commits.
+        #[tokio::test]
+        async fn each_step_is_verified_and_started_in_turn() {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            sh(dir, "git init -q -b main");
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(
+                dir.join("src/plans.ts"),
+                "permagent.event(\"plan_selected\", { plan });\n",
+            )
+            .unwrap();
+            sh(dir, "git add -A");
+            sh(
+                dir,
+                "git -c user.email=t@t -c user.name=t commit -q -m 'Track plan_selected'",
+            );
+            let pool = pool().await;
+            let project = permagent::projects::create_project(
+                &pool,
+                CreateProject {
+                    name: "Evntally".to_string(),
+                    root_path: Some(dir.display().to_string()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            traffic(&pool, &project.id).await;
+            let picker = seeded(
+                &pool,
+                &project.id,
+                "Simplify the plan picker",
+                conversion_plan("plan_selected"),
+                None,
+            )
+            .await;
+            let tracked = start(&pool, &project, &picker, false).await;
+
+            let reply = verify_step_one(
+                &pool,
+                &project,
+                &tracked,
+                &["plan_selected".to_string()],
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(reply.verified, "{:?}", reply.reason);
+            let stepper = reply.identity.tracking.unwrap().two_step.unwrap();
+            assert_eq!(stepper.phase, "accruing");
+            assert_eq!(stepper.step1_verified_by.as_deref(), Some("git"));
+            assert!(stepper
+                .step1_detail
+                .as_deref()
+                .unwrap()
+                .contains("src/plans.ts"));
+            let row = growth_store::get(&pool, &project.id, &picker.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(row.verified_at.is_none(), "the change has not shipped");
+            assert_eq!(row.status, growth_store::STATUS_IN_PROGRESS);
+            // Still refused: the tracking is building its before-reading.
+            assert_eq!(
+                start_step_two(&pool, &project, &row).await.unwrap_err().0,
+                StatusCode::CONFLICT
+            );
+
+            // The sweep freezes the before-reading: step 2 may start.
+            let raw = row.tracking_json.clone().unwrap();
+            let mut record = record_of(&row);
+            let mut two = record.two_step.clone().unwrap();
+            two.phase = TwoStepPhase::BaselineReady;
+            two.baseline_ready_at = Some("2026-11-01T03:00:00+00:00".to_string());
+            record.two_step = Some(two);
+            assert!(growth_store::swap_tracking(
+                &pool,
+                &project.id,
+                &row.id,
+                &raw,
+                &serde_json::to_string(&record).unwrap()
+            )
+            .await
+            .unwrap());
+            let row = growth_store::get(&pool, &project.id, &picker.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let changing = start_step_two(&pool, &project, &row).await.unwrap();
+            let two = record_of(&changing).two_step.unwrap();
+            assert_eq!(two.phase, TwoStepPhase::ChangeStarted);
+            let since = two.step2_started_at.clone().expect("recorded");
+            // A retry moves nothing.
+            let again = start_step_two(&pool, &project, &changing).await.unwrap();
+            assert_eq!(again.tracking_json, changing.tracking_json);
+            // Step 2's commit check reads only commits since the change began.
+            assert_eq!(step_two_subject(&changing, Some(&two)).created_at, since);
+            assert_eq!(
+                step_two_subject(&changing, None).created_at,
+                changing.created_at
+            );
         }
     }
 }

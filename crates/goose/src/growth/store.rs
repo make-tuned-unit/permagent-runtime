@@ -1270,6 +1270,52 @@ pub async fn record_tracking(
     get(pool, project_id, action_id).await
 }
 
+/// Rewrite `tracking_json` only while it still reads `expected`, and say
+/// whether it was written.
+///
+/// A two-step action's tracking moves after Start — step 1 verified, the
+/// before-reading frozen, step 2 started — and both the routes and the sweep
+/// write those moves. Compare-and-swap rather than a plain write, so two
+/// writers that read the same record cannot silently overwrite each other:
+/// the loser sees `false` and re-reads (the sweep on its next pass, a route
+/// by refusing with a reason). Everything [`record_tracking`] froze at Start
+/// travels inside the record unchanged.
+pub async fn swap_tracking(
+    pool: &Pool<Sqlite>,
+    project_id: &str,
+    action_id: &str,
+    expected: &str,
+    tracking_json: &str,
+) -> anyhow::Result<bool> {
+    let done = sqlx::query(
+        "UPDATE growth_actions SET tracking_json = ?4
+          WHERE project_id = ?1 AND id = ?2 AND tracking_json = ?3",
+    )
+    .bind(project_id)
+    .bind(action_id)
+    .bind(expected)
+    .bind(tracking_json)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// Started actions whose tracking carries a two-step record — the ones the
+/// sweep's two-step pass (`two_step::advance`) may have to move along. Only
+/// `in_progress`: once step 2 is verified the row is `verified` and the
+/// ordinary measurement pass takes over, and a dismissed or archived one is
+/// the owner's decision to stop.
+pub async fn two_step_candidates(pool: &Pool<Sqlite>) -> anyhow::Result<Vec<GrowthActionRow>> {
+    Ok(sqlx::query_as::<_, GrowthActionRow>(
+        "SELECT * FROM growth_actions
+          WHERE status = 'in_progress' AND tracking_json IS NOT NULL
+            AND instr(tracking_json, '\"twoStep\"') > 0
+          ORDER BY started_at",
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
 /// Store an action's graded prediction (phase 4 calibration). Rewritten
 /// whenever the sweep re-reads the final window, so a late backfill that
 /// changes the verdict changes the grade with it.

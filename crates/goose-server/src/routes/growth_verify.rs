@@ -880,6 +880,129 @@ pub async fn verify(
     }
 }
 
+/// A file where an event name means something sends it: not a lockfile or
+/// build output, and not prose, where a name can be written down without
+/// anything firing it.
+fn is_code_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    !is_noise_path(path)
+        && ![".md", ".mdx", ".txt", ".rst"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+}
+
+/// Are these events in the project's committed code, quoted the way code
+/// sends them (`'name'`, `"name"` or `` `name` ``)? Every one must be.
+async fn instrumentation_check(project: &Project, events: &[String]) -> Check {
+    const ID: &str = "tracking_in_code";
+    const LABEL: &str = "The new tracking events are in the code";
+
+    let Some(root) = project.root_path.as_deref().filter(|p| !p.is_empty()) else {
+        return fail(
+            ID,
+            LABEL,
+            "This project has no root path, so there is no code to read. Set the project's local \
+             folder, or record your word.",
+        );
+    };
+    let root = Path::new(root);
+    if git(root, &["rev-parse", "--git-dir"]).await.is_none() {
+        return fail(
+            ID,
+            LABEL,
+            format!(
+                "{} is not a git repository, so its code cannot be searched.",
+                root.display()
+            ),
+        );
+    }
+    if events.is_empty() {
+        return fail(ID, LABEL, "There are no events to look for.");
+    }
+    let mut found = Vec::new();
+    let mut missing = Vec::new();
+    for event in events {
+        let mut hits = BTreeSet::new();
+        for needle in [
+            format!("'{event}'"),
+            format!("\"{event}\""),
+            format!("`{event}`"),
+        ] {
+            match git_grep_files(root, &needle).await {
+                Some(paths) => hits.extend(paths.into_iter().filter(|p| is_code_path(p))),
+                None => {
+                    return fail(
+                        ID,
+                        LABEL,
+                        "git grep failed, so the code could not be searched.",
+                    )
+                }
+            }
+        }
+        match hits.into_iter().next() {
+            Some(path) => found.push(format!("`{event}` in {path}")),
+            None => missing.push(format!("`{event}`")),
+        }
+    }
+    if missing.is_empty() {
+        return pass(ID, LABEL, format!("Found {}.", found.join(", ")));
+    }
+    fail(
+        ID,
+        LABEL,
+        format!(
+            "{} not found in the committed code{}. Commit the tracking, and check the names are \
+             exactly these.",
+            missing.join(", "),
+            if found.is_empty() {
+                String::new()
+            } else {
+                format!(" (found {})", found.join(", "))
+            }
+        ),
+    )
+}
+
+/// Step 1 of a two-step action (`permagent::growth::two_step`): is the new
+/// tracking in the code?
+///
+/// Step 1 asks only for tracking events, so what confirms it is those events
+/// in the tree — not "some commit happened", which step 1's commit and the
+/// change's would satisfy alike. Whether they then ARRIVE is the sweep's
+/// question, and its answer can end the action "tracking never arrived". When
+/// nothing can be read, the owner's word stands in, labelled as such.
+pub async fn verify_instrumentation(
+    project: &Project,
+    events: &[String],
+    self_attested: bool,
+) -> VerifyOutcome {
+    let check = instrumentation_check(project, events).await;
+    let mut verified_by = None;
+    let mut detail = None;
+    if check.passed {
+        verified_by = Some(VERIFIED_BY_GIT);
+        detail = Some(check.detail.clone());
+    }
+    let mut checks = vec![check];
+    if verified_by.is_none() && self_attested {
+        let attestation = pass(
+            "self_attested",
+            "You told me the tracking landed",
+            "The events could not be found in the code, so this is recorded as your word. Grow \
+             still waits for them to arrive before it freezes a before-reading.",
+        );
+        detail = Some(attestation.detail.clone());
+        checks.push(attestation);
+        verified_by = Some(VERIFIED_BY_SELF);
+    }
+    VerifyOutcome {
+        verified_by,
+        commit: None,
+        detail,
+        checks,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1159,6 +1282,65 @@ mod tests {
         assert!(already_present(&project, "Rewrite the homepage hero")
             .await
             .is_none());
+    }
+
+    /// Step 1 of a two-step action is confirmed by its events being in the
+    /// code — sent from code, not merely written down in prose.
+    #[tokio::test]
+    async fn step_one_is_confirmed_by_the_events_being_in_the_code() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        sh(dir, "git init -q -b main");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("README.md"),
+            "We will send `signup_complete` soon.\n",
+        )
+        .unwrap();
+        sh(dir, "git add -A");
+        sh(
+            dir,
+            "git -c user.email=t@t -c user.name=t commit -q -m init",
+        );
+        let project = project_at(dir);
+        let events = vec!["signup_complete".to_string()];
+
+        let prose_only = verify_instrumentation(&project, &events, false).await;
+        assert!(prose_only.verified_by.is_none());
+        assert!(
+            prose_only.checks[0]
+                .detail
+                .contains("`signup_complete` not found"),
+            "{}",
+            prose_only.checks[0].detail
+        );
+
+        std::fs::write(
+            dir.join("src/signup.ts"),
+            "permagent.event('signup_complete', { plan });\n",
+        )
+        .unwrap();
+        sh(dir, "git add -A");
+        sh(
+            dir,
+            "git -c user.email=t@t -c user.name=t commit -q -m 'Track signup_complete'",
+        );
+        let shipped = verify_instrumentation(&project, &events, false).await;
+        assert_eq!(shipped.verified_by, Some(VERIFIED_BY_GIT));
+        assert!(
+            shipped.detail.as_deref().unwrap().contains("src/signup.ts"),
+            "{:?}",
+            shipped.detail
+        );
+
+        // Nothing to read: the owner's word stands in, labelled.
+        let nowhere = permagent::projects::Project {
+            root_path: None,
+            ..project_at(dir)
+        };
+        let attested = verify_instrumentation(&nowhere, &events, true).await;
+        assert_eq!(attested.verified_by, Some(VERIFIED_BY_SELF));
+        assert!(!attested.checks[0].passed);
     }
 
     #[tokio::test]
