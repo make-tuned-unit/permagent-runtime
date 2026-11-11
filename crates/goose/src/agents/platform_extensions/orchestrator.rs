@@ -42345,7 +42345,9 @@ impl ReviewEvidenceSlot {
         }
     }
 
-    /// r53 (E3): the `CHECK <n>` numbers whose command ran to `exit 0`.
+    /// r53 (E3): the `CHECK <n>` numbers whose command ran to `exit 0` and
+    /// showed output. r54 (django-12273): a check that printed nothing (it
+    /// only wrote a scratch file) shows nothing about the behaviour.
     fn passing_checks(&self) -> Vec<usize> {
         self.0
             .lock()
@@ -42354,7 +42356,7 @@ impl ReviewEvidenceSlot {
                     .runs
                     .iter()
                     .enumerate()
-                    .filter(|(_, run)| run.outcome.trim() == "exit 0")
+                    .filter(|(_, run)| check_run_passed_with_output(run))
                     .map(|(index, _)| index + 1)
                     .collect()
             })
@@ -42840,6 +42842,36 @@ async fn obtain_reviewer_round_inner(
     } else {
         review_gate::CitedEvidenceCheck::NoneCited
     };
+    let final_rung = is_last_on_review_ladder(
+        configured_review_escalation_ladder().as_deref(),
+        provider,
+        model,
+    );
+    // Precision guard (r54, django-12273): MiniMax approved citing a harness
+    // CHECK that had only written a scratch file (exit 0, no output), and a
+    // wrong fix landed. Only the final rung's approval may rest on a harness
+    // check. Below it, an approval resting only on one is UNCERTAIN, and the
+    // ladder asks the next reviewer; one that also names something traceable
+    // keeps the AM2 rule as before E3.
+    let cited = match cited {
+        review_gate::CitedEvidenceCheck::Passed(n) if !final_rung => {
+            if matches!(round, ReviewRound::Approved { .. })
+                && review_gate::approval_rests_on_failed_checks(
+                    &crate::cost_router::parse_review(&text),
+                    &review_gate::CitedEvidenceCheck::NotPassed(vec![n]),
+                    ctx.diff,
+                    ctx.ebc_sources,
+                )
+                .is_some()
+            {
+                round = ReviewRound::Uncertain {
+                    reason: below_final_rung_check_citation_reason(n),
+                };
+            }
+            review_gate::CitedEvidenceCheck::NoneCited
+        }
+        other => other,
+    };
     if let review_gate::CitedEvidenceCheck::Passed(check) = &cited {
         let outcome = crate::cost_router::parse_review(&text);
         // Precision guard: only the ladder's final rung has its approval
@@ -42848,11 +42880,7 @@ async fn obtain_reviewer_round_inner(
         // ladder asks the next reviewer, as before.
         if matches!(round, ReviewRound::Uncertain { .. })
             && review_gate::expected_behaviour_downgrade(&outcome, true).is_some()
-            && is_last_on_review_ladder(
-                configured_review_escalation_ladder().as_deref(),
-                provider,
-                model,
-            )
+            && final_rung
         {
             round = ReviewRound::Approved {
                 checked: outcome.checked.clone(),
@@ -43787,6 +43815,22 @@ fn available_with_ladder(
         }
     }
     pool
+}
+
+/// Pure (r54): whether an evidence check counts as passing for an approval to
+/// rest on: it ran to `exit 0` and printed something.
+fn check_run_passed_with_output(run: &super::baseline_tests::EvidenceRun) -> bool {
+    run.outcome.trim() == "exit 0" && !run.output.trim().is_empty()
+}
+
+/// Pure (r54): why an approval below the final rung that rests only on a
+/// harness check is recorded as UNCERTAIN.
+fn below_final_rung_check_citation_reason(check: usize) -> String {
+    format!(
+        "the reviewer approved citing the harness's CHECK {check} as the check of the issue's \
+         expected behaviour; only the final reviewer's approval may rest on a harness check, so \
+         this one is recorded as UNCERTAIN and the next reviewer is asked"
+    )
 }
 
 /// Pure: whether `(provider, model)` is the last entry of the configured
@@ -95888,6 +95932,31 @@ mod r65a_tests {
         .await;
         assert_eq!(seen, Some(FirstByteWindow::Secs(timeout)));
         assert!(timeout.as_secs() > DEFAULT_FIRST_BYTE_SECS);
+    }
+
+    /// r54 (django-12273): a check that ran to exit 0 but printed nothing (it
+    /// only wrote a scratch file) is not one an approval may rest on; and a
+    /// reviewer below the final rung is told why its approval became
+    /// UNCERTAIN.
+    #[test]
+    fn a_silent_check_is_not_a_passing_check_for_an_approval() {
+        use crate::agents::platform_extensions::baseline_tests::EvidenceRun;
+        let run = |outcome: &str, output: &str| EvidenceRun {
+            what: "the issue's expected behaviour".to_string(),
+            command: "mkdir -p .evtmp && cat > .evtmp/m.py <<'EOF'".to_string(),
+            outcome: outcome.to_string(),
+            output: output.to_string(),
+        };
+        assert!(!check_run_passed_with_output(&run("exit 0", "")));
+        assert!(!check_run_passed_with_output(&run("exit 0", "  \n")));
+        assert!(check_run_passed_with_output(&run("exit 0", "PASS")));
+        assert!(!check_run_passed_with_output(&run(
+            "exit 1",
+            "AssertionError"
+        )));
+        let reason = below_final_rung_check_citation_reason(1);
+        assert!(reason.contains("CHECK 1"), "{reason}");
+        assert!(reason.contains("only the final reviewer"), "{reason}");
     }
 
     /// E3's precision guard: only the ladder's final rung may have an approval
