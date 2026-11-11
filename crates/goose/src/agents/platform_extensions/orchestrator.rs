@@ -94042,7 +94042,28 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                         kill.kill();
                     }
                 }
-                panic!("both workers should finish through the real drain: {drain:?}");
+                // Say where each node stopped: this has failed intermittently
+                // with B never finishing and nothing else to go on.
+                let mut nodes = Vec::new();
+                for id in [&card.id, &dependent.id] {
+                    let metadata = cards::get_card(&pool, id)
+                        .await
+                        .unwrap()
+                        .map(|node| node.metadata_json)
+                        .unwrap_or_default();
+                    nodes.push(serde_json::json!({
+                        "id": id,
+                        "state": state_of(&pool, id).await,
+                        "last_error": metadata.get("last_error"),
+                        "landing": metadata.pointer("/dispatch_evidence/landing"),
+                    }));
+                }
+                panic!(
+                    "both workers should finish through the real drain: {drain:?}; \
+                     dependent dispatches started: {}; nodes: {}",
+                    dependent_sessions.lock().unwrap().len(),
+                    serde_json::Value::Array(nodes)
+                );
             }
             assert_eq!(
                 dependent_sessions.lock().unwrap().len(),
