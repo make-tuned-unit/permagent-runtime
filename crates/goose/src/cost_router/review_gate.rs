@@ -310,6 +310,10 @@ pub struct ReviewOutcome {
     /// (`EVIDENCE_NEEDED` lines), at most [`MAX_EVIDENCE_REQUESTS`].
     #[serde(default)]
     pub evidence_requests: Vec<EvidenceRequest>,
+    /// L2: the commands a REQUEST_CHANGES reviewer gave to reproduce its
+    /// findings (`REPRO` lines), at most [`MAX_FINDING_REPROS`].
+    #[serde(default)]
+    pub finding_repros: Vec<FindingRepro>,
 }
 
 /// Step 2b (Astra 2026-11-08: "UNCERTAIN: collect the identified missing
@@ -331,6 +335,42 @@ pub const EVIDENCE_NEEDED_LABEL: &str = "EVIDENCE_NEEDED";
 /// The data section that carries the harness's runs of those checks back to
 /// the reviewer.
 pub const REQUESTED_EVIDENCE_SECTION: &str = "REQUESTED_EVIDENCE";
+
+/// L2 (r53, sympy-13031: MiniMax confirmed a REQUEST_CHANGES whose finding
+/// named a runnable failing input, `sy.Matrix.hstack(...)` "remains (0, 3)",
+/// on a patch the hidden tests pass): a command that reproduces one finding.
+/// Parsed from a `REPRO <finding number> | <one shell command>` line; the
+/// command must exit non-zero when the claimed failure occurs. The harness
+/// runs it once on the candidate before acting on the finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindingRepro {
+    /// The finding's number among the reply's `FINDING` lines, from 1.
+    pub finding: usize,
+    /// The command, run from the candidate checkout's root.
+    pub command: String,
+    /// The finding that number names.
+    pub target: ReviewFinding,
+}
+
+/// Most `REPRO` lines read from one reply; later ones are dropped.
+pub const MAX_FINDING_REPROS: usize = 3;
+/// The label of the L2 line.
+pub const REPRO_LABEL: &str = "REPRO";
+
+/// L2: whether a finding's claim is one a command can reproduce: a
+/// CORRECTNESS finding, or a SPEC finding other than a `SCOPE:` one (an
+/// untraceable hunk is not a failure a command shows).
+pub fn repro_applies_to(finding: &ReviewFinding) -> bool {
+    match finding.lens {
+        ReviewLens::Correctness => true,
+        ReviewLens::Spec => !finding
+            .summary
+            .trim_start()
+            .to_ascii_uppercase()
+            .starts_with("SCOPE"),
+        _ => false,
+    }
+}
 
 /// AG4 (b7/b6 forensics): the reviewer's answer to "which assertion in the
 /// diff checks the behaviour the issue expects". Four reviewers approved
@@ -934,6 +974,10 @@ pub fn parse_review_with_problem(raw: &str) -> (ReviewOutcome, Option<ReviewPars
     let mut call_sites: Vec<CallSiteVerdict> = Vec::new();
     let mut expected_behaviour_checked: Option<ExpectedBehaviourChecked> = None;
     let mut evidence_requests: Vec<EvidenceRequest> = Vec::new();
+    // L2: the reviewer numbers its FINDING lines as it writes them, so every
+    // one counts, read or not: slot n holds the index of finding n.
+    let mut finding_slots: Vec<Option<usize>> = Vec::new();
+    let mut repro_lines: Vec<(usize, String)> = Vec::new();
 
     let visible = strip_reasoning_blocks(raw);
     for line in visible.lines() {
@@ -961,7 +1005,11 @@ pub fn parse_review_with_problem(raw: &str) -> (ReviewOutcome, Option<ReviewPars
                 call_sites.push(v);
             }
         } else if let Some(rest) = trimmed.strip_prefix("FINDING") {
-            if let Some(f) = parse_finding(rest) {
+            let parsed = parse_finding(rest);
+            if parsed.is_some() || rest.starts_with(char::is_whitespace) {
+                finding_slots.push(parsed.as_ref().map(|_| findings.len()));
+            }
+            if let Some(f) = parsed {
                 findings.push(f);
             }
         } else if let Some(rest) = trimmed.strip_prefix(EVIDENCE_NEEDED_LABEL) {
@@ -970,8 +1018,13 @@ pub fn parse_review_with_problem(raw: &str) -> (ReviewOutcome, Option<ReviewPars
                     evidence_requests.push(request);
                 }
             }
+        } else if let Some(rest) = trimmed.strip_prefix(REPRO_LABEL) {
+            if let Some(line) = parse_repro_line(rest) {
+                repro_lines.push(line);
+            }
         }
     }
+    let finding_repros = resolve_finding_repros(repro_lines, &finding_slots, &findings);
 
     let problem = match (verdict, saw_verdict_line) {
         (Some(_), _) => None,
@@ -986,9 +1039,69 @@ pub fn parse_review_with_problem(raw: &str) -> (ReviewOutcome, Option<ReviewPars
             call_sites,
             expected_behaviour_checked,
             evidence_requests,
+            finding_repros,
         },
         problem,
     )
+}
+
+/// L2: the tail of a `REPRO <finding number> | <command>` line (an optional
+/// `:` after the label, `#` or `FINDING` before the number, backticks around
+/// the command). `None` when the label is the start of a longer word
+/// (`REPRODUCED`), the number is not a positive integer, or the command is
+/// empty.
+fn parse_repro_line(rest: &str) -> Option<(usize, String)> {
+    if rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '*' | '_'));
+    let (number, command) = rest.split_once('|')?;
+    let number = undecorate(number);
+    let number = number
+        .strip_prefix("FINDING")
+        .or_else(|| number.strip_prefix("finding"))
+        .unwrap_or(number)
+        .trim()
+        .trim_start_matches('#')
+        .trim_end_matches([':', '.', ')'])
+        .trim();
+    let number: usize = number.parse().ok().filter(|n| *n > 0)?;
+    let command = command.trim().trim_matches('`').trim().to_string();
+    (!command.is_empty()).then_some((number, command))
+}
+
+/// L2: the `REPRO` lines that name a finding a command can reproduce
+/// ([`repro_applies_to`]), in reply order: the first line per finding, at most
+/// [`MAX_FINDING_REPROS`]. A number with no finding, or one naming a FINDING
+/// line that could not be read, is dropped.
+fn resolve_finding_repros(
+    lines: Vec<(usize, String)>,
+    slots: &[Option<usize>],
+    findings: &[ReviewFinding],
+) -> Vec<FindingRepro> {
+    let mut out: Vec<FindingRepro> = Vec::new();
+    for (number, command) in lines {
+        if out.len() >= MAX_FINDING_REPROS {
+            break;
+        }
+        let Some(target) = slots
+            .get(number - 1)
+            .copied()
+            .flatten()
+            .and_then(|index| findings.get(index))
+        else {
+            continue;
+        };
+        if !repro_applies_to(target) || out.iter().any(|r| r.finding == number) {
+            continue;
+        }
+        out.push(FindingRepro {
+            finding: number,
+            command,
+            target: target.clone(),
+        });
+    }
+    out
 }
 
 /// The tail of an `EVIDENCE_NEEDED <what> | <command>` line (an optional `:`
@@ -1910,6 +2023,7 @@ Rules:
 - ISSUE BEHAVIOUR: if the task section carries "Issue expected behaviour", a check the worker wrote is worth only what it asserts. Find the assertion or command IN THE DIFF that checks that expected behaviour at the entry points the issue names, and quote it in the EXPECTED_BEHAVIOUR_CHECKED line. A harness check in BEGIN_REQUESTED_EVIDENCE that exercises it and passed (RESULT: exit 0, with output that shows it) also counts: cite it as `CHECK <n>`; a refused or failing check does not. If none does, write NONE there; an APPROVE with NONE is recorded as UNCERTAIN. A check that asserts the worker's own reading of the issue, or calls an internal helper instead of what the issue calls, is NONE.
 - SCOPE: every hunk of the diff must trace to a sentence of the issue. Name each hunk that does not (an option, a branch, a behaviour the issue never asks for) in a FINDING SPEC line whose claim starts with `SCOPE:`, citing its file:line.
 - EVIDENCE: you cannot run anything, but the harness can, once. When your verdict is UNCERTAIN because nothing you were shown proves the changed behaviour works, add up to 3 EVIDENCE_NEEDED lines, each naming what it would show and ONE shell command that shows it, run from the repository root of a throwaway copy of the candidate: a test file or test name, a `python -c` or `node -e` one-liner calling the changed code, a build. No network, no package installs, under 2 minutes each. Write any scratch file under `.evtmp/` in the repository root (e.g. `mkdir -p .evtmp && printf '...' > .evtmp/t.py && python .evtmp/t.py`): a path outside the repository, such as /tmp, is refused and the check is lost. The harness runs them and asks you again with their output in a BEGIN_REQUESTED_EVIDENCE section. Those outputs are the harness's own runs, not the author's claims: judge with them, and if they still do not settle it, answer UNCERTAIN.
+- REPRO: with REQUEST_CHANGES, a CORRECTNESS finding, or a SPEC finding that states a failing input, may carry ONE REPRO line: the finding's number (count your FINDING lines from 1, in the order you write them) and ONE shell command that, run from the repository root of a throwaway copy of the candidate, EXITS NON-ZERO when the claimed failure occurs, e.g. `python -c "import pkg; r = pkg.f(0); assert r == 6, r"`. Same limits as EVIDENCE_NEEDED: no network, no package installs, scratch files only under `.evtmp/`, under 2 minutes; at most 3. The harness runs each once on the candidate before acting on the finding: a command that exits 0 shows the failure did not occur, and that finding is set aside; a non-zero exit is recorded with its output as reproducing it, the strongest evidence a finding can carry. Make the command fail only on the claimed failure: an import error or a typo also exits non-zero and shows nothing.
 
 Output EXACTLY this block and nothing else:
 
@@ -1919,6 +2033,7 @@ EXPECTED_BEHAVIOUR_CHECKED: <the issue's expected behaviour in one line> — <th
 FINDING <LENS> | <file:line or symbol it concerns> | <one-line claim> | <the input that fails, or the file:line that should have changed>
 CALLSITE <symbol> | <file>[:line] | UPDATED|UNAFFECTED|MISSED | <one-line note>
 EVIDENCE_NEEDED <what it would show> | <one shell command> (only with UNCERTAIN; at most 3)
+REPRO <finding number> | <one shell command that exits non-zero when that finding's failure occurs> (optional, only with REQUEST_CHANGES; at most 3)
 
 Emit one FINDING line per concrete problem (zero for APPROVE). <LENS> is one of CORRECTNESS, SECURITY, PERFORMANCE, SPEC, TEST_INTEGRITY, CALL_SITE_COMPLETENESS. Emit one CALLSITE line per changed symbol per FILE named in a BEGIN_CALL_SITES section, when that section is present and lists any — the line number is optional and one line covers every site listed for that file (zero CALLSITE lines when the section is absent, empty, or says no signature changes were detected)."#;
 
@@ -2940,6 +3055,9 @@ pub enum FindingStatus {
     RefutedByHost,
     /// Cites nothing the host could find or check.
     Unsupported,
+    /// L2: the reviewer's own `REPRO` command exited 0 on the candidate: the
+    /// failure it claims did not occur.
+    RefutedByRepro,
 }
 
 impl FindingStatus {
@@ -2948,7 +3066,108 @@ impl FindingStatus {
             FindingStatus::Supported => "supported",
             FindingStatus::RefutedByHost => "refuted_by_host",
             FindingStatus::Unsupported => "unsupported",
+            FindingStatus::RefutedByRepro => "refuted_by_repro",
         }
+    }
+}
+
+/// L2: what one run of a finding's `REPRO` command came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReproResult {
+    /// Exit 0: the claimed failure did not occur. Refutes the finding.
+    NotReproduced,
+    /// A non-zero exit: the command saw the failure (or broke). The finding
+    /// stands.
+    Reproduced,
+    /// Refused, timed out, stopped, not run, or the shell could not run the
+    /// command (exit 126/127). The finding stands, as without a REPRO.
+    Inconclusive,
+}
+
+impl ReproResult {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ReproResult::NotReproduced => "not_reproduced",
+            ReproResult::Reproduced => "reproduced",
+            ReproResult::Inconclusive => "inconclusive",
+        }
+    }
+}
+
+/// L2 (pure): classify an evidence run's outcome (`exit <code>`, `timed out
+/// after <n>s`, `stopped: ...`, `refused: ...`, `not run: ...`). Only `exit 0`
+/// refutes, so a command that cannot run or crashes never refutes a finding.
+pub fn classify_repro_outcome(outcome: &str) -> ReproResult {
+    let code = outcome
+        .trim()
+        .strip_prefix("exit ")
+        .and_then(|code| code.trim().parse::<i64>().ok());
+    match code {
+        Some(0) => ReproResult::NotReproduced,
+        // The shell's own "not executable" / "command not found".
+        Some(126 | 127) | None => ReproResult::Inconclusive,
+        Some(_) => ReproResult::Reproduced,
+    }
+}
+
+/// L2: the harness's one run of a finding's `REPRO` command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FindingReproRun {
+    pub command: String,
+    /// The evidence runner's outcome (see [`classify_repro_outcome`]).
+    pub outcome: String,
+    /// The tail of its output; empty when it did not run.
+    pub output: String,
+}
+
+/// Most characters of a REPRO's output quoted in a finding line or a later
+/// reviewer's section (the record keeps the runner's full tail).
+const REPRO_OUTPUT_QUOTE_CHARS: usize = 600;
+
+impl FindingReproRun {
+    pub fn result(&self) -> ReproResult {
+        classify_repro_outcome(&self.outcome)
+    }
+
+    /// The record kept with the finding check.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "command": self.command,
+            "outcome": self.outcome,
+            "result": self.result().as_str(),
+            "output": self.output,
+        })
+    }
+
+    /// The last [`REPRO_OUTPUT_QUOTE_CHARS`] characters of the output, on
+    /// one line.
+    fn quoted_output(&self) -> String {
+        let flat = self.output.split_whitespace().collect::<Vec<_>>().join(" ");
+        let count = flat.chars().count();
+        if count <= REPRO_OUTPUT_QUOTE_CHARS {
+            flat
+        } else {
+            let tail: String = flat
+                .chars()
+                .skip(count - REPRO_OUTPUT_QUOTE_CHARS)
+                .collect();
+            format!("…{tail}")
+        }
+    }
+
+    /// One line for a finding: the command, how it ended and its output.
+    pub fn render(&self) -> String {
+        let mut line = format!(
+            "REPRO run by the harness on the candidate: `{}` → {} ({})",
+            self.command,
+            self.outcome,
+            self.result().as_str()
+        );
+        let output = self.quoted_output();
+        if !output.is_empty() {
+            line.push_str(&format!("; output: {output}"));
+        }
+        line
     }
 }
 
@@ -2960,30 +3179,89 @@ pub struct FindingCheck {
     /// The evidence the host found (a refuting line), or why it is
     /// unsupported, or what the host confirmed exists.
     pub host_evidence: String,
+    /// L2: the run of the reviewer's `REPRO` for this finding, when it gave
+    /// one and the host had not already refuted the finding.
+    pub repro: Option<FindingReproRun>,
 }
 
 impl FindingCheck {
     /// The record written with the review.
     pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut record = serde_json::json!({
             "lens": self.finding.lens.as_str(),
             "location": self.finding.location,
             "claim": self.finding.summary,
             "evidence": self.finding.evidence,
             "status": self.status.as_str(),
             "host_evidence": self.host_evidence,
-        })
+        });
+        if let (Some(repro), Some(obj)) = (&self.repro, record.as_object_mut()) {
+            obj.insert("repro".to_string(), repro.to_json());
+        }
+        record
     }
 
     /// The line handed to a worker for a supported finding: the finding
-    /// with its own evidence and what the host confirmed.
+    /// with its own evidence and what the host confirmed (L2: and its
+    /// REPRO's run, which later reviewers see too).
     pub fn worker_line(&self) -> String {
         format!(
-            "{}{HOST_CHECK_MARK}{}]",
+            "{}{HOST_CHECK_MARK}{}]{}",
             self.finding.render_line(),
-            self.host_evidence
+            self.host_evidence,
+            self.repro_suffix()
         )
     }
+
+    /// ` [REPRO ...]` when the finding's REPRO ran, else empty.
+    pub fn repro_suffix(&self) -> String {
+        self.repro
+            .as_ref()
+            .map(|repro| format!(" [{}]", repro.render()))
+            .unwrap_or_default()
+    }
+}
+
+/// L2 (pure): a finding check after its `REPRO` ran. Exit 0 refutes it
+/// ([`FindingStatus::RefutedByRepro`]); any other result leaves the host's
+/// status as it was. A finding the host already refuted keeps that status.
+/// The run is kept on the check either way.
+pub fn apply_finding_repro(mut check: FindingCheck, run: FindingReproRun) -> FindingCheck {
+    if run.result() == ReproResult::NotReproduced && check.status != FindingStatus::RefutedByHost {
+        check.status = FindingStatus::RefutedByRepro;
+        check.host_evidence = format!(
+            "the reviewer's own REPRO exited 0 on the candidate, so the failure it claims did \
+             not occur: `{}`",
+            run.command
+        );
+    }
+    check.repro = Some(run);
+    check
+}
+
+/// L2 (pure): which REPRO goes with which check: `(check index, repro)` for
+/// each repro whose finding is among `checks` and not refuted by the host
+/// already (no run can change that). One repro per check, in check order.
+pub fn pair_finding_repros<'a>(
+    checks: &[FindingCheck],
+    repros: &'a [FindingRepro],
+) -> Vec<(usize, &'a FindingRepro)> {
+    let mut used: Vec<usize> = Vec::new();
+    let mut pairs = Vec::new();
+    for (index, check) in checks.iter().enumerate() {
+        if check.status == FindingStatus::RefutedByHost || check.repro.is_some() {
+            continue;
+        }
+        if let Some((at, repro)) = repros
+            .iter()
+            .enumerate()
+            .find(|(at, r)| !used.contains(at) && r.target == check.finding)
+        {
+            used.push(at);
+            pairs.push((index, repro));
+        }
+    }
+    pairs
 }
 
 /// What [`FindingCheck::worker_line`] puts between a finding and the host's
@@ -3544,6 +3822,7 @@ pub fn check_finding(
         finding: finding.clone(),
         status,
         host_evidence,
+        repro: None,
     };
     let cites = finding_citations(finding);
 
@@ -3774,19 +4053,28 @@ pub fn check_findings(
 }
 
 /// The `BEGIN_HOST_CHECKED_FINDINGS` body a next reviewer sees after every
-/// finding of the previous one was refuted or unsupported.
+/// finding of the previous one was refuted or unsupported. L2: a finding's
+/// REPRO run (command, outcome, output) is shown under it.
 pub fn render_host_checked_findings(checks: &[FindingCheck]) -> String {
     let mut body = String::from(
         "A previous reviewer requested changes, but the harness checked each finding against the \
          repository and none held up. Do not repeat these findings unless you can show, with a \
          cited file:line, why the host check is wrong:\n",
     );
+    if checks.iter().any(|c| c.repro.is_some()) {
+        body.push_str(
+            "Where the reviewer gave a REPRO command (it exits non-zero when the claimed failure \
+             occurs), the harness ran it once on the candidate; exit 0 means the failure did not \
+             occur. A finding you repeat with a REPRO is run again.\n",
+        );
+    }
     for check in checks {
         body.push_str(&format!(
-            "- {} [{}: {}]\n",
+            "- {} [{}: {}]{}\n",
             check.finding.render_line(),
             check.status.as_str(),
-            check.host_evidence
+            check.host_evidence,
+            check.repro_suffix()
         ));
     }
     body.trim_end().to_string()
@@ -4146,6 +4434,7 @@ mod tests {
             call_sites: Vec::new(),
             expected_behaviour_checked: None,
             evidence_requests: Vec::new(),
+            finding_repros: Vec::new(),
         }
     }
 
@@ -4933,6 +5222,7 @@ mod tests {
             call_sites,
             expected_behaviour_checked: None,
             evidence_requests: Vec::new(),
+            finding_repros: Vec::new(),
         }
     }
 
@@ -6767,5 +7057,247 @@ diff --git a/tests/test_ext_autodoc.py b/tests/test_ext_autodoc.py\n\
         // Without the closing line the rules are appended at the end.
         let bare = no_change_review_prompt("BEGIN_TASK_SPEC\nx\nEND_TASK_SPEC", "claim");
         assert!(bare.ends_with(NO_CHANGE_REVIEW_RULES), "{bare}");
+    }
+
+    // ── L2: executable finding repros ────────────────────────────────────────
+
+    /// L2: `REPRO <n> | <command>` lines are read against the reply's
+    /// FINDING lines as the reviewer numbered them (an unreadable FINDING
+    /// line still counts), whatever the decoration; only CORRECTNESS and
+    /// non-SCOPE SPEC findings take one, the first per finding, at most
+    /// three; malformed lines are dropped.
+    #[test]
+    fn l2_repro_lines_are_read_against_the_numbered_findings() {
+        let raw = "VERDICT: REQUEST_CHANGES\n\
+                   CHECKED: the join paths\n\
+                   FINDING SPEC | sympy/matrices/common.py:457 | the dense path still drops \
+                   the width | hstack(zeros(0, 0), zeros(0, 1)).shape remains (0, 0)\n\
+                   FINDING BOGUS | x.py:1 | unreadable | x\n\
+                   FINDING PERFORMANCE | a.py:3 | quadratic loop | a.py:3\n\
+                   FINDING CORRECTNESS | b.py:7 | off by one | f(3) returns 2\n\
+                   FINDING SPEC | c.py:9 | SCOPE: adds an option the issue never asks for | c.py:9\n\
+                   FINDING CORRECTNESS | d.py:1 | g rejects zero | g(0) raises\n\
+                   FINDING CORRECTNESS | e.py:1 | h rejects zero | h(0) raises\n\
+                   REPRO 1 | `python -c \"import sympy as sy; x = sy.Matrix.hstack(sy.zeros(0, 0), sy.zeros(0, 1)); assert x.shape == (0, 1), x.shape\"`\n\
+                   REPRO 2 | true\n\
+                   REPRO 3 | true\n\
+                   - **REPRO:** #4 | python -c \"from b import f; assert f(3) == 3\"\n\
+                   REPRO 4 | python -c \"the second one for finding 4\"\n\
+                   REPRO 5 | true\n\
+                   REPRO 9 | true\n\
+                   REPRO x | true\n\
+                   REPRO 0 | true\n\
+                   REPRO 6 |\n\
+                   REPRO 6 no command\n\
+                   REPRODUCED 6 | true\n\
+                   REPRO FINDING 6: | python -c \"from d import g; g(0)\" | tail -1\n\
+                   REPRO 7 | python -c \"one too many\"\n";
+        let outcome = parse_review(raw);
+        assert_eq!(outcome.verdict, Verdict::RequestChanges);
+        assert_eq!(outcome.findings.len(), 6, "{:?}", outcome.findings);
+        let read: Vec<(usize, &str)> = outcome
+            .finding_repros
+            .iter()
+            .map(|r| (r.finding, r.command.as_str()))
+            .collect();
+        assert_eq!(
+            read,
+            vec![
+                (
+                    1,
+                    "python -c \"import sympy as sy; x = sy.Matrix.hstack(sy.zeros(0, 0), \
+                     sy.zeros(0, 1)); assert x.shape == (0, 1), x.shape\""
+                ),
+                (4, "python -c \"from b import f; assert f(3) == 3\""),
+                (6, "python -c \"from d import g; g(0)\" | tail -1"),
+            ]
+        );
+        assert_eq!(
+            outcome.finding_repros[0].target.location,
+            "sympy/matrices/common.py:457"
+        );
+        assert_eq!(outcome.finding_repros[1].target.location, "b.py:7");
+        assert_eq!(outcome.finding_repros[2].target.location, "d.py:1");
+        // A reply without REPRO lines carries none; one without FINDING lines
+        // has nothing to attach them to.
+        assert!(parse_review("VERDICT: APPROVE\nCHECKED: x")
+            .finding_repros
+            .is_empty());
+        assert!(
+            parse_review("VERDICT: REQUEST_CHANGES\nCHECKED: x\nREPRO 1 | false")
+                .finding_repros
+                .is_empty()
+        );
+    }
+
+    /// L2: only `exit 0` refutes; a non-zero exit reproduces; a run that
+    /// was refused, timed out, stopped, not run, or that the shell could not
+    /// start (126/127) is inconclusive.
+    #[test]
+    fn l2_only_exit_0_refutes_a_finding() {
+        for (outcome, want) in [
+            ("exit 0", ReproResult::NotReproduced),
+            ("exit 1", ReproResult::Reproduced),
+            ("exit 2", ReproResult::Reproduced),
+            ("exit -1", ReproResult::Reproduced),
+            ("exit 126", ReproResult::Inconclusive),
+            ("exit 127", ReproResult::Inconclusive),
+            ("timed out after 120s", ReproResult::Inconclusive),
+            ("stopped: ended by a signal", ReproResult::Inconclusive),
+            (
+                "refused: `/tmp/t.py` resolves outside the candidate checkout",
+                ReproResult::Inconclusive,
+            ),
+            (
+                "not run: no review time was left",
+                ReproResult::Inconclusive,
+            ),
+            ("", ReproResult::Inconclusive),
+            ("exit", ReproResult::Inconclusive),
+        ] {
+            assert_eq!(classify_repro_outcome(outcome), want, "{outcome}");
+        }
+    }
+
+    fn l2_check(status: FindingStatus) -> FindingCheck {
+        FindingCheck {
+            finding: ReviewFinding {
+                lens: ReviewLens::Correctness,
+                summary: "f is off by one".to_string(),
+                evidence: "f(3) returns 2".to_string(),
+                location: "b.py:7".to_string(),
+            },
+            status,
+            host_evidence: "cited b.py:7 exist(s) in the reviewed tree".to_string(),
+            repro: None,
+        }
+    }
+
+    fn l2_run(outcome: &str, output: &str) -> FindingReproRun {
+        FindingReproRun {
+            command: "python -c \"from b import f; assert f(3) == 3, f(3)\"".to_string(),
+            outcome: outcome.to_string(),
+            output: output.to_string(),
+        }
+    }
+
+    /// L2: exit 0 refutes a supported or unsupported finding (never one the
+    /// host already refuted, which stays as it was); anything else leaves the
+    /// status; the run is kept on the check, its record and its line.
+    #[test]
+    fn l2_a_repro_run_refutes_only_on_exit_0_and_is_kept_on_the_check() {
+        for status in [FindingStatus::Supported, FindingStatus::Unsupported] {
+            let check = apply_finding_repro(l2_check(status), l2_run("exit 0", ""));
+            assert_eq!(check.status, FindingStatus::RefutedByRepro);
+            assert!(check.host_evidence.contains("exited 0"), "{check:?}");
+            let record = check.to_json();
+            assert_eq!(record["status"], "refuted_by_repro");
+            assert_eq!(record["repro"]["result"], "not_reproduced");
+            assert_eq!(record["repro"]["outcome"], "exit 0");
+        }
+        let host =
+            apply_finding_repro(l2_check(FindingStatus::RefutedByHost), l2_run("exit 0", ""));
+        assert_eq!(host.status, FindingStatus::RefutedByHost);
+        assert_eq!(
+            host.host_evidence,
+            l2_check(FindingStatus::RefutedByHost).host_evidence
+        );
+
+        let reproduced = apply_finding_repro(
+            l2_check(FindingStatus::Supported),
+            l2_run("exit 1", "AssertionError: 2"),
+        );
+        assert_eq!(reproduced.status, FindingStatus::Supported);
+        assert_eq!(reproduced.to_json()["repro"]["result"], "reproduced");
+        let line = reproduced.worker_line();
+        assert!(line.contains(HOST_CHECK_MARK), "{line}");
+        assert!(line.contains("assert f(3) == 3"), "{line}");
+        assert!(line.contains("exit 1 (reproduced)"), "{line}");
+        assert!(line.contains("AssertionError: 2"), "{line}");
+
+        let timed_out = apply_finding_repro(
+            l2_check(FindingStatus::Supported),
+            l2_run("timed out after 120s", ""),
+        );
+        assert_eq!(timed_out.status, FindingStatus::Supported);
+        assert_eq!(timed_out.to_json()["repro"]["result"], "inconclusive");
+
+        // No REPRO: the record and line are as before L2.
+        let plain = l2_check(FindingStatus::Supported);
+        assert!(plain.to_json().get("repro").is_none());
+        assert!(plain.worker_line().ends_with(']'));
+        assert!(!plain.worker_line().contains("REPRO"));
+
+        // A long output is quoted by its tail, on one line.
+        let long = l2_run("exit 1", &format!("{}\nTHE END", "x".repeat(5_000)));
+        assert!(long.render().ends_with("THE END"), "{}", long.render());
+        assert!(long.render().chars().count() < 800);
+    }
+
+    /// L2: a REPRO pairs with the check of the finding it names, one per
+    /// check; a finding the host refuted is not run.
+    #[test]
+    fn l2_repros_pair_with_their_findings_and_skip_host_refuted_ones() {
+        let other = FindingCheck {
+            finding: ReviewFinding {
+                location: "d.py:1".to_string(),
+                ..l2_check(FindingStatus::Supported).finding
+            },
+            ..l2_check(FindingStatus::Supported)
+        };
+        let checks = vec![
+            l2_check(FindingStatus::RefutedByHost),
+            other.clone(),
+            l2_check(FindingStatus::Unsupported),
+        ];
+        let repro = |finding: usize, target: &FindingCheck| FindingRepro {
+            finding,
+            command: format!("check {finding}"),
+            target: target.finding.clone(),
+        };
+        let repros = vec![repro(1, &checks[0]), repro(2, &other)];
+        let pairs = pair_finding_repros(&checks, &repros);
+        // checks[0] and checks[2] name the same finding; the host refuted
+        // checks[0], so the one REPRO goes to checks[2].
+        let paired: Vec<(usize, &str)> = pairs
+            .iter()
+            .map(|(index, r)| (*index, r.command.as_str()))
+            .collect();
+        assert_eq!(paired, vec![(1, "check 2"), (2, "check 1")]);
+        assert!(pair_finding_repros(&checks, &[]).is_empty());
+    }
+
+    /// L2: the next reviewer's host-checked section shows each REPRO: the
+    /// command, how it ended and its output.
+    #[test]
+    fn l2_the_next_reviewer_sees_each_repro_run() {
+        let refuted =
+            apply_finding_repro(l2_check(FindingStatus::Supported), l2_run("exit 0", "6"));
+        let body = render_host_checked_findings(&[refuted]);
+        assert!(
+            body.contains("the harness ran it once on the candidate"),
+            "{body}"
+        );
+        assert!(
+            body.contains("[refuted_by_repro: the reviewer's own REPRO exited 0"),
+            "{body}"
+        );
+        assert!(body.contains("`python -c \"from b import f; assert f(3) == 3, f(3)\"` → exit 0 (not_reproduced); output: 6"), "{body}");
+        // Without a REPRO the section reads as before.
+        let plain = render_host_checked_findings(&[l2_check(FindingStatus::RefutedByHost)]);
+        assert!(!plain.contains("REPRO"), "{plain}");
+    }
+
+    /// L2: the prompt asks for REPRO lines, says what exit 0 does, and puts
+    /// the line in the output block.
+    #[test]
+    fn l2_the_prompt_asks_for_repro_lines() {
+        let p = REVIEW_SYSTEM_PROMPT;
+        assert!(p.contains("REPRO <finding number> | <one shell command that exits non-zero"));
+        assert!(p.contains("EXITS NON-ZERO when the claimed failure occurs"));
+        assert!(p.contains("a command that exits 0 shows the failure did not occur"));
+        assert!(p.contains("count your FINDING lines from 1"));
+        assert!(p.contains("scratch files only under `.evtmp/`"));
+        assert!(p.contains("(optional, only with REQUEST_CHANGES; at most 3)"));
     }
 }

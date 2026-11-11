@@ -31186,6 +31186,25 @@ fn candidate_log_escalation_trail(record: &serde_json::Value) -> Option<serde_js
     ))
 }
 
+/// One finding check of a review round, compact for the candidate log: its
+/// lens and status, and (L2) its REPRO's result and exit when one ran.
+fn candidate_log_finding_check(check: &serde_json::Value) -> serde_json::Value {
+    let mut entry = serde_json::json!({
+        "lens": check.get("lens"),
+        "status": check.get("status"),
+    });
+    if let (Some(repro), Some(obj)) = (check.get("repro"), entry.as_object_mut()) {
+        obj.insert(
+            "repro".to_string(),
+            serde_json::json!({
+                "result": repro.get("result"),
+                "outcome": repro.get("outcome"),
+            }),
+        );
+    }
+    entry
+}
+
 pub(crate) fn candidate_log_update_for_review(
     record: &serde_json::Value,
 ) -> Option<(String, serde_json::Value)> {
@@ -31215,10 +31234,7 @@ pub(crate) fn candidate_log_update_for_review(
                     .and_then(|v| v.as_array())
                     .map(|checks| checks
                         .iter()
-                        .map(|c| serde_json::json!({
-                            "lens": c.get("lens"),
-                            "status": c.get("status"),
-                        }))
+                        .map(candidate_log_finding_check)
                         .collect::<Vec<_>>()),
             })
         })
@@ -40435,10 +40451,18 @@ fn goal_review_standing(run: &GoalReviewRun) -> crate::cost_router::review_gate:
     {
         return crate::cost_router::review_gate::ReviewStanding::Objection;
     }
+    // L2: a round whose findings stood until their own REPRO refuted them
+    // counts as the REQUEST_CHANGES it was. A REPRO only moves a review up
+    // the ladder; it never lets the discriminating check land past it (S1b).
     let labels: Vec<&str> = run
         .reviews
         .iter()
-        .filter_map(|round| round.get("outcome").and_then(|v| v.as_str()))
+        .filter_map(|round| {
+            if round_record_rests_on_repro(round) {
+                return Some("request_changes");
+            }
+            round.get("outcome").and_then(|v| v.as_str())
+        })
         .collect();
     crate::cost_router::review_gate::review_standing(
         matches!(run.outcome, ReviewerGateOutcome::Approved { .. }),
@@ -42498,6 +42522,91 @@ where
     }
 }
 
+/// L2 (r53, sympy-13031: a REQUEST_CHANGES finding naming a runnable failing
+/// input was confirmed on a patch the hidden tests pass): run each `REPRO` a
+/// REQUEST_CHANGES reviewer gave for a host-checked finding, once, on the
+/// throwaway checkout `collect` makes (the step 2b runner and sandbox), and
+/// fold each run into its check (`review_gate::apply_finding_repro`): exit 0
+/// refutes the finding, anything else leaves it standing. Time rules as the
+/// evidence round's: what `remaining` leaves after
+/// [`REVIEW_EVIDENCE_RESERVE_SECS`], at most [`REVIEW_EVIDENCE_ROUND_MAX_SECS`],
+/// nothing under [`REVIEWER_GATE_MIN_USEFUL_BUDGET_SECS`] (each such REPRO is
+/// recorded as not run, so its finding stands). Generic over `collect` so
+/// tests stand in for the runner.
+async fn with_finding_repros<C, CFut>(
+    mut checks: Vec<crate::cost_router::review_gate::FindingCheck>,
+    repros: &[crate::cost_router::review_gate::FindingRepro],
+    remaining: std::time::Duration,
+    collect: C,
+) -> Vec<crate::cost_router::review_gate::FindingCheck>
+where
+    C: FnOnce(Vec<(String, String)>, std::time::Instant) -> CFut,
+    CFut: std::future::Future<Output = Vec<super::baseline_tests::EvidenceRun>>,
+{
+    use crate::cost_router::review_gate::{
+        apply_finding_repro, pair_finding_repros, FindingReproRun,
+    };
+    let pairs: Vec<(usize, String)> = pair_finding_repros(&checks, repros)
+        .into_iter()
+        .map(|(index, repro)| (index, repro.command.clone()))
+        .collect();
+    if pairs.is_empty() {
+        return checks;
+    }
+    let for_runs = remaining
+        .saturating_sub(std::time::Duration::from_secs(REVIEW_EVIDENCE_RESERVE_SECS))
+        .min(std::time::Duration::from_secs(
+            REVIEW_EVIDENCE_ROUND_MAX_SECS,
+        ));
+    let no_time = for_runs.as_secs() < REVIEWER_GATE_MIN_USEFUL_BUDGET_SECS;
+    let mut runs: Vec<FindingReproRun> = if no_time {
+        Vec::new()
+    } else {
+        let requests = pairs
+            .iter()
+            .map(|(index, command)| {
+                (
+                    format!("REPRO: {}", checks[*index].finding.summary),
+                    command.clone(),
+                )
+            })
+            .collect();
+        collect(requests, std::time::Instant::now() + for_runs)
+            .await
+            .into_iter()
+            .map(|run| FindingReproRun {
+                command: run.command,
+                outcome: run.outcome,
+                output: run.output,
+            })
+            .collect()
+    };
+    let not_run = if no_time {
+        "not run: too little review time was left"
+    } else {
+        "not run: the runner returned no result"
+    };
+    runs.resize_with(pairs.len(), || FindingReproRun {
+        command: String::new(),
+        outcome: not_run.to_string(),
+        output: String::new(),
+    });
+    for ((index, command), mut run) in pairs.into_iter().zip(runs) {
+        run.command = command;
+        let check = checks[index].clone();
+        checks[index] = apply_finding_repro(check, run);
+    }
+    tracing::info!(
+        target: "permagentd::brain",
+        refuted = checks
+            .iter()
+            .filter(|c| c.status == crate::cost_router::review_gate::FindingStatus::RefutedByRepro)
+            .count(),
+        "review finding repros: ran the REPRO commands a REQUEST_CHANGES reviewer gave",
+    );
+    checks
+}
+
 /// The `(what, command)` checks a round's notes carry (`evidence_requests`).
 fn evidence_requests_in(notes: Option<&serde_json::Value>) -> Vec<(String, String)> {
     notes
@@ -42839,6 +42948,23 @@ async fn obtain_reviewer_round_inner(
                 gather_finding_tree_facts(ctx.context_dir, ctx.reviewed_head, &grounded).await;
             facts.record_tokens = review_gate::record_tokens(ctx.ebc_sources);
             let checks = review_gate::check_findings(&grounded, ctx.diff, &facts);
+            // L2: a finding whose own REPRO exits 0 on the candidate is
+            // refuted; the rest stand as the host checked them.
+            let checks = with_finding_repros(
+                checks,
+                &outcome.finding_repros,
+                ctx.budget.remaining(),
+                |requests, deadline| async move {
+                    super::baseline_tests::run_review_evidence(
+                        ctx.context_dir,
+                        ctx.reviewed_head,
+                        &requests,
+                        deadline,
+                    )
+                    .await
+                },
+            )
+            .await;
             if checks
                 .iter()
                 .any(|c| c.status == review_gate::FindingStatus::RefutedByHost)
@@ -42992,7 +43118,9 @@ where
 /// Only supported findings stay, each rendered with its own evidence and the
 /// host's; when none is supported the round is
 /// [`ReviewRound::NoSupportedObjection`], carrying the checks and the note
-/// the next reviewer sees. Any other round is returned unchanged.
+/// the next reviewer sees. Any other round is returned unchanged. L2: a
+/// finding its own REPRO refuted (`refuted_by_repro`) is set aside like a
+/// host-refuted one; every finding line carries its REPRO run.
 fn host_checked_round(
     round: ReviewRound,
     checks: &[crate::cost_router::review_gate::FindingCheck],
@@ -43011,10 +43139,11 @@ fn host_checked_round(
         .filter(|c| c.status != FindingStatus::Supported)
         .map(|c| {
             format!(
-                "{} [{}: {}]",
+                "{} [{}: {}]{}",
                 c.finding.render_line(),
                 c.status.as_str(),
-                c.host_evidence
+                c.host_evidence,
+                c.repro_suffix()
             )
         })
         .collect();
@@ -43027,9 +43156,10 @@ fn host_checked_round(
         .filter(|c| c.status == FindingStatus::Unsupported)
         .map(|c| {
             format!(
-                "{} [the host could not check this: {}]",
+                "{} [the host could not check this: {}]{}",
                 c.finding.render_line(),
-                c.host_evidence
+                c.host_evidence,
+                c.repro_suffix()
             )
         })
         .collect();
@@ -43872,6 +44002,33 @@ impl ReviewRound {
             | ReviewRound::NoSupportedObjection { reason, .. } => reason,
         }
     }
+
+    /// L2: a [`ReviewRound::NoSupportedObjection`] that has it only because a
+    /// finding's own REPRO did not reproduce it: without the REPRO it would
+    /// have stood as a REQUEST_CHANGES. Such a round may move the review up
+    /// the ladder, never toward a landing no reviewer approved (see
+    /// [`round_record_rests_on_repro`]).
+    fn rests_on_repro(&self) -> bool {
+        matches!(self, ReviewRound::NoSupportedObjection { checks, .. }
+            if checks.iter().any(finding_check_refuted_by_repro))
+    }
+}
+
+/// L2: whether a `review_gate::FindingCheck::to_json` record was refuted by
+/// its REPRO.
+fn finding_check_refuted_by_repro(check: &serde_json::Value) -> bool {
+    check.get("status").and_then(|s| s.as_str())
+        == Some(crate::cost_router::review_gate::FindingStatus::RefutedByRepro.as_str())
+}
+
+/// L2 (pure): whether a review round record is a no-supported-objection
+/// round that rests on a REPRO refutation ([`ReviewRound::rests_on_repro`]).
+fn round_record_rests_on_repro(round: &serde_json::Value) -> bool {
+    round.get("outcome").and_then(|v| v.as_str()) == Some("no_supported_objection")
+        && round
+            .get("finding_checks")
+            .and_then(|v| v.as_array())
+            .is_some_and(|checks| checks.iter().any(finding_check_refuted_by_repro))
 }
 
 /// A review round and the reviewer that produced it.
@@ -44344,13 +44501,15 @@ fn disputed_approval_addendum(findings: &[String], approved_checked: &str) -> St
 ///   stands. Without `escalate_rejection` a REQUEST_CHANGES settles the
 ///   review, so a concrete one gets the worker's repair round first.
 /// - The final adjudication (user ruling 2026-11-08, `max_judgements >= 2`):
-///   when the escalated reviewer is unsure too, or (2026-11-10) when it
-///   approves what the escalated REQUEST_CHANGES rejected
-///   ([`disputed_approval_addendum`]). Only the adjudicator's APPROVE lands
-///   such a disagreement — or the approver's own, when the adjudication found
-///   nothing ranked above it ([`ESCALATION_NOTHING_ABOVE`]: it is the final
-///   rung, `approval_settled_by_top_rung`). Any other adjudication failure
-///   (the review out of time, an unservable or refusing reviewer) leaves it
+///   when the escalated reviewer is unsure too, (L2) when its objection
+///   stood until its own REPRO refuted it ([`ReviewRound::rests_on_repro`]),
+///   or (2026-11-10) when it approves what the escalated REQUEST_CHANGES
+///   rejected ([`disputed_approval_addendum`]). Only the adjudicator's
+///   APPROVE lands such a disagreement — or the approver's own, when the
+///   adjudication found nothing ranked above it
+///   ([`ESCALATION_NOTHING_ABOVE`]: it is the final rung,
+///   `approval_settled_by_top_rung`). Any other adjudication failure (the
+///   review out of time, an unservable or refusing reviewer) leaves it
 ///   withheld as not confident. An escalated REQUEST_CHANGES that agrees
 ///   stands.
 ///
@@ -44438,8 +44597,18 @@ where
                 .filter(|_| rejection_judged)
                 .map(|j| round_findings(&j.round))
         };
+        // L2 (r53, sympy-13031): an escalated reviewer whose objection only
+        // its own REPRO refuted has not settled the review either way; like
+        // an unsure one, it goes to the final adjudicator, whose APPROVE alone
+        // lands.
+        let repro_refuted = judged.is_some() && current.round.rests_on_repro();
         let addendum = match &current.round {
-            ReviewRound::NoSupportedObjection { addendum, .. } => Some(addendum.clone()),
+            ReviewRound::NoSupportedObjection { addendum, .. } => Some(match &asked_addendum {
+                // L2: that adjudicator also sees what the escalated reviewer
+                // was asked about.
+                Some(asked) if repro_refuted => format!("{asked}\n\n{addendum}"),
+                _ => addendum.clone(),
+            }),
             ReviewRound::RequestChanges { findings, .. } if rejection => {
                 Some(rejected_findings_addendum(findings))
             }
@@ -44475,7 +44644,7 @@ where
         } else if judged.is_some()
             && adjudication_left
             && !unparseable
-            && ((unsure && escalate_uncertain) || disputed)
+            && ((unsure && escalate_uncertain) || disputed || repro_refuted)
         {
             adjudication_left = false;
             judgements_used += 1;
@@ -44991,6 +45160,15 @@ where
                     run.extras
                         .insert(SECOND_OPINION_KEY.to_string(), serde_json::json!(reviewer));
                     return (run, true);
+                }
+                // L2: an objection refuted only by its own REPRO still
+                // disagrees here, as the REQUEST_CHANGES it was: there is no
+                // further reviewer to escalate to, and a REPRO never lets an
+                // approval land past an objection.
+                ReviewRound::NoSupportedObjection { reason, .. }
+                    if attempt.round.rests_on_repro() =>
+                {
+                    reason.clone()
                 }
                 ReviewRound::Errored { .. }
                 | ReviewRound::Unparseable { .. }
@@ -88144,6 +88322,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             finding: o2_finding(summary, "pkg/vector.py:3"),
             status,
             host_evidence: "host evidence".to_string(),
+            repro: None,
         }
     }
 
@@ -100121,5 +100300,532 @@ mod as_review_ladder_tests {
             salvage_review_outcome(approved),
             ReviewerGateOutcome::Approved { .. }
         ));
+    }
+}
+
+#[cfg(test)]
+mod l2_finding_repro_tests {
+    //! L2 (r53, sympy-13031): a REQUEST_CHANGES finding's REPRO runs once on
+    //! the candidate; exit 0 refutes the finding, and a review that rests on
+    //! such a refutation moves up the ladder but never lands by itself.
+    use super::*;
+    use crate::agents::platform_extensions::baseline_tests::EvidenceRun;
+    use crate::cost_router::review_gate::{
+        apply_finding_repro, parse_review, CheckDiscrimination, DiscriminationDecision,
+        DiscriminationFacts, FindingCheck, FindingReproRun, FindingStatus, ReviewFinding,
+        ReviewLens, ReviewStanding,
+    };
+
+    /// MiniMax's r53 finding on sympy__sympy-13031 (a correct patch the
+    /// hidden tests pass), with the REPRO it could have given.
+    const SYMPY_13031_REPLY: &str = "VERDICT: REQUEST_CHANGES\n\
+        CHECKED: the row_join and hstack paths of the dense and sparse matrices\n\
+        FINDING SPEC | sympy/matrices/common.py:457 (MatrixShaping.row_join) | The diff patches \
+        only MutableSparseMatrix joins, so the dense sy.Matrix path used by the issue still \
+        discards the accumulated width when its left operand is null | \
+        sy.Matrix.hstack(sy.Matrix.zeros(0, 0), sy.Matrix.zeros(0, 1), sy.Matrix.zeros(0, 2), \
+        sy.Matrix.zeros(0, 3)).shape remains (0, 3), not (0, 6).\n\
+        REPRO 1 | python -c \"import sympy as sy; x = sy.Matrix.hstack(sy.Matrix.zeros(0, 0), \
+        sy.Matrix.zeros(0, 1), sy.Matrix.zeros(0, 2), sy.Matrix.zeros(0, 3)); assert x.shape == \
+        (0, 6), x.shape\"\n";
+
+    const ROOMY: std::time::Duration = std::time::Duration::from_secs(540);
+
+    fn supported(finding: &ReviewFinding) -> FindingCheck {
+        FindingCheck {
+            finding: finding.clone(),
+            status: FindingStatus::Supported,
+            host_evidence: "cited sympy/matrices/common.py:457 exist(s) in the reviewed tree"
+                .to_string(),
+            repro: None,
+        }
+    }
+
+    fn evidence_run(outcome: &str, output: &str) -> EvidenceRun {
+        EvidenceRun {
+            what: "REPRO".to_string(),
+            command: "as the runner echoes it".to_string(),
+            outcome: outcome.to_string(),
+            output: output.to_string(),
+        }
+    }
+
+    fn request_changes() -> ReviewRound {
+        ReviewRound::RequestChanges {
+            reason: "the independent reviewer requested changes".to_string(),
+            findings: vec!["[SPEC] as the reviewer wrote it".to_string()],
+        }
+    }
+
+    /// The sympy-13031 finding's checks after its REPRO ran to `outcome`.
+    async fn sympy_checks(outcome: &str, output: &str) -> Vec<FindingCheck> {
+        let reply = parse_review(SYMPY_13031_REPLY);
+        let checks: Vec<FindingCheck> = reply.grounded_findings().iter().map(supported).collect();
+        let (outcome, output) = (outcome.to_string(), output.to_string());
+        with_finding_repros(checks, &reply.finding_repros, ROOMY, |_, _| async move {
+            vec![evidence_run(&outcome, &output)]
+        })
+        .await
+    }
+
+    /// A round whose only finding its own REPRO refuted.
+    async fn repro_refuted_round() -> ReviewRound {
+        host_checked_round(request_changes(), &sympy_checks("exit 0", "").await)
+    }
+
+    fn host_refuted_round() -> ReviewRound {
+        let mut check = supported(&parse_review(SYMPY_13031_REPLY).findings[0]);
+        check.status = FindingStatus::RefutedByHost;
+        check.host_evidence = "the diff itself changes `row_join`".to_string();
+        host_checked_round(request_changes(), &[check])
+    }
+
+    fn attempt(round: ReviewRound, provider: &str, model: &str) -> ReviewAttempt {
+        ReviewAttempt {
+            round,
+            provider: provider.to_string(),
+            model: model.to_string(),
+            attempts: 1,
+            notes: None,
+        }
+    }
+
+    fn approve() -> ReviewRound {
+        ReviewRound::Approved {
+            checked: "the hstack output (0, 6) the REPRO printed".to_string(),
+        }
+    }
+
+    fn uncertain() -> ReviewRound {
+        ReviewRound::Uncertain {
+            reason: "review verdict is UNCERTAIN".to_string(),
+        }
+    }
+
+    /// The ladder with each request answered in turn (none left: the
+    /// escalation fails); returns every request.
+    async fn ladder(
+        first: ReviewAttempt,
+        answers: Vec<ReviewAttempt>,
+        escalate_rejection: bool,
+    ) -> (GoalReviewRun, Vec<EscalationRequest>) {
+        let answers = std::sync::Mutex::new(answers);
+        let asked = std::sync::Mutex::new(Vec::new());
+        let run = finish_goal_review_ladder(
+            first,
+            true,
+            MAX_REVIEW_ESCALATIONS_PER_GOAL,
+            escalate_rejection,
+            |request: EscalationRequest| {
+                asked.lock().unwrap().push(request.clone());
+                let next = {
+                    let mut answers = answers.lock().unwrap();
+                    (!answers.is_empty()).then(|| answers.remove(0))
+                };
+                async move {
+                    match next {
+                        Some(next) => (Ok(next), serde_json::json!({"from": request.from_model})),
+                        None => (
+                            Err("none left".to_string()),
+                            serde_json::json!({"from": request.from_model}),
+                        ),
+                    }
+                }
+            },
+        )
+        .await;
+        (run, asked.into_inner().unwrap())
+    }
+
+    /// L2, sympy-13031: the reviewer's only finding names a failing input;
+    /// its REPRO runs once, within the evidence round's time, and exits 0
+    /// on the candidate. The finding is refuted, the round is
+    /// NoSupportedObjection, and the next reviewer's section carries the
+    /// command and its result.
+    #[tokio::test]
+    async fn l2_sympy_13031_a_finding_its_own_repro_refutes_is_no_supported_objection() {
+        let reply = parse_review(SYMPY_13031_REPLY);
+        assert_eq!(reply.finding_repros.len(), 1, "{:?}", reply.finding_repros);
+        let checks: Vec<FindingCheck> = reply.grounded_findings().iter().map(supported).collect();
+        let asked = std::sync::Mutex::new(Vec::new());
+        let checks = with_finding_repros(
+            checks,
+            &reply.finding_repros,
+            ROOMY,
+            |requests, deadline| {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                assert!(left <= std::time::Duration::from_secs(REVIEW_EVIDENCE_ROUND_MAX_SECS));
+                assert!(left > std::time::Duration::from_secs(200), "{left:?}");
+                *asked.lock().unwrap() = requests;
+                async { vec![evidence_run("exit 0", "")] }
+            },
+        )
+        .await;
+        let asked = asked.into_inner().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].1.contains("assert x.shape == (0, 6)"), "{asked:?}");
+        assert_eq!(checks[0].status, FindingStatus::RefutedByRepro);
+
+        let round = host_checked_round(request_changes(), &checks);
+        assert!(round.rests_on_repro(), "{round:?}");
+        match &round {
+            ReviewRound::NoSupportedObjection {
+                reason,
+                checks,
+                addendum,
+            } => {
+                assert!(reason.contains("refuted_by_repro"), "{reason}");
+                assert_eq!(checks[0]["status"], "refuted_by_repro");
+                assert_eq!(checks[0]["repro"]["result"], "not_reproduced");
+                assert!(addendum.contains("assert x.shape == (0, 6)"), "{addendum}");
+                assert!(addendum.contains("exit 0 (not_reproduced)"), "{addendum}");
+            }
+            other => panic!("expected no supported objection, got {other:?}"),
+        }
+        // A host-refuted round is not one that rests on a REPRO.
+        assert!(!host_refuted_round().rests_on_repro());
+    }
+
+    /// L2: a REPRO that exits non-zero reproduces the finding, which stands
+    /// with its run (the worker and later reviewers see it); a refused,
+    /// timed-out or unstartable one is inconclusive and the finding stands
+    /// as without a REPRO.
+    #[tokio::test]
+    async fn l2_a_reproduced_or_inconclusive_repro_leaves_the_finding_standing() {
+        for (outcome, output, result) in [
+            ("exit 1", "AssertionError: (0, 3)", "reproduced"),
+            ("timed out after 120s", "", "inconclusive"),
+            (
+                "refused: `/tmp/t.py` resolves outside the candidate checkout",
+                "",
+                "inconclusive",
+            ),
+            ("exit 127", "sh: python: command not found", "inconclusive"),
+        ] {
+            let checks = sympy_checks(outcome, output).await;
+            assert_eq!(checks[0].status, FindingStatus::Supported, "{outcome}");
+            let round = host_checked_round(request_changes(), &checks);
+            assert!(!round.rests_on_repro());
+            match round {
+                ReviewRound::RequestChanges { findings, .. } => {
+                    assert_eq!(findings.len(), 1, "{outcome}");
+                    assert!(
+                        findings[0].contains(&format!("{outcome} ({result})")),
+                        "{findings:?}"
+                    );
+                    assert!(findings[0].contains(output), "{findings:?}");
+                    assert!(findings[0].contains("assert x.shape == (0, 6)"));
+                }
+                other => panic!("{outcome}: expected the objection to stand, got {other:?}"),
+            }
+        }
+    }
+
+    /// L2: nothing runs without review time (each REPRO is recorded as not
+    /// run and its finding stands), without a REPRO, or for a finding the
+    /// host already refuted; a runner that returns short leaves the rest not
+    /// run.
+    #[tokio::test]
+    async fn l2_repros_run_only_with_time_and_only_for_findings_still_standing() {
+        let never = |_: Vec<(String, String)>, _: std::time::Instant| async {
+            panic!("no REPRO should run")
+        };
+        let reply = parse_review(SYMPY_13031_REPLY);
+        let checks: Vec<FindingCheck> = reply.grounded_findings().iter().map(supported).collect();
+
+        let tight = std::time::Duration::from_secs(REVIEW_EVIDENCE_RESERVE_SECS + 10);
+        let out = with_finding_repros(checks.clone(), &reply.finding_repros, tight, never).await;
+        assert_eq!(out[0].status, FindingStatus::Supported);
+        let repro = out[0].repro.as_ref().expect("the REPRO is recorded");
+        assert_eq!(repro.outcome, "not run: too little review time was left");
+        assert!(repro.command.contains("assert x.shape == (0, 6)"));
+
+        let out = with_finding_repros(checks.clone(), &[], ROOMY, never).await;
+        assert_eq!(out, checks);
+
+        let mut refuted = checks.clone();
+        refuted[0].status = FindingStatus::RefutedByHost;
+        let out = with_finding_repros(refuted.clone(), &reply.finding_repros, ROOMY, never).await;
+        assert_eq!(out, refuted);
+
+        let out = with_finding_repros(checks, &reply.finding_repros, ROOMY, |_, _| async {
+            Vec::new()
+        })
+        .await;
+        assert_eq!(out[0].status, FindingStatus::Supported);
+        assert_eq!(
+            out[0].repro.as_ref().unwrap().outcome,
+            "not run: the runner returned no result"
+        );
+    }
+
+    /// L2 keeps AQ2: a finding the host could not check and that has no
+    /// REPRO keeps the reviewer's objection, even when the other finding's
+    /// REPRO refuted it.
+    #[test]
+    fn l2_an_unchecked_finding_without_a_repro_still_keeps_the_objection() {
+        let refuted = apply_finding_repro(
+            supported(&parse_review(SYMPY_13031_REPLY).findings[0]),
+            FindingReproRun {
+                command: "python -c 'assert 1'".to_string(),
+                outcome: "exit 0".to_string(),
+                output: String::new(),
+            },
+        );
+        let unchecked = FindingCheck {
+            finding: ReviewFinding {
+                lens: ReviewLens::Correctness,
+                summary: "the cache is never invalidated".to_string(),
+                evidence: "no file cited".to_string(),
+                location: String::new(),
+            },
+            status: FindingStatus::Unsupported,
+            host_evidence: "cites no file, line or symbol the host could check".to_string(),
+            repro: None,
+        };
+        match host_checked_round(request_changes(), &[refuted, unchecked]) {
+            ReviewRound::RequestChanges { findings, reason } => {
+                assert_eq!(findings.len(), 1, "{findings:?}");
+                assert!(findings[0].contains("the cache is never invalidated"));
+                assert!(reason.contains("refuted_by_repro"), "{reason}");
+            }
+            other => panic!("expected the objection to stand, got {other:?}"),
+        }
+    }
+
+    /// L2 precision: a review that rests on a REPRO refutation escalates (an
+    /// explicit APPROVE of the escalated reviewer lands, as on the O2 path),
+    /// but when no reviewer approves it stands as an objection: the
+    /// discriminating check cannot land it (S1b), unlike a review whose
+    /// findings the host refuted.
+    #[tokio::test]
+    async fn l2_a_repro_refutation_escalates_but_never_lands_on_its_own() {
+        let (run, asked) = ladder(
+            attempt(
+                repro_refuted_round().await,
+                "custom_deepseek",
+                "deepseek-flash",
+            ),
+            vec![attempt(approve(), "minimax", "MiniMax-M3.1-Flash")],
+            false,
+        )
+        .await;
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].cause, "judgement");
+        let shown = asked[0].addendum.as_deref().unwrap_or_default();
+        assert!(shown.contains("assert x.shape == (0, 6)"), "{shown}");
+        assert!(shown.contains("exit 0 (not_reproduced)"), "{shown}");
+        assert!(matches!(run.outcome, ReviewerGateOutcome::Approved { .. }));
+        assert_eq!(run.reviews[0]["outcome"], "no_supported_objection");
+
+        let facts = |run: &GoalReviewRun| DiscriminationFacts {
+            rule_enabled: true,
+            check: CheckDiscrimination::Discriminates,
+            standing: goal_review_standing(run),
+            auto_land: true,
+            environment_blocked: false,
+            allowance_left: true,
+            send_back_used: false,
+            executable_diff: true,
+        };
+        let (run, asked) = ladder(
+            attempt(
+                repro_refuted_round().await,
+                "custom_deepseek",
+                "deepseek-flash",
+            ),
+            vec![
+                attempt(uncertain(), "minimax", "MiniMax-M3.1-Flash"),
+                attempt(uncertain(), "anthropic", "claude-opus-5-5"),
+            ],
+            false,
+        )
+        .await;
+        assert_eq!(
+            asked.iter().map(|r| r.cause).collect::<Vec<_>>(),
+            vec!["judgement", "adjudication"]
+        );
+        assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
+        assert_eq!(goal_review_standing(&run), ReviewStanding::Objection);
+        assert_eq!(
+            crate::cost_router::review_gate::discrimination_decision(&facts(&run)),
+            DiscriminationDecision::ReviewerDecides
+        );
+        // AS5: nor is a salvage review that rests on it marked inconclusive.
+        let ReviewerGateOutcome::Refused { reason } = salvage_review_outcome(run) else {
+            panic!("a refusal");
+        };
+        assert!(
+            !reason.starts_with(SALVAGE_REVIEW_INCONCLUSIVE_LEAD),
+            "{reason}"
+        );
+
+        // The same review with host-refuted findings stands as before.
+        let (run, _) = ladder(
+            attempt(host_refuted_round(), "custom_deepseek", "deepseek-flash"),
+            vec![
+                attempt(uncertain(), "minimax", "MiniMax-M3.1-Flash"),
+                attempt(uncertain(), "anthropic", "claude-opus-5-5"),
+            ],
+            false,
+        )
+        .await;
+        assert_eq!(
+            goal_review_standing(&run),
+            ReviewStanding::NoSupportedObjection
+        );
+        assert_eq!(
+            crate::cost_router::review_gate::discrimination_decision(&facts(&run)),
+            DiscriminationDecision::LandOnCheck
+        );
+    }
+
+    /// L2, the r53 sympy-13031 shape: a post-repair REQUEST_CHANGES is
+    /// escalated, and the escalated reviewer's confirming finding is refuted
+    /// by its own REPRO. That is not a confirmation: the final adjudicator is
+    /// asked, shown both the rejected findings and the REPRO run, and only
+    /// its APPROVE lands. A host-refuted escalated round is unchanged (no
+    /// adjudication).
+    #[tokio::test]
+    async fn l2_an_escalated_objection_its_repro_refuted_goes_to_the_final_adjudicator() {
+        const FIRST: &str = "[SPEC] sympy/matrices/sparse.py:1180: hstack of null matrices \
+                             loses width [host check: cited path exists]";
+        let first = || {
+            attempt(
+                ReviewRound::RequestChanges {
+                    reason: format!("the independent reviewer requested changes: {FIRST}"),
+                    findings: vec![FIRST.to_string()],
+                },
+                "custom_deepseek",
+                "deepseek-flash",
+            )
+        };
+        let minimax = |round| attempt(round, "minimax", "MiniMax-M3.1-Flash");
+        let opus = |round| attempt(round, "anthropic", "claude-opus-5-5");
+
+        let (run, asked) = ladder(
+            first(),
+            vec![minimax(repro_refuted_round().await), opus(approve())],
+            true,
+        )
+        .await;
+        assert_eq!(
+            asked.iter().map(|r| r.cause).collect::<Vec<_>>(),
+            vec!["judgement", "adjudication"]
+        );
+        let shown = asked[1].addendum.as_deref().unwrap_or_default();
+        assert!(shown.contains(FIRST), "{shown}");
+        assert!(shown.contains("assert x.shape == (0, 6)"), "{shown}");
+        assert!(shown.contains("exit 0 (not_reproduced)"), "{shown}");
+        assert!(matches!(
+            run.outcome,
+            ReviewerGateOutcome::Approved { ref reviewer_model, .. }
+                if reviewer_model == "claude-opus-5-5"
+        ));
+        assert!(run.findings.is_empty());
+
+        // The adjudicator is unsure: withheld, the first rejection stands.
+        let (run, _) = ladder(
+            first(),
+            vec![minimax(repro_refuted_round().await), opus(uncertain())],
+            true,
+        )
+        .await;
+        assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
+        assert_eq!(run.findings, vec![FIRST.to_string()]);
+        assert_eq!(goal_review_standing(&run), ReviewStanding::Objection);
+
+        // No adjudicator could run: withheld.
+        let (run, asked) = ladder(first(), vec![minimax(repro_refuted_round().await)], true).await;
+        assert_eq!(asked.len(), 2);
+        match &run.outcome {
+            ReviewerGateOutcome::Refused { reason } => {
+                assert!(reason.contains("no reviewer approved"), "{reason}")
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+
+        // A host-refuted escalated round: no adjudication, as before.
+        let (run, asked) = ladder(first(), vec![minimax(host_refuted_round())], true).await;
+        assert_eq!(asked.len(), 1);
+        assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
+    }
+
+    /// L2 precision: a weak-evidence second opinion whose objection only its
+    /// own REPRO refuted still disagrees, as the REQUEST_CHANGES it was (the
+    /// goal is sent back once); one the host refuted is skipped as before.
+    #[tokio::test]
+    async fn l2_a_second_opinion_refuted_only_by_its_repro_still_disagrees() {
+        let approved = || GoalReviewRun {
+            outcome: ReviewerGateOutcome::Approved {
+                checked: "the guard".to_string(),
+                reviewer_provider: "provider".to_string(),
+                reviewer_model: "model-1".to_string(),
+            },
+            reviews: vec![serde_json::json!({"round": 1, "outcome": "approved"})],
+            escalation: None,
+            findings: Vec::new(),
+            extras: serde_json::Map::new(),
+        };
+        let base = crate::cost_router::review_gate::SecondOpinionFacts {
+            enabled: true,
+            weak_evidence: true,
+            approved: false,
+            already_used: false,
+            approver_strength: 0.0,
+            stronger_reviewer_available: true,
+            budget_left: true,
+            send_back_left: true,
+        };
+        let ask = |round: ReviewRound| {
+            move |_request: EscalationRequest| {
+                std::future::ready((
+                    Ok(attempt(round, "vendor-b", "big-1")),
+                    serde_json::json!({ "to": "vendor-b/big-1" }),
+                ))
+            }
+        };
+        let (run, ran) =
+            weak_evidence_second_opinion(approved(), &base, ask(repro_refuted_round().await)).await;
+        assert!(ran);
+        assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
+        assert!(run.findings[0]
+            .starts_with(crate::cost_router::review_gate::WEAK_EVIDENCE_FINDING_LEAD));
+        assert!(run.extras.contains_key(WEAK_EVIDENCE_SEND_BACK_KEY));
+
+        let (run, _) =
+            weak_evidence_second_opinion(approved(), &base, ask(host_refuted_round())).await;
+        assert!(matches!(run.outcome, ReviewerGateOutcome::Approved { .. }));
+    }
+
+    /// L2: the candidate log keeps each REPRO's result and exit with its
+    /// finding check, compactly (no command or output); a check without one
+    /// is as before.
+    #[tokio::test]
+    async fn l2_the_candidate_log_keeps_each_repro_result() {
+        let mut round =
+            attempt(repro_refuted_round().await, "minimax", "MiniMax-M3.1-Flash").to_json(1);
+        round["finding_checks"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"lens": "CORRECTNESS", "status": "supported", "claim": "c"}));
+        let record = serde_json::json!({
+            "reviewed_head": "abc1234",
+            "outcome": "refused",
+            "reviews": [round],
+        });
+        let (head, update) = candidate_log_update_for_review(&record).expect("a head");
+        assert_eq!(head, "abc1234");
+        let checks = &update["reviews"][0]["finding_checks"];
+        assert_eq!(checks[0]["status"], "refuted_by_repro");
+        assert_eq!(
+            checks[0]["repro"],
+            serde_json::json!({"result": "not_reproduced", "outcome": "exit 0"})
+        );
+        assert!(checks[0].get("claim").is_none());
+        assert_eq!(
+            checks[1],
+            serde_json::json!({"lens": "CORRECTNESS", "status": "supported"})
+        );
     }
 }
