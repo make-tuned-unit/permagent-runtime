@@ -93464,19 +93464,22 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 );
             }
         }
-        // Clear any prior route cache before installing this fixture's pinned
-        // snapshot. No routing invalidation may run after the snapshot install.
+        // Clear any prior route cache before installing this fixture's
+        // snapshot, then pin it for this thread: tests running alongside
+        // replace the process-wide snapshot (a goal dispatch republishes the
+        // inventory) or move its generation (a config write), and every Laya
+        // step reads that snapshot and re-checks the generation it captured.
+        // An invalidation on this thread still ends the pin.
         crate::cost_router::invalidate_derived_role_map();
-        if laya_shadow || laya_trial || laya_applied {
-            let now = chrono::Utc::now();
-            let _ = crate::cost_router::inventory::replace_decision_inputs_for_test(
+        let _decision_pin = (laya_shadow || laya_trial || laya_applied).then(|| {
+            crate::cost_router::inventory::pin_decision_inputs_for_test(
                 scripted_laya_inventory(ollama_host, laya_trial || laya_applied, explicit_role_pin),
                 crate::providers::base::normalize_endpoint(ollama_host, None)
                     .unwrap_or_else(|| ollama_host.to_string()),
                 vec!["qwen3".into(), "qwen3-coder".into()],
-                now,
-            );
-        }
+                chrono::Utc::now(),
+            )
+        });
         let _dispatch_policy_guard = take_headless_dispatch_policy_for_test();
         let _acceptance_mode = ModeGuard::set(AcceptanceMode::Filters);
         struct ReceiptsRunGuard;

@@ -1784,6 +1784,18 @@ pub(crate) fn replace_decision_inputs_for_test(
     local_models: Vec<String>,
     observed_at: DateTime<Utc>,
 ) -> SnapshotStateForTest {
+    install_decision_inputs_for_test(snapshot, endpoint_ref, local_models, observed_at).0
+}
+
+/// Publish a fixture's decision inputs under a fresh generation; returns the
+/// prior state and that generation.
+#[cfg(test)]
+fn install_decision_inputs_for_test(
+    snapshot: Arc<InventorySnapshot>,
+    endpoint_ref: String,
+    local_models: Vec<String>,
+    observed_at: DateTime<Utc>,
+) -> (SnapshotStateForTest, u64) {
     let previous = capture_snapshot_state_for_test();
     let generation = INVENTORY_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
     *LAST_LOCAL_PROBE.write().expect("local probe lock poisoned") = Some(CachedLocalProbe {
@@ -1796,7 +1808,81 @@ pub(crate) fn replace_decision_inputs_for_test(
     });
     *CURRENT.write().expect("inventory snapshot lock poisoned") = Some(snapshot);
     PUBLISHED_GENERATION.store(generation, Ordering::Release);
-    previous
+    (previous, generation)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// This thread's pinned decision snapshot and generation
+    /// ([`pin_decision_inputs_for_test`]).
+    static PINNED_DECISION_FOR_TEST: std::cell::RefCell<Option<(Arc<InventorySnapshot>, u64)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn pinned_decision_for_test() -> Option<(Arc<InventorySnapshot>, u64)> {
+    PINNED_DECISION_FOR_TEST
+        .try_with(|pin| pin.borrow().clone())
+        .ok()
+        .flatten()
+}
+
+/// Test-only: install a fixture's decision inputs as
+/// [`replace_decision_inputs_for_test`] does, and pin that snapshot and its
+/// generation for THIS thread until the guard drops. On this thread
+/// [`current_snapshot`], [`decision_generation`] and
+/// [`decision_snapshot_with_generation`] answer from the pin (the local
+/// listing recorded with it included, so no re-probe either).
+///
+/// Why: the decision inventory is process-wide, and tests running at the
+/// same time change it without sharing the fixture's serial keys, two ways.
+/// A test that dispatches a goal rebuilds the inventory from its own
+/// configuration and publishes it at the current generation, replacing the
+/// fixture's snapshot with no invalidation at all (seen on the Mac mini:
+/// `goal_advance_dispatch_refuses_an_unrecognized_worker_tier_...` did it in
+/// the middle of `fixed_local_trial_applies_laya_choice_to_real_ollama_...`).
+/// And every real `Config` write calls `derived::invalidate_derived_role_map`,
+/// which calls [`mark_stale`]; dozens of unit tests write a config without
+/// `env_lock` or `routing_env`. Either left an end-to-end dispatch fixture
+/// deciding from the wrong snapshot or a stale generation: it kept the
+/// deterministic route
+/// (`applied_laya_routes_fake_dag_model_and_lands_through_production_path`:
+/// 3 scripted provider calls instead of 0), lost its shadow proposal, or could
+/// not qualify its trial permit.
+///
+/// A [`mark_stale`] on this thread still ends the pin, so the fixture's own
+/// flow meets its own invalidations exactly as production would.
+/// Thread-local, like `acceptance_landing::ModeGuard`: use it in a
+/// current-thread runtime test, whose spawned tasks (a dispatched in-process
+/// worker included) run on the same thread.
+#[cfg(test)]
+pub(crate) fn pin_decision_inputs_for_test(
+    snapshot: Arc<InventorySnapshot>,
+    endpoint_ref: String,
+    local_models: Vec<String>,
+    observed_at: DateTime<Utc>,
+) -> DecisionPinForTest {
+    let (_, generation) =
+        install_decision_inputs_for_test(snapshot.clone(), endpoint_ref, local_models, observed_at);
+    DecisionPinForTest {
+        previous: PINNED_DECISION_FOR_TEST
+            .with(|pin| pin.borrow_mut().replace((snapshot, generation))),
+    }
+}
+
+/// Ends a [`pin_decision_inputs_for_test`] pin when dropped.
+#[cfg(test)]
+#[must_use = "the pin ends when the guard is dropped"]
+pub(crate) struct DecisionPinForTest {
+    previous: Option<(Arc<InventorySnapshot>, u64)>,
+}
+
+#[cfg(test)]
+impl Drop for DecisionPinForTest {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        let _ = PINNED_DECISION_FOR_TEST.try_with(|pin| *pin.borrow_mut() = previous);
+    }
 }
 
 /// The route a host process selected for its session when that choice did not
@@ -1831,10 +1917,17 @@ pub fn note_session_route(provider: &str, model: &str) {
 /// decision reads will not return it until the current generation is rebuilt.
 pub fn mark_stale() {
     INVENTORY_GENERATION.fetch_add(1, Ordering::AcqRel);
+    // This thread's own invalidation ends its test pin.
+    #[cfg(test)]
+    let _ = PINNED_DECISION_FOR_TEST.try_with(|pin| pin.borrow_mut().take());
 }
 
 /// The most recently published snapshot, if one was built in this process.
 pub fn current_snapshot() -> Option<Arc<InventorySnapshot>> {
+    #[cfg(test)]
+    if let Some((snapshot, _)) = pinned_decision_for_test() {
+        return Some(snapshot);
+    }
     let generation = INVENTORY_GENERATION.load(Ordering::Acquire);
     if PUBLISHED_GENERATION.load(Ordering::Acquire) != generation {
         return None;
@@ -1883,6 +1976,14 @@ pub async fn decision_snapshot() -> Arc<InventorySnapshot> {
 pub async fn decision_snapshot_with_generation() -> (Arc<InventorySnapshot>, u64) {
     loop {
         let now = Utc::now();
+        #[cfg(test)]
+        if let Some((snapshot, generation)) = pinned_decision_for_test() {
+            if !snapshot.expired_for_decision(now) {
+                return (snapshot, generation);
+            }
+            // As below; on this thread it also ends the pin.
+            mark_stale();
+        }
         let endpoint_ref = active_ollama_endpoint_ref();
         let probe_needed = local_listing_needs_probe(&endpoint_ref, now);
         if let Some(snapshot) = current_snapshot() {
@@ -1917,6 +2018,10 @@ pub async fn decision_snapshot_with_generation() -> (Arc<InventorySnapshot>, u64
 }
 
 pub(crate) fn decision_generation() -> u64 {
+    #[cfg(test)]
+    if let Some((_, generation)) = pinned_decision_for_test() {
+        return generation;
+    }
     INVENTORY_GENERATION.load(Ordering::Acquire)
 }
 
