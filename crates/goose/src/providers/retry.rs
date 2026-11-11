@@ -1199,6 +1199,7 @@ mod tests {
             (spend_governor::AGGREGATE_CEILING_ENV, None),
             (spend_governor::PROVIDER_CEILINGS_ENV, None),
         ]);
+        let _governor_env = crate::cost_router::spend_governor::EnvScopeForTest::enter();
         let governor =
             spend_governor::SpendGovernor::new(SpendGovernorConfig::from_env().unwrap().unwrap())
                 .unwrap();
@@ -1240,6 +1241,7 @@ mod tests {
             (spend_governor::AGGREGATE_CEILING_ENV, None),
             (spend_governor::PROVIDER_CEILINGS_ENV, None),
         ]);
+        let _governor_env = crate::cost_router::spend_governor::EnvScopeForTest::enter();
         let governor =
             spend_governor::SpendGovernor::new(SpendGovernorConfig::from_env().unwrap().unwrap())
                 .unwrap();

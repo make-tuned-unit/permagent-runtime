@@ -70097,6 +70097,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 Some("window"),
             ),
         ]);
+        let _governor_env = crate::cost_router::spend_governor::EnvScopeForTest::enter();
 
         let charge_session = sm
             .create_session(

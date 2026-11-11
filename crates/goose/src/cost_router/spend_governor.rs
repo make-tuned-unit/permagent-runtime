@@ -88,7 +88,66 @@ impl SpendGovernorError {
 /// else only for providers the map names. Lets routing (e.g. reviewer
 /// escalation) skip providers a run never budgeted for.
 pub fn provider_is_budgeted(provider: &str) -> bool {
-    provider_is_budgeted_with(std::env::var(PROVIDER_CEILINGS_ENV).ok().as_deref(), provider)
+    let ceilings = env_visible()
+        .then(|| std::env::var(PROVIDER_CEILINGS_ENV).ok())
+        .flatten();
+    provider_is_budgeted_with(ceilings.as_deref(), provider)
+}
+
+/// Whether this process's governor reads the `PERMAGENT_SPEND_*` variables.
+/// Always in the binary and in integration tests; in unit tests only inside an
+/// [`EnvScopeForTest`].
+fn env_visible() -> bool {
+    #[cfg(test)]
+    {
+        ENV_SCOPE_FOR_TEST.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        true
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static ENV_SCOPE_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test-only: let the governor on THIS thread read the `PERMAGENT_SPEND_*`
+/// variables (set under `env_lock`) until the guard drops. Outside such a
+/// scope a unit test's governor is off, as with the variables unset.
+///
+/// Why: the variables are process-wide, and `env_lock` only serializes the
+/// tests that take it. Every other test running at the same time opened the
+/// configuring test's governor through the production seams (each provider
+/// retry loop, reservation, settlement and audit stop reads it from the
+/// environment), so it held against that run's cap, settled into it, or
+/// terminally stopped it, and was itself refused by it. Seen 2026-11-09 on
+/// the Mac mini: `transport_rejections_release_durable_holds_...`'s refused
+/// retry stopped `shared_governor_paid_settlement_consumes_cap_...`'s run
+/// ("provider retry authorization refused after 2 physical attempt(s)") and
+/// then failed its own settlement ("settlement has no matching live shared
+/// hold"); another paid fixture's hold filled the same run's cap ("held
+/// $0.3729, requested $0.3729").
+///
+/// Thread-local, like `acceptance_landing::ModeGuard`: use it in a
+/// current-thread runtime test, whose spawned tasks run on the same thread.
+#[cfg(test)]
+#[must_use = "the governor stops reading the environment when the guard is dropped"]
+pub(crate) struct EnvScopeForTest(bool);
+
+#[cfg(test)]
+impl EnvScopeForTest {
+    pub(crate) fn enter() -> Self {
+        Self(ENV_SCOPE_FOR_TEST.with(|scope| scope.replace(true)))
+    }
+}
+
+#[cfg(test)]
+impl Drop for EnvScopeForTest {
+    fn drop(&mut self) {
+        let _ = ENV_SCOPE_FOR_TEST.try_with(|scope| scope.set(self.0));
+    }
 }
 
 pub fn provider_is_budgeted_with(ceilings_json: Option<&str>, provider: &str) -> bool {
@@ -138,7 +197,7 @@ impl SpendGovernorConfig {
             AGGREGATE_CEILING_ENV,
             PROVIDER_CEILINGS_ENV,
         ];
-        if !names.iter().any(|name| std::env::var_os(name).is_some()) {
+        if !env_visible() || !names.iter().any(|name| std::env::var_os(name).is_some()) {
             return Ok(None);
         }
         Self::from_values(

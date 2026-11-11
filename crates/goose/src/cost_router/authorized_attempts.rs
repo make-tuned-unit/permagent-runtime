@@ -594,6 +594,7 @@ mod tests {
             ("PERMAGENT_SPEND_AGGREGATE_CEILING_USD", Some("1")),
             ("PERMAGENT_SPEND_PROVIDER_CEILINGS_JSON", None),
         ]);
+        let _governor_env = crate::cost_router::spend_governor::EnvScopeForTest::enter();
         let reason = audit_stop_reason("fixture response metadata write failed".into());
         assert!(reason.contains("SPEND_GOVERNOR_STOP:"));
         let config = crate::cost_router::spend_governor::SpendGovernorConfig::from_env()

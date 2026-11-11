@@ -7780,6 +7780,7 @@ mod tests {
             ("PERMAGENT_SPEND_AGGREGATE_CEILING_USD", Some("2")),
             ("PERMAGENT_SPEND_PROVIDER_CEILINGS_JSON", None),
         ]);
+        let _governor_env = crate::cost_router::spend_governor::EnvScopeForTest::enter();
         let manager = Arc::new(SessionManager::new(temp.path().to_path_buf()));
         let session = manager
             .create_session(
@@ -7939,6 +7940,7 @@ mod tests {
             ("PERMAGENT_SPEND_AGGREGATE_CEILING_USD", Some("1")),
             ("PERMAGENT_SPEND_PROVIDER_CEILINGS_JSON", None),
         ]);
+        let _governor_env = crate::cost_router::spend_governor::EnvScopeForTest::enter();
         let manager = Arc::new(crate::session::SessionManager::new(
             temp.path().to_path_buf(),
         ));
@@ -8013,6 +8015,7 @@ mod tests {
             ("PERMAGENT_SPEND_AGGREGATE_CEILING_USD", Some("1")),
             ("PERMAGENT_SPEND_PROVIDER_CEILINGS_JSON", None),
         ]);
+        let _governor_env = crate::cost_router::spend_governor::EnvScopeForTest::enter();
         let manager = Arc::new(crate::session::SessionManager::new(
             temp.path().to_path_buf(),
         ));

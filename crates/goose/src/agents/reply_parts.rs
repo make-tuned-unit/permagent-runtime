@@ -4447,6 +4447,34 @@ mod tests {
     async fn shared_governor_paid_settlement_consumes_cap_and_blocks_paid_then_free_fallback() {
         use crate::cost_router::spend_governor;
 
+        let directory = TempDir::new().unwrap();
+        let db = directory.path().join("settlement-consumes-cap.sqlite3");
+        let db_path = db.to_str().unwrap();
+        // Lock the environment before building the fixture: `ModelConfig::new`
+        // reads GOOSE_MAX_TOKENS and GOOSE_CONTEXT_LIMIT, which other tests set
+        // under this lock (`model::tests` sets invalid values on purpose). The
+        // run ceiling is set below, once the cap is known.
+        let _env = env_lock::lock_env([
+            (spend_governor::DB_ENV, Some(db_path)),
+            (spend_governor::SCOPE_ENV, Some("settled-call-scope")),
+            (spend_governor::RUN_ID_ENV, Some("settled-call-run")),
+            (spend_governor::RUN_CEILING_ENV, None),
+            (spend_governor::AGGREGATE_CEILING_ENV, None),
+            (spend_governor::PROVIDER_CEILINGS_ENV, None),
+            (
+                crate::cost_router::reservation::RESERVE_ATTEMPTS_ENV,
+                Some("1"),
+            ),
+            // This test is about the WHOLE-WINDOW shared hold (the cap below
+            // is sized to exactly one such bound). Since 2026-10-27 the shared
+            // governor plans with the counted prompt by default, under which
+            // the second call's hold is tiny and fits; pin the legacy sizing.
+            (
+                crate::cost_router::reservation::SHARED_RESERVE_PROMPT_ENV,
+                Some("window"),
+            ),
+        ]);
+
         // Size the cap to exactly one shared worst-case reservation plus a
         // tiny settlement cushion. The real measured fake usage is larger than
         // that cushion, so a second reservation must fail after the first call
@@ -4474,7 +4502,7 @@ mod tests {
             true,
         )
         .unwrap();
-        // The env below pins the production helper to one attempt; compute
+        // The env above pins the production helper to one attempt; compute
         // the matching bound without depending on ambient process env.
         let reserved_attempts = 1;
         let one_call_bound = crate::cost_router::reservation::plan_reservation_bound_for_prompt(
@@ -4488,31 +4516,9 @@ mod tests {
         .unwrap()
         .expect("paid fixture must have a priced reservation");
         let cap = one_call_bound.amount_usd + 0.0000001;
-
-        let directory = TempDir::new().unwrap();
-        let db = directory.path().join("settlement-consumes-cap.sqlite3");
-        let db_path = db.to_str().unwrap();
-        let cap_text = format!("{cap:.17}");
-        let _env = env_lock::lock_env([
-            (spend_governor::DB_ENV, Some(db_path)),
-            (spend_governor::SCOPE_ENV, Some("settled-call-scope")),
-            (spend_governor::RUN_ID_ENV, Some("settled-call-run")),
-            (spend_governor::RUN_CEILING_ENV, Some(cap_text.as_str())),
-            (spend_governor::AGGREGATE_CEILING_ENV, None),
-            (spend_governor::PROVIDER_CEILINGS_ENV, None),
-            (
-                crate::cost_router::reservation::RESERVE_ATTEMPTS_ENV,
-                Some("1"),
-            ),
-            // This test is about the WHOLE-WINDOW shared hold (the cap above
-            // is sized to exactly one such bound). Since 2026-10-27 the shared
-            // governor plans with the counted prompt by default, under which
-            // the second call's hold is tiny and fits; pin the legacy sizing.
-            (
-                crate::cost_router::reservation::SHARED_RESERVE_PROMPT_ENV,
-                Some("window"),
-            ),
-        ]);
+        // Still under the lock, which restores this variable on drop.
+        std::env::set_var(spend_governor::RUN_CEILING_ENV, format!("{cap:.17}"));
+        let _governor_env = spend_governor::EnvScopeForTest::enter();
 
         let paid_calls = Arc::clone(&paid.calls);
         let paid = Arc::new(paid);
@@ -6164,6 +6170,7 @@ mod tests {
             (spend_governor::PROVIDER_CEILINGS_ENV, None),
             (reservation::RESERVE_ATTEMPTS_ENV, Some("1")),
         ]);
+        let _governor_env = crate::cost_router::spend_governor::EnvScopeForTest::enter();
 
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
@@ -6227,6 +6234,7 @@ mod tests {
             (spend_governor::PROVIDER_CEILINGS_ENV, None),
             (reservation::RESERVE_ATTEMPTS_ENV, Some("1")),
         ]);
+        let _governor_env = crate::cost_router::spend_governor::EnvScopeForTest::enter();
 
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
@@ -6271,6 +6279,7 @@ mod tests {
             (spend_governor::AGGREGATE_CEILING_ENV, None),
             (spend_governor::PROVIDER_CEILINGS_ENV, None),
         ]);
+        let _governor_env = crate::cost_router::spend_governor::EnvScopeForTest::enter();
         // Real spend has used the ceiling, so this request fits on its own but
         // not on top of what was spent: a cap refusal, which latches the run
         // stop. (A request whose hold alone exceeds the ceiling is refused
