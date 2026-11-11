@@ -61293,10 +61293,12 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     #[test]
     #[serial_test::serial(receipts_global_registry, routing_env)]
     fn headless_dispatch_honours_a_pack_only_pin() {
-        std::env::remove_var("PERMAGENT_ROLE_EDIT_PROVIDER");
-        std::env::remove_var("PERMAGENT_ROLE_EDIT_MODEL");
-        std::env::set_var("PERMAGENT_PACK_EDIT_PROVIDER", "openai");
-        std::env::set_var("PERMAGENT_PACK_EDIT_MODEL", "gpt-5.4-mini");
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_ROLE_EDIT_PROVIDER", None),
+            ("PERMAGENT_ROLE_EDIT_MODEL", None),
+            ("PERMAGENT_PACK_EDIT_PROVIDER", Some("openai")),
+            ("PERMAGENT_PACK_EDIT_MODEL", Some("gpt-5.4-mini")),
+        ]);
 
         let policy = headless_policy_with_session("ollama", "qwen3");
         let derived = crate::cost_router::DerivedRoleMap::empty();
@@ -61305,9 +61307,6 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             &derived,
             Some(&policy),
         );
-
-        std::env::remove_var("PERMAGENT_PACK_EDIT_PROVIDER");
-        std::env::remove_var("PERMAGENT_PACK_EDIT_MODEL");
 
         let (rm, source) = got.expect("a pack pin must resolve a model");
         assert_eq!(rm.provider, "openai");
@@ -61320,10 +61319,12 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     #[test]
     #[serial_test::serial(receipts_global_registry, routing_env)]
     fn headless_dispatch_role_pin_outranks_pack_pin() {
-        std::env::set_var("PERMAGENT_ROLE_EDIT_PROVIDER", "anthropic");
-        std::env::set_var("PERMAGENT_ROLE_EDIT_MODEL", "claude-sonnet-5");
-        std::env::set_var("PERMAGENT_PACK_EDIT_PROVIDER", "openai");
-        std::env::set_var("PERMAGENT_PACK_EDIT_MODEL", "gpt-5.4-mini");
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_ROLE_EDIT_PROVIDER", Some("anthropic")),
+            ("PERMAGENT_ROLE_EDIT_MODEL", Some("claude-sonnet-5")),
+            ("PERMAGENT_PACK_EDIT_PROVIDER", Some("openai")),
+            ("PERMAGENT_PACK_EDIT_MODEL", Some("gpt-5.4-mini")),
+        ]);
 
         let policy = headless_policy_with_session("ollama", "qwen3");
         let derived = crate::cost_router::DerivedRoleMap::empty();
@@ -61332,11 +61333,6 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             &derived,
             Some(&policy),
         );
-
-        std::env::remove_var("PERMAGENT_ROLE_EDIT_PROVIDER");
-        std::env::remove_var("PERMAGENT_ROLE_EDIT_MODEL");
-        std::env::remove_var("PERMAGENT_PACK_EDIT_PROVIDER");
-        std::env::remove_var("PERMAGENT_PACK_EDIT_MODEL");
 
         let (rm, source) = got.expect("a role pin must resolve a model");
         assert_eq!(rm.provider, "anthropic");
@@ -61375,12 +61371,14 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// only offers behind the opt-in `PERMAGENT_DELEGATE_ALLOW_ESCALATION`
     /// knob (off by default, and this test does not set it).
     #[test]
-    #[serial_test::serial]
+    #[serial_test::serial(receipts_global_registry, routing_env)]
     fn headless_dispatch_with_nothing_pinned_inherits_the_session_model() {
-        std::env::remove_var("PERMAGENT_ROLE_EDIT_PROVIDER");
-        std::env::remove_var("PERMAGENT_ROLE_EDIT_MODEL");
-        std::env::remove_var("PERMAGENT_PACK_EDIT_PROVIDER");
-        std::env::remove_var("PERMAGENT_PACK_EDIT_MODEL");
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_ROLE_EDIT_PROVIDER", None::<&str>),
+            ("PERMAGENT_ROLE_EDIT_MODEL", None),
+            ("PERMAGENT_PACK_EDIT_PROVIDER", None),
+            ("PERMAGENT_PACK_EDIT_MODEL", None),
+        ]);
 
         let policy = headless_policy_with_session("ollama", "qwen3");
         let derived = crate::cost_router::DerivedRoleMap::empty();
@@ -61402,10 +61400,12 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     #[test]
     #[serial_test::serial(receipts_global_registry, routing_env)]
     fn daemon_dispatch_ignores_pack_pins_exactly_like_role_model_or_derived() {
-        std::env::remove_var("PERMAGENT_ROLE_EDIT_PROVIDER");
-        std::env::remove_var("PERMAGENT_ROLE_EDIT_MODEL");
-        std::env::set_var("PERMAGENT_PACK_EDIT_PROVIDER", "openai");
-        std::env::set_var("PERMAGENT_PACK_EDIT_MODEL", "gpt-5.4-mini");
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_ROLE_EDIT_PROVIDER", None),
+            ("PERMAGENT_ROLE_EDIT_MODEL", None),
+            ("PERMAGENT_PACK_EDIT_PROVIDER", Some("openai")),
+            ("PERMAGENT_PACK_EDIT_MODEL", Some("gpt-5.4-mini")),
+        ]);
 
         let derived = crate::cost_router::DerivedRoleMap::empty();
         let via_helper =
@@ -61414,9 +61414,6 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             crate::cost_router::WorkflowRole::Edit,
             &derived,
         );
-
-        std::env::remove_var("PERMAGENT_PACK_EDIT_PROVIDER");
-        std::env::remove_var("PERMAGENT_PACK_EDIT_MODEL");
 
         assert_eq!(via_helper, direct);
         assert_eq!(
