@@ -100699,11 +100699,11 @@ mod l2_finding_repro_tests {
         }
     }
 
-    /// L2 precision: a review that rests on a REPRO refutation escalates (an
-    /// explicit APPROVE of the escalated reviewer lands, as on the O2 path),
-    /// but when no reviewer approves it stands as an objection: the
-    /// discriminating check cannot land it (S1b), unlike a review whose
-    /// findings the host refuted.
+    /// L2 precision: a review that rests on a REPRO refutation escalates. The
+    /// escalated reviewer's APPROVE is a disagreement only the final
+    /// adjudicator settles (`4112f21d8`): with none it is withheld. When no
+    /// reviewer approves it stands as an objection: the discriminating check
+    /// cannot land it (S1b), unlike a review whose findings the host refuted.
     #[tokio::test]
     async fn l2_a_repro_refutation_escalates_but_never_lands_on_its_own() {
         let (run, asked) = ladder(
@@ -100716,12 +100716,18 @@ mod l2_finding_repro_tests {
             false,
         )
         .await;
-        assert_eq!(asked.len(), 1);
-        assert_eq!(asked[0].cause, "judgement");
+        assert_eq!(
+            asked.iter().map(|r| r.cause).collect::<Vec<_>>(),
+            vec!["judgement", "adjudication"]
+        );
         let shown = asked[0].addendum.as_deref().unwrap_or_default();
         assert!(shown.contains("assert x.shape == (0, 6)"), "{shown}");
         assert!(shown.contains("exit 0 (not_reproduced)"), "{shown}");
-        assert!(matches!(run.outcome, ReviewerGateOutcome::Approved { .. }));
+        assert!(
+            matches!(run.outcome, ReviewerGateOutcome::Refused { .. }),
+            "{:?}",
+            run.outcome
+        );
         assert_eq!(run.reviews[0]["outcome"], "no_supported_objection");
 
         let facts = |run: &GoalReviewRun| DiscriminationFacts {
