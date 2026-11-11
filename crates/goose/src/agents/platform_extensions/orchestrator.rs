@@ -44458,6 +44458,26 @@ fn rejected_findings_addendum(findings: &[String]) -> String {
 
 /// Trial 8, GS-1 (2026-11-10): the body the final adjudicator sees when the
 /// escalated reviewer approved what an earlier reviewer rejected.
+/// L2 precision guard: what the final adjudicator is shown when a reviewer
+/// approved a change whose REQUEST_CHANGES stood only until a REPRO exited 0:
+/// that round's findings with the harness's runs of them (`section`, as
+/// rendered for the next reviewer) and what the approver says it checked.
+fn disputed_repro_approval_addendum(section: &str, approved_checked: &str) -> String {
+    let checked: String = approved_checked
+        .chars()
+        .take(DISPUTED_APPROVAL_CHECKED_MAX_CHARS)
+        .collect();
+    format!(
+        "An earlier reviewer requested changes with the findings below. The harness ran each \
+         finding's REPRO command on the candidate and it exited 0 (the claimed failure did not \
+         show), but a REPRO can assert the wrong thing. A second reviewer then approved the \
+         change, saying it checked: {checked}. You are the final adjudicator. Check each \
+         finding against the full code, not only the diff, and against the REPRO output. \
+         Answer REQUEST_CHANGES with the findings that hold, each with a cited file:line; \
+         answer APPROVE only if none of them holds and the task is met.\n{section}"
+    )
+}
+
 fn disputed_approval_addendum(findings: &[String], approved_checked: &str) -> String {
     let checked: String = approved_checked
         .chars()
@@ -44552,6 +44572,12 @@ where
     // 2026-11-10: that judged round was a REQUEST_CHANGES
     // (`escalate_rejection`).
     let mut rejection_judged = false;
+    // L2 precision guard: the judged round was a REQUEST_CHANGES that stood
+    // until its own REPRO exited 0. A REPRO can assert the wrong thing, so an
+    // escalated APPROVE of it is a disagreement for the final adjudicator, as
+    // for an escalated rejection; this holds that round's findings section
+    // (with the REPRO runs), which the adjudicator is shown.
+    let mut repro_judged: Option<String> = None;
     // User ruling 2026-11-08 (Astra: at most two model escalations): when the
     // escalated reviewer is inconclusive too, one final reviewer adjudicates.
     let mut adjudication_left = max_judgements >= 2;
@@ -44588,7 +44614,7 @@ where
             );
         // ...and an escalated APPROVE of what it rejected goes to the final
         // adjudicator.
-        let disputed = rejection_judged
+        let disputed = (rejection_judged || repro_judged.is_some())
             && adjudication_left
             && matches!(current.round, ReviewRound::Approved { .. });
         let rejected_findings = || {
@@ -44612,9 +44638,13 @@ where
             ReviewRound::RequestChanges { findings, .. } if rejection => {
                 Some(rejected_findings_addendum(findings))
             }
-            ReviewRound::Approved { checked } if disputed => {
-                rejected_findings().map(|f| disputed_approval_addendum(&f, checked))
-            }
+            ReviewRound::Approved { checked } if disputed => rejected_findings()
+                .map(|f| disputed_approval_addendum(&f, checked))
+                .or_else(|| {
+                    repro_judged
+                        .as_deref()
+                        .map(|section| disputed_repro_approval_addendum(section, checked))
+                }),
             // An escalated REQUEST_CHANGES's adjudicator sees its findings.
             _ if unsure && adjudication_left => {
                 rejected_findings().map(|f| rejected_findings_addendum(&f))
@@ -44638,6 +44668,11 @@ where
             && ((unsure && escalate_uncertain) || addendum.is_some())
         {
             rejection_judged = rejection;
+            if let ReviewRound::NoSupportedObjection { addendum, .. } = &current.round {
+                if current.round.rests_on_repro() {
+                    repro_judged = Some(addendum.clone());
+                }
+            }
             judged = Some(current.clone());
             judgements_used += 1;
             "judgement"
@@ -44660,7 +44695,9 @@ where
         };
         // 2026-11-10: with one slot left, the escalated REQUEST_CHANGES goes
         // straight to the final rung, whose answer can decide.
-        let to_final_rung = cause == "judgement" && rejection_judged && max_judgements == 1;
+        let to_final_rung = cause == "judgement"
+            && (rejection_judged || repro_judged.is_some())
+            && max_judgements == 1;
         // Whether an errored answer would still leave the ladder somewhere to
         // go (a free skip, the judgement, or the adjudication).
         let move_on_if_errored = free_skip_left
@@ -44720,7 +44757,7 @@ where
     // the approver is the final rung: the judgement went straight to it, or
     // the adjudication found nothing ranked above it (with review time left;
     // any other failure to adjudicate keeps it withheld).
-    let unconfirmed_approval = rejection_judged
+    let unconfirmed_approval = (rejection_judged || repro_judged.is_some())
         && !adjudication_ran
         && !final_rung_answered
         && matches!(current.round, ReviewRound::Approved { .. });
@@ -100677,6 +100714,63 @@ mod l2_finding_repro_tests {
         assert_eq!(
             crate::cost_router::review_gate::discrimination_decision(&facts(&run)),
             DiscriminationDecision::LandOnCheck
+        );
+    }
+
+    /// L2 precision guard: a first-round REQUEST_CHANGES that stood until its
+    /// own REPRO exited 0 is escalated; the escalated reviewer's APPROVE is a
+    /// disagreement the final adjudicator settles (a REPRO can assert the
+    /// wrong thing). With no adjudicator it is withheld, never landed.
+    #[tokio::test]
+    async fn l2_an_approval_of_a_repro_refuted_rejection_needs_the_final_adjudicator() {
+        let minimax = |round| attempt(round, "minimax", "MiniMax-M3.1-Flash");
+        let opus = |round| attempt(round, "anthropic", "claude-opus-5-5");
+
+        let (run, asked) = ladder(
+            attempt(
+                repro_refuted_round().await,
+                "custom_deepseek",
+                "deepseek-flash",
+            ),
+            vec![minimax(approve()), opus(approve())],
+            false,
+        )
+        .await;
+        assert_eq!(
+            asked.iter().map(|r| r.cause).collect::<Vec<_>>(),
+            vec!["judgement", "adjudication"]
+        );
+        let shown = asked[1].addendum.as_deref().unwrap_or_default();
+        assert!(
+            shown.contains("a REPRO can assert the wrong thing"),
+            "{shown}"
+        );
+        assert!(shown.contains("assert x.shape == (0, 6)"), "{shown}");
+        assert!(matches!(
+            run.outcome,
+            ReviewerGateOutcome::Approved { ref reviewer_model, .. }
+                if reviewer_model == "claude-opus-5-5"
+        ));
+
+        // No adjudicator could run: the escalated approval alone does not land.
+        let (run, asked) = ladder(
+            attempt(
+                repro_refuted_round().await,
+                "custom_deepseek",
+                "deepseek-flash",
+            ),
+            vec![minimax(approve())],
+            false,
+        )
+        .await;
+        assert_eq!(
+            asked.iter().map(|r| r.cause).collect::<Vec<_>>(),
+            vec!["judgement", "adjudication"]
+        );
+        assert!(
+            matches!(run.outcome, ReviewerGateOutcome::Refused { .. }),
+            "{:?}",
+            run.outcome
         );
     }
 
