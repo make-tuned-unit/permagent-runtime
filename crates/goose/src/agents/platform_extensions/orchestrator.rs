@@ -39131,18 +39131,23 @@ async fn call_reviewer_provider(
         timeout,
         with_reviewer_first_byte_window(
             timeout,
-            AccountedFastCompletion::complete_fast_accounted_with_purpose(
-                std::sync::Arc::new(SessionManager::instance()),
-                session,
-                provider,
-                crate::cost_router::REVIEW_SYSTEM_PROMPT,
-                &[user_message],
-                &[],
-                false,
-                CallPurpose::Verification,
-                // The reviewer was PICKED (or escalated to) for its capability:
-                // it must be served by that model, never the provider's fast one.
-                FastModelPolicy::KeepRequestedModel,
+            // r54: a reviewer is optional, so a spend-governor refusal refuses
+            // this call only and never stops the run.
+            crate::cost_router::spend_governor::optional_call(
+                AccountedFastCompletion::complete_fast_accounted_with_purpose(
+                    std::sync::Arc::new(SessionManager::instance()),
+                    session,
+                    provider,
+                    crate::cost_router::REVIEW_SYSTEM_PROMPT,
+                    &[user_message],
+                    &[],
+                    false,
+                    CallPurpose::Verification,
+                    // The reviewer was PICKED (or escalated to) for its
+                    // capability: it must be served by that model, never the
+                    // provider's fast one.
+                    FastModelPolicy::KeepRequestedModel,
+                ),
             ),
         ),
     )
@@ -39156,21 +39161,43 @@ async fn call_reviewer_provider(
             record_reviewer_served_model(provider_id, model_id, &usage.model);
             Ok(response)
         }
-        Ok(Err(e)) => {
-            let detail = e.to_string();
-            let reason = format!("the independent reviewer could not be reached: {detail}");
-            if reviewer_provider_is_unavailable(&detail) {
-                Err(ReviewerCallFailure::Unavailable(reason))
-            } else {
-                Err(ReviewerCallFailure::Other(reason))
-            }
-        }
+        Ok(Err(e)) => Err(reviewer_call_error(provider_id, model_id, &e.to_string())),
         // Lane R68a: our own wrapper cut this call off after `timeout` —
         // an infrastructure failure, not a verdict on the provider. Never
         // classified as `Unavailable` here: the caller (`run_reviewer_call_
         // cycle`) retries the SAME reviewer once before treating it as a
         // failure at all.
         Err(_) => Err(ReviewerCallFailure::TimedOut),
+    }
+}
+
+/// Classify a reviewer completion that returned an error. A call the spend
+/// governor refused (r54: see `spend_governor::optional_call`) did not stop
+/// the run; it is `Unavailable`, so the review ladder skips that reviewer's
+/// provider like any unservable reviewer. The words added here are none that
+/// `open_provider_circuit` keys on (a ceiling is not an outage), so the
+/// session's circuit for that provider opens only if the provider's own error
+/// was one.
+fn reviewer_call_error(provider_id: &str, model_id: &str, detail: &str) -> ReviewerCallFailure {
+    if crate::cost_router::spend_governor::is_optional_call_refusal(detail) {
+        tracing::warn!(
+            target: "permagentd::brain",
+            provider = provider_id,
+            model = model_id,
+            %detail,
+            "the shared spend governor refused an independent reviewer call; the reviewer is \
+             skipped as unservable and the refusal did not stop the run",
+        );
+        return ReviewerCallFailure::Unavailable(format!(
+            "the independent reviewer {provider_id}/{model_id} was refused by the shared spend \
+             governor (this call only; the refusal did not stop the run): {detail}"
+        ));
+    }
+    let reason = format!("the independent reviewer could not be reached: {detail}");
+    if reviewer_provider_is_unavailable(detail) {
+        ReviewerCallFailure::Unavailable(reason)
+    } else {
+        ReviewerCallFailure::Other(reason)
     }
 }
 
@@ -95915,6 +95942,56 @@ mod r65a_tests {
         assert!(matches!(
             escalation_call_step(ReviewerCallResult::Round(minimax(uncertain()))),
             EscalationCallStep::Answered(_)
+        ));
+    }
+
+    /// r54 (2026-11-11): a reviewer call the spend governor refused is an
+    /// unservable reviewer: `Unavailable`, so the escalation skips its provider
+    /// (and a first review tries its fallback). The reason names the governor
+    /// and opens no provider circuit. Other failures keep their class.
+    #[test]
+    fn a_reviewer_refused_by_the_spend_governor_is_skipped_as_unservable() {
+        use crate::cost_router::spend_governor::{
+            SpendGovernorError, OPTIONAL_CALL_REFUSED_MARKER,
+        };
+        // The text `reply_parts` returns for a refused optional reservation.
+        let refusal = SpendGovernorError::OptionalCallRefused(
+            "provider ceiling $1.5000 would be exceeded (settled $0.7486, held $0.0000, \
+             requested $0.7541)"
+                .to_string(),
+        );
+        let detail = format!(
+            "provider budget is unknown; refusing call: {OPTIONAL_CALL_REFUSED_MARKER} {refusal}"
+        );
+        let ReviewerCallFailure::Unavailable(reason) =
+            reviewer_call_error("anthropic", "claude-opus-5-5", &detail)
+        else {
+            panic!("a governor refusal must make the reviewer unservable");
+        };
+        assert!(
+            reason.contains("anthropic/claude-opus-5-5 was refused by the shared spend governor"),
+            "{reason}"
+        );
+        assert!(reason.contains("provider ceiling $1.5000"), "{reason}");
+        assert_eq!(
+            crate::providers::errors::classify_unavailable(&reason),
+            None,
+            "{reason}"
+        );
+        assert!(matches!(
+            escalation_call_step(ReviewerCallResult::Unavailable(reason)),
+            EscalationCallStep::Skip {
+                provider_wide: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            reviewer_call_error("minimax", "MiniMax-M3.1-Flash", "402 insufficient balance"),
+            ReviewerCallFailure::Unavailable(_)
+        ));
+        assert!(matches!(
+            reviewer_call_error("minimax", "MiniMax-M3.1-Flash", "malformed request body"),
+            ReviewerCallFailure::Other(_)
         ));
     }
 

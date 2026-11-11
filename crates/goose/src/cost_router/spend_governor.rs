@@ -74,12 +74,105 @@ pub enum SpendGovernorError {
     /// real spend and terminally stopped the run.)
     #[error("shared spend governor refused an oversized request: {0}")]
     RequestExceedsCeiling(String),
+    /// A dispatch inside [`optional_call`] would exceed a ceiling. Nothing was
+    /// spent; refuse this call only and never latch a run stop.
+    #[error("shared spend governor refused an optional call (this call only; the run is not stopped): {0}")]
+    OptionalCallRefused(String),
 }
 
 impl SpendGovernorError {
     /// Refuses only the current request; never a terminal run stop.
     pub fn is_request_only_refusal(&self) -> bool {
-        matches!(self, Self::HoldsPending(_) | Self::RequestExceedsCeiling(_))
+        matches!(
+            self,
+            Self::HoldsPending(_) | Self::RequestExceedsCeiling(_) | Self::OptionalCallRefused(_)
+        )
+    }
+}
+
+tokio::task_local! {
+    /// Set by [`optional_call`] for the provider calls it wraps.
+    static OPTIONAL_CALL: ();
+}
+
+/// Marks a governor refusal of an optional call in the error text the refusal
+/// travels as, so the caller can treat that call's model as unservable (see
+/// [`is_optional_call_refusal`]).
+pub const OPTIONAL_CALL_REFUSED_MARKER: &str = "SPEND_GOVERNOR_OPTIONAL_CALL_REFUSED:";
+
+/// Run `call` as a call the run can do without (the independent review
+/// gate's reviewer). A ceiling refusal of a dispatch reservation or retry
+/// extension it makes refuses that call only
+/// ([`SpendGovernorError::OptionalCallRefused`]) instead of latching the run's
+/// terminal stop. Ceilings are enforced exactly as before: the refused call is
+/// never made.
+///
+/// Why (r54, 2026-11-11): each Opus review escalation held ~$0.75 against the
+/// $1.50 Anthropic ceiling and settled at ~$0.09. After $0.75 of settled
+/// reviews the next review's hold did not fit, and that refusal was latched as
+/// the run's terminal stop, so the worker's DeepSeek calls were refused too and
+/// the arm ended after 20 of 30 tasks with $2.55 of its $4 unspent. A refused
+/// reviewer is just unservable: the review ladder skips it and withholds a
+/// change no reviewer approved.
+pub fn optional_call<F: std::future::Future>(
+    call: F,
+) -> impl std::future::Future<Output = F::Output> {
+    OPTIONAL_CALL.scope((), call)
+}
+
+/// Whether the current task is running inside [`optional_call`].
+pub fn in_optional_call() -> bool {
+    OPTIONAL_CALL.try_with(|_| ()).is_ok()
+}
+
+/// Whether `text` (a failed call's error text) is a governor refusal of an
+/// optional call: the call was not made and the run was not stopped.
+pub fn is_optional_call_refusal(text: &str) -> bool {
+    text.contains(OPTIONAL_CALL_REFUSED_MARKER)
+}
+
+/// What a refused reservation or retry extension does to the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    /// Library probe: no wait for holds, a holds-only refusal is a plain
+    /// `Stop`, and nothing is latched.
+    Probe,
+    /// A dispatch the run needs: wait for holds; a ceiling `Stop` is latched
+    /// as the run's terminal stop in the transaction that observed it.
+    StopsRun,
+    /// A dispatch inside [`optional_call`]: wait for holds like any dispatch,
+    /// but a ceiling `Stop` becomes `OptionalCallRefused` and nothing is
+    /// latched.
+    RefusesCallOnly,
+}
+
+impl Refusal {
+    /// The dispatch mode of the calling task. Async callers must read it on
+    /// their own task: the blocking pool cannot see the task-local.
+    fn for_dispatch() -> Self {
+        if in_optional_call() {
+            Self::RefusesCallOnly
+        } else {
+            Self::StopsRun
+        }
+    }
+
+    fn is_dispatch(self) -> bool {
+        self != Self::Probe
+    }
+
+    fn stops_run(self) -> bool {
+        self == Self::StopsRun
+    }
+
+    /// An optional call's ceiling `Stop` refuses that call only.
+    fn for_this_call(self, error: SpendGovernorError) -> SpendGovernorError {
+        match error {
+            SpendGovernorError::Stop(reason) if self == Self::RefusesCallOnly => {
+                SpendGovernorError::OptionalCallRefused(reason)
+            }
+            other => other,
+        }
     }
 }
 
@@ -851,8 +944,9 @@ impl SpendGovernor {
             model.to_string(),
         );
         let undo = Some(id.clone());
+        let refusal = Refusal::for_dispatch();
         self.run_blocking(undo, move |g| {
-            g.reserve_for_dispatch(&id, &provider, &model, amount_usd, attempts)
+            g.reserve_inner(&id, &provider, &model, amount_usd, attempts, refusal)
         })
         .await
     }
@@ -864,8 +958,11 @@ impl SpendGovernor {
         additional_attempts: u32,
     ) -> Result<(), SpendGovernorError> {
         let id = invocation_id.to_string();
-        self.run_blocking(None, move |g| g.extend_for_dispatch(&id, additional_attempts))
-            .await
+        let refusal = Refusal::for_dispatch();
+        self.run_blocking(None, move |g| {
+            g.extend_inner(&id, additional_attempts, refusal)
+        })
+        .await
     }
 
     /// True when some in-flight (`held`) reservation could still settle and
@@ -914,13 +1011,21 @@ impl SpendGovernor {
         amount_usd: f64,
         attempts: u32,
     ) -> Result<(), SpendGovernorError> {
-        self.reserve_inner(invocation_id, provider, model, amount_usd, attempts, false)
+        self.reserve_inner(
+            invocation_id,
+            provider,
+            model,
+            amount_usd,
+            attempts,
+            Refusal::Probe,
+        )
     }
 
     /// Reserve a provider call at the dispatch boundary. A cap refusal is
     /// persisted as the run's terminal stop in the same immediate transaction
     /// that observed the ceiling, so a concurrent cheaper dispatch cannot
-    /// slip in before a separate stop write.
+    /// slip in before a separate stop write. Inside [`optional_call`] it
+    /// refuses that call only.
     pub fn reserve_for_dispatch(
         &self,
         invocation_id: &str,
@@ -929,7 +1034,14 @@ impl SpendGovernor {
         amount_usd: f64,
         attempts: u32,
     ) -> Result<(), SpendGovernorError> {
-        self.reserve_inner(invocation_id, provider, model, amount_usd, attempts, true)
+        self.reserve_inner(
+            invocation_id,
+            provider,
+            model,
+            amount_usd,
+            attempts,
+            Refusal::for_dispatch(),
+        )
     }
 
     fn reserve_inner(
@@ -939,7 +1051,7 @@ impl SpendGovernor {
         model: &str,
         amount_usd: f64,
         attempts: u32,
-        latch_dispatch_refusal: bool,
+        refusal: Refusal,
     ) -> Result<(), SpendGovernorError> {
         let attempt = || {
             self.retry_busy(|| {
@@ -949,11 +1061,11 @@ impl SpendGovernor {
                     model,
                     amount_usd,
                     attempts,
-                    latch_dispatch_refusal,
+                    refusal,
                 )
             })
         };
-        if latch_dispatch_refusal {
+        if refusal.is_dispatch() {
             // Dispatch: wait for holds to settle; a holds-only refusal is
             // surfaced as non-latching `HoldsPending`.
             self.wait_for_holds(invocation_id, attempt)
@@ -970,7 +1082,7 @@ impl SpendGovernor {
         model: &str,
         amount_usd: f64,
         attempts: u32,
-        latch_dispatch_refusal: bool,
+        refusal: Refusal,
     ) -> Result<(), SpendGovernorError> {
         if invocation_id.trim().is_empty()
             || provider.trim().is_empty()
@@ -1011,9 +1123,11 @@ impl SpendGovernor {
         if let Err(error) =
             self.ensure_capacity_expiring_stale(&tx, &self.config.run_id, provider, amount_usd, 0.0)
         {
-            // Only a genuine (settled-spend) overflow latches. A holds-only
-            // refusal (`HoldsPending`) is transient and never latched.
-            if latch_dispatch_refusal {
+            // Only a genuine (settled-spend) overflow latches, and only for a
+            // call the run needs. A holds-only refusal (`HoldsPending`) is
+            // transient and never latched.
+            let error = refusal.for_this_call(error);
+            if refusal.stops_run() {
                 if let SpendGovernorError::Stop(reason) = &error {
                     self.latch_run_stop_in_transaction(&tx, reason)?;
                     tx.commit()?;
@@ -1036,31 +1150,29 @@ impl SpendGovernor {
         invocation_id: &str,
         additional_attempts: u32,
     ) -> Result<(), SpendGovernorError> {
-        self.extend_inner(invocation_id, additional_attempts, false)
+        self.extend_inner(invocation_id, additional_attempts, Refusal::Probe)
     }
 
     /// Retry authorization variant for a live provider adapter. A ceiling
-    /// refusal and the terminal run latch commit atomically.
+    /// refusal and the terminal run latch commit atomically. Inside
+    /// [`optional_call`] a refusal refuses that call only.
     pub fn extend_for_dispatch(
         &self,
         invocation_id: &str,
         additional_attempts: u32,
     ) -> Result<(), SpendGovernorError> {
-        self.extend_inner(invocation_id, additional_attempts, true)
+        self.extend_inner(invocation_id, additional_attempts, Refusal::for_dispatch())
     }
 
     fn extend_inner(
         &self,
         invocation_id: &str,
         additional_attempts: u32,
-        latch_dispatch_refusal: bool,
+        refusal: Refusal,
     ) -> Result<(), SpendGovernorError> {
-        let attempt = || {
-            self.retry_busy(|| {
-                self.extend_once(invocation_id, additional_attempts, latch_dispatch_refusal)
-            })
-        };
-        if latch_dispatch_refusal {
+        let attempt =
+            || self.retry_busy(|| self.extend_once(invocation_id, additional_attempts, refusal));
+        if refusal.is_dispatch() {
             self.wait_for_holds(invocation_id, attempt)
         } else {
             attempt().map_err(holds_pending_as_stop)
@@ -1071,12 +1183,12 @@ impl SpendGovernor {
         &self,
         invocation_id: &str,
         additional_attempts: u32,
-        latch_dispatch_refusal: bool,
+        refusal: Refusal,
     ) -> Result<(), SpendGovernorError> {
         if additional_attempts == 0 {
             let error =
                 SpendGovernorError::Invalid("retry extension attempts must be positive".into());
-            if latch_dispatch_refusal {
+            if refusal.stops_run() {
                 self.stop_run(&format!("provider retry extension refused: {error}"))?;
             }
             return Err(error);
@@ -1090,7 +1202,7 @@ impl SpendGovernor {
         ).optional()?;
         let Some((run_id, provider, held, per_attempt, state)) = invocation else {
             let error = SpendGovernorError::Stop("retry has no shared spend hold".into());
-            if latch_dispatch_refusal {
+            if refusal.stops_run() {
                 return self.persist_retry_stop_and_return(tx, error);
             }
             return Err(error);
@@ -1098,7 +1210,7 @@ impl SpendGovernor {
         if run_id != self.config.run_id || state != "held" {
             let error =
                 SpendGovernorError::Stop("retry hold is not live in this configured run".into());
-            if latch_dispatch_refusal {
+            if refusal.stops_run() {
                 return self.persist_retry_stop_and_return(tx, error);
             }
             return Err(error);
@@ -1106,7 +1218,7 @@ impl SpendGovernor {
         let additional_usd = per_attempt * f64::from(additional_attempts);
         if !additional_usd.is_finite() || additional_usd <= 0.0 {
             let error = SpendGovernorError::Invalid("retry extension arithmetic is invalid".into());
-            if latch_dispatch_refusal {
+            if refusal.stops_run() {
                 return self.persist_retry_stop_and_return(tx, error);
             }
             return Err(error);
@@ -1115,7 +1227,8 @@ impl SpendGovernor {
             self.ensure_capacity_expiring_stale(&tx, &run_id, &provider, additional_usd, held)
         {
             // Holds-only refusal: dropping `tx` rolls back; nothing is latched.
-            if latch_dispatch_refusal && matches!(error, SpendGovernorError::Stop(_)) {
+            let error = refusal.for_this_call(error);
+            if refusal.stops_run() && matches!(error, SpendGovernorError::Stop(_)) {
                 return self.persist_retry_stop_and_return(tx, error);
             }
             return Err(error);
@@ -1319,6 +1432,7 @@ mod tests {
     fn oversized_request_is_a_request_only_refusal() {
         assert!(SpendGovernorError::RequestExceedsCeiling("x".into()).is_request_only_refusal());
         assert!(SpendGovernorError::HoldsPending("x".into()).is_request_only_refusal());
+        assert!(SpendGovernorError::OptionalCallRefused("x".into()).is_request_only_refusal());
         assert!(!SpendGovernorError::Stop("x".into()).is_request_only_refusal());
     }
     use std::path::Path;
@@ -1874,6 +1988,154 @@ mod tests {
         governor
             .reserve("small", "openai", "gpt-test", 0.2, 1)
             .unwrap();
+    }
+
+    /// r54 (2026-11-11), with that run's numbers: inside `optional_call` (a
+    /// reviewer) a dispatch hold or retry extension over the Anthropic ceiling
+    /// is refused alone, holds nothing and stops nothing, so the worker's next
+    /// DeepSeek call goes through. The worker's own overflow still latches the
+    /// terminal stop.
+    #[test]
+    fn an_optional_dispatch_over_a_provider_ceiling_refuses_that_call_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("optional-provider.sqlite3");
+        let governor = SpendGovernor::new(provider_only_config(
+            &path,
+            BTreeMap::from([("anthropic".into(), 1.5), ("deepseek".into(), 2.0)]),
+        ))
+        .unwrap();
+        governor
+            .reserve_for_dispatch("opus-1", "anthropic", "claude-opus-5-5", 0.7541, 1)
+            .unwrap();
+        governor
+            .finalize("opus-1", GovernorState::Settled, Some(0.7486))
+            .unwrap();
+
+        let refused = OPTIONAL_CALL.sync_scope((), || {
+            governor.reserve_for_dispatch("opus-2", "anthropic", "claude-opus-5-5", 0.7541, 1)
+        });
+        assert!(
+            matches!(&refused, Err(SpendGovernorError::OptionalCallRefused(message))
+                if message.contains("provider ceiling $1.5000")),
+            "{refused:?}"
+        );
+        governor
+            .ensure_run_active()
+            .expect("an optional call's refusal must not stop the run");
+        let held: i64 = governor
+            .open()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM spend_governor_invocations WHERE invocation_id='opus-2'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(held, 0, "a refused call holds nothing");
+        governor
+            .reserve_for_dispatch("worker-next", "deepseek", "deepseek-chat", 0.2, 1)
+            .unwrap();
+
+        // An optional call's retry extension over the ceiling: refused alone.
+        let extension = OPTIONAL_CALL.sync_scope((), || {
+            governor.reserve_for_dispatch("opus-small", "anthropic", "claude-opus-5-5", 0.5, 1)?;
+            governor.extend_for_dispatch("opus-small", 1)
+        });
+        assert!(
+            matches!(extension, Err(SpendGovernorError::OptionalCallRefused(_))),
+            "{extension:?}"
+        );
+        governor.ensure_run_active().unwrap();
+
+        // Outside `optional_call` the same overflow is a terminal stop.
+        assert!(matches!(
+            governor.reserve_for_dispatch("worker-over", "anthropic", "claude-opus-5-5", 0.7541, 1),
+            Err(SpendGovernorError::Stop(_))
+        ));
+        assert!(governor.ensure_run_active().is_err());
+        assert!(matches!(
+            governor.reserve_for_dispatch("worker-after", "deepseek", "deepseek-chat", 0.01, 1),
+            Err(SpendGovernorError::Stop(_))
+        ));
+    }
+
+    /// r54: the run and aggregate ceilings refuse an optional call alone too.
+    #[test]
+    fn an_optional_dispatch_over_a_run_or_aggregate_ceiling_refuses_that_call_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("optional-run.sqlite3");
+        let governor = SpendGovernor::new(config(&path, "run-optional", 0.3, 1.0)).unwrap();
+        governor
+            .reserve_for_dispatch("spent", "openai", "gpt-test", 0.2, 1)
+            .unwrap();
+        governor
+            .finalize("spent", GovernorState::Settled, Some(0.2))
+            .unwrap();
+        let run_refusal = OPTIONAL_CALL.sync_scope((), || {
+            governor.reserve_for_dispatch("review", "openai", "gpt-test", 0.15, 1)
+        });
+        assert!(
+            matches!(&run_refusal, Err(SpendGovernorError::OptionalCallRefused(message))
+                if message.starts_with("run ceiling")),
+            "{run_refusal:?}"
+        );
+        governor.ensure_run_active().unwrap();
+        governor
+            .reserve_for_dispatch("worker", "openai", "gpt-test", 0.05, 1)
+            .unwrap();
+
+        // Another run's settled spend fills the shared aggregate ceiling.
+        let other = SpendGovernor::new(config(&path, "run-other", 1.0, 1.0)).unwrap();
+        other
+            .reserve_for_dispatch("other-spent", "openai", "gpt-test", 0.7, 1)
+            .unwrap();
+        other
+            .finalize("other-spent", GovernorState::Settled, Some(0.7))
+            .unwrap();
+        let aggregate_refusal = OPTIONAL_CALL.sync_scope((), || {
+            other.reserve_for_dispatch("other-review", "openai", "gpt-test", 0.15, 1)
+        });
+        assert!(
+            matches!(&aggregate_refusal, Err(SpendGovernorError::OptionalCallRefused(message))
+                if message.starts_with("aggregate ceiling")),
+            "{aggregate_refusal:?}"
+        );
+        other.ensure_run_active().unwrap();
+        governor.ensure_run_active().unwrap();
+    }
+
+    /// r54: the async dispatch paths (the production ones) read the
+    /// `optional_call` scope on the calling task, before the blocking pool.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_async_dispatch_paths_honour_the_optional_call_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("optional-async.sqlite3");
+        let governor = SpendGovernor::new(config(&path, "run-optional-async", 0.3, 1.0)).unwrap();
+        governor
+            .reserve_for_dispatch("spent", "openai", "gpt-test", 0.2, 1)
+            .unwrap();
+        governor
+            .finalize("spent", GovernorState::Settled, Some(0.2))
+            .unwrap();
+        let reserve = governor.reserve_for_dispatch_async("review", "openai", "gpt-test", 0.15, 1);
+        let refused = optional_call(reserve).await;
+        assert!(
+            matches!(refused, Err(SpendGovernorError::OptionalCallRefused(_))),
+            "{refused:?}"
+        );
+        let extension = optional_call(async {
+            governor
+                .reserve_for_dispatch_async("review-small", "openai", "gpt-test", 0.06, 1)
+                .await?;
+            governor.extend_for_dispatch_async("review-small", 1).await
+        })
+        .await;
+        assert!(
+            matches!(extension, Err(SpendGovernorError::OptionalCallRefused(_))),
+            "{extension:?}"
+        );
+        assert!(!in_optional_call());
+        governor.ensure_run_active().unwrap();
     }
 
     #[test]

@@ -3169,11 +3169,29 @@ pub(crate) enum ProviderAuthorizationFailure {
 impl ProviderAuthorizationFailure {
     /// Once a real provider dispatch is refused by the run governor, other
     /// workers must observe the same terminal state before starting more work.
+    /// An optional call (a reviewer) is refused alone instead.
     fn operational_stop(mut reason: String) -> Self {
+        if crate::cost_router::spend_governor::in_optional_call() {
+            return Self::optional_call_refused(reason);
+        }
         if let Err(error) = crate::cost_router::spend_governor::stop_run_from_env(&reason) {
             reason.push_str(&format!("; could not persist run stop: {error}"));
         }
         Self::OperationalStop { reason }
+    }
+
+    /// r54 (2026-11-11): a call inside `spend_governor::optional_call` (the
+    /// review gate's reviewer) that cannot be authorized refuses that call
+    /// only. Nothing is latched, so the run's other calls go on; the marker
+    /// lets the caller treat the reviewer as unservable. See `optional_call`
+    /// for the run a reviewer's refused hold ended.
+    fn optional_call_refused(reason: String) -> Self {
+        Self::Unknown {
+            reason: format!(
+                "{} {reason}",
+                crate::cost_router::spend_governor::OPTIONAL_CALL_REFUSED_MARKER
+            ),
+        }
     }
 
     /// Classify a governor error. A genuine spend/config refusal latches the
@@ -3188,6 +3206,8 @@ impl ProviderAuthorizationFailure {
                     "shared spend governor storage unavailable; request not sent: {error}"
                 ),
             }
+        } else if crate::cost_router::spend_governor::in_optional_call() {
+            Self::optional_call_refused(error.to_string())
         } else if error.is_request_only_refusal() {
             // Settled spend still fits the ceiling; only outstanding worst-case
             // holds of in-flight calls block this request (already waited for
@@ -6349,6 +6369,109 @@ mod tests {
             "SELECT COUNT(*) FROM cost_reservations WHERE session_id=? AND state IN ('held','unknown')",
         ).bind(&session.id).fetch_one(pool).await.unwrap();
         assert_eq!(held, 0);
+    }
+
+    /// r54 (2026-11-11): the same cap refusal inside `optional_call` (the
+    /// review gate's reviewer) refuses that call only. Nothing is sent, the
+    /// local hold taken before the governor check is released, the error
+    /// carries the optional-call marker instead of the stop marker, the run is
+    /// not stopped, and the worker's next reservation is authorized. A
+    /// worker's own refusal still stops the run.
+    #[tokio::test]
+    async fn shared_cap_refusal_of_an_optional_call_refuses_that_call_only() {
+        use crate::cost_router::spend_governor;
+        let directory = TempDir::new().unwrap();
+        let db = directory.path().join("optional-call.sqlite3");
+        let _env = env_lock::lock_env([
+            (spend_governor::DB_ENV, Some(db.to_str().unwrap())),
+            (spend_governor::SCOPE_ENV, Some("optional-call-scope")),
+            (spend_governor::RUN_ID_ENV, Some("optional-call-run")),
+            (spend_governor::RUN_CEILING_ENV, None),
+            (spend_governor::AGGREGATE_CEILING_ENV, None),
+            (
+                spend_governor::PROVIDER_CEILINGS_ENV,
+                Some(r#"{"anthropic": 1.0, "deepseek": 2.0}"#),
+            ),
+        ]);
+        let _governor_env = spend_governor::EnvScopeForTest::enter();
+        let governor = spend_governor::open_from_env().unwrap().unwrap();
+        governor
+            .reserve("prior-spend", "anthropic", "claude-haiku-4.5", 0.999, 1)
+            .unwrap();
+        governor
+            .finalize(
+                "prior-spend",
+                spend_governor::GovernorState::Settled,
+                Some(0.999),
+            )
+            .unwrap();
+        let mut paid = FastAccountingProvider::paid(Usage::default());
+        paid.model_config = ModelConfig::new("claude-haiku-4.5")
+            .unwrap()
+            .with_canonical_limits("anthropic");
+        let paid_calls = Arc::clone(&paid.calls);
+        let (_paid_dir, manager, session, completion) =
+            fast_accounting_fixture(Arc::new(paid), true).await;
+
+        let error = spend_governor::optional_call(
+            crate::context_mgmt::AccountedFastCompletion::complete_fast(
+                &completion,
+                "review",
+                &[Message::user().with_text("hello")],
+                &[],
+            ),
+        )
+        .await
+        .unwrap_err();
+        let text = error.to_string();
+        assert!(spend_governor::is_optional_call_refusal(&text), "{text}");
+        assert!(!is_shared_spend_governor_stop(&error), "{text}");
+        assert!(text.contains("provider ceiling $1.0000"), "{text}");
+        assert_eq!(paid_calls.load(Ordering::SeqCst), 0);
+        governor
+            .ensure_run_active()
+            .expect("an optional call's refusal must not stop the run");
+        let pool = manager.storage().pool().await.unwrap();
+        let states: Vec<String> =
+            sqlx::query_scalar("SELECT state FROM cost_reservations WHERE session_id=?")
+                .bind(&session.id)
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        assert_eq!(states, ["released"]);
+
+        let worker = reserve_provider_invocation_for_model(
+            Arc::clone(&manager),
+            &session,
+            "deepseek",
+            CostTier::PaidApi,
+            ModelConfig::new("deepseek-chat")
+                .unwrap()
+                .with_canonical_limits("deepseek"),
+            1,
+            uuid::Uuid::new_v4().to_string(),
+            None,
+            CallProvenance::default(),
+        )
+        .await;
+        if let Err(error) = worker {
+            panic!("the worker's next call must be authorized: {error}");
+        }
+
+        let worker_error = crate::context_mgmt::AccountedFastCompletion::complete_fast(
+            &completion,
+            "summarize",
+            &[Message::user().with_text("hello")],
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            is_shared_spend_governor_stop(&worker_error),
+            "{worker_error}"
+        );
+        assert_eq!(paid_calls.load(Ordering::SeqCst), 0);
+        assert!(governor.ensure_run_active().is_err());
     }
 
     #[tokio::test]

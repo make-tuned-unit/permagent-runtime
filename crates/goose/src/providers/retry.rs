@@ -246,21 +246,31 @@ pub fn should_retry(error: &ProviderError, config: &RetryConfig) -> bool {
 /// `telemetry_type` and the agent's own recovery branches all match on the
 /// variant, and a rate limit that went unretried is still a rate limit. The
 /// note also carries the operational stop marker so later task/tool fallbacks
-/// cannot evade an authorization refusal.
+/// cannot evade an authorization refusal. An optional call (a reviewer, inside
+/// `spend_governor::optional_call`) is refused alone: it carries the
+/// optional-call marker and never stops the run (r54).
 fn unauthorized_retry(
     error: ProviderError,
     authorized_attempts: u32,
     extension_reason: &str,
 ) -> ProviderError {
-    let stop_reason = format!(
-        "provider retry authorization refused after {authorized_attempts} physical attempt(s): {extension_reason}"
-    );
-    let persistence_note = crate::cost_router::spend_governor::stop_run_from_env(&stop_reason)
-        .err()
-        .map(|error| format!("; failed to persist shared run stop: {error}"))
-        .unwrap_or_default();
+    let (marker, persistence_note) = if crate::cost_router::spend_governor::in_optional_call() {
+        (
+            crate::cost_router::spend_governor::OPTIONAL_CALL_REFUSED_MARKER,
+            String::new(),
+        )
+    } else {
+        let stop_reason = format!(
+            "provider retry authorization refused after {authorized_attempts} physical attempt(s): {extension_reason}"
+        );
+        let persistence_note = crate::cost_router::spend_governor::stop_run_from_env(&stop_reason)
+            .err()
+            .map(|error| format!("; failed to persist shared run stop: {error}"))
+            .unwrap_or_default();
+        ("SPEND_GOVERNOR_STOP:", persistence_note)
+    };
     let note = format!(
-        " (SPEND_GOVERNOR_STOP: not retried; this call's cost reservation authorizes \
+        " ({marker} not retried; this call's cost reservation authorizes \
          {authorized_attempts} physical attempt(s); raise {} to authorize more) \
          (reservation extension refused: {extension_reason}){persistence_note}",
         crate::cost_router::RESERVE_ATTEMPTS_ENV
@@ -1223,6 +1233,60 @@ mod tests {
         assert!(error.to_string().contains("SPEND_GOVERNOR_STOP"));
         let stopped = governor.ensure_run_active().unwrap_err();
         assert!(stopped.to_string().contains("retry authorization refused"));
+    }
+
+    /// r54 (2026-11-11): inside `spend_governor::optional_call` (a reviewer)
+    /// the same refused retry ends that call only: the error carries the
+    /// optional-call marker instead of the stop marker and no run stop is
+    /// latched.
+    #[tokio::test]
+    #[serial_test::serial(provider_wait_status)]
+    async fn an_optional_calls_refused_retry_does_not_stop_the_shared_run() {
+        use crate::cost_router::spend_governor::{self, SpendGovernorConfig};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory.path().join("optional-retry-refusal.sqlite3");
+        let _env = env_lock::lock_env([
+            (spend_governor::DB_ENV, Some(db.to_str().unwrap())),
+            (spend_governor::SCOPE_ENV, Some("optional-retry-scope")),
+            (spend_governor::RUN_ID_ENV, Some("optional-retry-run")),
+            (spend_governor::RUN_CEILING_ENV, Some("1")),
+            (spend_governor::AGGREGATE_CEILING_ENV, None),
+            (spend_governor::PROVIDER_CEILINGS_ENV, None),
+        ]);
+        let _governor_env = crate::cost_router::spend_governor::EnvScopeForTest::enter();
+        let governor =
+            spend_governor::SpendGovernor::new(SpendGovernorConfig::from_env().unwrap().unwrap())
+                .unwrap();
+        let attempts = AtomicUsize::new(0);
+        let call = crate::cost_router::with_authorized_attempts(1, async {
+            PaidTestProvider
+                .with_retry_config(
+                    || async {
+                        attempts.fetch_add(1, Ordering::SeqCst);
+                        Err::<(), ProviderError>(ProviderError::ServerError("503".into()))
+                    },
+                    RetryConfig::new(3, 0, 1.0, 0),
+                )
+                .await
+                .unwrap_err()
+        });
+        let error = spend_governor::optional_call(call).await;
+
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert!(matches!(error, ProviderError::ServerError(_)));
+        assert!(
+            spend_governor::is_optional_call_refusal(&error.to_string()),
+            "{error}"
+        );
+        assert!(
+            !error.to_string().contains("SPEND_GOVERNOR_STOP"),
+            "{error}"
+        );
+        governor
+            .ensure_run_active()
+            .expect("an optional call's refused retry must not stop the run");
     }
 
     #[tokio::test]
