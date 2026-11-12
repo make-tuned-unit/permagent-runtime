@@ -133,11 +133,107 @@ pub async fn providers() -> Vec<(ProviderMetadata, ProviderType)> {
         .all_metadata_with_types()
 }
 
+/// One registered provider adapter's non-secret facts, as the model inventory
+/// sees them. Native, declarative, local, subscription and CLI adapters all come
+/// through the same registry, so none is invisible to the inventory because of
+/// its implementation type.
+#[derive(Debug, Clone)]
+pub struct RegisteredAdapter {
+    pub id: String,
+    pub provider_type: ProviderType,
+    pub contract: super::base::AdapterContract,
+    /// The adapter's own "is it configured" answer (config keys present). Only
+    /// meaningful as an authentication signal when `contract.auth` is
+    /// [`super::base::AdapterAuth::ApiKey`].
+    pub configured: bool,
+    pub default_model: String,
+    pub known_models: Vec<super::base::ModelInfo>,
+    /// The adapter's own answer to "does my static catalogue describe the
+    /// endpoint I will call" (`ProviderDef::catalogue_describes_endpoint`).
+    pub catalogue_describes_endpoint: bool,
+    /// Routing-only: `ProviderDef::configured_only_by_defaults`.
+    pub configured_by_default: bool,
+}
+
+/// Every registered adapter (native AND declarative AND custom), sorted by id.
+/// Reads no secret values: `configured` is the adapter's presence check.
+pub async fn registered_adapters() -> Vec<RegisteredAdapter> {
+    let entries: Vec<ProviderEntry> = {
+        let guard = get_registry().await.read().unwrap();
+        guard.entries.values().cloned().collect()
+    };
+    let mut out: Vec<RegisteredAdapter> = entries
+        .iter()
+        .map(|e| RegisteredAdapter {
+            id: e.metadata().name.clone(),
+            provider_type: e.provider_type(),
+            contract: e.adapter_contract(),
+            configured: e.inventory_configured(),
+            catalogue_describes_endpoint: e.catalogue_describes_endpoint(),
+            configured_by_default: e.configured_only_by_defaults(),
+            default_model: e.metadata().default_model.clone(),
+            known_models: e.metadata().known_models.clone(),
+        })
+        .collect();
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+#[derive(Debug, PartialEq)]
+struct CustomRegistryEntryFingerprint {
+    id: String,
+    contract: super::base::AdapterContract,
+    configured: bool,
+    default_model: String,
+    models: Vec<(String, usize)>,
+}
+
+/// Decision-relevant, non-secret state of the custom adapters. This reads only
+/// the adapter’s endpoint/auth contract and model metadata; credentials are
+/// never included. Sorted provider ids make comparison deterministic.
+fn custom_registry_fingerprint(
+    registry: &super::provider_registry::ProviderRegistry,
+) -> Vec<CustomRegistryEntryFingerprint> {
+    let mut entries: Vec<_> = registry
+        .entries
+        .values()
+        .filter(|entry| entry.provider_type() == super::base::ProviderType::Custom)
+        .map(|entry| CustomRegistryEntryFingerprint {
+            id: entry.metadata().name.clone(),
+            contract: entry.adapter_contract(),
+            configured: entry.inventory_configured(),
+            default_model: entry.metadata().default_model.clone(),
+            models: entry
+                .metadata()
+                .known_models
+                .iter()
+                .map(|model| (model.name.clone(), model.context_limit))
+                .collect(),
+        })
+        .collect();
+    entries.sort_by(|a, b| a.id.cmp(&b.id));
+    entries
+}
+
 pub async fn refresh_custom_providers() -> Result<()> {
     let registry = get_registry().await;
-    registry.write().unwrap().remove_custom_providers();
+    let (changed, result) = {
+        let mut guard = registry.write().unwrap();
+        let before = custom_registry_fingerprint(&guard);
+        guard.remove_custom_providers();
+        let result = load_custom_providers_into_registry(&mut guard);
+        let after = custom_registry_fingerprint(&guard);
+        (before != after, result)
+    };
 
-    if let Err(e) = load_custom_providers_into_registry(&mut registry.write().unwrap()) {
+    // Release the registry lock before invalidation. Invalidation only marks
+    // decision caches stale; it does not read the registry, so this boundary
+    // cannot recurse or churn on ordinary snapshot reads.
+    if changed {
+        crate::cost_router::invalidate_derived_role_map();
+    }
+
+    if let Err(e) = result {
         tracing::warn!("Failed to refresh custom providers: {}", e);
         return Err(e);
     }
@@ -298,7 +394,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial(routing_env, receipts_global_registry)]
     async fn test_custom_provider_context_limit_is_applied_from_file() {
+        let _routing_cache_restore = crate::cost_router::derived::RoutingCacheTestGuard::new();
         let _guard = env_lock::lock_env([("PERMAGENT_PATH_ROOT", None::<&str>)]);
         let temp_dir = tempfile::tempdir().expect("tempdir should be created");
         std::env::set_var("PERMAGENT_PATH_ROOT", temp_dir.path());
@@ -336,9 +434,14 @@ mod tests {
         fs::write(custom_dir.join("custom_zero.json"), custom_zero)
             .expect("custom_zero.json should be written");
 
+        let before_add_generation = crate::cost_router::inventory::decision_generation();
         refresh_custom_providers()
             .await
             .expect("custom providers should refresh");
+        assert!(
+            crate::cost_router::inventory::decision_generation() > before_add_generation,
+            "adding configured custom models must invalidate the shared decision snapshot"
+        );
 
         let provider = create_with_named_model("custom_inf", "kimi-k2.5", Vec::new())
             .await
@@ -350,6 +453,30 @@ mod tests {
             .expect("custom_zero provider should be creatable");
         assert_eq!(zero_provider.get_model_config().context_limit, None);
 
+        let stable_generation = crate::cost_router::inventory::decision_generation();
+        refresh_custom_providers()
+            .await
+            .expect("an unchanged custom provider roster should refresh");
+        assert_eq!(
+            crate::cost_router::inventory::decision_generation(),
+            stable_generation,
+            "a semantic no-op registry refresh must not stale the shared inventory"
+        );
+
+        fs::remove_file(custom_dir.join("custom_inf.json")).unwrap();
+        let before_remove_generation = crate::cost_router::inventory::decision_generation();
+        refresh_custom_providers()
+            .await
+            .expect("removed custom provider should refresh");
+        assert!(
+            crate::cost_router::inventory::decision_generation() > before_remove_generation,
+            "removing a configured custom model must invalidate the shared decision snapshot"
+        );
+
+        fs::remove_dir_all(&custom_dir).unwrap();
+        refresh_custom_providers()
+            .await
+            .expect("custom provider registry should be clean after the test");
         std::env::remove_var("PERMAGENT_PATH_ROOT");
     }
 }

@@ -1,3 +1,4 @@
+use super::sites::DecisionEnvelope;
 use super::{Answer, FallbackReason};
 use chrono::{SecondsFormat, Utc};
 use serde_json::Value;
@@ -63,13 +64,112 @@ pub struct DecisionJournalRow {
 #[derive(Clone, Debug)]
 pub struct DecisionJournal {
     pool: Arc<Pool<Sqlite>>,
+    /// Set once the additive envelope columns are known to exist.
+    envelope_ready: Arc<tokio::sync::OnceCell<()>>,
 }
 
 impl DecisionJournal {
     pub fn new(pool: Pool<Sqlite>) -> Self {
         Self {
             pool: Arc::new(pool),
+            envelope_ready: Arc::new(tokio::sync::OnceCell::new()),
         }
+    }
+
+    /// Records one envelope with its join columns. Unlike `record`, errors are
+    /// returned so a shadow caller can map them to `ShadowOutcome::Errored`;
+    /// the caller must still never fail or reroute a task on them. The row is
+    /// keyed by the unique `decision_id`, never by timestamp.
+    pub async fn record_envelope(&self, envelope: &DecisionEnvelope) -> anyhow::Result<()> {
+        if envelope.decision_id.is_empty() {
+            anyhow::bail!("envelope has an empty decision_id");
+        }
+        self.ensure_envelope_columns().await?;
+        let id = Uuid::now_v7().to_string();
+        let ts = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        // Fallback distributions are labelled by `is_fallback_distribution`.
+        let distribution_json = serde_json::to_string(
+            &envelope.shadow_distribution.clone().unwrap_or_default(),
+        )?;
+        let mapping_json = envelope
+            .action_mapping
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let envelope_json = serde_json::to_string(envelope)?;
+        sqlx::query(
+            "INSERT INTO decision_journal (
+                id, ts, site, question_version, state_ref, backend,
+                distribution_json, acted, fallback_reason, latency_ms,
+                decision_id, acting_action_id, action_mapping_json, outcome_ref,
+                backend_checkpoint, is_fallback_distribution, envelope_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(ts)
+        .bind(envelope.site.as_str())
+        .bind(envelope.question_version.as_str())
+        .bind(envelope.state_ref.as_str())
+        .bind(envelope.backend.as_str())
+        .bind(distribution_json)
+        .bind(i64::from(envelope.acted))
+        .bind(envelope.fallback_reason.as_deref())
+        .bind(envelope.latency_ms.unwrap_or(0))
+        .bind(envelope.decision_id.as_str())
+        .bind(envelope.acting_action_id.as_str())
+        .bind(mapping_json)
+        .bind(envelope.outcome_ref.as_deref())
+        .bind(envelope.backend_checkpoint.as_deref())
+        .bind(i64::from(envelope.is_fallback_distribution))
+        .bind(envelope_json)
+        .execute(self.pool.as_ref())
+        .await?;
+        Ok(())
+    }
+
+    /// Fills `outcome_ref` for a decision after the fact. Returns whether a
+    /// row matched.
+    pub async fn set_outcome_ref(
+        &self,
+        decision_id: &str,
+        outcome_ref: &str,
+    ) -> anyhow::Result<bool> {
+        self.ensure_envelope_columns().await?;
+        let result =
+            sqlx::query("UPDATE decision_journal SET outcome_ref = ? WHERE decision_id = ?")
+                .bind(outcome_ref)
+                .bind(decision_id)
+                .execute(self.pool.as_ref())
+                .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Reads one envelope back by its unique decision id.
+    pub async fn envelope(&self, decision_id: &str) -> anyhow::Result<Option<DecisionEnvelope>> {
+        self.ensure_envelope_columns().await?;
+        let row = sqlx::query(
+            "SELECT envelope_json, outcome_ref FROM decision_journal WHERE decision_id = ?",
+        )
+        .bind(decision_id)
+        .fetch_optional(self.pool.as_ref())
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let json: String = row.try_get("envelope_json")?;
+        let mut envelope: DecisionEnvelope = serde_json::from_str(&json)?;
+        let outcome_ref: Option<String> = row.try_get("outcome_ref")?;
+        if outcome_ref.is_some() {
+            envelope.outcome_ref = outcome_ref;
+        }
+        Ok(Some(envelope))
+    }
+
+    async fn ensure_envelope_columns(&self) -> anyhow::Result<()> {
+        self.envelope_ready
+            .get_or_try_init(|| apply_envelope_columns(self.pool.as_ref()))
+            .await?;
+        Ok(())
     }
 
     pub async fn record(&self, entry: &DecisionJournalEntry) {
@@ -164,4 +264,42 @@ pub fn fallback_reason_code(reason: &FallbackReason) -> String {
         FallbackReason::RateLimitedLocally => "rate_limited_locally".to_string(),
         FallbackReason::PrimaryFailed(_) => "primary_failed".to_string(),
     }
+}
+
+/// Additive, idempotent migration: adds the envelope join columns and a
+/// partial unique index on `decision_id`. Existing rows and `record` are
+/// untouched; legacy rows keep NULL join columns and `is_fallback_distribution`
+/// 0. Called lazily by the envelope methods so it needs no schema-version bump;
+/// the schema owner may also call it from `apply_decision_journal_schema`.
+pub async fn apply_envelope_columns(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
+    const COLUMNS: [(&str, &str); 7] = [
+        ("decision_id", "TEXT"),
+        ("acting_action_id", "TEXT"),
+        ("action_mapping_json", "TEXT"),
+        ("outcome_ref", "TEXT"),
+        ("backend_checkpoint", "TEXT"),
+        ("is_fallback_distribution", "INTEGER NOT NULL DEFAULT 0"),
+        ("envelope_json", "TEXT"),
+    ];
+    let existing: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('decision_journal')")
+            .fetch_all(pool)
+            .await?;
+    for (name, ty) in COLUMNS {
+        if !existing.iter().any(|c| c == name) {
+            // column names and types come from the COLUMNS constant above, never from input
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE decision_journal ADD COLUMN {name} {ty}"
+            )))
+                .execute(pool)
+                .await?;
+        }
+    }
+    sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_decision_journal_decision_id
+         ON decision_journal(decision_id) WHERE decision_id IS NOT NULL",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }

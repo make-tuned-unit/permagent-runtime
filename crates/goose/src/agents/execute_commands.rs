@@ -98,7 +98,7 @@ impl Agent {
             .ok_or_else(|| anyhow!("Session has no conversation"))?;
 
         let provider = self.provider().await?;
-        let accounting = self.accounted_fast_completion(&session, provider, true);
+        let accounting = self.compaction_completion(&session, provider, true).await;
         let (compacted_conversation, usage) = compact_messages_accounted(
             session_id,
             conversation,

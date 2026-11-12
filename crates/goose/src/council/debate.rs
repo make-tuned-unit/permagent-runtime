@@ -588,6 +588,11 @@ impl LiveCaller {
         slot: Option<&ConveneSlot>,
         claimed_reservation_id: Option<&str>,
     ) -> Result<MemberCallResult, String> {
+        if let Some(reason) = council_shared_governor_stop(
+            crate::cost_router::spend_governor::SpendGovernorConfig::from_env(),
+        ) {
+            return Err(reason);
+        }
         let session = self
             .context
             .manager
@@ -774,6 +779,25 @@ impl LiveCaller {
             text: response.as_concat_text(),
             usage,
         })
+    }
+}
+
+/// Council has its own local reservation/settlement path and cannot yet add
+/// holds to the process-shared governor. Refuse before provider construction
+/// whenever shared enforcement is configured, including malformed config.
+fn council_shared_governor_stop(
+    config: Result<
+        Option<crate::cost_router::spend_governor::SpendGovernorConfig>,
+        crate::cost_router::spend_governor::SpendGovernorError,
+    >,
+) -> Option<String> {
+    match config {
+        Ok(None) => None,
+        Ok(Some(_)) => Some(
+            "SPEND_GOVERNOR_STOP: council provider calls are not yet covered by the shared spend governor"
+                .into(),
+        ),
+        Err(error) => Some(format!("SPEND_GOVERNOR_STOP: {error}")),
     }
 }
 
@@ -1134,6 +1158,28 @@ mod tests {
     use std::sync::Mutex;
     use tempfile::TempDir;
     use tokio::sync::Notify;
+
+    #[test]
+    fn council_fails_closed_when_shared_governor_is_enabled_or_invalid() {
+        let configured = crate::cost_router::spend_governor::SpendGovernorConfig {
+            db_path: std::env::temp_dir().join("council-spend-test.sqlite3"),
+            scope_id: "scope".into(),
+            run_id: "run".into(),
+            run_ceiling_usd: Some(1.0),
+            aggregate_ceiling_usd: None,
+            provider_ceilings_usd: Default::default(),
+        };
+        let stop = council_shared_governor_stop(Ok(Some(configured))).unwrap();
+        assert!(stop.contains("SPEND_GOVERNOR_STOP:"));
+        assert!(council_shared_governor_stop(Ok(None)).is_none());
+        let invalid = council_shared_governor_stop(Err(
+            crate::cost_router::spend_governor::SpendGovernorError::Invalid(
+                "missing DB path".into(),
+            ),
+        ))
+        .unwrap();
+        assert!(invalid.contains("SPEND_GOVERNOR_STOP:"));
+    }
 
     struct Scripted {
         replies: Mutex<Vec<String>>,

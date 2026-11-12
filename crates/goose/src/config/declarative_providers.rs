@@ -1,3 +1,32 @@
+//! Declarative (JSON) model providers.
+//!
+//! Two sources, both registered by [`register_declarative_providers`]:
+//! - **bundled** providers, compiled in from `src/providers/declarative/*.json`
+//!   ([`ProviderType::Declarative`]): public endpoints and generic local
+//!   runtimes only. No personal host, port, script or machine layout ships
+//!   here;
+//! - **user** providers, one `<name>.json` per provider in
+//!   [`custom_providers_dir`], i.e. `<config dir>/custom_providers/`
+//!   (`~/.permagent/custom_providers/`, or
+//!   `$PERMAGENT_PATH_ROOT/custom_providers/` when that is set)
+//!   ([`ProviderType::Custom`]).
+//!
+//! ## Split inference
+//!
+//! A *split-inference* provider serves ONE model whose layers are spread
+//! across several machines (for example a llama-server split) behind one
+//! OpenAI-compatible endpoint. It is an ordinary declarative provider:
+//! `engine: openai`, a self-hosted `cost_tier`, `requires_auth: false`, and its
+//! endpoint in an `env_vars` entry. Nothing about the kind is personal or
+//! vendor-specific, so it is first-class here, but no concrete split ships as a
+//! default: `src/providers/declarative_examples/` holds an example to copy into
+//! the user directory.
+//!
+//! Direction, not implemented: pooled split inference among verified users or
+//! agents would extend this kind from one endpoint to N peers serving the same
+//! model (a peer list with per-peer identity and verification, and a routing
+//! policy over it), without changing what a single-endpoint split means today.
+
 use crate::config::paths::Paths;
 use crate::config::Config;
 use crate::providers::anthropic::AnthropicProvider;
@@ -28,6 +57,34 @@ static FIXED_PROVIDERS: Dir = include_dir!("$CARGO_MANIFEST_DIR/src/providers/de
 
 pub fn custom_providers_dir() -> std::path::PathBuf {
     Paths::config_dir().join("custom_providers")
+}
+
+/// Persist one declarative provider file and invalidate routing only when the
+/// durable definition actually changes. The caller refreshes the live registry
+/// after this write; invalidating here also covers CLI and future non-HTTP
+/// callers that share the config mutation API.
+fn write_custom_provider_file(path: &Path, contents: &str) -> Result<bool> {
+    match std::fs::read_to_string(path) {
+        Ok(existing) if existing == contents => return Ok(false),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    std::fs::write(path, contents)?;
+    crate::cost_router::invalidate_derived_role_map();
+    Ok(true)
+}
+
+/// Remove a declarative provider file and invalidate only after a real removal.
+fn remove_custom_provider_file(path: &Path) -> Result<bool> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {
+            crate::cost_router::invalidate_derived_role_map();
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -97,6 +154,11 @@ pub struct DeclarativeProviderConfig {
     pub base_path: Option<String>,
     #[serde(default)]
     pub env_vars: Option<Vec<EnvVarConfig>>,
+    /// Include this provider in automatic model discovery (the daemon's
+    /// `model_discovery` loop, `POST /config/models/refresh`, and the inventory
+    /// refresh the UI uses). `None` means true: every declarative engine
+    /// (OpenAI, Anthropic, Ollama) can list its models. `Some(false)` opts out,
+    /// and the provider keeps only its static `models` list.
     #[serde(default)]
     pub dynamic_models: Option<bool>,
     #[serde(default)]
@@ -269,7 +331,7 @@ pub fn create_custom_provider(
 
     let json_content = serde_json::to_string_pretty(&provider_config)?;
     let file_path = custom_providers_dir.join(format!("{}.json", id));
-    std::fs::write(file_path, json_content)?;
+    write_custom_provider_file(&file_path, &json_content)?;
 
     Ok(provider_config)
 }
@@ -334,7 +396,7 @@ pub fn update_custom_provider(params: UpdateCustomProviderParams) -> Result<()> 
 
         let file_path = custom_providers_dir().join(format!("{}.json", updated_config.name));
         let json_content = serde_json::to_string_pretty(&updated_config)?;
-        std::fs::write(file_path, json_content)?;
+        write_custom_provider_file(&file_path, &json_content)?;
     }
     Ok(())
 }
@@ -347,9 +409,7 @@ pub fn remove_custom_provider(id: &str) -> Result<()> {
     let custom_providers_dir = custom_providers_dir();
     let file_path = custom_providers_dir.join(format!("{}.json", id));
 
-    if file_path.exists() {
-        std::fs::remove_file(file_path)?;
-    }
+    remove_custom_provider_file(&file_path)?;
 
     Ok(())
 }
@@ -567,7 +627,7 @@ pub fn register_declarative_provider(
             registry.register_with_name::<OpenAiProvider, _, _>(
                 &config,
                 provider_type,
-                config.dynamic_models.unwrap_or(false),
+                config.dynamic_models.unwrap_or(true),
                 move |model| {
                     let mut cfg = captured.clone();
                     resolve_config(&mut cfg)?;
@@ -586,7 +646,7 @@ pub fn register_declarative_provider(
             registry.register_with_name::<OllamaProvider, _, _>(
                 &config,
                 provider_type,
-                config.dynamic_models.unwrap_or(false),
+                config.dynamic_models.unwrap_or(true),
                 move |model| {
                     let mut cfg = captured.clone();
                     resolve_config(&mut cfg)?;
@@ -605,7 +665,7 @@ pub fn register_declarative_provider(
             registry.register_with_name::<AnthropicProvider, _, _>(
                 &config,
                 provider_type,
-                config.dynamic_models.unwrap_or(false),
+                config.dynamic_models.unwrap_or(true),
                 move |model| {
                     let mut cfg = captured.clone();
                     resolve_config(&mut cfg)?;
@@ -625,6 +685,42 @@ pub fn register_declarative_provider(
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    #[serial_test::serial(routing_env)]
+    fn custom_provider_definition_changes_invalidate_but_noops_do_not() {
+        let _restore = crate::cost_router::derived::RoutingCacheTestGuard::new();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("provider.json");
+
+        crate::cost_router::derived::seed_caches_for_test();
+        let initial_generation = crate::cost_router::inventory::decision_generation();
+        assert!(write_custom_provider_file(&path, "{\"models\":[\"alpha\"]}").unwrap());
+        assert!(crate::cost_router::inventory::decision_generation() > initial_generation);
+        assert!(!crate::cost_router::derived::caches_populated_for_test());
+
+        crate::cost_router::derived::seed_caches_for_test();
+        let stable_generation = crate::cost_router::inventory::decision_generation();
+        assert!(!write_custom_provider_file(&path, "{\"models\":[\"alpha\"]}").unwrap());
+        assert_eq!(
+            crate::cost_router::inventory::decision_generation(),
+            stable_generation,
+            "an identical provider definition does not churn the snapshot generation"
+        );
+        assert!(crate::cost_router::derived::caches_populated_for_test());
+
+        assert!(remove_custom_provider_file(&path).unwrap());
+        assert!(crate::cost_router::inventory::decision_generation() > stable_generation);
+        assert!(!crate::cost_router::derived::caches_populated_for_test());
+        crate::cost_router::derived::seed_caches_for_test();
+        let after_remove_generation = crate::cost_router::inventory::decision_generation();
+        assert!(!remove_custom_provider_file(&path).unwrap());
+        assert_eq!(
+            crate::cost_router::inventory::decision_generation(),
+            after_remove_generation,
+            "removing an absent provider file is a no-op"
+        );
+    }
 
     #[test]
     fn test_tanzu_json_deserializes() {
@@ -667,7 +763,8 @@ mod tests {
         assert!(!config.requires_auth);
         assert!(config.skip_canonical_filtering);
         assert_eq!(config.dynamic_models, Some(true));
-        assert_eq!(config.cost_tier, Some(DeclarativeCostTier::PaidApi));
+        assert_eq!(config.cost_tier, Some(DeclarativeCostTier::LocalFree));
+        assert!(config.description.as_deref().unwrap_or("").contains("self-hosted"));
         assert_eq!(config.supports_streaming, Some(true));
         assert_eq!(config.base_url, "${LLAMA_SWAP_HOST}/v1/chat/completions");
         assert!(config.models.is_empty());
@@ -685,16 +782,22 @@ mod tests {
     }
 
     #[test]
-    fn test_qwen38_split_json_deserializes() {
-        let json = include_str!("../providers/declarative/qwen38_split.json");
+    fn the_split_inference_example_parses_as_a_user_declarative_provider() {
+        let json = include_str!("../providers/declarative_examples/qwen38_split.example.json");
         let config: DeclarativeProviderConfig =
-            serde_json::from_str(json).expect("qwen38_split.json should parse");
+            serde_json::from_str(json).expect("qwen38_split.example.json should parse");
         assert_eq!(config.name, "qwen38_split");
         assert_eq!(config.display_name, "Qwen3.8-27B (split)");
         assert!(matches!(config.engine, ProviderEngine::OpenAI));
         assert_eq!(config.api_key_env, "");
         assert!(!config.requires_auth);
         assert!(config.skip_canonical_filtering);
+        assert_eq!(config.cost_tier, Some(DeclarativeCostTier::LocalFree));
+        assert!(config
+            .description
+            .as_deref()
+            .unwrap_or("")
+            .contains("self-hosted"));
         assert_eq!(config.supports_streaming, Some(true));
         assert_eq!(config.base_url, "${QWEN38_SPLIT_HOST}/v1/chat/completions");
         assert_eq!(config.models.len(), 1);
@@ -707,6 +810,41 @@ mod tests {
             env_vars[0].default,
             Some("http://127.0.0.1:8081".to_string())
         );
+    }
+
+    #[test]
+    fn the_bundled_providers_ship_no_split_inference_setup() {
+        let bundled: Vec<String> = load_fixed_providers()
+            .expect("the bundled providers load")
+            .into_iter()
+            .map(|config| config.name)
+            .collect();
+        assert!(!bundled.is_empty());
+        assert!(
+            !bundled.iter().any(|name| name == "qwen38_split"),
+            "a personal split setup is an example, not a default: {bundled:?}"
+        );
+    }
+
+    #[test]
+    fn a_user_copy_of_the_split_example_registers_as_a_custom_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("qwen38_split.json"),
+            include_str!("../providers/declarative_examples/qwen38_split.example.json"),
+        )
+        .unwrap();
+        let configs = load_custom_providers(dir.path()).expect("the user file parses");
+        assert_eq!(configs.len(), 1);
+        assert_eq!(configs[0].name, "qwen38_split");
+
+        let mut registry = crate::providers::provider_registry::ProviderRegistry::new();
+        register_declarative_provider(&mut registry, configs[0].clone(), ProviderType::Custom);
+        let entry = registry
+            .entries
+            .get("qwen38_split")
+            .expect("the user copy registers");
+        assert_eq!(entry.provider_type(), ProviderType::Custom);
     }
 
     #[test]

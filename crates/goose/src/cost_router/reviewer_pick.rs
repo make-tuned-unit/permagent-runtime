@@ -20,17 +20,22 @@
 //!
 //! Spend is failed CLOSED: a model with no published price is refused rather
 //! than billed as $0.00, and a Gate/Hard budget band refuses too. A refusal is
-//! never an approval — see [`reviewer_spend_gate`].
+//! never an approval — see [`reviewer_spend_gate`]. The price comes from the
+//! knowledge base or, only when it has no row, from the published model
+//! inventory's verified price for that exact route — the price the coordinator
+//! roster shows.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 use super::budget::{BudgetBand, BudgetVerdict};
+use super::inventory::{ModelCandidate, PriceStatus};
 use super::knowledge::{
     lookup as lookup_model, lookup_with_confidence, LookupConfidence, ModelKnowledge,
 };
 use super::recommend::AvailableModel;
 use super::role_map::RoleModel;
+use crate::providers::base::AdapterLocality;
 
 /// The orchestration-strength floor a different-family model must clear to be
 /// picked as the reviewer for an ordinary change. Below this a model is not a
@@ -89,8 +94,9 @@ pub struct ReviewerPick {
     /// Published input/output prices, when known — used to estimate one review.
     pub input_usd_per_mtok: f64,
     pub output_usd_per_mtok: f64,
-    /// Whether the knowledge base had a price at all. False ⇒ the spend gate
-    /// fails CLOSED (an unpriced model is not a free one).
+    /// Whether the knowledge base, or failing that the published inventory, had
+    /// a price at all. False ⇒ the spend gate fails CLOSED (an unpriced model is
+    /// not a free one).
     pub priced: bool,
     pub is_local: bool,
     /// One sentence for the card: how this reviewer was chosen.
@@ -266,8 +272,7 @@ struct FamilyPolicy<F> {
 }
 
 /// The message recorded when nothing can review the work independently.
-pub const NO_REVIEWER_AVAILABLE: &str =
-    "no model from a family other than the worker's is available to review this work — \
+pub const NO_REVIEWER_AVAILABLE: &str = "no model from a family other than the worker's is available to review this work — \
      the independent review could not run, so the goal is not marked complete. Add a \
      model from another vendor (see `permagent packs recommend`), or turn the \
      independent review off for this project if you accept unreviewed completions.";
@@ -293,8 +298,59 @@ pub fn model_is_retired(provider: &str, model: &str) -> bool {
             .any(|id| id.eq_ignore_ascii_case(model.trim()))
 }
 
-/// Build a pick from a concrete (provider, model), resolving its family and
-/// price from the knowledge base.
+/// What the published model inventory says about one exact `provider/model`
+/// route, used only when the knowledge base has no row for it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct InventoryRouteFacts {
+    /// Verified input/output USD per MTok, when some route carries a positive
+    /// one. Contract-zero (self-hosted, subscription) and estimated prices are
+    /// not counted as a price here.
+    price: Option<(f64, f64)>,
+    /// Every matching route is declared local.
+    is_local: bool,
+}
+
+/// Pure: the inventory facts for `provider/model`, matched exactly on the
+/// route or one of its merged aliases. `None` when no route matches. With
+/// several matching routes the highest verified price is kept, so the spend
+/// estimate can only err high.
+fn inventory_route_facts(
+    candidates: &[ModelCandidate],
+    provider: &str,
+    model: &str,
+) -> Option<InventoryRouteFacts> {
+    let label = format!("{provider}/{model}");
+    let matched: Vec<&ModelCandidate> = candidates
+        .iter()
+        .filter(|c| {
+            (c.provider_id == provider && c.requested_model == model)
+                || c.aliases.iter().any(|alias| *alias == label)
+        })
+        .collect();
+    if matched.is_empty() {
+        return None;
+    }
+    let price = matched
+        .iter()
+        .filter(|c| c.price_status == PriceStatus::Priced)
+        .filter_map(|c| {
+            let price = c.price.as_ref()?;
+            Some((price.input?, price.output?))
+        })
+        .filter(|(input, output)| *input >= 0.0 && *output >= 0.0 && input + output > 0.0)
+        .max_by(|(ai, ao), (bi, bo)| {
+            (ai + ao)
+                .partial_cmp(&(bi + bo))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    let is_local = matched.iter().all(|c| c.locality == AdapterLocality::Local);
+    Some(InventoryRouteFacts { price, is_local })
+}
+
+/// Build a pick from a concrete (provider, model), resolving its family from
+/// the knowledge base and its price from the knowledge base or, only when the
+/// knowledge base has no row, from the published model inventory (the price
+/// the coordinator roster shows). No published inventory ⇒ no inventory price.
 fn pick_from(
     provider: &str,
     model: &str,
@@ -303,6 +359,62 @@ fn pick_from(
     why: String,
 ) -> ReviewerPick {
     let kb: Option<&'static ModelKnowledge> = lookup_model(provider, model);
+    let inventory = if kb.is_none() {
+        with_canonical_price(
+            super::inventory::current_snapshot()
+                .and_then(|snapshot| inventory_route_facts(snapshot.candidates(), provider, model)),
+            canonical_price(provider, model),
+        )
+    } else {
+        None
+    };
+    pick_from_sources(provider, model, worker_family, source, why, kb, inventory)
+}
+
+/// The model's published input/output USD per MTok from the canonical model
+/// table (`providers::canonical`, which carries `published_prices.rs`), when
+/// both are positive.
+fn canonical_price(provider: &str, model: &str) -> Option<(f64, f64)> {
+    let row = crate::providers::canonical::maybe_get_canonical_model(provider, model)?;
+    match (row.cost.input, row.cost.output) {
+        (Some(input), Some(output)) if input > 0.0 && output > 0.0 => Some((input, output)),
+        _ => None,
+    }
+}
+
+/// Pure: inventory facts with the canonical published price filled in where
+/// the inventory has none (2026-11-08: MiniMax-M3.1-Flash and claude-opus-5-5
+/// are priced in the canonical table but had no knowledge-base row or priced
+/// inventory route, so the review escalation to them was refused as unpriced).
+fn with_canonical_price(
+    inventory: Option<InventoryRouteFacts>,
+    canonical: Option<(f64, f64)>,
+) -> Option<InventoryRouteFacts> {
+    match (inventory, canonical) {
+        (Some(facts), _) if facts.price.is_some() => Some(facts),
+        (Some(facts), Some(price)) => Some(InventoryRouteFacts {
+            price: Some(price),
+            ..facts
+        }),
+        (None, Some(price)) => Some(InventoryRouteFacts {
+            price: Some(price),
+            is_local: false,
+        }),
+        (facts, None) => facts,
+    }
+}
+
+/// Pure core of [`pick_from`]: the knowledge base row wins; inventory facts are
+/// used only when it is absent.
+fn pick_from_sources(
+    provider: &str,
+    model: &str,
+    worker_family: &str,
+    source: ReviewerSource,
+    why: String,
+    kb: Option<&'static ModelKnowledge>,
+    inventory: Option<InventoryRouteFacts>,
+) -> ReviewerPick {
     let family = family_of(provider, model);
     let cross_family = !family.is_empty() && family != worker_family;
     let warning = (!cross_family).then(|| {
@@ -313,6 +425,27 @@ fn pick_from(
              independent."
         )
     });
+    let (cost_hint_per_mtok, input_usd_per_mtok, output_usd_per_mtok, priced, is_local) =
+        match (kb, inventory) {
+            (Some(k), _) => (
+                k.blended_cost_per_mtok(),
+                k.input_usd_per_mtok,
+                k.output_usd_per_mtok,
+                true,
+                k.is_local,
+            ),
+            (None, Some(facts)) => match facts.price {
+                Some((input, output)) => (
+                    if facts.is_local { 0.0 } else { input + output },
+                    input,
+                    output,
+                    true,
+                    facts.is_local,
+                ),
+                None => (0.0, 0.0, 0.0, false, facts.is_local),
+            },
+            (None, None) => (0.0, 0.0, 0.0, false, false),
+        };
     ReviewerPick {
         provider: provider.to_string(),
         model: model.to_string(),
@@ -320,11 +453,11 @@ fn pick_from(
         worker_family: worker_family.to_string(),
         source,
         cross_family,
-        cost_hint_per_mtok: kb.map(|k| k.blended_cost_per_mtok()).unwrap_or(0.0),
-        input_usd_per_mtok: kb.map(|k| k.input_usd_per_mtok).unwrap_or(0.0),
-        output_usd_per_mtok: kb.map(|k| k.output_usd_per_mtok).unwrap_or(0.0),
-        priced: kb.is_some(),
-        is_local: kb.map(|k| k.is_local).unwrap_or(false),
+        cost_hint_per_mtok,
+        input_usd_per_mtok,
+        output_usd_per_mtok,
+        priced,
+        is_local,
         why,
         warning,
     }
@@ -380,6 +513,24 @@ fn select_reviewer_with_policy(
     // 1. The operator's explicit mapping wins — even same-family, which is then
     //    recorded (never silently rerouted, and never silently called independent).
     //    A retired id is not honoured: calling it 404s the gate.
+    // Experiment control (G5a, 2026-10-14): PERMAGENT_REVIEW_PIN_STRICT=1 honours the configured REVIEW
+    // role even when it shares the worker's family, so a worker-only substitution cannot also change the
+    // reviewer. It is still recorded as NOT cross-family (pick_from computes that) with the warning.
+    if review_pin_strict() {
+        if let Some(rm) = configured {
+            if !model_is_retired(&rm.provider, &rm.model) {
+                return ReviewerSelection::Reviewer(Box::new(pick_from(
+                    &rm.provider,
+                    &rm.model,
+                    &worker_family,
+                    ReviewerSource::Configured,
+                    "the model you mapped to the REVIEW role (strict pin: used regardless of the \
+                     worker's family)"
+                        .to_string(),
+                )));
+            }
+        }
+    }
     if let Some(rm) = configured {
         if !model_is_retired(&rm.provider, &rm.model) && diverse(&rm.provider, &rm.model) {
             return ReviewerSelection::Reviewer(Box::new(pick_from(
@@ -526,6 +677,262 @@ pub fn cheapest_cross_family_reviewer(
         })
 }
 
+// ── O3 (b1 forensics): reviewer reliability, per process ─────────────────────
+//
+// One reviewer twice answered with invented tool calls and no verdict (psf,
+// sphinx); two others sent correct fixes back on findings the repository
+// contradicted (sympy, sphinx). Ranking ignored all of it. This log keeps, per
+// `provider/model`, what this process has seen a reviewer do, and demotes a
+// reviewer with repeated bad replies below the others — the same shape as the
+// planner demotion (`roadmap_plan::PlannerOutcomeLog`): a window of recent
+// replies, demoted when enough of them were bad AND the latest was too, so a
+// good reply lifts it.
+
+/// What one reviewer reply turned out to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewerReplyOutcome {
+    /// A readable verdict whose findings (if any) the host did not refute.
+    Reliable,
+    /// No readable verdict (O1).
+    Unparseable,
+    /// A readable verdict with at least one finding the host refuted (O2).
+    FindingRefuted,
+    /// An approval that a later verification or a revert contradicted.
+    ApprovalContradicted,
+}
+
+impl ReviewerReplyOutcome {
+    fn is_bad(self) -> bool {
+        !matches!(self, ReviewerReplyOutcome::Reliable)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReviewerReplyOutcome::Reliable => "reliable",
+            ReviewerReplyOutcome::Unparseable => "unparseable",
+            ReviewerReplyOutcome::FindingRefuted => "finding_refuted",
+            ReviewerReplyOutcome::ApprovalContradicted => "approval_contradicted",
+        }
+    }
+}
+
+/// Replies a demotion looks back over (the planner's window).
+pub const REVIEWER_OUTCOME_WINDOW: usize = 3;
+
+/// Bad replies within [`REVIEWER_OUTCOME_WINDOW`] that demote a reviewer
+/// whose latest reply was also bad.
+pub const REVIEWER_DEMOTION_FAILURES: usize = 2;
+
+/// One reviewer's record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ReviewerRecord {
+    /// The latest replies, oldest first, at most [`REVIEWER_OUTCOME_WINDOW`].
+    pub recent: Vec<ReviewerReplyOutcome>,
+    pub reliable: u64,
+    pub unparseable: u64,
+    pub findings_refuted: u64,
+    pub approvals_contradicted: u64,
+}
+
+/// Every reviewer's record, keyed by `provider/model`.
+#[derive(Debug, Clone, Default)]
+pub struct ReviewerReliabilityLog {
+    reviewers: std::collections::BTreeMap<String, ReviewerRecord>,
+}
+
+impl ReviewerReliabilityLog {
+    pub fn record(&mut self, reviewer: &str, outcome: ReviewerReplyOutcome) {
+        let entry = self.reviewers.entry(reviewer.to_string()).or_default();
+        match outcome {
+            ReviewerReplyOutcome::Reliable => entry.reliable += 1,
+            ReviewerReplyOutcome::Unparseable => entry.unparseable += 1,
+            ReviewerReplyOutcome::FindingRefuted => entry.findings_refuted += 1,
+            ReviewerReplyOutcome::ApprovalContradicted => entry.approvals_contradicted += 1,
+        }
+        entry.recent.push(outcome);
+        if entry.recent.len() > REVIEWER_OUTCOME_WINDOW {
+            entry.recent.remove(0);
+        }
+    }
+
+    /// `Some(evidence)` when `reviewer` is demoted: at least
+    /// [`REVIEWER_DEMOTION_FAILURES`] of its last [`REVIEWER_OUTCOME_WINDOW`]
+    /// replies were bad and the latest one was too. `None` for a reviewer
+    /// with no record or a good latest reply.
+    pub fn demotion(&self, reviewer: &str) -> Option<String> {
+        let record = self.reviewers.get(reviewer)?;
+        let bad = record.recent.iter().filter(|o| o.is_bad()).count();
+        let latest_bad = record.recent.last().is_some_and(|o| o.is_bad());
+        (bad >= REVIEWER_DEMOTION_FAILURES && latest_bad).then(|| {
+            format!(
+                "{bad} of its last {} review replies were unreliable ({}) and it has not given \
+                 a reliable one since",
+                record.recent.len(),
+                record
+                    .recent
+                    .iter()
+                    .map(|o| o.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+    }
+
+    pub fn get(&self, reviewer: &str) -> Option<&ReviewerRecord> {
+        self.reviewers.get(reviewer)
+    }
+}
+
+static REVIEWER_RELIABILITY: std::sync::LazyLock<std::sync::Mutex<ReviewerReliabilityLog>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(ReviewerReliabilityLog::default()));
+
+/// The key a reviewer's replies are recorded under.
+pub fn reviewer_key(provider: &str, model: &str) -> String {
+    format!("{provider}/{model}")
+}
+
+/// Record one reviewer reply in this process's log, and log it.
+pub fn record_reviewer_reply(provider: &str, model: &str, outcome: ReviewerReplyOutcome) {
+    let key = reviewer_key(provider, model);
+    let demoted = {
+        let mut log = REVIEWER_RELIABILITY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        log.record(&key, outcome);
+        log.demotion(&key)
+    };
+    tracing::info!(
+        target: "permagentd::orchestrator",
+        reviewer = %key,
+        outcome = outcome.as_str(),
+        demoted = demoted.is_some(),
+        "reviewer reply recorded"
+    );
+}
+
+/// This process's demotion evidence for a reviewer, if it is demoted.
+pub fn reviewer_demotion(provider: &str, model: &str) -> Option<String> {
+    REVIEWER_RELIABILITY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .demotion(&reviewer_key(provider, model))
+}
+
+/// Split `available` into the reviewers to rank first and the demoted ones
+/// (with their evidence), using `demotion` (the live log's
+/// [`reviewer_demotion`], or a test's). The caller ranks the preferred list
+/// and falls back to the whole list only when nothing preferred qualifies —
+/// "ranked below", never removed.
+pub fn partition_by_reliability(
+    available: &[AvailableModel],
+    demotion: impl Fn(&str, &str) -> Option<String>,
+) -> (Vec<AvailableModel>, Vec<(String, String)>) {
+    let mut preferred = Vec::with_capacity(available.len());
+    let mut demoted = Vec::new();
+    for model in available {
+        match demotion(&model.provider, &model.model) {
+            Some(why) => demoted.push((reviewer_key(&model.provider, &model.model), why)),
+            None => preferred.push(model.clone()),
+        }
+    }
+    (preferred, demoted)
+}
+
+// ── O3: a raised floor for contract-bearing auto-land reviews ────────────────
+//
+// pylint-4970: a 0.62-agentic reviewer approved a wrong fix on a goal that
+// carried the original task contract and landed with no human in the loop.
+// When the review is the last check before an unattended landing of a goal
+// held to the original task, its reviewer must clear one complexity tier
+// above what the diff alone calls for. Configurable; recorded on the review.
+
+/// Config key (env or config): turn the one-tier raise off with
+/// `false`/`0`/`off`/`no`. On by default.
+pub const REVIEW_CONTRACT_FLOOR_RAISE_KEY: &str = "PERMAGENT_REVIEW_CONTRACT_FLOOR_RAISE";
+
+/// Whether the contract floor raise is on ([`REVIEW_CONTRACT_FLOOR_RAISE_KEY`]).
+pub fn contract_floor_raise_enabled() -> bool {
+    super::review_gate::switch_is_on(REVIEW_CONTRACT_FLOOR_RAISE_KEY)
+}
+
+/// The tier one above `base` (COMPLEX stays COMPLEX).
+pub fn raised_review_tier(
+    base: super::recommend::ReviewComplexity,
+) -> super::recommend::ReviewComplexity {
+    use super::recommend::ReviewComplexity;
+    match base {
+        ReviewComplexity::Routine => ReviewComplexity::Moderate,
+        ReviewComplexity::Moderate | ReviewComplexity::Complex => ReviewComplexity::Complex,
+    }
+}
+
+/// Which review floor applied and why — recorded on the review.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReviewerFloorDecision {
+    /// What the diff alone calls for.
+    pub base: super::recommend::ReviewComplexity,
+    /// What the reviewer was held to.
+    pub applied: super::recommend::ReviewComplexity,
+    pub floor: f64,
+    pub raised: bool,
+    pub why: String,
+}
+
+impl ReviewerFloorDecision {
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+    }
+}
+
+/// Pure: the floor a goal's reviewer is held to. Raised one tier over `base`
+/// only when the goal carries the original task contract AND the review is
+/// the last gate before an unattended landing AND the raise is enabled.
+pub fn reviewer_floor_for_goal(
+    base: super::recommend::ReviewComplexity,
+    carries_task_contract: bool,
+    auto_lands_on_approval: bool,
+    raise_enabled: bool,
+) -> ReviewerFloorDecision {
+    let raise = carries_task_contract && auto_lands_on_approval && raise_enabled;
+    let applied = if raise {
+        raised_review_tier(base)
+    } else {
+        base
+    };
+    let why = if raise {
+        format!(
+            "the goal carries the original task contract and lands on this approval with no \
+             human review, so the reviewer is held one tier above the diff's {} review ({} \
+             instead); {REVIEW_CONTRACT_FLOOR_RAISE_KEY}=off disables this",
+            base.as_str(),
+            applied.as_str()
+        )
+    } else if !carries_task_contract {
+        format!(
+            "default {} floor: the goal carries no task contract",
+            base.as_str()
+        )
+    } else if !auto_lands_on_approval {
+        format!(
+            "default {} floor: an approval does not land the goal unattended",
+            base.as_str()
+        )
+    } else {
+        format!(
+            "default {} floor: {REVIEW_CONTRACT_FLOOR_RAISE_KEY} is off",
+            base.as_str()
+        )
+    };
+    ReviewerFloorDecision {
+        base,
+        applied,
+        floor: applied.floor(),
+        raised: raise && applied != base,
+        why,
+    }
+}
+
 // ── Spend, failed closed ─────────────────────────────────────────────────────
 
 /// Whether the review may be paid for.
@@ -563,10 +970,11 @@ pub fn reviewer_spend_gate(pick: &ReviewerPick, verdict: &BudgetVerdict) -> Spen
     if !pick.priced {
         return SpendDecision::Refuse {
             reason: format!(
-                "the reviewer ({}) has no published price, so its spend cannot be counted \
-                 against the cap — the review is refused rather than billed as $0.00. Add \
-                 the model to the pricing knowledge base, or map the REVIEW role to a \
-                 priced or on-device model.",
+                "the reviewer ({}) has no published price (no price in the knowledge base or \
+                 the configured inventory), so its spend cannot be counted against the cap — \
+                 the review is refused rather than billed as $0.00. Add the model to the \
+                 pricing knowledge base, or map the REVIEW role to a priced or on-device \
+                 model.",
                 pick.label()
             ),
         };
@@ -1129,6 +1537,231 @@ mod tests {
         );
     }
 
+    // ── D2: the inventory prices a reviewer the knowledge base does not ─────
+
+    const INVENTORY_ONLY_PROVIDER: &str = "inventory-only-vendor";
+
+    fn inventory_route(
+        provider: &str,
+        model: &str,
+        price: Option<(f64, f64)>,
+        locality: crate::providers::base::AdapterLocality,
+    ) -> ModelCandidate {
+        use crate::cost_router::inventory::{Availability, CandidatePrice, ProviderKind};
+        use crate::providers::base::{AdapterAuth, AdapterLocality, BillingClass};
+        let local = locality == AdapterLocality::Local;
+        ModelCandidate {
+            candidate_id: format!("test:{provider}/{model}"),
+            provider_id: provider.to_string(),
+            provider_kind: if local {
+                ProviderKind::Local
+            } else {
+                ProviderKind::Native
+            },
+            is_declarative: false,
+            adapter_registered: true,
+            endpoint_ref: None,
+            requested_model: model.to_string(),
+            served_model_observed: None,
+            aliases: Vec::new(),
+            price: price.map(|(input, output)| CandidatePrice {
+                input: Some(input),
+                output: Some(output),
+                cache_read: None,
+                cache_write: None,
+                reasoning: None,
+                snapshot_id: "test".to_string(),
+            }),
+            price_status: if price.is_some() {
+                PriceStatus::Priced
+            } else {
+                PriceStatus::Unpriced
+            },
+            billing: if local {
+                BillingClass::SelfHosted
+            } else {
+                BillingClass::MeteredApi
+            },
+            locality,
+            auth_mode: if local {
+                AdapterAuth::Keyless
+            } else {
+                AdapterAuth::ApiKey
+            },
+            configured: true,
+            authenticated: Some(true),
+            availability: Availability::Unknown,
+            availability_observed_at: None,
+            context_limit: None,
+            supports_tools: None,
+            tool_support_evidence: None,
+            model_enforceable: true,
+            role_evidence: None,
+            sources: Vec::new(),
+        }
+    }
+
+    fn pick_with_inventory(routes: &[ModelCandidate], model: &str) -> ReviewerPick {
+        assert!(
+            lookup_model(INVENTORY_ONLY_PROVIDER, model).is_none(),
+            "the test route must have no knowledge-base row"
+        );
+        pick_from_sources(
+            INVENTORY_ONLY_PROVIDER,
+            model,
+            "otherco",
+            ReviewerSource::Configured,
+            String::new(),
+            None,
+            inventory_route_facts(routes, INVENTORY_ONLY_PROVIDER, model),
+        )
+    }
+
+    #[test]
+    fn a_kb_unrated_reviewer_priced_by_the_inventory_is_allowed_at_the_inventory_price() {
+        let routes = vec![inventory_route(
+            INVENTORY_ONLY_PROVIDER,
+            "priced-1",
+            Some((0.15, 0.60)),
+            crate::providers::base::AdapterLocality::Remote,
+        )];
+        let pick = pick_with_inventory(&routes, "priced-1");
+        assert!(pick.priced && !pick.is_local);
+        assert!((pick.cost_hint_per_mtok - 0.75).abs() < 1e-9, "{pick:?}");
+        assert_eq!(
+            reviewer_spend_gate(&pick, &verdict(BudgetBand::Ok)),
+            SpendDecision::Allow
+        );
+        let one_mtok_each = pick
+            .estimate_cost_usd(1_000_000, 1_000_000)
+            .expect("priced");
+        assert!((one_mtok_each - 0.75).abs() < 1e-9, "got {one_mtok_each}");
+    }
+
+    #[test]
+    fn a_reviewer_priced_by_neither_source_is_still_refused_naming_both() {
+        let routes = vec![
+            inventory_route(
+                INVENTORY_ONLY_PROVIDER,
+                "priced-1",
+                Some((0.15, 0.60)),
+                crate::providers::base::AdapterLocality::Remote,
+            ),
+            inventory_route(
+                INVENTORY_ONLY_PROVIDER,
+                "unpriced-1",
+                None,
+                crate::providers::base::AdapterLocality::Remote,
+            ),
+        ];
+        // Listed but unpriced, and not listed at all: another route's price
+        // never transfers.
+        for model in ["unpriced-1", "absent-1"] {
+            let pick = pick_with_inventory(&routes, model);
+            assert!(!pick.priced, "{model}");
+            let decision = reviewer_spend_gate(&pick, &verdict(BudgetBand::Ok));
+            let reason = decision.refused().expect("refused");
+            assert!(
+                reason.contains("no price in the knowledge base or the configured inventory"),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_kb_unrated_local_reviewer_from_the_inventory_stays_allowed() {
+        let routes = vec![inventory_route(
+            INVENTORY_ONLY_PROVIDER,
+            "local-1",
+            Some((0.0, 0.0)),
+            crate::providers::base::AdapterLocality::Local,
+        )];
+        let pick = pick_with_inventory(&routes, "local-1");
+        assert!(pick.is_local);
+        assert_eq!(pick.cost_hint_per_mtok, 0.0);
+        assert_eq!(
+            reviewer_spend_gate(&pick, &verdict(BudgetBand::Hard)),
+            SpendDecision::Allow
+        );
+        assert_eq!(pick.estimate_cost_usd(20_000, 500), Some(0.0));
+    }
+
+    // ── O3: reviewer reliability and the contract floor ─────────────────────
+
+    #[test]
+    fn o3_repeated_unparseable_replies_rank_a_reviewer_below_a_reliable_one_until_it_recovers() {
+        let mut log = ReviewerReliabilityLog::default();
+        let flaky = reviewer_key("vendor-a", "small-1");
+        let steady = reviewer_key("vendor-b", "mid-1");
+        log.record(&flaky, ReviewerReplyOutcome::Unparseable);
+        assert!(
+            log.demotion(&flaky).is_none(),
+            "one bad reply does not demote"
+        );
+        log.record(&flaky, ReviewerReplyOutcome::Unparseable);
+        log.record(&steady, ReviewerReplyOutcome::Reliable);
+        let why = log
+            .demotion(&flaky)
+            .expect("two bad replies in the window demote");
+        assert!(why.contains("unparseable"), "{why}");
+        assert!(log.demotion(&steady).is_none());
+
+        let available = vec![
+            AvailableModel::new("vendor-a", "small-1"),
+            AvailableModel::new("vendor-b", "mid-1"),
+        ];
+        let (preferred, demoted) =
+            partition_by_reliability(&available, |p, m| log.demotion(&reviewer_key(p, m)));
+        assert_eq!(preferred, vec![AvailableModel::new("vendor-b", "mid-1")]);
+        assert_eq!(demoted.len(), 1);
+        assert_eq!(demoted[0].0, flaky);
+
+        // A refuted finding is as bad as an unreadable reply.
+        let mut refuting = ReviewerReliabilityLog::default();
+        refuting.record(&steady, ReviewerReplyOutcome::FindingRefuted);
+        refuting.record(&steady, ReviewerReplyOutcome::FindingRefuted);
+        assert!(refuting.demotion(&steady).is_some());
+
+        // A reliable reply lifts the demotion; the counts are kept.
+        log.record(&flaky, ReviewerReplyOutcome::Reliable);
+        assert!(log.demotion(&flaky).is_none(), "a good reply recovers it");
+        let (preferred, demoted) =
+            partition_by_reliability(&available, |p, m| log.demotion(&reviewer_key(p, m)));
+        assert_eq!(preferred.len(), 2);
+        assert!(demoted.is_empty());
+        assert_eq!(log.get(&flaky).expect("recorded").unparseable, 2);
+    }
+
+    #[test]
+    fn o3_contract_bearing_auto_land_goals_get_the_raised_floor_and_others_do_not() {
+        use crate::cost_router::recommend::ReviewComplexity;
+        let raised = reviewer_floor_for_goal(ReviewComplexity::Routine, true, true, true);
+        assert_eq!(raised.applied, ReviewComplexity::Moderate);
+        assert!(raised.raised);
+        assert!(raised.floor > REVIEWER_MIN_ORCHESTRATION);
+        assert!(raised.why.contains(REVIEW_CONTRACT_FLOOR_RAISE_KEY));
+
+        for (contract, auto_lands, enabled) in [
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            let d =
+                reviewer_floor_for_goal(ReviewComplexity::Routine, contract, auto_lands, enabled);
+            assert_eq!(d.applied, ReviewComplexity::Routine, "{d:?}");
+            assert!(!d.raised);
+            assert!(d.why.starts_with("default routine floor"), "{}", d.why);
+        }
+        // COMPLEX is already the top tier.
+        let top = reviewer_floor_for_goal(ReviewComplexity::Complex, true, true, true);
+        assert_eq!(top.applied, ReviewComplexity::Complex);
+        assert!(!top.raised);
+        assert_eq!(
+            raised_review_tier(ReviewComplexity::Moderate),
+            ReviewComplexity::Complex
+        );
+    }
+
     #[test]
     fn a_local_model_is_preferred_when_one_can_review_a_small_change() {
         let Some(local) = a_local() else { return };
@@ -1155,5 +1788,73 @@ mod tests {
             pick.is_local,
             "a $0 capable reviewer should win a small diff"
         );
+    }
+}
+
+/// `PERMAGENT_REVIEW_PIN_STRICT=1|true|yes` → the configured REVIEW role is the reviewer regardless of the
+/// worker's family (experiment control). Unset = the cross-family precedence above, unchanged.
+pub fn review_pin_strict() -> bool {
+    review_pin_strict_from(std::env::var("PERMAGENT_REVIEW_PIN_STRICT").ok().as_deref())
+}
+
+fn review_pin_strict_from(v: Option<&str>) -> bool {
+    matches!(
+        v.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "true" | "yes")
+    )
+}
+
+#[cfg(test)]
+mod review_pin_strict_tests {
+    use super::*;
+
+    #[test]
+    fn strict_review_pin_parses_only_truthy_values() {
+        assert!(review_pin_strict_from(Some("1")));
+        assert!(review_pin_strict_from(Some(" TRUE ")));
+        assert!(!review_pin_strict_from(Some("0")));
+        assert!(!review_pin_strict_from(Some("")));
+        assert!(!review_pin_strict_from(None));
+    }
+
+    /// 2026-11-08: a model with no knowledge-base row and no priced inventory
+    /// route is priced from the canonical table; an inventory price wins.
+    #[test]
+    fn canonical_published_price_fills_a_missing_inventory_price() {
+        let filled = with_canonical_price(None, Some((0.15, 0.60))).unwrap();
+        assert_eq!(filled.price, Some((0.15, 0.60)));
+        assert!(!filled.is_local);
+        let unpriced = InventoryRouteFacts {
+            price: None,
+            is_local: false,
+        };
+        assert_eq!(
+            with_canonical_price(Some(unpriced), Some((4.0, 20.0)))
+                .unwrap()
+                .price,
+            Some((4.0, 20.0))
+        );
+        let priced = InventoryRouteFacts {
+            price: Some((1.0, 2.0)),
+            is_local: false,
+        };
+        assert_eq!(
+            with_canonical_price(Some(priced), Some((4.0, 20.0)))
+                .unwrap()
+                .price,
+            Some((1.0, 2.0))
+        );
+        assert!(with_canonical_price(None, None).is_none());
+        let pick = pick_from_sources(
+            "minimax",
+            "MiniMax-M3.1-Flash",
+            "deepseek",
+            ReviewerSource::Derived,
+            String::new(),
+            None,
+            with_canonical_price(None, Some((0.15, 0.60))),
+        );
+        assert!(pick.priced);
+        assert_eq!(pick.output_usd_per_mtok, 0.60);
     }
 }

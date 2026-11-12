@@ -394,7 +394,7 @@ pub fn best_of_n_enabled() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cost_router::budget::{budget_verdict, BudgetConfig};
+    use crate::cost_router::budget::{BudgetConfig, budget_verdict};
 
     // ── helpers ──────────────────────────────────────────────────────────────
 

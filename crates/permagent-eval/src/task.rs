@@ -511,7 +511,9 @@ pub fn load_task(dir: &Path) -> Result<Task> {
 
 /// Load every task directory under `tasks_dir`, sorted by id, rejecting
 /// duplicates. A directory with no `task.yaml` is skipped (not an error), so the
-/// root can hold READMEs and helpers alongside tasks.
+/// root can hold READMEs and helpers alongside tasks. Hidden directories are
+/// skipped too: `swe-materialize` builds each task in `.<id>.partial` and
+/// renames it into place only when complete.
 pub fn load_task_set(tasks_dir: &Path) -> Result<Vec<Task>> {
     if !tasks_dir.is_dir() {
         bail!("tasks directory does not exist: {}", tasks_dir.display());
@@ -520,7 +522,14 @@ pub fn load_task_set(tasks_dir: &Path) -> Result<Vec<Task>> {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(tasks_dir)
         .with_context(|| format!("reading tasks directory {}", tasks_dir.display()))?
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_dir() && p.join("task.yaml").is_file())
+        .filter(|p| {
+            p.is_dir()
+                && !p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with('.'))
+                && p.join("task.yaml").is_file()
+        })
         .collect();
     entries.sort();
 
@@ -538,15 +547,39 @@ pub fn load_task_set(tasks_dir: &Path) -> Result<Vec<Task>> {
 /// Filter a loaded task set down to an explicit id selection, preserving order
 /// and erroring on any unknown id.
 pub fn select_tasks(all: Vec<Task>, ids: &[String]) -> Result<Vec<Task>> {
+    select_tasks_impl(all, ids, None)
+}
+
+/// [`select_tasks`] for tasks loaded from `tasks_dir`: an id that exists only
+/// as `swe-materialize`'s `.<id>.partial` build directory is reported as
+/// still being materialized, not as unknown.
+pub fn select_tasks_in_dir(all: Vec<Task>, ids: &[String], tasks_dir: &Path) -> Result<Vec<Task>> {
+    select_tasks_impl(all, ids, Some(tasks_dir))
+}
+
+fn select_tasks_impl(
+    all: Vec<Task>,
+    ids: &[String],
+    tasks_dir: Option<&Path>,
+) -> Result<Vec<Task>> {
     if ids.is_empty() {
         return Ok(all);
     }
     let mut selected = Vec::new();
     for id in ids {
-        let found = all
-            .iter()
-            .find(|t| &t.spec.id == id)
-            .with_context(|| format!("unknown task id {id:?}"))?;
+        let Some(found) = all.iter().find(|t| &t.spec.id == id) else {
+            if let Some(dir) = tasks_dir {
+                let partial = dir.join(format!(".{id}.partial"));
+                if partial.is_dir() {
+                    bail!(
+                        "task {id} is still being materialized ({} exists); wait for \
+                         swe-materialize to finish, or re-run it",
+                        partial.display()
+                    );
+                }
+            }
+            bail!("unknown task id {id:?}");
+        };
         selected.push(found.clone());
     }
     Ok(selected)

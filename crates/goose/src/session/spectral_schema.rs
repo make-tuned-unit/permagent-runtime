@@ -478,6 +478,12 @@ pub async fn init_spectral_db(pool: &Pool<Sqlite>) -> Result<()> {
             supports_images BOOLEAN DEFAULT FALSE,
             preferred BOOLEAN DEFAULT FALSE,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            ordinal INTEGER NOT NULL DEFAULT 0,
+            name TEXT NOT NULL DEFAULT '',
+            family TEXT,
+            context_limit INTEGER,
+            reasoning BOOLEAN,
+            recommended BOOLEAN,
             UNIQUE(inventory_key, model_id)
         )",
     )
@@ -785,6 +791,7 @@ pub async fn init_spectral_db(pool: &Pool<Sqlite>) -> Result<()> {
     // `cost_ledger`; this adjunct only serializes authorization across sibling
     // workers and survives a daemon restart.
     apply_cost_reservations_schema(pool).await?;
+    apply_provider_attempts_schema(pool).await?;
     apply_schedule_pause_schema(pool).await?;
     apply_schedule_fire_claims_schema(pool).await?;
     apply_decision_journal_schema(pool).await?;
@@ -3247,6 +3254,22 @@ pub async fn apply_cost_ledger_schema(pool: &Pool<Sqlite>) -> Result<()> {
             "goal_attempt_id",
             "ALTER TABLE cost_ledger ADD COLUMN goal_attempt_id TEXT",
         ),
+        // G1b: the workflow step a physical call belongs to (the step journal's
+        // `step_id`), so a leaf step's cost is the sum of its own rows. Nullable
+        // with no DEFAULT: NULL = no step (every historical row, and any call
+        // made outside a journaled step). Orthogonal to `call_purpose`.
+        (
+            "step_id",
+            "ALTER TABLE cost_ledger ADD COLUMN step_id TEXT",
+        ),
+        // G3c: the vendor time-of-day price factor folded into `cost_usd`
+        // (e.g. 0.5 off-peak), so `cost_usd / price_factor` is the list-price
+        // cost. Nullable with no DEFAULT: NULL = historical row (no factor
+        // recorded), new rows always write it (1.0 when none).
+        (
+            "price_factor",
+            "ALTER TABLE cost_ledger ADD COLUMN price_factor REAL",
+        ),
     ] {
         let has_column: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pragma_table_info('cost_ledger') WHERE name = ?",
@@ -3261,6 +3284,97 @@ pub async fn apply_cost_ledger_schema(pool: &Pool<Sqlite>) -> Result<()> {
     }
 
     tx.commit().await?;
+    Ok(())
+}
+
+/// G1b: ensure `cost_ledger.step_id` exists on a database that is already past
+/// the numbered migration that would have added it. Version-independent,
+/// additive and idempotent (PRAGMA-guarded `ADD COLUMN`), so
+/// SPECTRAL_SCHEMA_VERSION is not bumped. A no-op when the ledger table does
+/// not exist yet (fresh initialisation adds the column with the table).
+pub async fn apply_cost_ledger_step_id_column(pool: &Pool<Sqlite>) -> Result<()> {
+    let has_table: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'cost_ledger'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_table == 0 {
+        return Ok(());
+    }
+    let has_column: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('cost_ledger') WHERE name = 'step_id'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_column == 0 {
+        sqlx::query("ALTER TABLE cost_ledger ADD COLUMN step_id TEXT")
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
+/// G3c: ensure `cost_ledger.price_factor` exists on a database already past the
+/// numbered migration that would have added it. Version-independent, additive,
+/// idempotent (PRAGMA-guarded), no-op when the ledger table does not exist yet.
+pub async fn apply_cost_ledger_price_factor_column(pool: &Pool<Sqlite>) -> Result<()> {
+    let has_table: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'cost_ledger'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_table == 0 {
+        return Ok(());
+    }
+    let has_column: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('cost_ledger') WHERE name = 'price_factor'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_column == 0 {
+        sqlx::query("ALTER TABLE cost_ledger ADD COLUMN price_factor REAL")
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Bring `provider_inventory_models` up to the shape `providers::inventory` writes and reads
+/// (ordinal, name, family, context_limit, reasoning, recommended). The table was first created by an
+/// older migration (model_id/display_name/context_window/...) and the inventory service's writes
+/// failed against it ("no column named ordinal") — found by gate 6, 2026-10-14. Idempotent; a missing
+/// table is a no-op. Existing rows get defaults; the next discovery pass rewrites them.
+pub async fn apply_provider_inventory_model_columns(pool: &Pool<Sqlite>) -> Result<()> {
+    let has_table: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'provider_inventory_models'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_table == 0 {
+        return Ok(());
+    }
+    const COLUMNS: [(&str, &str); 6] = [
+        ("ordinal", "INTEGER NOT NULL DEFAULT 0"),
+        ("name", "TEXT NOT NULL DEFAULT ''"),
+        ("family", "TEXT"),
+        ("context_limit", "INTEGER"),
+        ("reasoning", "BOOLEAN"),
+        ("recommended", "BOOLEAN"),
+    ];
+    let existing: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('provider_inventory_models')")
+            .fetch_all(pool)
+            .await?;
+    for (name, ty) in COLUMNS {
+        if !existing.iter().any(|c| c == name) {
+            // column names and types come from the constant above, never from input
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE provider_inventory_models ADD COLUMN {name} {ty}"
+            )))
+            .execute(pool)
+            .await?;
+        }
+    }
     Ok(())
 }
 
@@ -3456,6 +3570,33 @@ pub async fn apply_cost_reservations_schema(pool: &Pool<Sqlite>) -> Result<()> {
     tx.commit().await?;
     Ok(())
 }
+
+/// Per-physical-request observations for reserved provider invocations.
+/// This intentionally stores transport metadata only; usage and dollars remain
+/// authoritative in `cost_ledger`, and request/response bodies are never kept.
+pub async fn apply_provider_attempts_schema(pool: &Pool<Sqlite>) -> Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS provider_attempts (
+            invocation_id TEXT NOT NULL,
+            ordinal INTEGER NOT NULL CHECK (ordinal > 0),
+            provider TEXT NOT NULL,
+            requested_model TEXT,
+            served_model TEXT,
+            endpoint_host TEXT,
+            http_status INTEGER,
+            request_id_hash TEXT,
+            outcome TEXT NOT NULL CHECK (outcome IN ('started', 'response_received', 'returned', 'provider_error')),
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            PRIMARY KEY(invocation_id, ordinal),
+            FOREIGN KEY(invocation_id) REFERENCES cost_reservations(invocation_id)
+        )",
+    ).execute(pool).await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_provider_attempts_invocation ON provider_attempts(invocation_id, ordinal)")
+        .execute(pool).await?;
+    Ok(())
+}
+
 
 /// Migrate an existing database to the cost-ledger schema (schema v28).
 ///
@@ -8045,6 +8186,121 @@ mod cost_ledger_call_purpose_schema_tests {
 }
 
 #[cfg(test)]
+mod cost_ledger_step_id_schema_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn step_id_column_is_added_once_nullable_and_history_stays_null() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        // No ledger table yet: a no-op, not an error.
+        apply_cost_ledger_step_id_column(&pool).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE cost_ledger (
+                call_id TEXT PRIMARY KEY,
+                ts TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                cost_usd REAL NOT NULL DEFAULT 0
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO cost_ledger (call_id, ts, session_id, cost_usd)
+             VALUES ('historical', '2026-09-01T00:00:00Z', 's1', 0.25)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        apply_cost_ledger_step_id_column(&pool).await.unwrap();
+        apply_cost_ledger_step_id_column(&pool).await.unwrap();
+        let (ty, notnull, default): (String, i32, Option<String>) = sqlx::query_as(
+            "SELECT type, [notnull], dflt_value FROM pragma_table_info('cost_ledger')
+             WHERE name = 'step_id'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((ty.as_str(), notnull, default), ("TEXT", 0, None));
+        let step: Option<String> =
+            sqlx::query_scalar("SELECT step_id FROM cost_ledger WHERE call_id = 'historical'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(step, None);
+    }
+}
+
+#[cfg(test)]
+mod cost_ledger_price_factor_schema_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn price_factor_column_is_nullable_and_cost_divided_by_factor_is_list_price() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        apply_cost_ledger_price_factor_column(&pool).await.unwrap(); // no table: no-op
+        sqlx::query(
+            "CREATE TABLE cost_ledger (
+                call_id TEXT PRIMARY KEY,
+                ts TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                cost_usd REAL NOT NULL DEFAULT 0
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO cost_ledger (call_id, ts, session_id, cost_usd)
+             VALUES ('historical', '2026-09-01T00:00:00Z', 's1', 0.25)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        apply_cost_ledger_price_factor_column(&pool).await.unwrap();
+        apply_cost_ledger_price_factor_column(&pool).await.unwrap();
+        let (ty, notnull, default): (String, i32, Option<String>) = sqlx::query_as(
+            "SELECT type, [notnull], dflt_value FROM pragma_table_info('cost_ledger')
+             WHERE name = 'price_factor'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((ty.as_str(), notnull, default), ("REAL", 0, None));
+        let hist: Option<f64> =
+            sqlx::query_scalar("SELECT price_factor FROM cost_ledger WHERE call_id = 'historical'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(hist, None);
+
+        // An off-peak row: billed 0.05 at factor 0.5 -> list price 0.10.
+        sqlx::query(
+            "INSERT INTO cost_ledger (call_id, ts, session_id, cost_usd, price_factor)
+             VALUES ('offpeak', '2026-10-13T12:00:00Z', 's1', 0.05, 0.5)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let list: f64 = sqlx::query_scalar(
+            "SELECT cost_usd / price_factor FROM cost_ledger WHERE call_id = 'offpeak'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!((list - 0.10).abs() < 1e-12, "list price {list}");
+    }
+}
+
+#[cfg(test)]
 mod cost_reservation_batches_schema_tests {
     use super::*;
 
@@ -8164,5 +8420,37 @@ mod cost_reservation_batches_schema_tests {
                 "cost_reservation_batches".to_string()
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod provider_inventory_model_columns_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn old_shape_inventory_models_table_gains_the_written_columns() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        apply_provider_inventory_model_columns(&pool).await.unwrap(); // no table: no-op
+        sqlx::query(
+            "CREATE TABLE provider_inventory_models (id INTEGER PRIMARY KEY AUTOINCREMENT, \
+             inventory_key TEXT NOT NULL, model_id TEXT NOT NULL, display_name TEXT, \
+             UNIQUE(inventory_key, model_id))",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        apply_provider_inventory_model_columns(&pool).await.unwrap();
+        apply_provider_inventory_model_columns(&pool).await.unwrap(); // idempotent
+        sqlx::query(
+            "INSERT INTO provider_inventory_models (inventory_key, ordinal, model_id, name, family, \
+             context_limit, reasoning, recommended) VALUES ('k', 0, 'm', 'M', NULL, 1000, 0, 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
     }
 }

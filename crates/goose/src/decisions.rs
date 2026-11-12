@@ -3156,6 +3156,11 @@ fn stopped_by_run_sentence(headline: &str, detail: &str) -> String {
     .to_string()
 }
 
+/// How an `approve_review` headline begins when the attempt under review did
+/// not end with its worker declaring it done
+/// (`dispatch_brief::unfinished_review_wording`).
+pub const UNFINISHED_REVIEW_HEADLINE_PREFIX: &str = "Review unfinished work:";
+
 /// The plain-language cause for a decision (the modal's ④). A small
 /// classifier over `kind` + `payload`, falling back to the legacy `detail`
 /// text for rows minted before the structured fields existed. At most two
@@ -3338,6 +3343,14 @@ pub fn summarize_decision(
             };
             Some(join(first, salvage))
         }
+        // A review of an attempt that stopped before its worker declared it
+        // done (`dispatch_brief::unfinished_review_wording`) must not be
+        // summarised as finished.
+        "approve_review" if headline.starts_with(UNFINISHED_REVIEW_HEADLINE_PREFIX) => Some(
+            "The worker stopped before saying this was done, so it is waiting for review as \
+             unfinished work."
+                .to_string(),
+        ),
         "approve_review" => Some("The work is finished and waiting for your review.".to_string()),
         // No persona name in these: the agent's name is per-user
         // (`PrimaryPersona::display_name()`), and the sentences read fine
@@ -3908,10 +3921,9 @@ pub async fn auto_approve_reservation_gate(
 ///
 /// This function only answers the decision — it does NOT decide whether the
 /// goal deserves to land. That judgement belongs entirely to the caller
-/// (`orchestrator.rs`'s `auto_land_headless_goal`, which only reaches this
-/// after confirming the goal's worker session produced a durable verifier
-/// pass and recording it on the card), and it is re-checked independently, a
-/// second time, once the caller applies the effect this decision authorises:
+/// (`orchestrator.rs`'s `auto_land_headless_goal`, which records the basis
+/// accepted by its landing policy on the card), and it is re-checked
+/// independently once the caller applies the effect this decision authorises:
 /// `decisions_effects::apply_decision_effect`'s `approve_review` arm reads
 /// `approve_review_verification_status` itself (G4) before it will call
 /// `goal_landing::land`. A bug in the caller's judgement can make this
@@ -3959,7 +3971,7 @@ pub async fn auto_approve_headless_goal_review(
          staged_answer_json = NULL \
          WHERE id = ? AND status = 'open'",
     )
-    .bind("Pre-approved: unattended headless Auto landing — durable verifier pass confirmed")
+    .bind("Auto-approved by unattended headless landing policy")
     .bind(ACTOR_AUTO_LAUNCH)
     .bind(&resolved_at)
     .bind(decision_id)

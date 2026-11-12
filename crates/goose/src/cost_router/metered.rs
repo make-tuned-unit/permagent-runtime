@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use crate::cost_router::budget::{load_budget_config, BudgetScope};
+use crate::cost_router::budget::{BudgetScope, load_budget_config};
 use crate::session::{
-    budget_task_id, goal_id, CostLedgerRow, CostReservationOutcome, CostTier, Session,
-    SessionManager,
+    CostLedgerRow, CostReservationOutcome, CostTier, Session, SessionManager, budget_task_id,
+    goal_id,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -186,7 +186,7 @@ pub async fn reserve_metered_call(
         | CostReservationOutcome::AlreadySettled { .. } => {
             return Err(MeteredCallError::InvocationNotFresh {
                 call_id: request.call_id,
-            })
+            });
         }
         CostReservationOutcome::NeedsGate {
             scope,
@@ -202,7 +202,7 @@ pub async fn reserve_metered_call(
                 requested_usd,
                 ceiling_usd,
                 approval_required: true,
-            })
+            });
         }
         CostReservationOutcome::Refused {
             scope,
@@ -218,10 +218,10 @@ pub async fn reserve_metered_call(
                 requested_usd,
                 ceiling_usd,
                 approval_required: false,
-            })
+            });
         }
         CostReservationOutcome::Unknown { reason } => {
-            return Err(MeteredCallError::BudgetUnknown { reason })
+            return Err(MeteredCallError::BudgetUnknown { reason });
         }
     };
 
@@ -523,7 +523,7 @@ mod tests {
     use super::*;
     use crate::config::GooseMode;
     use crate::session::{
-        ExtensionData, SessionType, BUDGET_TASK_EXTENSION_NAME, BUDGET_TASK_EXTENSION_VERSION,
+        BUDGET_TASK_EXTENSION_NAME, BUDGET_TASK_EXTENSION_VERSION, ExtensionData, SessionType,
     };
     use tempfile::TempDir;
 

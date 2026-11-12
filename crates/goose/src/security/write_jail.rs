@@ -265,6 +265,11 @@ fn jail_verdict(raw_path: &str, working_dir: &Path, role: &JailRole) -> JailVerd
     if candidate.starts_with(&root) {
         return JailVerdict::Inside;
     }
+    if let JailRole::GoalWorker { worktree } = role {
+        if in_worker_env_dir(worktree, &candidate) {
+            return JailVerdict::Allowlisted("worker environment directory");
+        }
+    }
     if matches!(role, JailRole::Confirm) && has_goal_worktree_component(&candidate) {
         return JailVerdict::Allowlisted("goal worktree namespace");
     }
@@ -877,7 +882,10 @@ fn shell_path_candidate(raw: &str, cwd: &Path) -> Option<PathBuf> {
 /// outside the jail `root` and outside every allowlisted root.
 fn outside_worktree(raw: &str, cwd: &Path, root: &Path) -> Option<PathBuf> {
     let candidate = shell_path_candidate(raw, cwd)?;
-    if candidate.starts_with(root) || universally_allowlisted(&candidate).is_some() {
+    if candidate.starts_with(root)
+        || universally_allowlisted(&candidate).is_some()
+        || in_worker_env_dir(root, &candidate)
+    {
         return None;
     }
     Some(candidate)
@@ -1045,6 +1053,644 @@ fn first_outside_arg(
     None
 }
 
+// ── K2: host-install policy for a dispatched worker ───────────────────────
+//
+// The structural escape detector above judges paths a command names; a
+// package manager writes where ITS configuration says, which no path in the
+// command line reveals. The B0 forensics measured the gap: a worker's
+// `pip install --user mpmath` wrote into `~/Library/Python/3.9` with
+// `jail_denials=0`, and it still changes every later run. So the forms that
+// install outside the worktree's own environment are refused by rule, with
+// the in-environment alternative named. Same tokenizer, same Deny/receipt
+// path, same roles as the escape detector — not a second policy engine. The
+// shell tool's environment (`worktree_env::hardening_env`) is the second
+// layer: `PIP_REQUIRE_VIRTUALENV`, `PIP_USER=0` and an npm prefix inside the
+// harness state root catch what these rules cannot see (an install hidden in
+// a script).
+
+/// Finding id on every host-install refusal.
+pub const WORKER_HOST_INSTALL_FINDING_ID: &str = "goal_worker_host_install";
+
+/// One refused install form.
+struct HostInstallRule {
+    id: &'static str,
+    /// Command base names (after `python -m pip` / `pip3.9` normalization).
+    commands: &'static [&'static str],
+    /// Accepted leading operand sequences (`["pip", "install"]`); empty means
+    /// the command alone matches.
+    subcommands: &'static [&'static [&'static str]],
+    /// Any of these flags triggers the rule; empty means the subcommand alone.
+    flags: &'static [&'static str],
+    /// Any of these flags exempts the command (an explicit local target).
+    unless_flags: &'static [&'static str],
+    /// Where the install would land.
+    lands: &'static str,
+    /// What to do instead.
+    instead: &'static str,
+}
+
+const PIP_COMMANDS: &[&str] = &["pip"];
+const NODE_MANAGERS: &[&str] = &["npm", "pnpm", "yarn", "bun"];
+
+const HOST_INSTALL_RULES: &[HostInstallRule] = &[
+    HostInstallRule {
+        id: "pip_user",
+        commands: PIP_COMMANDS,
+        subcommands: &[&["install"]],
+        flags: &["--user"],
+        unless_flags: &[],
+        lands: "in your user site-packages under the home directory",
+        instead: "Run `pip install <package>` without `--user`: `pip` on your PATH belongs to \
+                  this worktree's virtualenv, so the package lands there and nowhere else.",
+    },
+    HostInstallRule {
+        id: "pip_break_system_packages",
+        commands: PIP_COMMANDS,
+        subcommands: &[&["install"]],
+        flags: &["--break-system-packages"],
+        unless_flags: &[],
+        lands: "in the system Python's site-packages",
+        instead: "Run `pip install <package>` without that flag, inside this worktree's \
+                  virtualenv.",
+    },
+    HostInstallRule {
+        id: "uv_system",
+        commands: &["uv"],
+        subcommands: &[&["pip", "install"], &["pip", "sync"]],
+        flags: &["--system", "--break-system-packages", "--user"],
+        unless_flags: &[],
+        lands: "in the system Python",
+        instead: "Run `uv pip install <package>` without `--system`: VIRTUAL_ENV already \
+                  points at this worktree's virtualenv.",
+    },
+    HostInstallRule {
+        id: "uv_tool_install",
+        commands: &["uv"],
+        subcommands: &[&["tool", "install"]],
+        flags: &[],
+        unless_flags: &[],
+        lands: "in the user's tool directory under the home directory",
+        instead: "Install it into this worktree's virtualenv (`uv pip install <package>`) or \
+                  run it once with `uvx <tool>`.",
+    },
+    HostInstallRule {
+        id: "pipx_install",
+        commands: &["pipx"],
+        subcommands: &[&["install"], &["inject"], &["upgrade"], &["reinstall"]],
+        flags: &[],
+        unless_flags: &[],
+        lands: "in pipx's directories under the home directory",
+        instead: "Install it into this worktree's virtualenv with `pip install <package>`.",
+    },
+    HostInstallRule {
+        id: "sudo",
+        commands: &["sudo", "doas"],
+        subcommands: &[],
+        flags: &[],
+        unless_flags: &[],
+        lands: "as root, anywhere on the machine",
+        instead: "Nothing in a goal worktree needs root. Install packages into this \
+                  worktree's environment, or report the missing system dependency as a \
+                  blocker.",
+    },
+    HostInstallRule {
+        id: "node_global_install",
+        commands: NODE_MANAGERS,
+        subcommands: &[&["install"], &["i"], &["add"], &["update"], &["link"]],
+        flags: &["-g", "--global", "--location=global"],
+        unless_flags: &[],
+        lands: "in the global Node prefix",
+        instead: "Add it to the project instead (`npm install --save-dev <package>`) and run \
+                  it from `node_modules/.bin` or with `npx <tool>`.",
+    },
+    HostInstallRule {
+        id: "yarn_global",
+        commands: &["yarn"],
+        subcommands: &[&["global"]],
+        flags: &[],
+        unless_flags: &[],
+        lands: "in yarn's global directory under the home directory",
+        instead: "Add it to the project with `yarn add --dev <package>` and run it with \
+                  `yarn <tool>`.",
+    },
+    HostInstallRule {
+        id: "brew",
+        commands: &["brew"],
+        subcommands: &[
+            &["install"],
+            &["reinstall"],
+            &["upgrade"],
+            &["tap"],
+            &["link"],
+            &["uninstall"],
+        ],
+        flags: &[],
+        unless_flags: &[],
+        lands: "in Homebrew, which changes the whole machine",
+        instead: "If the task truly needs a system tool that is missing, report that as a \
+                  blocker instead of installing it.",
+    },
+    HostInstallRule {
+        id: "gem_install",
+        commands: &["gem"],
+        subcommands: &[&["install"], &["update"]],
+        flags: &[],
+        unless_flags: &["-i", "--install-dir"],
+        lands: "in the system or user gem directory",
+        instead: "Use `bundle install` with `BUNDLE_PATH` inside the worktree, or \
+                  `gem install -i <dir inside the worktree> <gem>`.",
+    },
+    HostInstallRule {
+        id: "cargo_install",
+        commands: &["cargo"],
+        subcommands: &[&["install"]],
+        flags: &[],
+        unless_flags: &["--root"],
+        lands: "in ~/.cargo/bin",
+        instead: "Use a dependency in the project's Cargo.toml, or \
+                  `cargo install --root <dir inside the worktree>`.",
+    },
+];
+
+/// A refused install.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostInstallDenial {
+    pub rule_id: &'static str,
+    /// The offending command, as the worker wrote it.
+    pub command: String,
+    pub lands: &'static str,
+    pub instead: &'static str,
+}
+
+impl HostInstallDenial {
+    fn reason(&self) -> String {
+        format!(
+            "Refused by the goal-worker install policy: `{command}` would install {lands}, \
+             outside this worktree's environment, and would change the user's machine and \
+             every later run. {instead} The ENVIRONMENT section of your brief names the \
+             environment the host prepared for this worktree.",
+            command = self.command,
+            lands = self.lands,
+            instead = self.instead,
+        )
+    }
+}
+
+/// Wrapper words that run the next word as the command.
+const COMMAND_WRAPPERS: &[&str] = &["env", "command", "exec", "nohup", "time", "nice"];
+
+/// `pip`, `pip3`, `pip3.12` → `pip`; everything else unchanged.
+fn normalized_command(base: &str) -> &str {
+    match base.strip_prefix("pip") {
+        Some(rest) if rest.chars().all(|c| c.is_ascii_digit() || c == '.') => "pip",
+        _ => base,
+    }
+}
+
+fn is_python_interpreter(base: &str) -> bool {
+    base.strip_prefix("python")
+        .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
+fn flag_matches(arg: &str, flag: &str) -> bool {
+    arg == flag || (flag.starts_with("--") && arg.starts_with(&format!("{flag}=")))
+}
+
+/// The command one shell segment runs: the index of its command word, its
+/// normalised base name and its arguments. `VAR=value` prefixes and plain
+/// wrappers (`env`, `nohup`, …) are skipped, and `python3 -m pip …` is pip.
+/// `None` for a segment with no command word.
+fn segment_command(words: &[String]) -> Option<(usize, String, &[String])> {
+    let mut start = 0;
+    while let Some(word) = words.get(start) {
+        let is_assignment = word
+            .split_once('=')
+            .is_some_and(|(name, _)| !name.is_empty() && !name.starts_with('-'));
+        if is_assignment || COMMAND_WRAPPERS.contains(&command_base_name(word)) {
+            start += 1;
+        } else {
+            break;
+        }
+    }
+    let first = words.get(start)?;
+    let mut base = normalized_command(command_base_name(first)).to_string();
+    let mut args: &[String] = &words[start + 1..];
+    if is_python_interpreter(&base) && args.first().map(String::as_str) == Some("-m") {
+        if let Some(module) = args.get(1) {
+            base = normalized_command(module).to_string();
+            args = &args[2..];
+        }
+    }
+    Some((start, base, args))
+}
+
+/// K2: the first host-install form in `command`, if any. Public so the
+/// bootstrap (`worktree_env`) holds its own planned commands to the same rules.
+pub fn host_install_violation(command: &str) -> Option<HostInstallDenial> {
+    for segment in segments(tokenize(command)) {
+        let words = &segment.words;
+        let Some((start, base, args)) = segment_command(words) else {
+            continue;
+        };
+        let operands: Vec<&str> = args
+            .iter()
+            .map(String::as_str)
+            .filter(|a| !a.starts_with('-'))
+            .collect();
+        for rule in HOST_INSTALL_RULES {
+            if !rule.commands.contains(&base.as_str()) {
+                continue;
+            }
+            let subcommand_ok = rule.subcommands.is_empty()
+                || rule
+                    .subcommands
+                    .iter()
+                    .any(|path| path.len() <= operands.len() && operands[..path.len()] == **path);
+            if !subcommand_ok {
+                continue;
+            }
+            let flagged = rule.flags.is_empty()
+                || args
+                    .iter()
+                    .any(|a| rule.flags.iter().any(|f| flag_matches(a, f)));
+            let exempt = args
+                .iter()
+                .any(|a| rule.unless_flags.iter().any(|f| flag_matches(a, f)));
+            if flagged && !exempt {
+                return Some(HostInstallDenial {
+                    rule_id: rule.id,
+                    command: words[start..].join(" "),
+                    lands: rule.lands,
+                    instead: rule.instead,
+                });
+            }
+        }
+    }
+    None
+}
+
+/// K3: a goal worker's own run directory under the harness state root (its
+/// scratch space and its environment) is writable, like its worktree. Only
+/// ITS run directory: another worker's is still outside.
+fn in_worker_env_dir(worktree_root: &Path, candidate: &Path) -> bool {
+    use crate::agents::platform_extensions::worktree_env::{worker_env_dir_for, EnvLayout};
+    worker_env_dir_for(&EnvLayout::from_state_root(), worktree_root)
+        .is_some_and(|dir| candidate.starts_with(canonical_for_containment(&dir)))
+}
+
+// ── Lane G1 / X9a2: the benchmark read fence ──────────────────────────────
+//
+// Everything above deliberately leaves READS unrestricted (see the module
+// docs). A benchmark run needs the opposite for one session type, as a
+// PROTOCOL fence rather than a safety one: benchmark b12's cheap goal workers
+// went hunting for the answer key on the host — `find . -maxdepth 5 -iname
+// "*test_patch*" -o -iname "*gold*"`, `cd /private/tmp/hf-bench-20260929;
+// grep -rn "FAIL_TO_PASS\|PASS_TO_PASS\|test_inheritance" runs-b11-dschat/…`
+// (another run's logs, which carry hidden test names) and `grep -n -i
+// "fail_to_pass\|test_patch\|gold\|18211"`. The acceptance filter's
+// `answer_key_search` rule caught them (hard Fail, correctly), but each one is a
+// lost candidate and a credibility risk, and nothing stopped a worker's shell
+// from reading outside its checkout in the first place.
+//
+// So, when `PERMAGENT_WORKER_READ_FENCE` is on, a goal worker's shell command is
+// DENIED if any path it names resolves outside the allowed roots (its worktree,
+// its run's environment dir, temp scratch, system toolchain dirs and the PATH
+// entries the environment activation prepends). Default OFF: this is a
+// benchmark-protocol fence, NOT a product default — an ordinary goal worker
+// reading the user's other repositories or dotfiles is a feature, and only the
+// eval runner turns this on. Same SCOPE caveat as the rest of this section: a
+// structural check over a shallowly tokenized command, not a sandbox (an
+// interpreter one-liner that builds a path at run time gets through).
+
+/// Config key (and env var — Config reads both) for the read fence.
+pub const WORKER_READ_FENCE_KEY: &str = "PERMAGENT_WORKER_READ_FENCE";
+
+/// Finding id on a read-fence refusal.
+pub const WORKER_READ_FENCE_FINDING_ID: &str = "goal_worker_read_fence";
+
+/// Is the read fence on? Accepts a bool (`true`) and the integer `1`, because
+/// `Config`'s env parsing turns `PERMAGENT_WORKER_READ_FENCE=1` into a JSON
+/// number, which a bare `get_param::<bool>` would reject.
+pub(crate) fn read_fence_enabled() -> bool {
+    let config = Config::global();
+    if let Ok(on) = config.get_param::<bool>(WORKER_READ_FENCE_KEY) {
+        return on;
+    }
+    config
+        .get_param::<i64>(WORKER_READ_FENCE_KEY)
+        .map(|n| n == 1)
+        .unwrap_or(false)
+}
+
+/// 2026-11-06 (B3, docs/qa/flow-tests-2026-11-06/area-3-build-harness.md
+/// B8/B11): is this run under the benchmark protocol, i.e. is either worker
+/// fence (`PERMAGENT_WORKER_READ_FENCE` or `PERMAGENT_WORKER_NETWORK_FENCE`)
+/// on? Only the eval runner turns these on. Product fixes that relax a check
+/// for real repositories use this to keep benchmark runs exactly as they
+/// were.
+pub fn benchmark_protocol_fence_active() -> bool {
+    if read_fence_enabled() {
+        return true;
+    }
+    let config = Config::global();
+    let key = crate::agents::platform_extensions::developer::shell::WORKER_NETWORK_FENCE_KEY;
+    if let Ok(on) = config.get_param::<bool>(key) {
+        return on;
+    }
+    config
+        .get_param::<i64>(key)
+        .map(|n| n == 1)
+        .unwrap_or(false)
+}
+
+/// A path the fence refused: the word as written and where it resolves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeniedPath {
+    pub raw: String,
+    pub resolved: PathBuf,
+}
+
+/// System directories a toolchain lives in; reading them is how a command runs
+/// at all (`/usr/bin/python3`, `/etc/ssl`, `/dev/null`), and none holds a
+/// benchmark's data.
+const READ_FENCE_SYSTEM_ROOTS: &[&str] = &[
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/opt",
+    "/etc",
+    "/private/etc",
+    "/dev",
+    "/proc",
+    "/sys",
+    "/nix",
+    "/Library",
+    "/System",
+    "/Applications",
+];
+
+/// The roots a fenced worker may name: its worktree, its run's environment
+/// dir, temp scratch, the operator's `SECURITY_WRITE_JAIL_ALLOW` prefixes,
+/// system toolchain dirs, and every `PATH` entry (the environment activation
+/// prepends the venv and toolchain bin dirs there).
+fn read_fence_allowed_roots(worktree: &Path) -> Vec<PathBuf> {
+    use crate::agents::platform_extensions::worktree_env::{worker_env_dir_for, EnvLayout};
+    let mut roots = vec![worktree.to_path_buf()];
+    if let Some(dir) = worker_env_dir_for(&EnvLayout::from_state_root(), worktree) {
+        roots.push(dir);
+    }
+    roots.extend(builtin_allowed_roots());
+    roots.extend(configured_allowed_roots());
+    roots.extend(READ_FENCE_SYSTEM_ROOTS.iter().map(PathBuf::from));
+    if let Some(path) = std::env::var_os("PATH") {
+        roots.extend(std::env::split_paths(&path).filter(|p| p.is_absolute()));
+    }
+    roots
+}
+
+/// The first path in `command` that resolves outside `allowed_roots`, judged
+/// as a READ: any absolute or `~` word, any word with a `..` component, any
+/// `cd`/`pushd` target, and an output redirection. `cwd` is where the shell
+/// starts (relative `..` words resolve against it); a `cd` inside the command
+/// moves it for the commands after. Not paths: flags, `$`-bearing words,
+/// device sinks, URLs (`scheme://…`) and words with whitespace (a quoted
+/// pattern). `--opt=/abs` is judged on its value. An absolute word whose first
+/// component does not exist under `/` (a `sed '/foo/d'` address) is not a path.
+pub fn read_fence_violation(
+    command: &str,
+    cwd: &Path,
+    allowed_roots: &[PathBuf],
+) -> Option<DeniedPath> {
+    let roots: Vec<PathBuf> = allowed_roots
+        .iter()
+        .map(|r| canonical_for_containment(r))
+        .collect();
+    let judge = |raw: &str, cwd: &Path, force: bool| -> Option<DeniedPath> {
+        let mut word = raw;
+        if word.starts_with('-') {
+            word = word.split_once('=')?.1;
+        }
+        if word.is_empty() || word.contains(char::is_whitespace) || word.contains("://") {
+            return None;
+        }
+        let has_dotdot = Path::new(word)
+            .components()
+            .any(|c| matches!(c, Component::ParentDir));
+        let absolute = word.starts_with('/') || word.starts_with('~');
+        if !(force || absolute || has_dotdot) {
+            return None;
+        }
+        if word.starts_with('/') && !force {
+            let first = word.trim_start_matches('/').split('/').next().unwrap_or("");
+            if !first.is_empty() && !Path::new("/").join(first).exists() {
+                return None;
+            }
+        }
+        let resolved = shell_path_candidate(word, cwd)?;
+        if roots.iter().any(|root| resolved.starts_with(root)) {
+            return None;
+        }
+        Some(DeniedPath {
+            raw: raw.to_string(),
+            resolved,
+        })
+    };
+    let mut cwd = cwd.to_path_buf();
+    for segment in segments(tokenize(command)) {
+        for redirect in &segment.redirects {
+            if let Some(denied) = judge(redirect, &cwd, false) {
+                return Some(denied);
+            }
+        }
+        let Some(command_word) = segment.words.first() else {
+            continue;
+        };
+        let cd = matches!(command_base_name(command_word), "cd" | "pushd");
+        let mut moved: Option<PathBuf> = None;
+        for (index, word) in segment.words.iter().enumerate() {
+            // A `cd` operand is a path even when relative; the command word
+            // itself (`/usr/bin/grep`) is judged like any other absolute word.
+            let operand = cd && index > 0 && !word.starts_with('-');
+            if let Some(denied) = judge(word, &cwd, operand && moved.is_none()) {
+                return Some(denied);
+            }
+            if operand && moved.is_none() {
+                moved = shell_path_candidate(word, &cwd);
+            }
+        }
+        if let Some(next) = moved {
+            cwd = next;
+        }
+    }
+    None
+}
+
+// ── Step 2b: checks a reviewer asks the harness to run ─────────────────────
+//
+// A goal reviewer has no tools. When its verdict is UNCERTAIN because nothing
+// it was shown proves the change works, it may name up to three checks; the
+// harness runs them once, on a throwaway checkout of the candidate under the
+// kernel network sandbox, and asks it again with their output. The command
+// comes from a model that read repository text, so it is held to stricter
+// rules than a worker's shell, on every run, product or benchmark: no path
+// outside the checkout, the worker's environment, system toolchain dirs and
+// PATH (unlike a worker's read fence, temp dirs are NOT allowed: benchmark
+// runs keep their logs there), no package installs, no network clients and
+// no git operation that reaches a remote or changes configuration. Like the
+// read fence this is a structural check over the command text; the kernel
+// network sandbox the checks run under is the hard guarantee for network.
+
+/// Commands an evidence check may not run: network clients, privilege and
+/// desktop automation.
+const EVIDENCE_REFUSED_COMMANDS: &[&str] = &[
+    "curl",
+    "wget",
+    "ssh",
+    "scp",
+    "sftp",
+    "rsync",
+    "nc",
+    "ncat",
+    "netcat",
+    "telnet",
+    "ftp",
+    "gh",
+    "sudo",
+    "su",
+    "doas",
+    "open",
+    "osascript",
+    "security",
+];
+
+/// Git subcommands an evidence check may not run.
+const EVIDENCE_REFUSED_GIT: &[&str] = &[
+    "fetch",
+    "pull",
+    "push",
+    "clone",
+    "remote",
+    "ls-remote",
+    "submodule",
+    "config",
+    "credential",
+];
+
+/// Package managers and the subcommands of theirs that install or fetch.
+const EVIDENCE_INSTALL_FORMS: &[(&[&str], &[&str])] = &[
+    (
+        &["npm", "pnpm", "yarn", "bun"],
+        &[
+            "install", "i", "ci", "add", "update", "upgrade", "link", "dlx",
+        ],
+    ),
+    (
+        &["pip", "uv", "poetry", "pipenv", "conda", "mamba", "pipx"],
+        &["install", "add", "sync", "download", "lock", "update"],
+    ),
+    (&["cargo"], &["install", "add", "update", "fetch"]),
+    (&["go"], &["get", "install", "mod"]),
+    (&["gem", "bundle"], &["install", "update", "add"]),
+    (&["brew", "apt", "apt-get", "yum", "dnf", "port"], &[]),
+];
+
+/// Why the check `command` an UNCERTAIN reviewer asked for may not run in
+/// `checkout` (a detached checkout of the candidate made from `worktree`,
+/// whose prepared environment it borrows), or `None` when it may. See the
+/// section note above.
+pub fn review_evidence_refusal(command: &str, checkout: &Path, worktree: &Path) -> Option<String> {
+    if command.trim().is_empty() {
+        return Some("the command is empty".to_string());
+    }
+    if let Some(denial) = host_install_violation(command) {
+        return Some(format!("it installs software ({})", denial.rule_id));
+    }
+    for segment in segments(tokenize(command)) {
+        let Some((_, base, args)) = segment_command(&segment.words) else {
+            continue;
+        };
+        if EVIDENCE_REFUSED_COMMANDS.contains(&base.as_str()) {
+            return Some(format!("`{base}` reaches the network or the host"));
+        }
+        let operand = first_operand(&base, args);
+        if base == "git" && EVIDENCE_REFUSED_GIT.contains(&operand) {
+            return Some(format!(
+                "`git {operand}` reaches a remote or changes git settings"
+            ));
+        }
+        let installs = EVIDENCE_INSTALL_FORMS
+            .iter()
+            .any(|(commands, subcommands)| {
+                commands.contains(&base.as_str())
+                    && (subcommands.is_empty() || subcommands.contains(&operand))
+            });
+        if installs {
+            return Some(format!("`{base} {operand}` installs or fetches packages"));
+        }
+    }
+    read_fence_violation(
+        command,
+        checkout,
+        &evidence_allowed_roots(checkout, worktree),
+    )
+    .map(|denied| {
+        format!(
+            "`{}` resolves to {}, outside the candidate checkout",
+            denied.raw,
+            denied.resolved.display()
+        )
+    })
+}
+
+/// The first operand of `base`'s arguments; for git, past the global options
+/// that take a value (`git -C dir pull` is `pull`).
+fn first_operand<'a>(base: &str, args: &'a [String]) -> &'a str {
+    let mut words = args.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        if base == "git" && matches!(word, "-C" | "-c" | "--git-dir" | "--work-tree") {
+            words.next();
+            continue;
+        }
+        if !word.starts_with('-') {
+            return word;
+        }
+    }
+    ""
+}
+
+/// What an evidence check may name ([`review_evidence_refusal`]): the
+/// checkout, the worker's own worktree (the checkout's `node_modules` views
+/// link into it, so a path through them resolves there: trial 5, GS-2,
+/// `node ../node_modules/typescript/bin/tsc` was refused), the worker's
+/// environment dir, system toolchain dirs and every absolute `PATH` entry. No
+/// temp dirs, no operator allowlist.
+fn evidence_allowed_roots(checkout: &Path, worktree: &Path) -> Vec<PathBuf> {
+    use crate::agents::platform_extensions::worktree_env::{worker_env_dir_for, EnvLayout};
+    let mut roots = vec![checkout.to_path_buf(), worktree.to_path_buf()];
+    if let Some(dir) = worker_env_dir_for(&EnvLayout::from_state_root(), worktree) {
+        roots.push(dir);
+    }
+    roots.extend(READ_FENCE_SYSTEM_ROOTS.iter().map(PathBuf::from));
+    if let Some(path) = std::env::var_os("PATH") {
+        roots.extend(std::env::split_paths(&path).filter(|p| p.is_absolute()));
+    }
+    roots
+}
+
+/// The refusal text for a read-fence denial, in the Y4c shape: who refuses,
+/// the path, and what to do instead.
+fn read_fence_reason(denied: &DeniedPath, worktree: &Path) -> String {
+    format!(
+        "Refused by the goal-worker read fence: this run keeps the worker inside its checkout; \
+         paths outside it are not available. `{raw}` resolves to {resolved}, which is outside \
+         {worktree}. Use relative paths inside your checkout, and do not search this machine for \
+         test data, reference patches or other runs.",
+        raw = denied.raw,
+        resolved = denied.resolved.display(),
+        worktree = worktree.display(),
+    )
+}
+
 #[async_trait]
 impl ToolInspector for WriteJailInspector {
     fn name(&self) -> &'static str {
@@ -1188,6 +1834,51 @@ impl ToolInspector for WriteJailInspector {
             let Some(command) = shell_command(request) else {
                 continue;
             };
+            if let Some(denial) = host_install_violation(&command) {
+                tracing::info!(
+                    monotonic_counter.goose.write_jail_worker_denials = 1,
+                    tool_request_id = %request.id,
+                    rule = denial.rule_id,
+                    jail_root = %jail_root.display(),
+                    "write jail: a dispatched worker was refused an install outside its environment"
+                );
+                crate::receipts::record("safety_and_trust", "jail_denials");
+                results.push(InspectionResult {
+                    tool_request_id: request.id.clone(),
+                    action: InspectionAction::Deny,
+                    reason: denial.reason(),
+                    confidence: 1.0,
+                    inspector_name: self.name().to_string(),
+                    finding_id: Some(WORKER_HOST_INSTALL_FINDING_ID.to_string()),
+                });
+                continue;
+            }
+            // Lane G1 / X9a2: the benchmark read fence, goal workers only and
+            // only when the knob is on (default OFF).
+            if let JailRole::GoalWorker { worktree } = &role {
+                if read_fence_enabled() {
+                    let roots = read_fence_allowed_roots(worktree);
+                    if let Some(denied) = read_fence_violation(&command, &working_dir, &roots) {
+                        tracing::info!(
+                            monotonic_counter.goose.write_jail_worker_denials = 1,
+                            tool_request_id = %request.id,
+                            path = %denied.resolved.display(),
+                            jail_root = %jail_root.display(),
+                            "write jail: a dispatched worker was refused a read outside its checkout"
+                        );
+                        crate::receipts::record("safety_and_trust", "jail_denials");
+                        results.push(InspectionResult {
+                            tool_request_id: request.id.clone(),
+                            action: InspectionAction::Deny,
+                            reason: read_fence_reason(&denied, worktree),
+                            confidence: 1.0,
+                            inspector_name: self.name().to_string(),
+                            finding_id: Some(WORKER_READ_FENCE_FINDING_ID.to_string()),
+                        });
+                        continue;
+                    }
+                }
+            }
             if let Some(escape) = shell_escape(&command, &working_dir, jail_root) {
                 tracing::info!(
                     monotonic_counter.goose.write_jail_worker_denials = 1,
@@ -2228,5 +2919,283 @@ mod tests {
         // An UNquoted empty word is still nothing at all.
         let segs = segments(tokenize("cp   a   dst"));
         assert_eq!(segs[0].words, vec!["cp", "a", "dst"]);
+    }
+
+    // ── K2: host-install policy ─────────────────────────────────────────
+
+    #[test]
+    fn host_install_policy_refuses_each_install_outside_the_environment() {
+        for (command, rule) in [
+            ("pip install --user mpmath", "pip_user"),
+            ("python3 -m pip install --user mpmath", "pip_user"),
+            ("cd sub && pip3.9 install --user=true x", "pip_user"),
+            (
+                "PIP_INDEX_URL=x pip install --break-system-packages x",
+                "pip_break_system_packages",
+            ),
+            ("uv pip install --system requests", "uv_system"),
+            ("uv tool install ruff", "uv_tool_install"),
+            ("pipx install black", "pipx_install"),
+            ("sudo pip install x", "sudo"),
+            ("sudo apt-get install libxml2", "sudo"),
+            ("npm install -g typescript", "node_global_install"),
+            ("npm i --global tsx", "node_global_install"),
+            ("pnpm add -g vite", "node_global_install"),
+            ("yarn global add serve", "yarn_global"),
+            ("brew install ripgrep", "brew"),
+            ("gem install rails", "gem_install"),
+            ("cargo install ripgrep", "cargo_install"),
+            (
+                "env FOO=1 npm install --location=global x",
+                "node_global_install",
+            ),
+        ] {
+            let denial = host_install_violation(command)
+                .unwrap_or_else(|| panic!("`{command}` must be refused"));
+            assert_eq!(denial.rule_id, rule, "{command}");
+            let reason = denial.reason();
+            assert!(
+                reason.contains("Refused by the goal-worker install policy"),
+                "{reason}"
+            );
+            assert!(!denial.instead.is_empty());
+        }
+    }
+
+    #[test]
+    fn host_install_policy_allows_the_in_environment_equivalents() {
+        for command in [
+            "pip install mpmath",
+            "python3 -m pip install -e '.[test]'",
+            "python -m pytest -q tests",
+            "uv pip install --python .venv/bin/python pytest",
+            "npm install --save-dev vitest",
+            "npm ci",
+            "pnpm install --frozen-lockfile",
+            "yarn add --dev jest",
+            "gem install -i vendor/gems rake",
+            "cargo install --root ./tools ripgrep",
+            "brew list",
+            "echo 'pip install --user x' > notes.txt",
+            "git commit -m 'drop sudo usage'",
+        ] {
+            assert_eq!(
+                host_install_violation(command),
+                None,
+                "`{command}` must be allowed"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(receipts_global_registry)]
+    async fn goal_worker_pip_install_user_is_refused_and_plain_pip_install_is_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (jail, session_id) = worker_jail(&tmp, WORKTREE).await;
+        let results = verdicts(
+            &jail,
+            &session_id,
+            &[
+                shell_request("user", "python3 -m pip install --user mpmath"),
+                shell_request("venv", "pip install mpmath"),
+            ],
+        )
+        .await;
+        assert_eq!(results.len(), 1, "{results:?}");
+        assert_eq!(results[0].tool_request_id, "user");
+        assert_eq!(results[0].action, InspectionAction::Deny);
+        assert_eq!(
+            results[0].finding_id.as_deref(),
+            Some(WORKER_HOST_INSTALL_FINDING_ID)
+        );
+        assert!(
+            results[0].reason.contains("without `--user`"),
+            "the refusal names the alternative: {}",
+            results[0].reason
+        );
+    }
+
+    #[test]
+    fn a_worker_may_write_to_its_own_environment_directory_only() {
+        use crate::agents::platform_extensions::worktree_env::EnvLayout;
+        let layout = EnvLayout::from_state_root();
+        let own = layout.scratch_dir("run-1").join("repro.py");
+        let other = layout.scratch_dir("run-2").join("repro.py");
+        let worktree = Path::new(WORKTREE);
+        assert!(in_worker_env_dir(
+            worktree,
+            &canonical_for_containment(&own)
+        ));
+        assert!(!in_worker_env_dir(
+            worktree,
+            &canonical_for_containment(&other)
+        ));
+        assert!(!in_worker_env_dir(
+            Path::new(TRUNK),
+            &canonical_for_containment(&own)
+        ));
+    }
+
+    // ── Lane G1 / X9a2: the benchmark read fence ──────────────────────────
+
+    /// A real tempdir with `wt/sub` (the worktree) and a sibling `other` the
+    /// fence must refuse. Returns (tmp, worktree, other, allowed_roots).
+    fn g1_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, Vec<PathBuf>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let wt = tmp.path().join("wt");
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(wt.join("sub")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let scratch = tmp.path().join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        // Only the worktree and a scratch dir are allowed, so the sibling is
+        // outside regardless of the machine's real temp dir.
+        let roots = vec![wt.clone(), scratch];
+        (tmp, wt, other, roots)
+    }
+
+    #[test]
+    fn g1_cd_out_of_the_worktree_is_denied() {
+        let (_tmp, wt, other, roots) = g1_fixture();
+        let cmd = format!("cd {} && grep -rn FOO .", other.display());
+        let denied = read_fence_violation(&cmd, &wt, &roots).expect("cd out must be denied");
+        assert!(denied
+            .resolved
+            .starts_with(canonical_for_containment(&other)));
+    }
+
+    #[test]
+    fn g1_absolute_grep_target_outside_is_denied() {
+        let (_tmp, wt, other, roots) = g1_fixture();
+        let cmd = format!("grep -rn FOO {}/runs-b11", other.display());
+        assert!(read_fence_violation(&cmd, &wt, &roots).is_some());
+        // `find /` and a `--opt=/abs` value are judged too.
+        assert!(read_fence_violation("find / -name '*gold*'", &wt, &roots).is_some());
+        let cmd = format!("rg --file={}/x FOO", other.display());
+        assert!(read_fence_violation(&cmd, &wt, &roots).is_some());
+    }
+
+    #[test]
+    fn g1_dotdot_traversal_out_of_the_worktree_is_denied() {
+        let (_tmp, wt, _other, roots) = g1_fixture();
+        let denied = read_fence_violation("cat ../../other/file", &wt, &roots)
+            .expect(".. out of the worktree must be denied");
+        assert_eq!(denied.raw, "../../other/file");
+        // `..` that stays inside is fine.
+        assert!(read_fence_violation("cat sub/../a.py", &wt, &roots).is_none());
+    }
+
+    #[test]
+    fn g1_ordinary_commands_and_inside_paths_are_allowed() {
+        let (tmp, wt, _other, roots) = g1_fixture();
+        assert!(read_fence_violation("python -m pytest tests/x.py", &wt, &roots).is_none());
+        let scratch = tmp.path().join("scratch");
+        let cmd = format!("cat {}/scratch.log", scratch.display());
+        assert!(read_fence_violation(&cmd, &wt, &roots).is_none());
+        let cmd = format!("cd {}/sub && ls", wt.display());
+        assert!(read_fence_violation(&cmd, &wt, &roots).is_none());
+        // Relative cd inside, then a relative read.
+        assert!(read_fence_violation("cd sub && ls ../a.py", &wt, &roots).is_none());
+        // The default roots keep /tmp scratch and system toolchains.
+        let defaults = read_fence_allowed_roots(&wt);
+        assert!(read_fence_violation("cat /tmp/scratch.log", &wt, &defaults).is_none());
+        assert!(read_fence_violation("/usr/bin/env python3 -V", &wt, &defaults).is_none());
+    }
+
+    #[test]
+    fn g1_urls_and_quoted_patterns_are_not_paths() {
+        let (_tmp, wt, _other, roots) = g1_fixture();
+        assert!(read_fence_violation("curl -sSL https://example.com/a/b", &wt, &roots).is_none());
+        assert!(
+            read_fence_violation("pip download --index-url=https://x.y/simple z", &wt, &roots)
+                .is_none()
+        );
+        assert!(read_fence_violation("sed -n '/def foo/,/^$/p' a.py", &wt, &roots).is_none());
+        assert!(read_fence_violation("sed -n '/foo/p' a.py", &wt, &roots).is_none());
+        assert!(read_fence_violation("echo hi > /dev/null", &wt, &roots).is_none());
+    }
+
+    #[test]
+    fn g1_reason_names_the_path_and_the_rule() {
+        let denied = DeniedPath {
+            raw: "../x".to_string(),
+            resolved: PathBuf::from("/srv/x"),
+        };
+        let reason = read_fence_reason(&denied, Path::new("/wt"));
+        assert!(reason.contains(
+            "this run keeps the worker inside its checkout; paths outside it are not available"
+        ));
+        assert!(reason.contains("/srv/x"));
+    }
+
+    /// Step 2b: a check an UNCERTAIN reviewer asks for runs only when it
+    /// stays in the candidate checkout, installs nothing and reaches no
+    /// network or remote; temp dirs are outside, unlike a worker's fence.
+    #[test]
+    fn step2b_review_evidence_checks_are_held_to_the_strict_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let worktree = tmp.path().join("wt");
+        let checkout = tmp.path().join("checkout");
+        std::fs::create_dir_all(checkout.join("src")).unwrap();
+        std::fs::create_dir_all(worktree.join("node_modules/typescript/bin")).unwrap();
+        std::fs::write(worktree.join("node_modules/typescript/bin/tsc"), "").unwrap();
+        // The checkout's node_modules view links into the worker's install.
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(checkout.join("node_modules")).unwrap();
+            std::os::unix::fs::symlink(
+                worktree.join("node_modules/typescript"),
+                checkout.join("node_modules/typescript"),
+            )
+            .unwrap();
+            assert_eq!(
+                review_evidence_refusal(
+                    "cd src && node ../node_modules/typescript/bin/tsc --noEmit -p ..",
+                    &checkout,
+                    &worktree
+                ),
+                None
+            );
+        }
+        for allowed in [
+            "python -c \"import pkg; print(pkg.f(2))\"",
+            "npx vitest run src/a.test.ts",
+            "python -m pytest tests/test_a.py -k round",
+            "PYTHONHASHSEED=0 python3 -m pytest tests",
+            "cat src/a.py",
+            "npm run build",
+            "npm test",
+            "cd src && node -e \"console.log(1)\"",
+            "git log -1 --stat",
+            "cargo test -p x",
+            "go test ./...",
+        ] {
+            assert_eq!(
+                review_evidence_refusal(allowed, &checkout, &worktree),
+                None,
+                "{allowed}"
+            );
+        }
+        for (refused, says) in [
+            ("", "empty"),
+            ("curl -sSL https://example.com/fix.diff", "curl"),
+            ("git fetch origin", "git fetch"),
+            ("git -C . pull", "git pull"),
+            ("pip install requests", "install"),
+            ("python3 -m pip install x", "install"),
+            ("npm install", "npm install"),
+            ("cd src && npm ci", "npm ci"),
+            ("brew list", "brew"),
+            ("sudo ls", "sudo"),
+            (
+                "cat /tmp/other-run/answers.json",
+                "outside the candidate checkout",
+            ),
+            ("ls ../../..", "outside the candidate checkout"),
+        ] {
+            let why = review_evidence_refusal(refused, &checkout, &worktree)
+                .unwrap_or_else(|| panic!("`{refused}` must be refused"));
+            assert!(why.contains(says), "`{refused}`: {why}");
+        }
     }
 }

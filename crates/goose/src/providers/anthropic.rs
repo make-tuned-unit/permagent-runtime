@@ -36,6 +36,9 @@ const ANTHROPIC_DEFAULT_FAST_MODEL: &str = "claude-haiku-4-5";
 const ANTHROPIC_KNOWN_MODELS: &[&str] = &[
     // Frontier / current generation
     "claude-haiku-5-5",
+    "claude-fable-5-1",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
     "claude-fable-5",
     "claude-opus-4-8",
     "claude-sonnet-5",
@@ -357,7 +360,11 @@ impl Provider for AnthropicProvider {
             .insert("stream".to_string(), Value::Bool(true));
 
         let conditional_headers = self.get_conditional_headers();
-        let mut log = RequestLog::start(model_config, &payload)?;
+        let mut log = RequestLog::start_with_provenance(
+            model_config,
+            &payload,
+            self.api_client.endpoint_host(),
+        )?;
 
         let response = self
             .with_retry(|| async {
@@ -379,6 +386,7 @@ impl Provider for AnthropicProvider {
             let stream_reader = StreamReader::new(stream);
             let framed = tokio_util::codec::FramedRead::new(stream_reader, tokio_util::codec::LinesCodec::new()).map_err(anyhow::Error::from);
 
+            let framed = log.observe_stream(framed);
             let message_stream = response_to_streaming_message(framed);
             pin!(message_stream);
             // Y8a: the same per-response budget `stream_openai_compat` carries.

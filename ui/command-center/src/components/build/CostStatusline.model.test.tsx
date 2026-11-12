@@ -43,6 +43,20 @@ vi.mock('../../lib/api', () => ({
     // back through the same call Settings → Models makes.
     readConfig: vi.fn(async (key: string) => (key === 'harness_model' ? 'glm-5.3' : 'zai')),
     setModelRoute: vi.fn(async () => ({})),
+    // What the coordinator gate will actually start on (GET /config).
+    getConfig: vi.fn(async () => ({
+      resolved_routes: {
+        harness: {
+          provider: 'openai',
+          model: 'gpt-5.4-mini',
+          source: 'coordinator_fallback',
+          requested_provider: 'zai',
+          requested_model: 'glm-5.3',
+          input_usd_per_mtok: 0.75,
+          output_usd_per_mtok: 4.5,
+        },
+      },
+    })),
   },
 }));
 vi.mock('../settings/ProviderModelPicker', () => ({
@@ -204,5 +218,22 @@ describe('CostStatusline model picker', () => {
     expect(api.setModelRoute).toHaveBeenCalledWith('harness', 'openai', 'gpt-5');
     expect(invoke).not.toHaveBeenCalledWith('write_to_pty', expect.anything(), expect.anything());
     expect(useCommandCenter.getState().harnessModelRequest).toBeNull();
+  });
+
+  // 2026-11-06, flow-tests Area 3 B1: before launch, the bar names the model
+  // the gate will start on, its price, and that it is not the user's choice.
+  it('shows the gated start model and its price before launch', async () => {
+    await act(async () => {
+      root.render(
+        <>
+          <TerminalManager initialTab={{ id: 'shell', label: 'zsh', sessionId: 'pty-9', initialCommand: 'zsh' }} />
+          <CostStatusline />
+        </>,
+      );
+    });
+    const line = container.querySelector('[data-testid="statusline-next-run-route"]');
+    expect(line?.textContent).toBe(
+      'starts on openai/gpt-5.4-mini · $0.75 in / $4.50 out per Mtok · not your chosen zai/glm-5.3',
+    );
   });
 });

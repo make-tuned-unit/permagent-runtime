@@ -167,9 +167,10 @@ Analyze code structure using tree-sitter AST parsing. Three auto-selected modes:
 
 For large codebases, delegate analysis to a subagent and retain only the summary.
 
-map_query answers "where does X live?" from the project's STORED code map (indexed
-via POST /api/projects/{id}/index-code) without touching the filesystem — prefer it
-over ls/grep exploration when a code map exists.
+map_query answers "where does X live?" in one call from a code map of your working
+tree (built in-process and kept current as files change): for a symbol, where it is
+defined and which files call it; for a path or phrase, the matching map paths.
+Prefer it over ls/grep exploration.
 
 ## app_conductor
 

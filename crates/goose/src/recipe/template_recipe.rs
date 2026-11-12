@@ -12,11 +12,146 @@ const CURRENT_TEMPLATE_NAME: &str = "recipe";
 const OPEN_BRACE: &str = "{{";
 const CLOSE_BRACE: &str = "}}";
 
+/// Make recipe text safe to hand to minijinja: anything that is not a
+/// construct the recipe could legitimately use is wrapped in `{% raw %}`.
+///
+/// Recipes are minijinja templates, and callers (the eval runner, any user
+/// whose task text is spliced into a recipe) put free-form prose in them.
+/// Benchmark b18/b19 (django__django-12262) failed before the first model call
+/// with `unknown statement hello (in recipe:317)` because the issue text
+/// contained the Django tag `{% hello greeting='hi' %}`. So three kinds of
+/// foreign syntax are neutralised: `{{ … }}` expressions minijinja cannot
+/// parse, `{% … %}` statements minijinja does not know, and every `{# … #}`
+/// comment. Existing `{% raw %}` regions are never touched (wrapping inside one
+/// would nest raw blocks and break on the inner `{% endraw %}`).
 fn preprocess_template_variables(content: &str) -> Result<String> {
-    let all_template_variables = extract_template_variables(content);
-    let complex_template_variables = filter_complex_variables(&all_template_variables);
-    let unparsable_template_variables = filter_unparseable_variables(&complex_template_variables)?;
-    replace_unparseable_vars_with_raw(content, &unparsable_template_variables)
+    let content = map_outside_raw(content, |segment| {
+        let all_template_variables = extract_template_variables(segment);
+        let complex_template_variables = filter_complex_variables(&all_template_variables);
+        let unparsable_template_variables =
+            filter_unparseable_variables(&complex_template_variables)?;
+        replace_unparseable_vars_with_raw(segment, &unparsable_template_variables)
+    })?;
+    map_outside_raw(&content, |segment| Ok(wrap_foreign_tags_in_raw(segment)))
+}
+
+/// Apply `f` to every stretch of `content` outside a `{% raw %}` …
+/// `{% endraw %}` region, copying the raw tags and raw bodies verbatim. A stray
+/// `{% endraw %}` while not inside a raw region is plain outside text (not a
+/// boundary): it may sit inside a foreign tag the caller still has to see whole
+/// (`{% hello a='{% endraw %}' %}`), and the splitting trick in [`wrap_in_raw`]
+/// leaves one inside a string literal on a second preprocessing pass.
+fn map_outside_raw(content: &str, f: impl Fn(&str) -> Result<String>) -> Result<String> {
+    let raw_tag_re = Regex::new(r"\{%[-+]?\s*(raw|endraw)\s*[-+]?%\}").unwrap();
+    let mut out = String::with_capacity(content.len());
+    let mut pos = 0;
+    let mut in_raw = false;
+    for caps in raw_tag_re.captures_iter(content) {
+        let tag = caps.get(0).unwrap();
+        let is_open = &caps[1] == "raw";
+        if in_raw {
+            if is_open {
+                // A literal `{% raw %}` inside raw text: still raw.
+                continue;
+            }
+            out.push_str(&content[pos..tag.end()]);
+            in_raw = false;
+            pos = tag.end();
+        } else if is_open {
+            out.push_str(&f(&content[pos..tag.start()])?);
+            out.push_str(tag.as_str());
+            in_raw = true;
+            pos = tag.end();
+        }
+    }
+    let tail = &content[pos..];
+    if in_raw {
+        out.push_str(tail);
+    } else {
+        out.push_str(&f(tail)?);
+    }
+    Ok(out)
+}
+
+/// Wrap `text` in `{% raw %}…{% endraw %}` so minijinja emits it verbatim.
+/// A literal `{% endraw %}` inside `text` would close the region early, so only
+/// its opening `{%` is broken out: `{% endraw %}{{ "{%" }}{% raw %}` followed by
+/// the rest of the tag (` endraw %}`). The splice holds nothing but delimiters
+/// and a two-character quoted string, so it needs no escaping, and the leftover
+/// fragment sits inside a raw region where it is inert.
+fn wrap_in_raw(text: &str) -> String {
+    let endraw_re = Regex::new(r"\{%[-+]?\s*endraw\s*[-+]?%\}").unwrap();
+    let body = endraw_re.replace_all(text, |caps: &regex::Captures| {
+        format!("{{% endraw %}}{{{{ \"{{%\" }}}}{{% raw %}}{}", &caps[0][2..])
+    });
+    format!("{{% raw %}}{body}{{% endraw %}}")
+}
+
+/// minijinja's statement keywords, open and close forms. A `{% … %}` tag whose
+/// first word is one of these is a construct a recipe may legitimately use and
+/// is left alone; anything else is foreign syntax (Django/Liquid/Handlebars
+/// tags in task text) and gets wrapped in raw. This mirrors minijinja 2.x's
+/// parser and must be extended if the crate is upgraded and gains statements.
+/// (A parse probe of the single tag was tried and rejected: a lone `{% endif %}`
+/// or `{% endblock %}` fails to parse too, so it cannot tell known from unknown.)
+const MINIJINJA_STATEMENTS: &[&str] = &[
+    "if",
+    "elif",
+    "else",
+    "endif",
+    "for",
+    "endfor",
+    "block",
+    "endblock",
+    "extends",
+    "include",
+    "import",
+    "from",
+    "macro",
+    "endmacro",
+    "call",
+    "endcall",
+    "set",
+    "endset",
+    "filter",
+    "endfilter",
+    "with",
+    "endwith",
+    "autoescape",
+    "endautoescape",
+    "raw",
+    "endraw",
+    "do",
+    "break",
+    "continue",
+];
+
+/// Wrap every `{# … #}` comment and every `{% … %}` tag whose statement is not
+/// in [`MINIJINJA_STATEMENTS`] in raw, so legitimate `{% if %}…{% endif %}` is
+/// left alone.
+fn wrap_foreign_tags_in_raw(segment: &str) -> String {
+    let tag_re = Regex::new(r"(?s)\{%.*?%\}|\{#.*?#\}").unwrap();
+    tag_re
+        .replace_all(segment, |caps: &regex::Captures| {
+            let tag = &caps[0];
+            if tag.starts_with("{#") || !is_known_statement_tag(tag) {
+                wrap_in_raw(tag)
+            } else {
+                tag.to_string()
+            }
+        })
+        .into_owned()
+}
+
+fn is_known_statement_tag(tag: &str) -> bool {
+    let inner = tag[2..]
+        .trim_start_matches(['-', '+'])
+        .trim_start();
+    let word: String = inner
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    MINIJINJA_STATEMENTS.contains(&word.as_str())
 }
 
 fn extract_template_variables(content: &str) -> Vec<String> {
@@ -297,6 +432,82 @@ description: "A test recipe"
             let params = HashMap::from([("recipe_dir".to_string(), "test_dir".to_string())]);
             let result = render_recipe_content_with_params(content, &params).unwrap();
             assert_eq!(result, "{{param_key}}");
+        }
+    }
+
+    mod foreign_syntax_tests {
+        use super::super::*;
+
+        fn render(content: &str, params: &[(&str, &str)]) -> String {
+            let params: HashMap<String, String> = params
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            render_recipe_content_with_params(content, &params).unwrap()
+        }
+
+        #[test]
+        fn unknown_statement_renders_verbatim() {
+            // minijinja drops a single trailing newline (keep_trailing_newline
+            // is off), as it does for every existing recipe.
+            let content = "prompt: |-\n  use {% hello greeting='hi' %} here\n";
+            assert_eq!(render(content, &[]), content.trim_end_matches('\n'));
+        }
+
+        #[test]
+        fn comment_renders_verbatim() {
+            let content = "prompt: |-\n  a {# c #} b\n";
+            assert_eq!(render(content, &[]), content.trim_end_matches('\n'));
+        }
+
+        #[test]
+        fn literal_endraw_in_wrapped_text_renders_verbatim() {
+            let content = "x {% hello a='{% endraw %}' %} y";
+            assert_eq!(render(content, &[]), content);
+        }
+
+        #[test]
+        fn whole_raw_wrapped_prompt_with_endraw_renders_verbatim() {
+            let prompt = "{% hello %} {{ not a var }} {# c #} {% endraw %} tail";
+            let content = format!("prompt: |-\n  {}\n", wrap_in_raw(prompt));
+            assert_eq!(render(&content, &[]), format!("prompt: |-\n  {prompt}"));
+        }
+
+        #[test]
+        fn legitimate_if_block_still_works() {
+            let content = "{% if x == 'a' %}yes{% else %}no{% endif %}";
+            assert_eq!(render(content, &[("x", "a")]), "yes");
+            assert_eq!(render(content, &[("x", "b")]), "no");
+        }
+
+        #[test]
+        fn valid_param_still_substitutes_next_to_foreign_tags() {
+            let content = "{{ valid_param }} {% hello %} {# c #}";
+            assert_eq!(
+                render(content, &[("valid_param", "V")]),
+                "V {% hello %} {# c #}"
+            );
+        }
+
+        #[test]
+        fn preprocessing_is_idempotent() {
+            let content = "{% hello a='{% endraw %}' %} {{ not a var }} {# c #}";
+            let once = preprocess_template_variables(content).unwrap();
+            let twice = preprocess_template_variables(&once).unwrap();
+            assert_eq!(once, twice);
+        }
+
+        #[test]
+        fn eval_runner_prompt_renders_byte_for_byte() {
+            // `permagent-eval` cannot depend on this crate (cycle), so the
+            // runner-to-renderer round trip is asserted here.
+            let prompt = "a {% hello greeting='hi' %} b {{ not a var }} c {# c #} d {% endraw %} e\n  indented";
+            let base = "version: \"1.0.0\"\ntitle: T\ninstructions: |\n  hi\n";
+            let yaml = permagent_eval::recipe_with_prompt(base, prompt);
+            let rendered = render(&yaml, &[]);
+            let value: serde_yaml::Value = serde_yaml::from_str(&rendered).unwrap();
+            assert_eq!(value["prompt"].as_str(), Some(prompt), "{rendered}");
+            assert_eq!(value["title"].as_str(), Some("T"));
         }
     }
 }

@@ -19,11 +19,11 @@ use crate::council::admission::{
     ConveneAdmission, ConveneAdmissionError, ConveneAdmissionOutcome, ConveneBatchRequest,
     ConveneClaimOutcome, ConveneCloseSummary,
 };
+use crate::session::SessionManager;
 use crate::session::reservation_batch::{
     BatchAdmissionError, BatchAdmissionOutcome, BatchAdmissionRequest, BatchClaimOutcome,
     BatchCloseSummary, BatchGateApproval, BatchSlot,
 };
-use crate::session::SessionManager;
 use async_trait::async_trait;
 use std::sync::Arc;
 

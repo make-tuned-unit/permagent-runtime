@@ -35,6 +35,7 @@
 //! `budget::load_budget_config` touch IO, and each is a thin wrapper over a pure
 //! core.
 
+pub(crate) mod applied_route_guard;
 pub mod assess;
 pub mod authorized_attempts;
 pub mod best_of_n;
@@ -46,6 +47,7 @@ pub mod cheap;
 pub mod convene_batch;
 pub mod delegate;
 pub mod derived;
+pub mod discovered;
 // Cross-crate schema-drift guard for Lane Z4's `permagent-eval graduate`
 // evidence pipeline. `permagent-eval` cannot depend on this crate (a real
 // cyclic-package-dependency block — see `crates/permagent-eval/src/
@@ -56,9 +58,14 @@ pub mod derived;
 #[cfg(test)]
 mod directory_evidence_drift;
 pub mod escalation;
+pub mod execution_plan;
 pub mod fallback;
 pub mod hold_done;
+pub mod inventory;
 pub mod knowledge;
+pub mod laya_client;
+pub mod laya_policy;
+pub mod laya_routing;
 pub mod mesh;
 pub mod metered;
 pub mod packs;
@@ -72,8 +79,10 @@ pub mod role_map;
 pub mod routing_matrix;
 pub mod routing_receipt;
 pub mod snapshot;
+pub mod spend_governor;
 pub mod tier;
 pub mod tool_signals;
+pub mod worker_escalation;
 
 pub use assess::{assess_goal, default_worker_tier_for_goal, goal_meets_local_bar, Assessment};
 pub use authorized_attempts::{
@@ -173,8 +182,9 @@ pub use reviewer_pick::{
 };
 pub use role_map::{
     cache_guard_should_warn, clear_role_model, configured as configured_role_models, derive_role,
-    mappings_to_persist, resolve_role_model, resolve_role_model_or_derived, role_model,
-    role_model_or_derived, set_role_model, should_prompt_role_routing, RoleModel,
+    mappings_to_persist, read_config_scalar, resolve_role_model, resolve_role_model_or_derived,
+    resolve_role_temperature, role_model, role_model_or_derived, role_temperature, set_role_model,
+    should_prompt_role_routing, temperature_key, RoleModel,
 };
 pub use routing_matrix::{
     capability_for_category, choose_worker, Fixture, FixtureCapability, RoutingCandidate,
@@ -368,7 +378,21 @@ pub fn route_pack(
 /// private `is_local_provider` (a different call site, kept separate on
 /// purpose — see that module — but deliberately the same provider-id rule).
 pub fn is_local_provider(provider: &str) -> bool {
+    // The registered adapter's declared billing and locality decide (G3b). The
+    // name rule below answers only when no adapter contract is known for this
+    // id (a CLI run that never built the inventory, or an unregistered id).
+    inventory::provider_is_local(provider, legacy_name_is_local)
+}
+
+/// The legacy provider-id rule: used only as the fallback when no adapter is
+/// registered for the id. Kept byte-for-byte so every existing caller and test
+/// that runs without a built inventory behaves as before.
+fn legacy_name_is_local(provider: &str) -> bool {
     let provider = provider.to_ascii_lowercase();
+    // `ollama_cloud` is a paid hosted API; any "cloud" id is never local.
+    if provider.contains("cloud") {
+        return false;
+    }
     provider == "local"
         || provider.contains("ollama")
         || provider == "lmstudio"
@@ -611,6 +635,7 @@ mod tests {
             "classification is case-insensitive"
         );
         assert!(!is_local_provider("anthropic"));
+        assert!(!is_local_provider("ollama_cloud"));
         assert!(!is_local_provider("openai"));
         assert!(!is_local_provider("custom_deepseek"));
     }

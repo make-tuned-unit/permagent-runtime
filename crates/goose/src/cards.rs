@@ -754,13 +754,20 @@ pub async fn list_cards(
 }
 
 pub async fn get_card(pool: &Pool<Sqlite>, card_id: &str) -> Result<Option<Card>, String> {
+    get_card_with_executor(pool, card_id).await
+}
+
+async fn get_card_with_executor<'e>(
+    executor: impl sqlx::Executor<'e, Database = Sqlite>,
+    card_id: &str,
+) -> Result<Option<Card>, String> {
     let row = sqlx::query(
         "SELECT id, project_id, card_type, title, description, column_id, position,
                 created_by, assigned_to, metadata_json, created_at, updated_at, archived_at
          FROM cards WHERE id = ?",
     )
     .bind(card_id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -1768,7 +1775,14 @@ pub async fn update_card(
     card_id: &str,
     input: UpdateCard,
 ) -> Result<Option<Card>, String> {
-    let existing = get_card(pool, card_id).await?;
+    // Validate current protected state and apply every field under one
+    // writer lock. A stale snapshot must not roll back a goal transition,
+    // budget counter, or trusted verifier receipt.
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| error.to_string())?;
+    let existing = get_card_with_executor(&mut *tx, card_id).await?;
     if existing.is_none() {
         return Ok(None);
     }
@@ -1778,7 +1792,7 @@ pub async fn update_card(
         sqlx::query("UPDATE cards SET title = ? WHERE id = ?")
             .bind(title)
             .bind(card_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -1786,7 +1800,7 @@ pub async fn update_card(
         sqlx::query("UPDATE cards SET description = ? WHERE id = ?")
             .bind(desc)
             .bind(card_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -1796,7 +1810,15 @@ pub async fn update_card(
         if card.card_type == "goal" && col != &card.column_id {
             return Err(GOAL_MOVE_REFUSAL.to_string());
         }
-        let target_col = get_column(pool, col).await?;
+        let target_row = sqlx::query(
+            "SELECT id, project_id, name, position, column_kind, state_binding, wip_limit, created_at
+             FROM board_columns WHERE id = ?",
+        )
+        .bind(col)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        let target_col = target_row.as_ref().map(row_to_column);
         match target_col {
             Some(c) if c.project_id == card.project_id => {}
             Some(_) => return Err("Target column belongs to a different project".to_string()),
@@ -1805,7 +1827,7 @@ pub async fn update_card(
         sqlx::query("UPDATE cards SET column_id = ? WHERE id = ?")
             .bind(col)
             .bind(card_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -1813,7 +1835,7 @@ pub async fn update_card(
         sqlx::query("UPDATE cards SET position = ? WHERE id = ?")
             .bind(pos)
             .bind(card_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -1821,7 +1843,7 @@ pub async fn update_card(
         sqlx::query("UPDATE cards SET assigned_to = ? WHERE id = ?")
             .bind(assigned.as_deref())
             .bind(card_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -1834,7 +1856,7 @@ pub async fn update_card(
         sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
             .bind(&meta_str)
             .bind(card_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
     }
@@ -1842,12 +1864,13 @@ pub async fn update_card(
         sqlx::query("UPDATE cards SET archived_at = ? WHERE id = ?")
             .bind(archived.as_deref())
             .bind(card_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
     }
 
-    let updated = get_card(pool, card_id).await?;
+    let updated = get_card_with_executor(&mut *tx, card_id).await?;
+    tx.commit().await.map_err(|error| error.to_string())?;
     if let Some(project_id) = project_id {
         announce_board_change(&project_id);
         if let Some(ref card) = updated {
@@ -2179,6 +2202,18 @@ pub async fn set_goal_worker_plan(
     plan: serde_json::Value,
 ) -> Result<(), String> {
     set_goal_metadata_key_atomic(pool, card_id, "worker_plan", plan).await
+}
+
+/// Writes ONLY the `anti_gaming_release` metadata key on a goal card: the note
+/// the anti-gaming guard leaves when it stood down after denying too many
+/// consecutive calls, so the review step can see it. Mirrors
+/// [`set_goal_worker_plan`].
+pub async fn set_goal_anti_gaming_release(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    note: serde_json::Value,
+) -> Result<(), String> {
+    set_goal_metadata_key_atomic(pool, card_id, "anti_gaming_release", note).await
 }
 
 /// Atomically patch one narrow, non-lifecycle metadata key while preserving
@@ -3446,6 +3481,125 @@ mod tests {
         )
         .await;
         assert!(err.is_err());
+    }
+
+    #[tokio::test]
+    async fn guarded_card_update_rejected_metadata_rolls_back_other_fields() {
+        let pool = test_pool().await;
+        let goal = make_goal(&pool).await;
+        let mut metadata = goal.metadata_json.clone();
+        metadata["attempt_count"] = serde_json::json!(999);
+        let result = update_card(
+            &pool,
+            &goal.id,
+            UpdateCard {
+                title: Some("must not persist".into()),
+                description: Some("must not persist either".into()),
+                metadata_json: Some(metadata),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(result.unwrap_err().contains("attempt_count"));
+        let after = get_card(&pool, &goal.id).await.unwrap().unwrap();
+        assert_eq!(after.title, goal.title);
+        assert_eq!(after.description, goal.description);
+        assert_eq!(after.metadata_json, goal.metadata_json);
+    }
+
+    #[tokio::test]
+    async fn guarded_card_update_rejected_transition_rolls_back_title() {
+        let pool = test_pool().await;
+        let goal = make_goal(&pool).await;
+        let complete = get_goal_column(&pool, PERSONAL_PROJECT_ID, "complete")
+            .await.unwrap().unwrap();
+        let result = update_card(
+            &pool,
+            &goal.id,
+            UpdateCard {
+                title: Some("must not persist".into()),
+                column_id: Some(complete.id),
+                ..Default::default()
+            },
+        ).await;
+        assert!(result.is_err());
+        let after = get_card(&pool, &goal.id).await.unwrap().unwrap();
+        assert_eq!(after.title, goal.title);
+        assert_eq!(after.column_id, goal.column_id);
+    }
+
+    #[tokio::test]
+    async fn guarded_card_update_waiting_writer_cannot_restore_stale_protected_state() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+        use std::time::Duration;
+
+        let directory = tempfile::tempdir().unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(directory.path().join("cards.sqlite3"))
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(Duration::from_secs(5));
+        let pool = SqlitePoolOptions::new().max_connections(3)
+            .connect_with(options).await.unwrap();
+        crate::session::spectral_schema::init_spectral_db(&pool).await.unwrap();
+
+        for key in ["attempt_count", "program_receipts"] {
+            let goal = make_goal(&pool).await;
+            let mut stale = goal.metadata_json.clone();
+            stale["worker_note"] = serde_json::json!("ordinary update");
+            let mut authoritative = goal.metadata_json.clone();
+            authoritative[key] = if key == "attempt_count" {
+                serde_json::json!(17)
+            } else {
+                serde_json::json!([{"gate": "trusted", "passed": true}])
+            };
+
+            // A trusted writer owns the database while the generic API is
+            // called with an older projection. WAL still permits reads of
+            // that old projection; only a guarded write transaction makes
+            // the eventual protected-key check see the committed claim.
+            let mut claim = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            sqlx::query("UPDATE cards SET metadata_json = ? WHERE id = ?")
+                .bind(authoritative.to_string()).bind(&goal.id)
+                .execute(&mut *claim).await.unwrap();
+            let update = update_card(&pool, &goal.id, UpdateCard {
+                title: Some("must roll back".into()),
+                metadata_json: Some(stale),
+                ..Default::default()
+            });
+            tokio::pin!(update);
+            assert!(tokio::time::timeout(Duration::from_millis(100), &mut update).await.is_err());
+            claim.commit().await.unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(10), &mut update)
+                .await.expect("generic update must finish after the writer releases its lock");
+            assert!(result.unwrap_err().contains(key));
+            let after = get_card(&pool, &goal.id).await.unwrap().unwrap();
+            assert_eq!(after.metadata_json, authoritative);
+            assert_eq!(after.title, goal.title);
+        }
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn guarded_card_update_commits_allowed_fields_together() {
+        let pool = test_pool().await;
+        let goal = make_goal(&pool).await;
+        let mut metadata = goal.metadata_json.clone();
+        metadata["worker_note"] = serde_json::json!("keep this note");
+        let updated = update_card(&pool, &goal.id, UpdateCard {
+            title: Some("Updated title".into()),
+            description: Some("Updated description".into()),
+            column_id: Some(goal.column_id.clone()),
+            metadata_json: Some(metadata.clone()),
+            ..Default::default()
+        }).await.unwrap().unwrap();
+        assert_eq!(updated.title, "Updated title");
+        assert_eq!(updated.description, "Updated description");
+        assert_eq!(updated.column_id, goal.column_id);
+        assert_eq!(updated.metadata_json, metadata);
+        let retained = get_card(&pool, &goal.id).await.unwrap().unwrap();
+        assert_eq!(retained.title, updated.title);
+        assert_eq!(retained.metadata_json, metadata);
     }
 
     #[tokio::test]

@@ -53,7 +53,9 @@ function statusLabel(status: HarnessRunView['status']): string {
     case 'succeeded': return 'Succeeded';
     case 'failed': return 'Failed';
     case 'cancelled': return 'Cancelled';
-    default: return status;
+    // A status this build does not know (a newer daemon) is shown as-is; a
+    // missing or non-string one is neutral, never a throw.
+    default: return typeof status === 'string' && status ? status : 'Unknown';
   }
 }
 
@@ -70,7 +72,7 @@ function formatDuration(ms: number): string {
 }
 
 function formatCost(usd: number | null): string {
-  return usd == null ? '—' : `$${usd.toFixed(2)}`;
+  return typeof usd === 'number' && Number.isFinite(usd) ? `$${usd.toFixed(2)}` : '—';
 }
 
 /** A run's readable title. The daemon titles runs by the first words of the

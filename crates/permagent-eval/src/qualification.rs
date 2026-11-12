@@ -325,8 +325,8 @@ fn trailing_true_streak(values: impl Iterator<Item = bool>) -> usize {
 
 /// Where a run's harness binary came from, for provenance in the retained
 /// record. `version`/`git_sha` are `None` when they could not be determined
-/// (e.g. `--version` produced no output, or `strings` found no git-sha-shaped
-/// token) — never defaulted to an empty string, which could be misread as "no
+/// (e.g. `--version` produced no output or no explicitly labeled source
+/// revision) — never defaulted to an empty string, which could be misread as "no
 /// version" rather than "unknown".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BinaryProvenance {
@@ -340,7 +340,7 @@ pub struct BinaryProvenance {
 pub struct TaskQualificationEvidence {
     pub task_id: String,
     /// [`crate::oracle::OracleOutcome::label`]'s stable string: `pass`,
-    /// `fail`, `errored`, or `not_run`.
+    /// `fail`, `errored`, `not_run`, or `provider_refused`.
     pub result: String,
     pub not_run: bool,
     pub errored: bool,
@@ -467,6 +467,11 @@ pub struct TaskQualificationEvidence {
     /// "not known to be provider-unavailable", never "confirmed healthy".
     #[serde(default)]
     pub provider_error: Option<String>,
+    /// b19: mirrors [`crate::metrics::TaskResult::orphans_killed`].
+    /// `#[serde(default)]` so a record written before the sweep existed still
+    /// parses, reading back 0.
+    #[serde(default)]
+    pub orphans_killed: u32,
 }
 
 /// This run's capability gate, using graduate's per-run qualification rules.
@@ -563,7 +568,7 @@ pub fn build_run_qualification_record(
     }
     if binary.git_sha.is_none() {
         missing.push(
-            "binary.git_sha: no git-sha-shaped token found via `strings` on the binary".to_string(),
+            "binary.git_sha: executable version did not report an explicit source revision".to_string(),
         );
     }
 
@@ -572,7 +577,9 @@ pub fn build_run_qualification_record(
         .map(|r| TaskQualificationEvidence {
             task_id: r.task_id.clone(),
             result: r.oracle.label().to_string(),
-            not_run: r.oracle == crate::oracle::OracleOutcome::NotRun,
+            // `not_run` here means "not attempted": a provider-refused task is
+            // left out of the attempted set the same way, its `result` says why.
+            not_run: !r.oracle.attempted(),
             errored: r.oracle == crate::oracle::OracleOutcome::Errored,
             oracle_timed_out: Some(r.oracle_timed_out),
             oracle_secs: Some(r.oracle_secs),
@@ -612,6 +619,7 @@ pub fn build_run_qualification_record(
             harness_timeout_secs: r.harness_timeout_secs,
             seeded_state: r.seeded_state,
             provider_error: r.provider_error.clone(),
+            orphans_killed: r.orphans_killed,
         })
         .collect();
     let provider_unavailable = tasks.iter().any(|t| t.provider_error.is_some());

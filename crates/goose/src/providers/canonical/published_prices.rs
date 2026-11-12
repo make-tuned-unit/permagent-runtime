@@ -26,7 +26,17 @@
 //!
 //! Rows here are consulted ONLY when the generated table has no price, so a
 //! regenerated registry always wins and this file cannot silently pin a stale
-//! rate.
+//! rate. The one exception is [`CORRECTIONS`], for a row the registry carries
+//! WRONG.
+//!
+//! ## Staying current
+//!
+//! Nothing in this file refreshes itself. The registry does: the daemon
+//! re-fetches models.dev weekly (see `goose-server`'s `pricing_refresh`), and a
+//! row it brings in outranks [`PUBLISHED`]. This file is therefore the gap-filler
+//! for models upstream has not listed yet. Every row cites the vendor page and
+//! the day it was read; re-read the page before editing a number, and delete a
+//! row once the registry prices that model.
 //!
 //! ## Peak vs off-peak
 //!
@@ -37,37 +47,279 @@
 
 use super::model::Pricing;
 
-/// Published rates, USD per 1M tokens, as `(provider, model, pricing)`.
-///
-/// DeepSeek: <https://api-docs.deepseek.com/quick_start/pricing>, read
-/// 2026-08-24. Peak rates; cache-hit input is the `cache_read` column and
-/// cache-miss input is `input`. DeepSeek does not charge a cache-write premium,
-/// so `cache_write` is `None` — which `cost_of` reads as "billed at the input
+/// DeepSeek Flash at the PEAK rate, <https://api-docs.deepseek.com/quick_start/pricing>,
+/// read 2026-10-02 (`deepseek-flash`: $0.30 in, $1.20 out, $0.006 cache hit;
+/// off-peak is half). DeepSeek does not charge a cache-write premium, so
+/// `cache_write` is `None` — which `cost_of` reads as "billed at the input
 /// rate", never as "free".
-const PUBLISHED: &[(&str, &str, Pricing)] = &[
+const DEEPSEEK_FLASH_PEAK: Pricing = Pricing {
+    input: Some(0.30),
+    output: Some(1.20),
+    cache_read: Some(0.006),
+    cache_write: None,
+};
+
+/// One hand-kept model: price AND limits.
+///
+/// The limits matter as much as the price. Everything that reads a model's
+/// shape from the canonical table (`ModelConfig::with_canonical_limits`, the
+/// context-percent display, and above all the paid-call reservation, which
+/// fails closed when `max_tokens` is unknown) goes through
+/// `maybe_get_canonical_model`. A name upstream dropped from the registry used
+/// to keep its PRICE through this file and lose its LIMITS, so every paid call
+/// on it was refused ("maximum output tokens are required for a paid
+/// reservation"). [`super::maybe_get_canonical_model`] therefore synthesizes a
+/// full row from these when the registry has none.
+pub struct Published {
+    pub provider: &'static str,
+    pub model: &'static str,
+    /// The day the price (and limits) were read; becomes the synthesized row's
+    /// `last_updated`.
+    pub read_on: &'static str,
+    pub pricing: Pricing,
+    /// Context window, tokens.
+    pub context: usize,
+    /// Maximum output, tokens.
+    pub output: usize,
+    pub reasoning: bool,
+}
+
+/// Published rates, USD per 1M tokens.
+///
+/// DeepSeek (page above, read 2026-10-02, peak rates; re-verified unchanged
+/// 2026-10-21 against https://api-docs.deepseek.com/quick_start/pricing): the page now names
+/// `deepseek-flash` (V4.1 Flash) and `deepseek-v4-pro` ($1.32 / $3.96 / $0.044
+/// cache hit). It says the legacy `deepseek-v4-flash` and
+/// `deepseek-v4-flash-vision-exp` "have been retired" and are "billed at the
+/// Flash price". The 2026-08-24 rows for them ($0.44/$1.32) were the old
+/// V4-Flash peak rate and no longer match. Limits for the Flash and Pro names
+/// are the registry's current `deepseek/deepseek-flash` row (context 1,000,000,
+/// output 393,216; the vendor page states the same 1M / 384K), the same model
+/// per the legacy-name note.
+///
+/// A model with a row here AND in [`CORRECTIONS`] is deliberate: the
+/// correction repairs the registry's row while it exists, and this row keeps
+/// the model priced and shaped if upstream drops the row (`deepseek-chat` and
+/// `moonshot/kimi-k2.5` both vanished from models.dev between two scrapes).
+pub const PUBLISHED: &[Published] = &[
+    Published {
+        provider: "deepseek",
+        model: "deepseek-flash",
+        read_on: "2026-10-02",
+        pricing: DEEPSEEK_FLASH_PEAK,
+        context: 1_000_000,
+        output: 393_216,
+        reasoning: true,
+    },
+    Published {
+        provider: "deepseek",
+        model: "deepseek-v4-flash",
+        read_on: "2026-10-02",
+        pricing: DEEPSEEK_FLASH_PEAK,
+        context: 1_000_000,
+        output: 393_216,
+        reasoning: true,
+    },
+    Published {
+        provider: "deepseek",
+        model: "deepseek-v4-flash-vision-exp",
+        read_on: "2026-10-02",
+        pricing: DEEPSEEK_FLASH_PEAK,
+        context: 1_000_000,
+        output: 393_216,
+        reasoning: true,
+    },
+    Published {
+        provider: "deepseek",
+        model: "deepseek-v4-pro",
+        read_on: "2026-10-02",
+        pricing: Pricing {
+            input: Some(1.32),
+            output: Some(3.96),
+            cache_read: Some(0.044),
+            cache_write: None,
+        },
+        context: 1_000_000,
+        output: 393_216,
+        reasoning: true,
+    },
+    // `deepseek-chat` and `deepseek-reasoner` are LEGACY ALIASES: the API serves
+    // them as `deepseek-flash` / `deepseek-v4-pro` (provenance shows deepseek-chat
+    // served as deepseek-flash). Absent from the vendor's price
+    // page and from the registry as of 2026-10-02, yet still accepted by the API
+    // (an eval run on `deepseek-chat` completed the same day). Priced at the
+    // Flash peak rate — INFERRED from the vendor's legacy-name wording ("billed
+    // at the Flash price" for `deepseek-v4-flash`), NOT vendor-stated for these
+    // names. A spend gate should read high rather than low. Limits are the
+    // registry rows upstream dropped (the 2026-08-24 scrape, `last_updated`
+    // 2026-02-28): chat 131,072 / 8,192, reasoner 128,000 / 64,000.
+    Published {
+        provider: "deepseek",
+        model: "deepseek-chat",
+        read_on: "2026-10-02",
+        pricing: DEEPSEEK_FLASH_PEAK,
+        context: 131_072,
+        output: 8_192,
+        reasoning: false,
+    },
+    Published {
+        provider: "deepseek",
+        model: "deepseek-reasoner",
+        read_on: "2026-10-02",
+        pricing: DEEPSEEK_FLASH_PEAK,
+        context: 128_000,
+        output: 64_000,
+        reasoning: true,
+    },
+    // Moonshot `kimi-k2.5`: $0.60 in, $3.00 out, $0.10 cache hit. THIRD-PARTY
+    // ONLY: the model is absent from the vendor's price page
+    // (<https://platform.kimi.ai/docs/pricing/chat>) since 2026-10-02, and from
+    // the registry (upstream now files Kimi under `moonshotai`, which
+    // `map_provider_name` maps `moonshot` onto). Limits (262,144 / 131,072) are
+    // the dropped `moonshot/kimi-k2.5` registry row from the 2026-08-24 scrape.
+    Published {
+        provider: "moonshotai",
+        model: "kimi-k2.5",
+        read_on: "2026-10-02",
+        pricing: Pricing {
+            input: Some(0.60),
+            output: Some(3.00),
+            cache_read: Some(0.10),
+            cache_write: None,
+        },
+        context: 262_144,
+        output: 131_072,
+        reasoning: true,
+    },
+    // Anthropic `claude-haiku-5-5`, https://platform.claude.com/docs/en/about-claude/pricing
+    // (verified 2026-10-21). The registry has no row for it. Looked up under the
+    // normalised spelling (`strip_version_suffix` turns `-5-5` into `-5.5`).
+    // The page bills prompts up to 100K at $0.10 in / $0.50 out / $0.01 cache
+    // read / $0.125 cache write (5m), and prompts ABOVE 100K at $0.50 / $2.50 /
+    // $0.05 / $0.625 (cache reads and writes count toward the threshold).
+    // `Pricing` has no tiers, so only the <=100K rate is recorded: a prompt over
+    // 100K is under-estimated by 5x. Callers that can exceed 100K must reserve at
+    // the long-prompt rate themselves. Context is CAPPED at 100,000 (coordinator
+    // ruling 2026-10-21): the API window is 1M, but above 100K the price is 5x; the cap
+    // makes the harness compact first, so the ledger and reservations stay truthful.
+    // Output limit ASSUMED (haiku-4.5's
+    // 64,000): the roster research could not confirm the window and says it is
+    // not the full 1M.
+    Published {
+        provider: "anthropic",
+        model: "claude-haiku-5.5",
+        read_on: "2026-10-21",
+        pricing: Pricing {
+            input: Some(0.10),
+            output: Some(0.50),
+            cache_read: Some(0.01),
+            cache_write: Some(0.125),
+        },
+        context: 100_000,
+        output: 64_000,
+        reasoning: true,
+    },
+    // MiniMax `MiniMax-M3.1-Flash`, https://platform.minimax.io/docs/guides/pricing-paygo
+    // (verified 2026-10-21): $0.15 in, $0.60 out, $0.015 cache read, no cache
+    // write listed. The registry has `MiniMax-M3` (correct: $0.30 / $1.20 /
+    // $0.06 for prompts up to 512K) but no Flash row. Limits ASSUMED (the
+    // MiniMax-M2.7 row's 204,800 / 131,072): not confirmed for Flash.
+    Published {
+        provider: "minimax",
+        model: "MiniMax-M3.1-Flash",
+        read_on: "2026-10-21",
+        pricing: Pricing {
+            input: Some(0.15),
+            output: Some(0.60),
+            cache_read: Some(0.015),
+            cache_write: None,
+        },
+        context: 204_800,
+        output: 131_072,
+        reasoning: true,
+    },
+    // Google, read from https://ai.google.dev/gemini-api/docs/pricing on
+    // 2026-10-02. The page lists "Gemini 3.1 Pro Preview" (<=200k tokens: $2 in,
+    // $12 out, $0.20 caching; >200k: $4/$18/$0.40) and no model literally named
+    // `gemini-3-pro`. The registry's former `google/gemini-3-pro-preview` row
+    // carried the identical $2/$12/$0.20, so the bare name is priced the same
+    // rather than left to the worst case. Short-context tier only. Limits are the
+    // current `google/gemini-3.1-pro-preview` registry row (1,048,576 / 65,536).
+    Published {
+        provider: "google",
+        model: "gemini-3-pro",
+        read_on: "2026-10-02",
+        pricing: Pricing {
+            input: Some(2.0),
+            output: Some(12.0),
+            cache_read: Some(0.20),
+            cache_write: None,
+        },
+        context: 1_048_576,
+        output: 65_536,
+        reasoning: true,
+    },
+];
+
+/// Prices the generated registry has WRONG, not merely missing, as
+/// `(provider, model, read_on, registry_said, correct)`.
+///
+/// [`PUBLISHED`] only backfills a row with no price, so it cannot repair one
+/// that is present and wrong — and a wrong row is worse than a missing one,
+/// because nothing flags it. Entries here therefore OVERRIDE the registry.
+///
+/// A correction is written against a specific registry value, `registry_said`,
+/// and applies only while the registry row still equals it ([`correction_for_row`]).
+/// The moment upstream changes the number the correction lapses, with a WARN
+/// naming both values: the row has been touched by someone who may know better
+/// than our reading, and a permanent override would pin the old number over a
+/// newer truth. (A date test would not do: any later row date would also
+/// lapse a correction whose row is STILL wrong, and the DeepSeek rows below are
+/// re-stamped upstream without their prices becoming peak rates.)
+/// `read_on` is provenance only: the day the vendor page was read.
+///
+/// `corrections_are_still_needed` fails when the bundled registry's row no
+/// longer equals `registry_said`, so a regenerated table forces a re-read.
+const CORRECTIONS: &[(&str, &str, &str, Pricing, Pricing)] = &[
+    // https://api-docs.deepseek.com/quick_start/pricing, read 2026-10-02.
+    // models.dev carries DeepSeek's OFF-PEAK rates ($0.15/$0.60/$0.003 for the
+    // Flash names, `last_updated` 2026-09-10). This install records PEAK rates
+    // (see the module doc: a spend gate that under-reads is the defect being
+    // fixed), so the registry would halve every DeepSeek estimate.
+    (
+        "deepseek",
+        "deepseek-flash",
+        "2026-10-02",
+        DEEPSEEK_FLASH_OFFPEAK_IN_REGISTRY,
+        DEEPSEEK_FLASH_PEAK,
+    ),
     (
         "deepseek",
         "deepseek-v4-flash",
-        Pricing {
-            input: Some(0.44),
-            output: Some(1.32),
-            cache_read: Some(0.014),
-            cache_write: None,
-        },
+        "2026-10-02",
+        DEEPSEEK_FLASH_OFFPEAK_IN_REGISTRY,
+        DEEPSEEK_FLASH_PEAK,
     ),
     (
         "deepseek",
         "deepseek-v4-flash-vision-exp",
-        Pricing {
-            input: Some(0.44),
-            output: Some(1.32),
-            cache_read: Some(0.014),
-            cache_write: None,
-        },
+        "2026-10-02",
+        DEEPSEEK_FLASH_OFFPEAK_IN_REGISTRY,
+        DEEPSEEK_FLASH_PEAK,
     ),
+    // The registry's Pro row ($0.435/$0.87/$0.003625, `last_updated` 2026-08-22)
+    // matches neither of DeepSeek's Pro rates (off-peak $0.66/$1.98/$0.022, peak
+    // $1.32/$3.96/$0.044); it reads like a promotional rate. Peak recorded.
     (
         "deepseek",
         "deepseek-v4-pro",
+        "2026-10-02",
+        Pricing {
+            input: Some(0.435),
+            output: Some(0.87),
+            cache_read: Some(0.003625),
+            cache_write: None,
+        },
         Pricing {
             input: Some(1.32),
             output: Some(3.96),
@@ -75,120 +327,258 @@ const PUBLISHED: &[(&str, &str, Pricing)] = &[
             cache_write: None,
         },
     ),
-    // Anthropic, read from https://platform.claude.com/docs/en/about-claude/pricing
-    // on 2026-09-21. The generated registry carries no row for any of these,
-    // so before this they billed at `worst_case_pricing` — o1-pro's
-    // $150/$600 per Mtok — which both overstates the ledger and inflates
-    // every reservation bound computed from it. One Fable call on
-    // 2026-09-20 was recorded that way.
-    //
-    // `cache_write` is the 5-minute write (1.25x input); the 1-hour write
-    // (2x) is a different product and is not what this pipeline reserves.
-    (
-        "anthropic",
-        "claude-fable-5",
-        Pricing {
-            input: Some(10.0),
-            output: Some(50.0),
-            // Fable 5 reads at the standard 0.1x. Fable 5.1 is 0.025x — a
-            // different number for a different model, not a typo.
-            cache_read: Some(1.0),
-            cache_write: Some(12.50),
-        },
-    ),
-    (
-        "anthropic",
-        "claude-fable-5.1",
-        Pricing {
-            input: Some(10.0),
-            output: Some(50.0),
-            cache_read: Some(0.25),
-            cache_write: Some(12.50),
-        },
-    ),
-    (
-        "anthropic",
-        "claude-opus-5",
-        Pricing {
-            input: Some(5.0),
-            output: Some(25.0),
-            cache_read: Some(0.50),
-            cache_write: Some(6.25),
-        },
-    ),
 ];
 
-/// Prices the generated registry has WRONG, not merely missing.
-///
-/// [`PUBLISHED`] only backfills a row with no price, so it cannot repair one
-/// that is present and wrong — and a wrong row is worse than a missing one,
-/// because nothing flags it. Entries here therefore OVERRIDE the registry.
-///
-/// Each entry must cite where the number came from and when it was read, and
-/// must be deleted the moment a regenerated registry agrees with it: an
-/// override that outlives the defect it fixes is how a stale price gets
-/// pinned forever. `corrections_are_still_needed` in this module's tests
-/// fails when the registry catches up, so the deletion cannot be forgotten.
-const CORRECTIONS: &[(&str, &str, Pricing)] = &[
-    // Read from https://platform.claude.com/docs/en/about-claude/pricing on
-    // 2026-09-21. The registry carries the OLD $3/$15 rate. That page states
-    // the $2/$10 launch price became standard and the increase to $3/$15
-    // scheduled for 2026-09-01 did not happen. Sonnet 5 is this install's
-    // single largest line — 400 calls and a recorded $41.15 in the first
-    // three weeks of September — so a 50% overstatement here distorts the
-    // spend figures the user reads AND every bound derived from them.
-    (
-        "anthropic",
-        "claude-sonnet-5",
-        Pricing {
-            input: Some(2.0),
-            output: Some(10.0),
-            cache_read: Some(0.20),
-            cache_write: Some(2.50),
-        },
-    ),
-];
+/// What the 2026-10-02 registry holds for the three DeepSeek Flash names.
+const DEEPSEEK_FLASH_OFFPEAK_IN_REGISTRY: Pricing = Pricing {
+    input: Some(0.15),
+    output: Some(0.60),
+    cache_read: Some(0.003),
+    cache_write: None,
+};
 
 /// A correction for this canonical `provider`/`model`, if one is recorded.
 pub fn corrected_pricing(provider: &str, model: &str) -> Option<Pricing> {
     CORRECTIONS
         .iter()
-        .find(|(p, m, _)| p.eq_ignore_ascii_case(provider) && m.eq_ignore_ascii_case(model))
-        .map(|(_, _, pricing)| *pricing)
+        .find(|(p, m, ..)| p.eq_ignore_ascii_case(provider) && m.eq_ignore_ascii_case(model))
+        .map(|(_, _, _, _, pricing)| *pricing)
+}
+
+/// The correction to apply to a registry row carrying `row_cost`, as the
+/// registry served it. `Some` only while the row still equals the value the
+/// correction was written against; once upstream has changed it the correction
+/// lapses (warned once per row and value pair) and the registry's number stands.
+pub fn correction_for_row(provider: &str, model: &str, row_cost: &Pricing) -> Option<Pricing> {
+    let (_, _, read_on, registry_said, pricing) = CORRECTIONS
+        .iter()
+        .find(|(p, m, ..)| p.eq_ignore_ascii_case(provider) && m.eq_ignore_ascii_case(model))?;
+    if row_cost == registry_said {
+        return Some(*pricing);
+    }
+    warn_correction_lapsed(provider, model, read_on, registry_said, row_cost, pricing);
+    None
+}
+
+fn warn_correction_lapsed(
+    provider: &str,
+    model: &str,
+    read_on: &str,
+    registry_said: &Pricing,
+    now: &Pricing,
+    correction: &Pricing,
+) {
+    static SEEN: once_cell::sync::Lazy<std::sync::Mutex<std::collections::HashSet<String>>> =
+        once_cell::sync::Lazy::new(Default::default);
+    let key = format!("{provider}/{model}/{now:?}");
+    let first = SEEN.lock().map(|mut s| s.insert(key)).unwrap_or(false);
+    if first {
+        tracing::warn!(
+            "pricing correction for {provider}/{model} (vendor page read {read_on}) has lapsed: \
+             the registry row changed from {registry_said:?} to {now:?}, so its number is used \
+             instead of the recorded {correction:?}. Re-read the vendor page."
+        );
+    }
+}
+
+/// The published row for this canonical `provider`/`model`, if one is recorded.
+pub fn published_model(provider: &str, model: &str) -> Option<&'static Published> {
+    PUBLISHED
+        .iter()
+        .find(|p| p.provider.eq_ignore_ascii_case(provider) && p.model.eq_ignore_ascii_case(model))
 }
 
 /// A published price for this canonical `provider`/`model`, if one is recorded.
 pub fn published_pricing(provider: &str, model: &str) -> Option<Pricing> {
-    PUBLISHED
-        .iter()
-        .find(|(p, m, _)| p.eq_ignore_ascii_case(provider) && m.eq_ignore_ascii_case(model))
-        .map(|(_, _, pricing)| *pricing)
+    published_model(provider, model).map(|p| p.pricing)
 }
+
+/// Cache writes for first-party OpenAI GPT-5.6+ models are billed at 1.25x
+/// their uncached input rate. The generated table currently includes these
+/// rates, but explicitly deriving them here keeps the public pricing path
+/// correct if a refreshed row omits the field. Exact provider matching keeps
+/// OpenAI-compatible services on their own published pricing.
+///
+/// Source: <https://developers.openai.com/api/docs/guides/prompt-caching>,
+/// checked 2026-10-15.
+pub fn openai_cache_write_rate(provider: &str, model: &str, input_rate: f64) -> Option<f64> {
+    if !provider.eq_ignore_ascii_case("openai") {
+        return None;
+    }
+    let model = model.trim().to_ascii_lowercase();
+    let version = model.strip_prefix("gpt-")?.split('-').next()?;
+    let (major, minor) = match version.split_once('.') {
+        Some((major, minor)) => (major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?),
+        None => (version.parse::<u32>().ok()?, 0),
+    };
+    if major < 5 || (major == 5 && minor < 6) {
+        return None;
+    }
+    Some(input_rate * 1.25)
+}
+
+/// Safety multiplier a RESERVATION puts on the input rate when a provider's
+/// [`Pricing`] carries no `cache_write` rate. **A reservation upper bound,
+/// never a billed rate.**
+///
+/// `cache_write: None` means "no write premium; writes are billed at the input
+/// rate" (see the module docs of `cost.rs` and `Pricing`), which is exactly
+/// right for settlement and is why this value is NEVER stored in a [`Pricing`]:
+/// filling the field would make settlement bill premiums DeepSeek and Z.ai do not
+/// charge and over-bill Anthropic. The reservation bound
+/// (`cost_router::reservation`) reads it only for a pair whose `cache_write` is
+/// `None`; a pair whose row carries a write rate (Anthropic, MiniMax, OpenAI
+/// GPT-5.6+ via [`openai_cache_write_rate`], any registry row with the field) is
+/// bounded by that real rate and never consults this function.
+///
+/// Source: `PROVIDER_CACHE_PRICING_2026-10-15.md` (one row per line below):
+///
+/// - DeepSeek (`custom_deepseek`, `deepseek`, any id containing `deepseek`):
+///   1.0. DeepSeek charges no separate cache write; the vendor page lists only a
+///   cache-hit rate ([`DEEPSEEK_FLASH_PEAK`]).
+/// - OpenAI (exact `openai`): 1.0. Pre-GPT-5.6 rows have no write charge
+///   ("Automatic caching"); GPT-5.6+ rows carry `cache_write` and are not
+///   consulted.
+/// - Moonshot (`moonshot`, `moonshotai`): `0.96 / 0.95`. The audit's kimi-k2.6
+///   row publishes a $0.96 cache write on a $0.95 input; the published ratio is
+///   used rather than a round number.
+/// - Z.ai (`zai*`): 1.25. The audit's glm-5.3-flash row says "Not specified"
+///   (and "Not separately charged in available documentation"); the 25% premium
+///   is the conservative, MiniMax/Anthropic/OpenAI-shaped assumption.
+/// - Anything else: 1.25, the same conservative assumption. An unknown vendor
+///   must not be reserved BELOW the premium the common vendors charge.
+///
+/// Never below 1.0: this can only raise a reservation, never lower it.
+pub fn cache_write_reservation_factor(provider: &str) -> f64 {
+    let provider = provider.trim().to_ascii_lowercase();
+    if provider.contains("deepseek") || provider == "openai" {
+        NO_CACHE_WRITE_PREMIUM_FACTOR
+    } else if provider.starts_with("moonshot") {
+        MOONSHOT_CACHE_WRITE_FACTOR
+    } else if provider.starts_with("zai") {
+        ZAI_CACHE_WRITE_FACTOR
+    } else {
+        UNKNOWN_CACHE_WRITE_FACTOR
+    }
+}
+
+/// DeepSeek and pre-GPT-5.6 OpenAI: writes cost the input rate.
+const NO_CACHE_WRITE_PREMIUM_FACTOR: f64 = 1.0;
+/// kimi-k2.6 published cache write ($0.96) over its input ($0.95).
+const MOONSHOT_CACHE_WRITE_FACTOR: f64 = 0.96 / 0.95;
+/// glm-5.3-flash: "Not specified"; the conservative 25% assumption.
+const ZAI_CACHE_WRITE_FACTOR: f64 = 1.25;
+/// A vendor this table does not know: the same conservative 25%.
+const UNKNOWN_CACHE_WRITE_FACTOR: f64 = 1.25;
 
 /// Every model id this file prices, as `provider/model`. Used by the
 /// unpriced-model regression test.
 pub fn published_ids() -> Vec<String> {
     PUBLISHED
         .iter()
-        .map(|(p, m, _)| format!("{p}/{m}"))
+        .map(|p| format!("{}/{}", p.provider, p.model))
         .collect()
+}
+
+/// A vendor's time-of-day price schedule: the listed rates are the PEAK rates,
+/// and every moment outside the peak windows is billed at `offpeak_factor` of
+/// them.
+///
+/// DeepSeek, <https://api-docs.deepseek.com/quick_start/pricing>, read
+/// 2026-10-13: "Off-peak rates are half of the peak rates. Peak hours are
+/// 01:00 - 04:00 and 06:00 - 10:00 UTC, Monday through Friday, excluding
+/// Chinese public holidays." (flash: $0.15 / $0.60 / $0.003 off-peak vs
+/// $0.30 / $1.20 / $0.006 peak; v4-pro: $0.66 / $1.98 / $0.022 vs
+/// $1.32 / $3.96 / $0.044.) The holiday exclusion is NOT modelled: a holiday
+/// weekday is billed off-peak by the vendor but priced as peak here, which
+/// over-estimates (the safe direction).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PeakSchedule {
+    /// Peak windows as `[start_hour, end_hour)` UTC, applied Monday-Friday.
+    pub peak_windows_utc: &'static [(u32, u32)],
+    /// Multiplier on the listed (peak) rates outside the peak windows.
+    pub offpeak_factor: f64,
+}
+
+const DEEPSEEK_SCHEDULE: PeakSchedule = PeakSchedule {
+    peak_windows_utc: &[(1, 4), (6, 10)],
+    offpeak_factor: 0.5,
+};
+
+/// The schedule for a canonical provider id, if the vendor has one.
+pub fn peak_schedule(provider: &str) -> Option<PeakSchedule> {
+    if provider.eq_ignore_ascii_case("deepseek") {
+        Some(DEEPSEEK_SCHEDULE)
+    } else {
+        None
+    }
+}
+
+/// Multiplier to apply to a peak-priced cost for a request made at `at`:
+/// `1.0` at peak or when the provider has no schedule, the schedule's
+/// `offpeak_factor` otherwise.
+pub fn offpeak_factor_for(schedule: &PeakSchedule, at: chrono::DateTime<chrono::Utc>) -> f64 {
+    use chrono::{Datelike, Timelike, Weekday};
+    let weekday = !matches!(at.weekday(), Weekday::Sat | Weekday::Sun);
+    let hour = at.hour();
+    let in_peak = weekday
+        && schedule
+            .peak_windows_utc
+            .iter()
+            .any(|(start, end)| hour >= *start && hour < *end);
+    if in_peak {
+        1.0
+    } else {
+        schedule.offpeak_factor
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Every correction must still be needed. When a regenerated registry
-    /// carries the right number, the override has outlived its defect and
-    /// must be deleted — otherwise it silently pins a price that upstream
-    /// has since changed. This test is what makes that deletion happen.
+    fn at(y: i32, m: u32, d: u32, h: u32) -> chrono::DateTime<chrono::Utc> {
+        use chrono::TimeZone;
+        chrono::Utc.with_ymd_and_hms(y, m, d, h, 30, 0).unwrap()
+    }
+
+    /// 2026-10-12 is a Monday; 2026-10-17 a Saturday.
+    #[test]
+    fn deepseek_schedule_halves_outside_the_peak_windows() {
+        let s = peak_schedule("deepseek").expect("deepseek has a schedule");
+        assert!(peak_schedule("anthropic").is_none());
+        // peak: Mon 02:30 and 08:30 UTC
+        assert_eq!(offpeak_factor_for(&s, at(2026, 10, 12, 2)), 1.0);
+        assert_eq!(offpeak_factor_for(&s, at(2026, 10, 12, 8)), 1.0);
+        // off-peak: Mon 00:30, 04:30, 05:30, 10:30, 20:30 UTC
+        for h in [0, 4, 5, 10, 20] {
+            assert_eq!(offpeak_factor_for(&s, at(2026, 10, 12, h)), 0.5, "hour {h}");
+        }
+        // weekend: off-peak even inside the hours
+        assert_eq!(offpeak_factor_for(&s, at(2026, 10, 17, 2)), 0.5);
+    }
+
+    fn registry() -> &'static super::super::CanonicalModelRegistry {
+        super::super::CanonicalModelRegistry::bundled().unwrap()
+    }
+
+    /// Every correction is written against a specific registry value. When a
+    /// regenerated registry carries a different number the correction has
+    /// lapsed (see [`correction_for_row`]) and must be re-read from the vendor
+    /// page, updated or deleted; this is what forces that. It also fails if the
+    /// registry ever agrees with the corrected value, which would make the
+    /// correction dead weight.
     #[test]
     fn corrections_are_still_needed() {
-        let registry = super::super::CanonicalModelRegistry::bundled().unwrap();
-        for (provider, model, corrected) in CORRECTIONS {
-            let row = registry.get(provider, model).unwrap_or_else(|| {
+        for (provider, model, _read_on, registry_said, corrected) in CORRECTIONS {
+            let row = registry().get(provider, model).unwrap_or_else(|| {
                 panic!("{provider}/{model} left the registry — drop the correction")
             });
+            assert_eq!(
+                &row.cost, registry_said,
+                "the registry's {provider}/{model} row changed — re-read the vendor page, then \
+                 update `registry_said` or delete the correction"
+            );
             assert_ne!(
                 (row.cost.input, row.cost.output),
                 (corrected.input, corrected.output),
@@ -198,17 +588,22 @@ mod tests {
     }
 
     /// The published Anthropic rates this install bills against, as read from
-    /// platform.claude.com on 2026-09-21. Spelled out here so a change to the
-    /// table is a deliberate edit with a source, never a silent drift.
+    /// platform.claude.com on 2026-10-02, through the entry point the ledger
+    /// uses. Spelled out so a change is a deliberate edit with a source, never
+    /// a silent drift in a regenerated registry.
     #[test]
     fn anthropic_rates_match_the_published_table() {
         for (model, input, output, cache_read, cache_write) in [
             ("claude-fable-5", 10.0, 50.0, 1.0, 12.50),
             ("claude-fable-5.1", 10.0, 50.0, 0.25, 12.50),
             ("claude-opus-5", 5.0, 25.0, 0.50, 6.25),
+            ("claude-opus-5.5", 4.0, 20.0, 0.20, 5.0),
+            ("claude-sonnet-5", 2.0, 10.0, 0.20, 2.50),
+            ("claude-sonnet-5.5", 2.0, 10.0, 0.20, 2.50),
+            ("claude-haiku-4.5", 1.0, 5.0, 0.10, 1.25),
         ] {
-            let p = published_pricing("anthropic", model)
-                .unwrap_or_else(|| panic!("{model} must carry a published price"));
+            let p = super::super::maybe_get_pricing("anthropic", model)
+                .unwrap_or_else(|| panic!("{model} must carry a price"));
             assert_eq!(
                 (p.input, p.output, p.cache_read, p.cache_write),
                 (
@@ -220,27 +615,11 @@ mod tests {
                 "{model}",
             );
         }
-        let sonnet =
-            corrected_pricing("anthropic", "claude-sonnet-5").expect("sonnet 5 correction");
-        assert_eq!(
-            (
-                sonnet.input,
-                sonnet.output,
-                sonnet.cache_read,
-                sonnet.cache_write
-            ),
-            (Some(2.0), Some(10.0), Some(0.20), Some(2.50)),
-        );
     }
 
-    /// The end of the road for both tables: what the pricing pipeline hands
-    /// back for a model that used to fall through to the worst case.
-    ///
-    /// Through `maybe_get_pricing`, deliberately — that is the entry point the
-    /// ledger uses, and it is the ONLY one that reaches a model with no
-    /// registry row at all (`maybe_get_canonical_model` needs a row to exist
-    /// before it can backfill a missing price into it, so Fable never gets
-    /// that far).
+    /// Fable and Sonnet price through the public entry point instead of falling
+    /// to the worst case (o1-pro's $150/$600), which is where an unpriced
+    /// Anthropic model used to land.
     #[test]
     fn fable_and_sonnet_price_through_the_public_entry_point() {
         let fable = super::super::maybe_get_pricing("anthropic", "claude-fable-5")
@@ -248,11 +627,7 @@ mod tests {
         assert_eq!((fable.input, fable.output), (Some(10.0), Some(50.0)));
         let sonnet = super::super::maybe_get_pricing("anthropic", "claude-sonnet-5")
             .expect("sonnet 5 must price");
-        assert_eq!(
-            (sonnet.input, sonnet.output),
-            (Some(2.0), Some(10.0)),
-            "the correction must win over the generated row",
-        );
+        assert_eq!((sonnet.input, sonnet.output), (Some(2.0), Some(10.0)));
     }
 
     /// The row the ledger proved was missing on 2026-08-24.
@@ -260,9 +635,9 @@ mod tests {
     fn deepseek_v4_flash_is_priced() {
         let pricing =
             published_pricing("deepseek", "deepseek-v4-flash").expect("deepseek-v4-flash priced");
-        assert_eq!(pricing.input, Some(0.44));
-        assert_eq!(pricing.output, Some(1.32));
-        assert_eq!(pricing.cache_read, Some(0.014));
+        assert_eq!(pricing.input, Some(0.30));
+        assert_eq!(pricing.output, Some(1.20));
+        assert_eq!(pricing.cache_read, Some(0.006));
     }
 
     /// Lookup is case-insensitive on both halves: provider ids arrive from
@@ -273,16 +648,101 @@ mod tests {
     }
 
     #[test]
+    fn openai_gpt_56_and_later_cache_writes_cost_125_percent_of_input() {
+        for model in ["gpt-5.6", "gpt-5.6-sol", "gpt-6-luna", "gpt-6.1-sol"] {
+            assert_eq!(openai_cache_write_rate("openai", model, 4.0), Some(5.0));
+        }
+        assert_eq!(openai_cache_write_rate("openai", "gpt-5.5", 4.0), None);
+        assert_eq!(openai_cache_write_rate("openrouter", "gpt-6-sol", 4.0), None);
+        assert_eq!(
+            openai_cache_write_rate("openai-compatible", "gpt-6-sol", 4.0),
+            None
+        );
+    }
+
+    /// The factor table, row by row. Each row is cited on
+    /// [`cache_write_reservation_factor`].
+    #[test]
+    fn cache_write_reservation_factor_follows_the_cited_table() {
+        for provider in ["custom_deepseek", "deepseek", "DeepSeek", "openai"] {
+            assert_eq!(cache_write_reservation_factor(provider), 1.0, "{provider}");
+        }
+        for provider in ["moonshot", "moonshotai"] {
+            assert_eq!(
+                cache_write_reservation_factor(provider),
+                0.96 / 0.95,
+                "{provider}"
+            );
+        }
+        for provider in ["zai", "zai-org", "some-new-vendor", "openai-compatible"] {
+            assert_eq!(cache_write_reservation_factor(provider), 1.25, "{provider}");
+        }
+    }
+
+    /// The factor can only raise a reservation. A value under 1.0 would let a
+    /// reservation sit below the plain input rate it already prices.
+    #[test]
+    fn cache_write_reservation_factor_never_lowers_a_reservation() {
+        for provider in [
+            "custom_deepseek",
+            "openai",
+            "moonshot",
+            "zai",
+            "anthropic",
+            "never-heard-of-it",
+            "",
+        ] {
+            assert!(
+                cache_write_reservation_factor(provider) >= 1.0,
+                "{provider}"
+            );
+        }
+    }
+
+    /// The factor is a reservation-only number: pricing a DeepSeek model for
+    /// settlement still reports no cache-write rate, which `cost_of` reads as
+    /// "billed at the input rate".
+    #[test]
+    fn reservation_factor_is_not_written_into_published_pricing() {
+        for model in ["deepseek-chat", "deepseek-flash", "deepseek-v4-pro"] {
+            let p = super::super::maybe_get_pricing("custom_deepseek", model)
+                .unwrap_or_else(|| panic!("{model} must price"));
+            assert_eq!(p.cache_write, None, "{model}");
+        }
+    }
+
+    #[test]
     fn unknown_models_have_no_published_price() {
         assert!(published_pricing("deepseek", "deepseek-v9-imaginary").is_none());
         assert!(published_pricing("anthropic", "deepseek-v4-flash").is_none());
+    }
+
+    /// A published row must carry usable limits: without them a paid call on a
+    /// name upstream dropped cannot be reserved.
+    #[test]
+    fn every_published_row_has_usable_limits() {
+        for p in PUBLISHED {
+            assert!(p.context > 0 && p.output > 0, "{}/{}", p.provider, p.model);
+            assert!(
+                p.output <= p.context,
+                "{}/{}: output exceeds context",
+                p.provider,
+                p.model
+            );
+        }
     }
 
     /// Every recorded rate must be positive. A zero here would reintroduce the
     /// exact bug — an unpriced model that LOOKS priced.
     #[test]
     fn every_published_rate_is_positive() {
-        for (provider, model, pricing) in PUBLISHED {
+        for Published {
+            provider,
+            model,
+            pricing,
+            ..
+        } in PUBLISHED
+        {
             let input = pricing.input.unwrap_or(0.0);
             let output = pricing.output.unwrap_or(0.0);
             assert!(input > 0.0, "{provider}/{model} has no input rate");
@@ -298,5 +758,244 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Published rows are a gap-filler: a model the bundled registry can already
+    /// price must not also carry one here, or the row is dead weight that
+    /// quietly goes stale. Fails when a regenerated registry catches up, which
+    /// is the prompt to delete the row. The exception is a model that ALSO has
+    /// a correction: there the published row is the fallback for the day
+    /// upstream drops the row the correction repairs.
+    #[test]
+    fn published_rows_only_exist_for_models_the_registry_cannot_price() {
+        for Published {
+            provider, model, ..
+        } in PUBLISHED
+        {
+            let registry_prices_it = registry()
+                .get(provider, model)
+                .is_some_and(|row| row.cost.input.is_some() && row.cost.output.is_some());
+            let corrected = corrected_pricing(provider, model).is_some();
+            assert!(
+                !registry_prices_it || corrected,
+                "the registry now prices {provider}/{model} — delete its PUBLISHED row"
+            );
+        }
+    }
+
+    fn row(cost: Pricing, last_updated: Option<&str>) -> super::super::CanonicalModel {
+        super::super::CanonicalModel {
+            id: "p/m".to_string(),
+            name: "m".to_string(),
+            family: None,
+            attachment: None,
+            reasoning: None,
+            tool_call: true,
+            temperature: None,
+            knowledge: None,
+            release_date: None,
+            last_updated: last_updated.map(str::to_string),
+            modalities: Default::default(),
+            open_weights: None,
+            cost,
+            limit: Default::default(),
+        }
+    }
+
+    const NO_PRICE: Pricing = Pricing {
+        input: None,
+        output: None,
+        cache_read: None,
+        cache_write: None,
+    };
+
+    fn flat(input: f64, output: f64) -> Pricing {
+        Pricing {
+            input: Some(input),
+            output: Some(output),
+            cache_read: None,
+            cache_write: None,
+        }
+    }
+
+    /// A published row fills a hole and nothing else: a row that already has a
+    /// price keeps it, even when this file holds a different number for the
+    /// same model.
+    #[test]
+    fn published_rows_backfill_only_a_missing_price() {
+        use super::super::apply_published_prices;
+
+        // gemini-3-pro has a published row and no correction.
+        let unpriced =
+            apply_published_prices("google", "gemini-3-pro", row(NO_PRICE, Some("2026-08-01")));
+        assert_eq!(
+            unpriced.cost,
+            published_pricing("google", "gemini-3-pro").unwrap()
+        );
+
+        let priced = apply_published_prices(
+            "google",
+            "gemini-3-pro",
+            row(flat(9.0, 9.0), Some("2026-08-01")),
+        );
+        assert_eq!(priced.cost, flat(9.0, 9.0), "the registry's own price wins");
+    }
+
+    /// A correction beats the registry while the row still says what it said
+    /// when the correction was written, and lapses the moment upstream changes
+    /// the number, whatever the row's date.
+    #[test]
+    fn corrections_beat_the_registry_until_the_row_changes() {
+        use super::super::apply_published_prices;
+
+        let (provider, model, _, said, correct) = CORRECTIONS[0];
+        let unchanged = apply_published_prices(provider, model, row(said, Some("2026-10-15")));
+        assert_eq!(
+            unchanged.cost, correct,
+            "a newer DATE alone must not lapse it"
+        );
+
+        let changed =
+            apply_published_prices(provider, model, row(flat(0.2, 0.8), Some("2026-10-15")));
+        assert_eq!(
+            changed.cost,
+            flat(0.2, 0.8),
+            "upstream changed the number: trust it"
+        );
+
+        // The backfill must not disturb the comparison: an unpriced row is not
+        // "the value the correction was written against".
+        let unpriced = apply_published_prices(provider, model, row(NO_PRICE, None));
+        assert_eq!(unpriced.cost, published_pricing(provider, model).unwrap());
+    }
+
+    /// The DeepSeek names bill at the Flash PEAK rate, not the registry's
+    /// off-peak one, through the entry point the ledger uses. `deepseek-chat`
+    /// and `-reasoner` have no registry row at all and come from PUBLISHED.
+    #[test]
+    fn deepseek_names_price_at_the_flash_peak_rate() {
+        for model in [
+            "deepseek-chat",
+            "deepseek-reasoner",
+            "deepseek-flash",
+            "deepseek-v4-flash",
+        ] {
+            let p = super::super::maybe_get_pricing("custom_deepseek", model)
+                .unwrap_or_else(|| panic!("{model} must price"));
+            assert_eq!(
+                (p.input, p.output, p.cache_read),
+                (Some(0.30), Some(1.20), Some(0.006)),
+                "{model}"
+            );
+        }
+        let pro = super::super::maybe_get_pricing("custom_deepseek", "deepseek-v4-pro").unwrap();
+        assert_eq!((pro.input, pro.output), (Some(1.32), Some(3.96)));
+    }
+
+    /// Kimi left the registry's `moonshot/` namespace (upstream says
+    /// `moonshotai/`); the configured `moonshot` provider must still price.
+    #[test]
+    fn kimi_prices_under_the_configured_moonshot_provider() {
+        let p = super::super::maybe_get_pricing("moonshot", "kimi-k2.5").unwrap();
+        assert_eq!(
+            (p.input, p.output, p.cache_read),
+            (Some(0.60), Some(3.00), Some(0.10))
+        );
+        // A model upstream still lists resolves through the same mapping.
+        assert!(super::super::maybe_get_pricing("moonshot", "kimi-k2.6").is_some());
+    }
+
+    /// The models this install runs, under the spelling the runtime reports
+    /// (`claude-sonnet-5-5`, not `claude-sonnet-5.5`).
+    #[test]
+    fn newer_models_price_under_the_spelling_the_runtime_reports() {
+        for (provider, model, input, output) in [
+            ("anthropic", "claude-sonnet-5-5", 2.0, 10.0),
+            ("anthropic", "claude-opus-5-5", 4.0, 20.0),
+            ("anthropic", "claude-fable-5-1", 10.0, 50.0),
+            ("openai", "gpt-5.6-terra", 2.0, 12.0),
+            ("openai", "gpt-5.6-sol", 4.0, 20.0),
+            ("openai", "gpt-5.6-luna", 0.20, 1.20),
+        ] {
+            let p = super::super::maybe_get_pricing(provider, model)
+                .unwrap_or_else(|| panic!("{provider}/{model} must price"));
+            assert_eq!((p.input, p.output), (Some(input), Some(output)), "{model}");
+        }
+    }
+
+    #[test]
+    fn public_openai_pricing_keeps_the_gpt_56_cache_write_premium() {
+        for (model, input) in [
+            ("gpt-5.6", 4.0),
+            ("gpt-5.6-sol", 4.0),
+            ("gpt-5.6-terra", 2.0),
+            ("gpt-6.1-sol", 2.0),
+        ] {
+            let pricing = super::super::maybe_get_pricing("openai", model)
+                .unwrap_or_else(|| panic!("openai/{model} must price"));
+            assert_eq!(pricing.input, Some(input), "{model}");
+            assert_eq!(pricing.cache_write, Some(input * 1.25), "{model}");
+        }
+    }
+
+    /// The 2026-10-21 roster, each id through the entry point the ledger uses
+    /// (`maybe_get_pricing`), as `(provider, model, input, output, cache_read)`.
+    /// Sources: platform.claude.com pricing (haiku-5-5, <=100K tier),
+    /// platform.minimax.io pricing-paygo, docs.z.ai pricing,
+    /// developers.openai.com pricing, api-docs.deepseek.com pricing (PEAK).
+    #[test]
+    fn roster_20261021_models_resolve_with_the_published_rates() {
+        for (provider, model, input, output, cache_read) in [
+            ("anthropic", "claude-haiku-5-5", 0.10, 0.50, 0.01),
+            ("anthropic", "claude-haiku-5.5", 0.10, 0.50, 0.01),
+            ("minimax", "MiniMax-M3.1-Flash", 0.15, 0.60, 0.015),
+            ("minimax", "MiniMax-M3", 0.30, 1.20, 0.06),
+            ("zai", "glm-5.3-flashx", 0.37, 1.25, 0.075),
+            ("custom_deepseek", "deepseek-flash", 0.30, 1.20, 0.006),
+            ("custom_deepseek", "deepseek-v4-pro", 1.32, 3.96, 0.044),
+            ("openai", "gpt-6.1-sol", 2.00, 10.00, 0.10),
+        ] {
+            let p = super::super::maybe_get_pricing(provider, model)
+                .unwrap_or_else(|| panic!("{provider}/{model} must price"));
+            assert_eq!(
+                (p.input, p.output, p.cache_read),
+                (Some(input), Some(output), Some(cache_read)),
+                "{provider}/{model}"
+            );
+        }
+        let haiku = super::super::maybe_get_pricing("anthropic", "claude-haiku-5-5").unwrap();
+        assert_eq!(haiku.cache_write, Some(0.125));
+        // Both new rows carry limits, so a paid call on them can be reserved.
+        for (provider, model) in [
+            ("anthropic", "claude-haiku-5-5"),
+            ("minimax", "MiniMax-M3.1-Flash"),
+        ] {
+            let m = super::super::maybe_get_canonical_model(provider, model)
+                .unwrap_or_else(|| panic!("{provider}/{model} must resolve"));
+            assert!(m.limit.context > 0 && m.limit.output.is_some(), "{model}");
+        }
+    }
+
+    /// A name upstream has no row for still yields a whole canonical model, so
+    /// the limits-dependent paths (ModelConfig, the paid reservation) work.
+    #[test]
+    fn names_without_a_registry_row_synthesize_a_full_canonical_model() {
+        for (provider, model, context, output) in [
+            ("custom_deepseek", "deepseek-chat", 131_072, 8_192),
+            ("custom_deepseek", "deepseek-reasoner", 128_000, 64_000),
+            ("moonshot", "kimi-k2.5", 262_144, 131_072),
+        ] {
+            let m = super::super::maybe_get_canonical_model(provider, model)
+                .unwrap_or_else(|| panic!("{provider}/{model} must resolve"));
+            assert_eq!(m.limit.context, context, "{model}");
+            assert_eq!(m.limit.output, Some(output), "{model}");
+            assert!(m.cost.input.is_some() && m.cost.output.is_some(), "{model}");
+            assert_eq!(m.last_updated.as_deref(), Some("2026-10-02"), "{model}");
+            assert!(m.id.ends_with(model), "{}", m.id);
+        }
+        // The registry still wins when it has the row.
+        let flash =
+            super::super::maybe_get_canonical_model("custom_deepseek", "deepseek-flash").unwrap();
+        assert_eq!(flash.limit.output, Some(393_216));
     }
 }

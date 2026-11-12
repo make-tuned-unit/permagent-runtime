@@ -300,6 +300,17 @@ pub enum EgressKind {
     /// A crash-report upload (no ambient path exists today; a future one must
     /// flow through the same boundary — see [`guard_outbound_egress`]).
     CrashReport,
+    /// Fetching the public model price list (models.dev) so cost accounting
+    /// does not go stale. Carries no user content — the request is a plain GET
+    /// of a public file — but it is still an outbound connection, so it is
+    /// audited and suppressed in sovereign mode like the rest.
+    PricingRefresh,
+    /// Listing a provider's available models (`GET /v1/models`, `api/tags`) so
+    /// new models appear without a manual refresh. Sends only the user's own
+    /// provider credential to that provider's own endpoint, no prompt content,
+    /// but it is still an outbound connection: audited and suppressed in
+    /// sovereign mode.
+    ModelDiscovery,
 }
 
 impl EgressKind {
@@ -311,6 +322,8 @@ impl EgressKind {
             EgressKind::AnalyticsPull => "analytics_pull",
             EgressKind::CodeScan => "code_scan",
             EgressKind::CrashReport => "crash_report",
+            EgressKind::PricingRefresh => "pricing_refresh",
+            EgressKind::ModelDiscovery => "model_discovery",
         }
     }
 }

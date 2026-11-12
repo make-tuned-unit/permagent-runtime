@@ -704,21 +704,24 @@ mod tests {
             Some("goal-1".to_string()),
             None,
         );
-        assert!(d
-            .detail
-            .as_deref()
-            .unwrap()
-            .contains("settled spend is $1.25"));
-        assert!(d
-            .detail
-            .as_deref()
-            .unwrap()
-            .contains("authorization holds are $2.50"));
-        assert!(d
-            .detail
-            .as_deref()
-            .unwrap()
-            .contains("worst-case bound is $3.75"));
+        assert!(
+            d.detail
+                .as_deref()
+                .unwrap()
+                .contains("settled spend is $1.25")
+        );
+        assert!(
+            d.detail
+                .as_deref()
+                .unwrap()
+                .contains("authorization holds are $2.50")
+        );
+        assert!(
+            d.detail
+                .as_deref()
+                .unwrap()
+                .contains("worst-case bound is $3.75")
+        );
         assert!(!d.detail.as_deref().unwrap().contains("$3.75 spent"));
     }
 
@@ -824,7 +827,7 @@ mod tests {
         approx(c.task.soft, 0.0);
         approx(c.task.gate, 1.0);
         approx(c.task.hard, 1.0); // lifted up to gate
-                                  // A sanitized config never inverts a verdict.
+        // A sanitized config never inverts a verdict.
         let v = budget_verdict(1.0, 0.0, &c);
         assert!(matches!(v.band, BudgetBand::Gate | BudgetBand::Hard));
     }

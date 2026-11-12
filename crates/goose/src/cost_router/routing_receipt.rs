@@ -15,8 +15,8 @@
 //! line. [`reset`] closes that gap; [`crate::receipts::begin_run`] calls it
 //! alongside its own `Registry::reset()` so a fresh headless run always
 //! starts this receipt at a genuine zero, not an inherited one.
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 static DISPATCHES: AtomicU64 = AtomicU64::new(0);
 static CHEAPEST_CAPABLE: AtomicU64 = AtomicU64::new(0);
@@ -34,6 +34,123 @@ static PLANNER: Mutex<String> = Mutex::new(String::new());
 static ROUTED_LOCAL: AtomicU64 = AtomicU64::new(0);
 static ROUTED_CLOUD: AtomicU64 = AtomicU64::new(0);
 static FALLBACKS: AtomicU64 = AtomicU64::new(0);
+// J1 (2026-09-29 benchmark forensics): the receipt said `fallbacks=0` while
+// the planner ranking had fallen back in 3 of 3 runs, and the run was
+// labelled with one model although four roles ran on three. `fallbacks` now
+// also counts every planner fallback hop (`record_planner_fallback`), and the
+// separate `role_models` line names the models each role ACTUALLY called,
+// read off the cost ledger as each call settles (`observe_ledger_call`).
+static PLANNER_FALLBACKS: AtomicU64 = AtomicU64::new(0);
+static ROLE_MODELS: Mutex<RoleModels> = Mutex::new(RoleModels::new());
+
+/// Most distinct models one role lists; a longer run's extra models are
+/// counted in `+N more`.
+const ROLE_MODELS_MAX_PER_ROLE: usize = 6;
+
+/// The models each role called this run, in first-call order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleModels {
+    pub coordinator: Vec<String>,
+    pub planner: Vec<String>,
+    pub worker: Vec<String>,
+    pub reviewer: Vec<String>,
+    /// Set when this run's roadmap was synthesized in host code: the reason.
+    pub planner_skipped: Option<String>,
+    /// AR4: the `provider/model`s a goal's escalated final attempt was
+    /// dispatched to ([`record_worker_escalation`]); empty when no goal was
+    /// escalated. The same call also lands under `worker` when the ledger
+    /// settles it, so `worker` still names every model a worker ran on.
+    pub worker_escalation: Vec<String>,
+    /// Models past [`ROLE_MODELS_MAX_PER_ROLE`], per role, not listed. Index
+    /// order: coordinator, planner, worker, reviewer, worker_escalation.
+    pub overflow: [usize; 5],
+}
+
+impl RoleModels {
+    const fn new() -> Self {
+        Self {
+            coordinator: Vec::new(),
+            planner: Vec::new(),
+            worker: Vec::new(),
+            reviewer: Vec::new(),
+            planner_skipped: None,
+            worker_escalation: Vec::new(),
+            overflow: [0; 5],
+        }
+    }
+}
+
+impl RoleModels {
+    /// Note `label` (`provider/model`) under `role` (a [`ledger_call_role`]
+    /// value). Returns whether anything changed.
+    pub fn observe(&mut self, role: &str, label: String) -> bool {
+        let slot = match role {
+            "planner" => 1,
+            "worker" => 2,
+            "reviewer" => 3,
+            crate::cost_router::worker_escalation::WORKER_ESCALATION_ROLE => 4,
+            _ => 0,
+        };
+        let Self {
+            coordinator,
+            planner,
+            worker,
+            reviewer,
+            worker_escalation,
+            overflow,
+            ..
+        } = self;
+        let list = match slot {
+            1 => planner,
+            2 => worker,
+            3 => reviewer,
+            4 => worker_escalation,
+            _ => coordinator,
+        };
+        if list.contains(&label) {
+            false
+        } else if list.len() >= ROLE_MODELS_MAX_PER_ROLE {
+            overflow[slot] += 1;
+            true
+        } else {
+            list.push(label);
+            true
+        }
+    }
+}
+
+impl Default for RoleModels {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The role a settled provider call played, from facts the ledger row
+/// already carries: its purpose (`planning` → planner, `verification` →
+/// reviewer) and whether its session has a parent (a dispatched worker) or
+/// not (the top-level coordinator). Pure.
+pub fn ledger_call_role(call_purpose: &str, has_parent_session: bool) -> &'static str {
+    match call_purpose {
+        "planning" => "planner",
+        "verification" => "reviewer",
+        _ if has_parent_session => "worker",
+        _ => "coordinator",
+    }
+}
+
+/// Measured prompt-cache behaviour per provider (never reset between runs:
+/// it is a fact about the provider, not about one run). `(calls with a large
+/// enough prompt to cache, calls that read from the cache)`.
+static CACHE_OBSERVATIONS: Mutex<Option<std::collections::BTreeMap<String, (u64, u64)>>> =
+    Mutex::new(None);
+
+/// Prompt size (input tokens) at or above which a call counts as one a
+/// caching provider would have cached.
+const CACHEABLE_INPUT_TOKENS: i64 = 2_048;
+
+/// Cacheable calls with zero cache reads after which a provider's lack of
+/// prompt caching counts as MEASURED.
+const CACHE_ABSENCE_MIN_CALLS: u64 = 3;
 
 /// Lane R22b: zero every counter and clear the planner, for the start of a
 /// fresh headless CLI run — called from [`crate::receipts::begin_run`].
@@ -48,7 +165,9 @@ pub fn reset() {
     ROUTED_LOCAL.store(0, Ordering::Relaxed);
     ROUTED_CLOUD.store(0, Ordering::Relaxed);
     FALLBACKS.store(0, Ordering::Relaxed);
+    PLANNER_FALLBACKS.store(0, Ordering::Relaxed);
     *PLANNER.lock().unwrap_or_else(|e| e.into_inner()) = String::new();
+    *ROLE_MODELS.lock().unwrap_or_else(|e| e.into_inner()) = RoleModels::new();
 }
 
 pub fn record(area: &str, key: &str) {
@@ -95,6 +214,144 @@ pub fn record_delegate_dispatch(audit: super::delegate::DelegateCostAudit, provi
     }
 }
 
+/// J1: one planner fallback hop (the ranking moved past a planner that could
+/// not plan). Counted in `fallbacks` on the `cost_routing` line — which also
+/// counts a goal's local→cloud redispatch — and on its own as
+/// `planner_fallbacks` on the `role_models` line.
+pub fn record_planner_fallback() {
+    PLANNER_FALLBACKS.fetch_add(1, Ordering::Relaxed);
+    record("cost_routing", "fallbacks");
+}
+
+/// J1: this run's roadmap was synthesized in host code (no planner call).
+pub fn set_planner_skipped(reason: &str) {
+    ROLE_MODELS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .planner_skipped = Some(reason.to_string());
+    crate::receipts::write_sidecar();
+}
+
+/// J1: note the model a settled provider call ran on under its role
+/// ([`ledger_call_role`]), and its prompt-cache behaviour. Called by the
+/// cost ledger once per inserted row, so the receipt reflects what actually
+/// ran, never what was intended.
+pub fn observe_ledger_call(
+    provider: Option<&str>,
+    model: Option<&str>,
+    call_purpose: &str,
+    has_parent_session: bool,
+    input_tokens: i64,
+    cache_read_tokens: i64,
+) {
+    let (Some(provider), Some(model)) = (
+        provider.filter(|p| !p.is_empty()),
+        model.filter(|m| !m.is_empty()),
+    ) else {
+        return;
+    };
+    if input_tokens >= CACHEABLE_INPUT_TOKENS {
+        let mut guard = CACHE_OBSERVATIONS.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = guard
+            .get_or_insert_with(Default::default)
+            .entry(provider.to_ascii_lowercase())
+            .or_default();
+        entry.0 += 1;
+        if cache_read_tokens > 0 {
+            entry.1 += 1;
+        }
+    }
+    let label = format!("{provider}/{model}");
+    let changed = ROLE_MODELS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .observe(ledger_call_role(call_purpose, has_parent_session), label);
+    if changed {
+        crate::receipts::write_sidecar();
+    }
+}
+
+/// `true` only when this process has MEASURED that `provider` does not cache
+/// prompts: at least [`CACHE_ABSENCE_MIN_CALLS`] calls large enough to cache
+/// and not one cache read among them. Unknown (too few calls) is `false` — a
+/// provider is never reported as non-caching on no evidence.
+pub fn cache_absence_measured(provider: &str) -> bool {
+    CACHE_OBSERVATIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&provider.to_ascii_lowercase()).copied())
+        .is_some_and(|(calls, hits)| calls >= CACHE_ABSENCE_MIN_CALLS && hits == 0)
+}
+
+/// AR4: note that a goal's final attempt was dispatched to the escalation
+/// worker `provider/model` (`orchestrator::dispatch_goal_fn`). Shown as
+/// `worker_escalation=` on the `role_models` line.
+pub fn record_worker_escalation(provider: &str, model: &str) {
+    let changed = ROLE_MODELS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .observe(
+            crate::cost_router::worker_escalation::WORKER_ESCALATION_ROLE,
+            format!("{provider}/{model}"),
+        );
+    if changed {
+        crate::receipts::write_sidecar();
+    }
+}
+
+/// This run's per-role models.
+pub fn role_models() -> RoleModels {
+    ROLE_MODELS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+impl RoleModels {
+    /// `receipt role_models coordinator=<p/m,…|none> planner=<p/m,…|skipped(reason)|none>
+    /// worker=… reviewer=… planner_fallbacks=N worker_escalation=<p/m,…|none>` —
+    /// one line, space-separated, every value free of spaces. A separate line
+    /// from `cost_routing`, whose format is a parsed contract, so no existing
+    /// parser changes. AR4: `worker_escalation=` is the last field, so a
+    /// reader written before it (which stops at `planner_fallbacks=`) and the
+    /// eval parser (which accepts both shapes) each keep working.
+    pub fn format_line(&self, planner_fallbacks: u64) -> String {
+        fn join(list: &[String], overflow: usize) -> String {
+            if list.is_empty() {
+                return "none".to_string();
+            }
+            let mut out = list.join(",");
+            if overflow > 0 {
+                out.push_str(&format!(",+{overflow}more"));
+            }
+            out
+        }
+        let planner = match (&self.planner_skipped, self.planner.is_empty()) {
+            (Some(reason), true) => format!("skipped({reason})"),
+            (Some(reason), false) => format!(
+                "{},skipped({reason})",
+                join(&self.planner, self.overflow[1])
+            ),
+            (None, _) => join(&self.planner, self.overflow[1]),
+        };
+        format!(
+            "receipt role_models coordinator={} planner={} worker={} reviewer={} \
+             planner_fallbacks={planner_fallbacks} worker_escalation={}",
+            join(&self.coordinator, self.overflow[0]),
+            planner.replace(' ', "_"),
+            join(&self.worker, self.overflow[2]),
+            join(&self.reviewer, self.overflow[3]),
+            join(&self.worker_escalation, self.overflow[4]),
+        )
+    }
+}
+
+/// The `role_models` receipt line for this run.
+pub fn role_models_line() -> String {
+    role_models().format_line(PLANNER_FALLBACKS.load(Ordering::Relaxed))
+}
+
 /// What the `planner=` field prints when no decompose call answered this run
 /// (r64 s5): an explicit value, not an unresolved planner.
 pub const PLANNER_NONE: &str = "none";
@@ -122,7 +379,8 @@ pub struct Snapshot {
     pub routed_cloud: u64,
     /// R48b: goals redispatched once from a LOCAL worker tier to the
     /// coordinator/cloud tier after a context-exceeded, wall/turn-ceiling,
-    /// or verify-failed-with-no-commit attempt.
+    /// or verify-failed-with-no-commit attempt. J1: plus every planner
+    /// fallback hop ([`record_planner_fallback`]).
     pub fallbacks: u64,
 }
 
@@ -425,6 +683,134 @@ mod tests {
         assert_eq!(after.routed_local, baseline.routed_local);
 
         reset();
+    }
+
+    /// J1: a planner fallback hop is counted in `fallbacks` and on the
+    /// `role_models` line; the per-role models are what the ledger saw run.
+    #[test]
+    #[serial_test::serial(receipts_global_registry)]
+    fn planner_fallbacks_are_counted_and_role_models_name_what_ran() {
+        reset();
+        let before = snapshot().fallbacks;
+        record_planner_fallback();
+        record_planner_fallback();
+        // Floor checks: a concurrent dispatch elsewhere can only add.
+        assert!(snapshot().fallbacks >= before + 2);
+        assert!(role_models_line().contains(" planner_fallbacks="));
+
+        // The global path: a settled ledger call lands under its role.
+        observe_ledger_call(
+            Some("rr-probe"),
+            Some("plan-7d2"),
+            "planning",
+            false,
+            100,
+            0,
+        );
+        assert!(
+            role_models()
+                .planner
+                .contains(&"rr-probe/plan-7d2".to_string())
+        );
+        reset();
+
+        // The line's exact shape, on a local value.
+        let mut roles = RoleModels::default();
+        for (role, label) in [
+            ("coordinator", "p1/coord-m"),
+            ("coordinator", "p1/coord-m"),
+            ("planner", "p2/plan-a"),
+            ("planner", "p3/plan-b"),
+            ("worker", "p1/work-m"),
+            ("reviewer", "p2/rev-m"),
+        ] {
+            roles.observe(role, label.to_string());
+        }
+        assert_eq!(
+            roles.format_line(2),
+            "receipt role_models coordinator=p1/coord-m planner=p2/plan-a,p3/plan-b \
+             worker=p1/work-m reviewer=p2/rev-m planner_fallbacks=2 worker_escalation=none"
+        );
+        roles.observe(
+            crate::cost_router::worker_escalation::WORKER_ESCALATION_ROLE,
+            "p4/strong-m".to_string(),
+        );
+        assert!(
+            roles
+                .format_line(2)
+                .ends_with(" planner_fallbacks=2 worker_escalation=p4/strong-m"),
+            "{}",
+            roles.format_line(2)
+        );
+        let skipped = RoleModels {
+            planner_skipped: Some("routine_named_file".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            skipped.format_line(0),
+            "receipt role_models coordinator=none planner=skipped(routine_named_file) \
+             worker=none reviewer=none planner_fallbacks=0 worker_escalation=none"
+        );
+        let mut many = RoleModels::default();
+        for i in 0..(ROLE_MODELS_MAX_PER_ROLE + 2) {
+            many.observe("worker", format!("p/m{i}"));
+        }
+        assert!(
+            many.format_line(0).contains(",+2more "),
+            "{}",
+            many.format_line(0)
+        );
+    }
+
+    #[test]
+    fn ledger_roles_come_from_purpose_and_parentage() {
+        assert_eq!(ledger_call_role("planning", false), "planner");
+        assert_eq!(ledger_call_role("planning", true), "planner");
+        assert_eq!(ledger_call_role("verification", true), "reviewer");
+        assert_eq!(ledger_call_role("user_response", false), "coordinator");
+        assert_eq!(ledger_call_role("unknown", true), "worker");
+    }
+
+    /// The cache warning's evidence: absence is claimed only after enough
+    /// cacheable calls with no cache read; one read, or too few calls, is
+    /// never absence.
+    #[test]
+    #[serial_test::serial(receipts_global_registry)]
+    fn cache_absence_is_measured_never_assumed() {
+        let caching = "cache-probe-caching-7c1";
+        let silent = "cache-probe-silent-7c1";
+        assert!(!cache_absence_measured(caching), "no calls: unknown");
+        for _ in 0..3 {
+            observe_ledger_call(
+                Some(caching),
+                Some("m"),
+                "tool_continuation",
+                true,
+                9_000,
+                0,
+            );
+            observe_ledger_call(Some(silent), Some("m"), "tool_continuation", true, 9_000, 0);
+        }
+        observe_ledger_call(
+            Some(caching),
+            Some("m"),
+            "tool_continuation",
+            true,
+            9_000,
+            8_192,
+        );
+        // Small prompts never count.
+        observe_ledger_call(
+            Some("cache-probe-small-7c1"),
+            Some("m"),
+            "unknown",
+            true,
+            10,
+            0,
+        );
+        assert!(!cache_absence_measured(caching));
+        assert!(cache_absence_measured(silent));
+        assert!(!cache_absence_measured("cache-probe-small-7c1"));
     }
 
     /// An unrecognized counter key (typo, or a key from an unrelated area)

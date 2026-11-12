@@ -270,7 +270,8 @@ fn an_unknown_provider_still_gets_a_worst_case_rate() {
 fn estimated_spend_still_trips_the_ceiling() {
     let cfg = BudgetConfig::default();
 
-    // $12 of estimated task spend is past the $10 task hard ceiling.
+    // $12 of estimated task spend is past the $6 task hard ceiling
+    // (`BudgetConfig::default`: task $1/$3/$6, session $5/$12/$25).
     let verdict = budget_verdict_with_unpriced(12.0, 12.0, 40, &cfg);
     assert_eq!(
         verdict.band,
@@ -279,8 +280,9 @@ fn estimated_spend_still_trips_the_ceiling() {
     );
     assert_eq!(verdict.unpriced_calls, 40, "the estimate must stay flagged");
 
-    // And a gate is reachable the same way.
-    let verdict = budget_verdict_with_unpriced(6.0, 6.0, 12, &cfg);
+    // And a gate is reachable the same way: $4 sits between the $3 gate and
+    // the $6 hard ceiling.
+    let verdict = budget_verdict_with_unpriced(4.0, 4.0, 12, &cfg);
     assert_eq!(verdict.band, BudgetBand::Gate);
     assert!(verdict.needs_gate());
 }

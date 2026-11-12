@@ -3086,7 +3086,11 @@ impl SummonClient {
         // map is what selected this provider (an explicit param/recipe override is
         // the operator's deliberate call, not something to second-guess).
         if let Some(role) = role {
-            let supports_cache = provider.supports_cache_control().await;
+            // J3: `supports_cache_control` means "takes explicit cache
+            // markers"; a provider that caches automatically answers false
+            // yet caches. Warn only when this process MEASURED no caching.
+            let supports_cache = provider.supports_cache_control().await
+                || !crate::cost_router::routing_receipt::cache_absence_measured(&provider_name);
             if crate::cost_router::cache_guard_should_warn(
                 role,
                 role_provider_applied,

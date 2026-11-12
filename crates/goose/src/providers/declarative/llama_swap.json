@@ -2,7 +2,7 @@
   "name": "llama_swap",
   "engine": "openai",
   "display_name": "Llama Swap",
-  "description": "Local proxy that hot-swaps llama.cpp (and other) inference backends on demand via an OpenAI-compatible API.",
+  "description": "Local proxy that hot-swaps llama.cpp (and other) inference backends on demand via an OpenAI-compatible API. Billing is self-hosted (keyless local server, no per-token charge).",
   "api_key_env": "",
   "base_url": "${LLAMA_SWAP_HOST}/v1/chat/completions",
   "env_vars": [
@@ -16,7 +16,7 @@
     }
   ],
   "dynamic_models": true,
-  "cost_tier": "paid_api",
+  "cost_tier": "local_free",
   "models": [],
   "supports_streaming": true,
   "requires_auth": false,

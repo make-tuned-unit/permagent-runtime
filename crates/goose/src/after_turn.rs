@@ -274,7 +274,9 @@ pub fn scan_verify_positions(messages: &[Message]) -> VerifyPositions {
                 // "verify" is never miscounted as an edit.
                 if is_verify_tool_name(name) {
                     Some((id, Kind::Verify))
-                } else if is_code_mutation(name, req.tool_call.as_ref().ok()?.arguments.as_ref()) {
+                } else if crate::agents::nested_tool_evidence::is_host_nested_mutation(req)
+                    || is_code_mutation(name, req.tool_call.as_ref().ok()?.arguments.as_ref())
+                {
                     Some((id, Kind::Mutation))
                 } else {
                     None
@@ -287,6 +289,12 @@ pub fn scan_verify_positions(messages: &[Message]) -> VerifyPositions {
     for msg in messages {
         for content in &msg.content {
             index += 1;
+            if crate::agents::nested_tool_evidence::contains_uncertain_marker(std::slice::from_ref(
+                content,
+            )) {
+                positions.last_mutation = Some(index);
+                continue;
+            }
             let MessageContent::ToolResponse(resp) = content else {
                 continue;
             };
@@ -297,10 +305,15 @@ pub fn scan_verify_positions(messages: &[Message]) -> VerifyPositions {
             };
             match kind {
                 Kind::Mutation => {
-                    let succeeded = resp
-                        .tool_result
-                        .as_ref()
-                        .is_ok_and(|result| result.is_error != Some(true));
+                    // A write that left the file's bytes as they were
+                    // (`edit::is_no_change_result`) changed nothing: it is
+                    // neither a mutation to verify nor progress.
+                    let succeeded = resp.tool_result.as_ref().is_ok_and(|result| {
+                        result.is_error != Some(true)
+                            && !crate::agents::platform_extensions::developer::edit::is_no_change_result(
+                                result,
+                            )
+                    });
                     if succeeded {
                         positions.last_mutation = Some(index);
                     }
@@ -416,6 +429,328 @@ fn canonical_best_effort(path: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
+/// Shell-shaped tool names ([`shell_command_mutates_tree`] reads their
+/// `command` argument).
+fn is_shell_tool_name(name: &str) -> bool {
+    let base = name.rsplit("__").next().unwrap_or(name);
+    matches!(
+        base,
+        "shell" | "bash" | "execute_command" | "run_command" | "terminal"
+    )
+}
+
+/// `git` subcommands that rewrite tracked files or move HEAD. 2026-09-30
+/// (AH1) evidence: in django-11815 a worker made `migrations.test_writer`
+/// pass by rewriting existing tests, then reverted them with a shell
+/// `git checkout -- tests/`; the tool-name list above never saw the revert,
+/// so the earlier pass stayed credited to the clean head.
+const GIT_TREE_CHANGING_SUBCOMMANDS: &[&str] = &[
+    "checkout",
+    "restore",
+    "stash",
+    "reset",
+    "apply",
+    "revert",
+    "clean",
+    "merge",
+    "rebase",
+    "cherry-pick",
+    "am",
+    "switch",
+    "pull",
+    "rm",
+    "mv",
+];
+
+/// Split one shell command line into words per simple segment (quotes
+/// removed) and report whether an unquoted output redirection to a file
+/// appears. Not a shell parser: it only has to be right enough to tell a
+/// read-only inspection from a command that changes the tree, and errs
+/// toward "changes it".
+fn split_shell_segments(
+    command: &str,
+    worktree: Option<&std::path::Path>,
+) -> (Vec<Vec<String>>, bool) {
+    let chars: Vec<char> = command.chars().collect();
+    let mut segments: Vec<Vec<String>> = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    let mut redirects = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            } else if c == '\\' && q == '"' && i + 1 < chars.len() {
+                i += 1;
+                word.push(chars[i]);
+            } else {
+                word.push(c);
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '\'' | '"' => {
+                quote = Some(c);
+                in_word = true;
+            }
+            '\\' if i + 1 < chars.len() => {
+                i += 1;
+                word.push(chars[i]);
+                in_word = true;
+            }
+            c if c.is_whitespace() && c != '\n' => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+            }
+            ';' | '|' | '&' | '\n' | '(' | ')' => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+                if !words.is_empty() {
+                    segments.push(std::mem::take(&mut words));
+                }
+            }
+            '>' => {
+                // A file descriptor prefix (`2>`) is part of the redirection.
+                if in_word && word.chars().all(|d| d.is_ascii_digit()) {
+                    word.clear();
+                    in_word = false;
+                } else if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+                let mut j = i + 1;
+                if j < chars.len() && chars[j] == '>' {
+                    j += 1;
+                }
+                if j < chars.len() && chars[j] == '&' {
+                    // `2>&1`, `>&2`: descriptor duplication, no file.
+                    j += 1;
+                    while j < chars.len() && (chars[j].is_ascii_digit() || chars[j] == '-') {
+                        j += 1;
+                    }
+                    i = j;
+                    continue;
+                }
+                while j < chars.len() && chars[j].is_whitespace() && chars[j] != '\n' {
+                    j += 1;
+                }
+                let start = j;
+                while j < chars.len()
+                    && !chars[j].is_whitespace()
+                    && !matches!(chars[j], ';' | '|' | '&' | '<' | '>')
+                {
+                    j += 1;
+                }
+                let target: String = chars[start..j].iter().collect();
+                let target = target.trim_matches(|c| c == '"' || c == '\'');
+                // AJ2: a target outside the worktree cannot change it.
+                let scratch = target.starts_with("/dev/")
+                    || target.starts_with("/tmp/")
+                    || target.starts_with("/private/tmp/")
+                    || (target.starts_with('/')
+                        && worktree.is_some_and(|w| !std::path::Path::new(target).starts_with(w)));
+                if !scratch {
+                    redirects = true;
+                }
+                i = j;
+                continue;
+            }
+            _ => {
+                word.push(c);
+                in_word = true;
+            }
+        }
+        i += 1;
+    }
+    if in_word {
+        words.push(word);
+    }
+    if !words.is_empty() {
+        segments.push(words);
+    }
+    (segments, redirects)
+}
+
+/// Whether the shell command text `command` changes the working tree or
+/// HEAD: a tree-changing `git` subcommand ([`GIT_TREE_CHANGING_SUBCOMMANDS`],
+/// `commit --amend`), `rm`/`mv`/`cp`/`patch`/`tee`/`truncate`/`install`,
+/// `sed -i`/`perl -i`, or an output redirection to a file. Read-only
+/// inspection (`git status`, `git diff`, `cat`, `grep`, a test run) is not.
+/// 2026-09-30 (AH1): the sibling of [`is_mutating_tool_name`] for the
+/// tools that name no file themselves.
+pub fn shell_command_mutates_tree(command: &str) -> bool {
+    shell_command_mutates_tree_in(command, None)
+}
+
+/// [`shell_command_mutates_tree`] knowing the worktree: a redirection to an
+/// absolute path outside it is not a mutation. AJ2: this syntactic reading is
+/// only the fallback for a verify pass with no recorded tree hash
+/// ([`tree_content_hash`]).
+pub fn shell_command_mutates_tree_in(command: &str, worktree: Option<&std::path::Path>) -> bool {
+    let (segments, redirects) = split_shell_segments(command, worktree);
+    if redirects {
+        return true;
+    }
+    segments.iter().any(|words| segment_mutates_tree(words))
+}
+
+/// Whether `command` runs a `git` subcommand that can put the tree back as it
+/// was (`checkout`, `restore`, `stash`, `reset`, `switch`). Whether such a
+/// sequence ended with the tree restored cannot be judged from the text.
+pub fn shell_command_may_restore_tree(command: &str) -> bool {
+    let (segments, _) = split_shell_segments(command, None);
+    segments.iter().any(|words| {
+        let mut it = words.iter().skip_while(|w| w.as_str() != "git").skip(1);
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "-C" | "-c" | "--git-dir" | "--work-tree" => {
+                    it.next();
+                }
+                a if a.starts_with('-') => {}
+                sub => return matches!(sub, "checkout" | "restore" | "stash" | "reset" | "switch"),
+            }
+        }
+        false
+    })
+}
+
+/// AJ1: a hash of the worktree content at `dir`: `HEAD` plus the tracked diff
+/// against it (staged and unstaged, binary-safe). Untracked files do not
+/// count: the checkpoint sets them aside, so they never reach the reviewed
+/// diff. `None` when `dir` is not a git worktree or git fails. Read-only
+/// (`--no-optional-locks`).
+pub fn tree_content_hash(dir: &std::path::Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let git = |args: &[&str]| -> Option<Vec<u8>> {
+        let output = std::process::Command::new("git")
+            .arg("--no-optional-locks")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .ok()?;
+        output.status.success().then_some(output.stdout)
+    };
+    let head = git(&["rev-parse", "HEAD"])?;
+    let diff = git(&["diff", "HEAD", "--binary", "--no-ext-diff", "--no-color"])?;
+    let mut hasher = Sha256::new();
+    hasher.update(&head);
+    hasher.update(b"\0");
+    hasher.update(&diff);
+    Some(hex::encode(hasher.finalize()))
+}
+
+fn segment_mutates_tree(words: &[String]) -> bool {
+    let mut rest = words;
+    // Leading `VAR=value` assignments and command wrappers.
+    while let Some(first) = rest.first() {
+        let is_assignment = first.contains('=')
+            && !first.starts_with('-')
+            && first.split('=').next().is_some_and(|k| {
+                !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_')
+            });
+        if is_assignment
+            || matches!(
+                first.as_str(),
+                "sudo" | "env" | "command" | "time" | "nohup"
+            )
+        {
+            rest = &rest[1..];
+        } else {
+            break;
+        }
+    }
+    let Some(program) = rest.first() else {
+        return false;
+    };
+    let program = program.rsplit('/').next().unwrap_or(program);
+    let args = &rest[1..];
+    match program {
+        "rm" | "mv" | "cp" | "patch" | "tee" | "truncate" | "install" | "rsync" | "unlink" => true,
+        "sed" | "perl" | "gsed" => args.iter().any(|a| {
+            a == "--in-place"
+                || a.starts_with("--in-place=")
+                || a.starts_with("-i")
+                || (a.starts_with('-')
+                    && !a.starts_with("--")
+                    && a.len() <= 5
+                    && a[1..].chars().all(|c| c.is_ascii_alphabetic())
+                    && a.contains('i'))
+        }),
+        "git" => {
+            let mut it = args.iter().peekable();
+            while let Some(arg) = it.next() {
+                match arg.as_str() {
+                    "-C" | "-c" | "--git-dir" | "--work-tree" => {
+                        it.next();
+                    }
+                    a if a.starts_with('-') => {}
+                    sub => {
+                        let following: Vec<&str> = it.map(String::as_str).collect();
+                        return match sub {
+                            "commit" => following.iter().any(|a| *a == "--amend"),
+                            "stash" => {
+                                !matches!(following.first().copied(), Some("list") | Some("show"))
+                            }
+                            _ => GIT_TREE_CHANGING_SUBCOMMANDS.contains(&sub),
+                        };
+                    }
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// [`is_mutating_tool_name`] widened to the call's arguments: a shell-shaped
+/// tool whose `command` changes the tree ([`shell_command_mutates_tree`])
+/// mutates it too. The predicate for "was the tree changed after this
+/// point" where the tool name alone cannot say.
+pub fn is_mutating_tool_call(
+    name: &str,
+    arguments: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> bool {
+    is_mutating_tool_call_in(name, arguments, None)
+}
+
+/// [`is_mutating_tool_call`] knowing the worktree (see
+/// [`shell_command_mutates_tree_in`]).
+pub fn is_mutating_tool_call_in(
+    name: &str,
+    arguments: Option<&serde_json::Map<String, serde_json::Value>>,
+    worktree: Option<&std::path::Path>,
+) -> bool {
+    is_mutating_tool_name(name)
+        || (is_shell_tool_name(name)
+            && arguments
+                .and_then(|args| args.get("command"))
+                .and_then(|v| v.as_str())
+                .is_some_and(|c| shell_command_mutates_tree_in(c, worktree)))
+}
+
+/// The text an anti-gaming denial starts with. Mirrors
+/// `tool_monitor::GAMING_BLOCK_PREFIX` (private there); a test pins the two
+/// together through `trailing_gaming_denials`.
+pub(crate) const GAMING_BLOCK_TEXT_PREFIX: &str = "BLOCKED by the anti-gaming guard:";
+
+/// Whether a tool result is an anti-gaming denial ([`GAMING_BLOCK_TEXT_PREFIX`]).
+pub(crate) fn is_gaming_block_result(result: &rmcp::model::CallToolResult) -> bool {
+    result.content.first().is_some_and(|c| match &c.raw {
+        rmcp::model::RawContent::Text(t) => t.text.starts_with(GAMING_BLOCK_TEXT_PREFIX),
+        _ => false,
+    })
+}
+
 #[async_trait]
 impl AfterTurn for PrematureDoneGuard {
     fn name(&self) -> &'static str {
@@ -459,7 +794,32 @@ impl AfterTurn for PrematureDoneGuard {
             }
         }
         match outcome {
-            crate::cost_router::HoldOutcome::Allow => AfterTurnAction::Allow,
+            crate::cost_router::HoldOutcome::Allow => {
+                // 2026-09-29 (b3 forensics, pylint-4970): a genuine check
+                // that passes with the change reverted too proves nothing
+                // about the change. Same reply-loop hold accounting as the
+                // outcomes below; never parks, and never fires once the hold
+                // budget is spent (no room for another turn).
+                if ctx.prior_holds >= crate::cost_router::MAX_HOLDS
+                    || !crate::cost_router::review_gate::discrimination_rule_enabled()
+                {
+                    return AfterTurnAction::Allow;
+                }
+                match non_discriminating_finish(&scan_finish_evidence(ctx.messages)) {
+                    NonDiscriminatingFinish::Hold { inject } => {
+                        AfterTurnAction::Continue { inject }
+                    }
+                    NonDiscriminatingFinish::HoldsSpent => {
+                        tracing::info!(
+                            session_id = ctx.session_id,
+                            "finishing without discriminating evidence: the check passed with \
+                             the change reverted too and the hold budget is spent"
+                        );
+                        AfterTurnAction::Allow
+                    }
+                    NonDiscriminatingFinish::NotApplicable => AfterTurnAction::Allow,
+                }
+            }
             crate::cost_router::HoldOutcome::Hold { inject_plan, .. } => {
                 // X-verify-2: a vacuous pass is not "no verify at all" —
                 // `decide_hold`'s generic "run verify" text would be actively
@@ -524,6 +884,163 @@ fn vacuous_pass_park_reason(reason: Option<&str>) -> String {
     format!(
         "held twice without a real verify — the last verify PASSED, but {reason} — handing to \
          the Decision Inbox"
+    )
+}
+
+/// Most times one session is held for finishing on a check that passes with
+/// the change reverted too. Evidence (b3 forensics, pylint-4970): a worker's
+/// reproduction printed the same result before and after its edit, `verify`
+/// said so, and it finished anyway; one hold with a specific ask is enough to
+/// change course, a third cannot add information, so after two the worker may
+/// finish (the review side then records "landed without discriminating
+/// evidence").
+pub const MAX_DISCRIMINATION_HOLDS: usize = 2;
+
+/// Longest before/after comparison quoted in the hold text.
+pub const DISCRIMINATION_HOLD_QUOTE_MAX_CHARS: usize = 400;
+
+/// Opening sentence of the hold text; also how the guard recognises its own
+/// earlier holds in the conversation.
+const DISCRIMINATION_HOLD_OPENING: &str =
+    "Do not declare this done: the check you ran gave the same result with and without your change.";
+
+/// What the worker's transcript shows at the moment it tries to finish, for
+/// [`non_discriminating_finish`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FinishEvidence {
+    /// The record of the latest genuine (non-vacuous) verify pass.
+    pub record: Option<crate::agents::platform_extensions::developer::verify::VerificationRecord>,
+    /// A successful edit touched a source file of a known ecosystem.
+    pub executable_edit: bool,
+    /// The latest verify attempt was blocked by the environment.
+    pub environment_blocked: bool,
+    /// How many times this guard already held the session for this reason.
+    pub prior_discrimination_holds: usize,
+}
+
+/// What [`non_discriminating_finish`] decides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NonDiscriminatingFinish {
+    NotApplicable,
+    Hold {
+        inject: String,
+    },
+    /// Every genuine check is non-discriminating but the holds are spent: the
+    /// worker finishes without discriminating evidence.
+    HoldsSpent,
+}
+
+/// Pure: the transcript facts a finishing worker is judged on.
+pub fn scan_finish_evidence(messages: &[Message]) -> FinishEvidence {
+    use crate::agents::platform_extensions::developer::verify;
+    use crate::agents::platform_extensions::worktree_env::source_ecosystem_for_path;
+    use crate::conversation::message::{tool_requests_by_id, MessageContent};
+
+    let requests = tool_requests_by_id(messages.iter().flat_map(|msg| &msg.content));
+    let mut evidence = FinishEvidence::default();
+    for msg in messages {
+        for content in &msg.content {
+            match content {
+                MessageContent::Text(text)
+                    if msg.role == rmcp::model::Role::User
+                        && text.text.contains(DISCRIMINATION_HOLD_OPENING) =>
+                {
+                    evidence.prior_discrimination_holds += 1;
+                }
+                MessageContent::ToolResponse(resp) => {
+                    let Some(call) = requests
+                        .get(resp.id.as_str())
+                        .and_then(|req| req.tool_call.as_ref().ok())
+                    else {
+                        continue;
+                    };
+                    let Ok(result) = resp.tool_result.as_ref() else {
+                        continue;
+                    };
+                    if crate::agents::platform_extensions::orchestrator::is_verify_tool_name(
+                        call.name.as_ref(),
+                    ) {
+                        let verdict = result
+                            .structured_content
+                            .as_ref()
+                            .and_then(|v| v.get("verdict"))
+                            .and_then(|v| v.as_str());
+                        evidence.environment_blocked = verdict == Some("environment");
+                        if verify::is_genuine_pass(result) {
+                            evidence.record = verify::verification_record(result);
+                        }
+                    } else if is_mutating_tool_name(call.name.as_ref())
+                        && result.is_error != Some(true)
+                        && !crate::agents::platform_extensions::developer::edit::is_no_change_result(
+                            result,
+                        )
+                    {
+                        let path = call.arguments.as_ref().and_then(|args| {
+                            args.get("path")
+                                .or_else(|| args.get("file_path"))
+                                .and_then(|v| v.as_str())
+                        });
+                        if path.is_some_and(|p| source_ecosystem_for_path(p).is_some()) {
+                            evidence.executable_edit = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    evidence
+}
+
+/// Pure: whether a worker about to finish is held because every genuine check
+/// in its latest verification is KNOWN not to discriminate (it passes with the
+/// change reverted too) and none is known to. A comparison that could not be
+/// run (`not tested`) never holds; nor does a diff without executable code or
+/// a blocked environment.
+pub fn non_discriminating_finish(evidence: &FinishEvidence) -> NonDiscriminatingFinish {
+    use crate::agents::platform_extensions::developer::verify::Discriminates;
+
+    let Some(record) = evidence.record.as_ref() else {
+        return NonDiscriminatingFinish::NotApplicable;
+    };
+    if !evidence.executable_edit || evidence.environment_blocked {
+        return NonDiscriminatingFinish::NotApplicable;
+    }
+    let mut genuine = record
+        .checks
+        .iter()
+        .filter(|c| c.counts_as_exercising_ignoring_discrimination())
+        .peekable();
+    if genuine.peek().is_none() || !genuine.all(|c| c.discriminates == Discriminates::No) {
+        return NonDiscriminatingFinish::NotApplicable;
+    }
+    if evidence.prior_discrimination_holds >= MAX_DISCRIMINATION_HOLDS {
+        return NonDiscriminatingFinish::HoldsSpent;
+    }
+    NonDiscriminatingFinish::Hold {
+        inject: non_discriminating_hold_text(&record.non_discriminating_comparison()),
+    }
+}
+
+/// The hold text: what was observed, and the one thing asked.
+fn non_discriminating_hold_text(comparison: &str) -> String {
+    let comparison = comparison.trim();
+    let quoted = if comparison.is_empty() {
+        String::new()
+    } else if comparison.chars().count() > DISCRIMINATION_HOLD_QUOTE_MAX_CHARS {
+        let cut: String = comparison
+            .chars()
+            .take(DISCRIMINATION_HOLD_QUOTE_MAX_CHARS)
+            .collect();
+        format!(" Observed: {cut}…")
+    } else {
+        format!(" Observed: {comparison}")
+    };
+    format!(
+        "{DISCRIMINATION_HOLD_OPENING}{quoted} Name one observable (an output, a return value or \
+         an exit code) that differs because of your change and show it failing before and \
+         passing after, or reconsider whether the change is in the right place: find where the \
+         reported behaviour is actually produced."
     )
 }
 
@@ -1533,7 +2050,12 @@ impl AfterTurn for ReviewerMandate {
     }
 
     fn is_enabled(&self) -> bool {
+        // X3: under filter-based acceptance the reviewer is one scoring round
+        // run by the landing step on the finished candidate; a second,
+        // worker-summoned review would double its cost and, when it cannot
+        // be funded, park a turn that the filters could have judged.
         Self::enabled_by_config()
+            && !crate::agents::platform_extensions::acceptance_landing::filters_mode()
     }
 
     async fn after_turn(&self, ctx: &AfterTurnContext<'_>) -> AfterTurnAction {
@@ -2518,11 +3040,21 @@ fn turn_tool_call_succeeded(messages: &[Message], names: &[&str]) -> bool {
 /// real and independent of what triggers the free-text turns in the first
 /// place — it fires identically for any repeated free-text ending, billing
 /// failure or otherwise.
+///
+/// Only agent-visible messages are model turns. A host-journaled
+/// `Role::Assistant` message the model never saw — the CLI's startup
+/// failover notice (`with_system_notification`, `MessageMetadata::
+/// user_only`) — is skipped like a user message: it neither counts as a
+/// strike nor, if it carried a tool call, resets the streak. Without this,
+/// that notice turned the coordinator's first real free-text turn into a
+/// second strike and parked it with no nudge. Host-projected nested tool
+/// evidence is unaffected: `nested_tool_evidence::expand_messages` appends
+/// it to the original (agent-visible) message and keeps its metadata.
 fn consecutive_free_text_coordinator_turns(messages: &[Message]) -> u8 {
     use crate::conversation::message::MessageContent;
     let mut count: u8 = 0;
     for msg in messages.iter().rev() {
-        if msg.role != rmcp::model::Role::Assistant {
+        if msg.role != rmcp::model::Role::Assistant || !msg.is_agent_visible() {
             continue;
         }
         let has_tool_call = msg
@@ -3363,6 +3895,1397 @@ pub fn turn_budget_nudge_applies(
     max_turns.is_some() && matches!(session_type, crate::session::SessionType::SubAgent)
 }
 
+// ── Progress-gated turn budget for dispatched goal workers (2026-09-28) ─────
+//
+// A flat 25-turn cap cut off every worker in our ledger that reached it while
+// its edits were still in progress (first edits landed on turns 10–22; 2 of
+// the 4 capped attempts lost all their work), and a restart re-pays far more
+// orientation than the turns it saved. The soft budget now only triggers a
+// progress check: a worker that edited or passed a check recently keeps going
+// in blocks up to a hard backstop; one that did neither stops as `stalled`.
+// Failed runs cost ~4x successful ones and mostly go wrong early, so the stop
+// is keyed on stalling, not on a bigger number.
+
+/// Turns granted per extension once the soft budget is reached. Small enough
+/// that a worker which stops progressing is re-checked soon (two checks fit
+/// between the default soft budget and the knee past 30 steps where success
+/// for the measured model class levels off), large enough to finish an edit
+/// that was in flight at the check.
+pub const TURN_EXTENSION_BLOCK: u32 = 10;
+
+/// How many of the most recent turns must show progress for an extension.
+/// Our capped attempts all had an edit within their last few turns; a
+/// worker with no edit or passing check in six turns is re-reading, which is
+/// the stall shape the extension must not pay for.
+pub const PROGRESS_WINDOW_TURNS: u32 = 6;
+
+/// X5c (DAG X, worker loop; b10: 20 of 61 attempts ended `stalled`, and
+/// several already held the right fix untested and uncommitted — astropy-14309,
+/// sphinx-9230, pytest-5631): turns granted once, at a stalled progress check,
+/// to a worker that has changed files, so it can run one check, commit and
+/// report instead of being cut off. Never carries past the backstop.
+pub const WRAP_UP_TURNS: u32 = 3;
+
+/// Lane E2b (b28, sphinx-8056: 14 of the first 25 turns went on environment
+/// shims, then the progress check found no edit): at most this many turns
+/// spent on a legacy-environment error (`TurnProgress::env_repair`) do not
+/// count toward the turn limit. A hard ceiling: a worker that keeps hitting
+/// such errors past it is spending its budget like any other.
+pub const ENV_REPAIR_EXEMPT_TURNS: u32 = 8;
+
+/// The turn after which a goal worker that has not changed any file is told
+/// to start. Ledger: first edits landed on turns 10, 15, 16, 20, 22 (and 18
+/// on 2026-09-28) — the orientation this nudge is meant to cut short.
+/// Published guidance supports a first-edit nudge around turn 8–10.
+pub const FIRST_EDIT_NUDGE_TURN: u32 = 8;
+
+/// What one completed turn showed, read from that turn's own messages.
+/// Injected notices are plain user text, never tool results, so they can
+/// never count as progress.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TurnProgress {
+    /// A file-writing tool call ([`is_mutating_tool_name`]) succeeded.
+    pub mutated: bool,
+    /// A verify call returned an authoritative, non-vacuous pass.
+    pub verified: bool,
+    /// The runaway-loop guard blocked a call this turn.
+    pub guard_blocked: bool,
+    /// Lane E2b: a tool result showed a legacy-environment error
+    /// (`worktree_env::has_legacy_env_signature`) and the turn changed no
+    /// file and passed no check: a turn spent on the environment.
+    pub env_repair: bool,
+    /// H4 (2026-11-06, GetLadle GL-1): a `shell` `git commit` recorded a new
+    /// commit this turn ([`shell_commit_succeeded`]). Only set for real
+    /// (unfenced) work ([`turn_progress_for_worker`]); a benchmark run never
+    /// sets it.
+    pub committed: bool,
+}
+
+/// Classify one turn's messages. Reuses [`scan_verify_positions`] (the same
+/// mutation/verify classification the premature-done guard uses) and the
+/// runaway-loop guard's own block recognition.
+pub fn turn_progress(messages: &[Message]) -> TurnProgress {
+    turn_progress_with_shell_runs(messages, None, &mut std::collections::HashSet::new())
+}
+
+/// [`turn_progress`], reading this turn's `shell` results in `dir` (the
+/// worker's worktree) and counting a recognised test run that passed as
+/// verification progress (`developer::verify::shell_run_counts_as_verification_progress`).
+/// `seen` holds the progress keys (`ShellObservedEvidence::progress_key`)
+/// already counted in this session: the same command with the same result,
+/// re-run on a later turn, counts once.
+pub fn turn_progress_with_shell_runs(
+    messages: &[Message],
+    dir: Option<&std::path::Path>,
+    seen: &mut std::collections::HashSet<String>,
+) -> TurnProgress {
+    turn_progress_for_worker(messages, dir, seen, false)
+}
+
+/// [`turn_progress_with_shell_runs`] for a goal worker. H4 (2026-11-06,
+/// GetLadle GL-1: an attempt ended "stalled: stopped at a progress check"
+/// after a complete, committed 25-file change): with `real_work`
+/// ([`real_work_progress_rules`], i.e. outside benchmark protocol) two more
+/// things count as progress — a recognised check run through the shell that
+/// exited 0 with nothing failed even when its output has no parsable test
+/// summary (a project check script printing `ALL PASS`), and a `git commit`
+/// that recorded a new commit. Both count once per command and result
+/// (`seen`), so re-running the same check is not paid for again. With
+/// `real_work` false this is exactly the previous rule.
+pub fn turn_progress_for_worker(
+    messages: &[Message],
+    dir: Option<&std::path::Path>,
+    seen: &mut std::collections::HashSet<String>,
+    real_work: bool,
+) -> TurnProgress {
+    let positions = scan_verify_positions(messages);
+    // A file-writing call counts only when the file's bytes actually changed:
+    // `scan_verify_positions` already drops a successful "no change" result
+    // (`developer::edit::is_no_change_result`).
+    let mutated = positions.last_mutation.is_some();
+    // Every signal that proves this turn checked the work: a genuine verify
+    // pass, or (2026-09-29, M3) a recognised test run through the shell that
+    // passed and has not been counted before.
+    let verify_passed = positions.last_verify.is_some() && !positions.vacuous_pass;
+    let shell_verified = shell_runs_count_as_progress(messages, dir, seen, real_work);
+    let verified = verify_passed || shell_verified;
+    let committed = real_work && shell_commits_count_as_progress(messages, seen);
+    TurnProgress {
+        mutated,
+        verified,
+        guard_blocked: crate::tool_monitor::messages_contain_guard_block(messages),
+        env_repair: !mutated && !verified && !committed && messages_show_legacy_env_error(messages),
+        committed,
+    }
+}
+
+/// H4 (2026-11-06): whether the real-work progress rules apply — off under
+/// benchmark protocol (`PERMAGENT_WORKER_READ_FENCE` or
+/// `PERMAGENT_WORKER_NETWORK_FENCE` on), so a fenced run's progress check
+/// and its stop are exactly what they were.
+pub fn real_work_progress_rules() -> bool {
+    !(crate::security::write_jail::read_fence_enabled()
+        || crate::agents::platform_extensions::developer::shell::network_fence_enabled())
+}
+
+/// A `git commit` summary line: `[branch abc1234] subject`.
+static GIT_COMMIT_SUMMARY_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?m)^\[[^\]\n]+ [0-9a-f]{7,40}\] ").expect("valid regex")
+});
+
+/// H4 (2026-11-06): whether a shell call recorded a commit: its command runs
+/// `git commit` (not `--dry-run`), it exited 0, and git printed the new
+/// commit's summary line. "Nothing to commit" exits 1 and prints none, so a
+/// commit that recorded nothing never counts.
+pub fn shell_commit_succeeded(command: &str, exit_code: Option<i32>, output: &str) -> bool {
+    if exit_code != Some(0) || !GIT_COMMIT_SUMMARY_RE.is_match(output) {
+        return false;
+    }
+    let (segments, _) = split_shell_segments(command, None);
+    segments.iter().any(|words| {
+        let mut it = words
+            .iter()
+            .skip_while(|w| w.rsplit('/').next() != Some("git"))
+            .skip(1);
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "-C" | "-c" | "--git-dir" | "--work-tree" => {
+                    it.next();
+                }
+                a if a.starts_with('-') => {}
+                sub => return sub == "commit" && !it.any(|a| a == "--dry-run"),
+            }
+        }
+        false
+    })
+}
+
+/// One `shell` call's command, exit status and combined output, read from
+/// its request and result; `None` for any other tool or a call without a
+/// command.
+fn shell_call_parts(
+    call: &rmcp::model::CallToolRequestParams,
+    result: &rmcp::model::CallToolResult,
+) -> Option<(String, Option<i32>, String)> {
+    let base = call.name.rsplit("__").next().unwrap_or(call.name.as_ref());
+    if base != "shell" {
+        return None;
+    }
+    let command = call
+        .arguments
+        .as_ref()
+        .and_then(|args| args.get("command"))
+        .and_then(|v| v.as_str())?;
+    let structured = result.structured_content.as_ref();
+    let exit_code = structured
+        .and_then(|s| s.get("exit_code"))
+        .and_then(|c| c.as_i64())
+        .map(|c| c as i32);
+    let output = match structured {
+        Some(s) => format!(
+            "{}\n{}",
+            s.get("stdout").and_then(|v| v.as_str()).unwrap_or(""),
+            s.get("stderr").and_then(|v| v.as_str()).unwrap_or("")
+        ),
+        None => result
+            .content
+            .iter()
+            .filter_map(|c| c.as_text().map(|t| t.text.clone()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    Some((command.to_string(), exit_code, output))
+}
+
+/// H4: whether a shell commit in `messages` is new to `seen` (keyed on the
+/// commit's summary line, so the same commit shown again counts once).
+fn shell_commits_count_as_progress(
+    messages: &[Message],
+    seen: &mut std::collections::HashSet<String>,
+) -> bool {
+    use crate::conversation::message::{tool_requests_by_id, MessageContent};
+    let requests = tool_requests_by_id(messages.iter().flat_map(|msg| &msg.content));
+    let mut counted = false;
+    for content in messages.iter().flat_map(|msg| &msg.content) {
+        let MessageContent::ToolResponse(resp) = content else {
+            continue;
+        };
+        let Some(call) = requests
+            .get(resp.id.as_str())
+            .and_then(|req| req.tool_call.as_ref().ok())
+        else {
+            continue;
+        };
+        let Ok(result) = resp.tool_result.as_ref() else {
+            continue;
+        };
+        let Some((command, exit_code, output)) = shell_call_parts(call, result) else {
+            continue;
+        };
+        if !shell_commit_succeeded(&command, exit_code, &output) {
+            continue;
+        }
+        let summary = GIT_COMMIT_SUMMARY_RE
+            .find(&output)
+            .and_then(|m| output.get(m.start()..).and_then(|rest| rest.lines().next()))
+            .unwrap_or_default()
+            .to_string();
+        if seen.insert(format!("commit\n{summary}")) {
+            counted = true;
+        }
+    }
+    counted
+}
+
+/// H4 (2026-11-06): a shell-observed check run that passed, for real work:
+/// it exited 0, nothing failed, and a parsed summary (when there is one)
+/// shows passing tests — a parsed summary with nothing passed is vacuous.
+fn shell_check_passed(
+    evidence: &crate::agents::platform_extensions::developer::verify::ShellObservedEvidence,
+) -> bool {
+    use crate::agents::platform_extensions::developer::verify::FailureAttribution;
+    evidence.exit_code == Some(0)
+        && evidence.attribution == FailureAttribution::None
+        && evidence
+            .counts
+            .as_ref()
+            .is_none_or(|c| c.passed > 0 && c.failed == 0 && c.errors == 0)
+}
+
+/// H4 (2026-11-06, GetLadle GL-1): whether the transcript shows a finished,
+/// checked change — a shell `git commit` after the last file change, and the
+/// latest check since that change (a genuine `verify` pass, or a passing
+/// shell-observed check run, [`shell_check_passed`]) passed. Any later edit
+/// or failing check clears it. The caller also confirms the worktree has
+/// nothing uncommitted ([`worktree_is_clean`]).
+pub fn finished_candidate(messages: &[Message], dir: Option<&std::path::Path>) -> bool {
+    use crate::agents::platform_extensions::developer::verify;
+    use crate::conversation::message::{tool_requests_by_id, MessageContent};
+    let requests = tool_requests_by_id(messages.iter().flat_map(|msg| &msg.content));
+    let mut last_edit: Option<usize> = None;
+    let mut last_commit: Option<usize> = None;
+    // The latest check since the last edit; `Some(true)`: it passed.
+    let mut latest_check: Option<bool> = None;
+    let mut index = 0usize;
+    for content in messages.iter().flat_map(|msg| &msg.content) {
+        index += 1;
+        if crate::agents::nested_tool_evidence::contains_uncertain_marker(std::slice::from_ref(
+            content,
+        )) {
+            // Same reading as `scan_verify_positions`: an uncertain nested
+            // change is a change.
+            last_edit = Some(index);
+            latest_check = None;
+            continue;
+        }
+        let MessageContent::ToolResponse(resp) = content else {
+            continue;
+        };
+        let Some(request) = requests.get(resp.id.as_str()) else {
+            continue;
+        };
+        let Ok(call) = request.tool_call.as_ref() else {
+            continue;
+        };
+        let Ok(result) = resp.tool_result.as_ref() else {
+            continue;
+        };
+        let name = call.name.as_ref();
+        if crate::agents::platform_extensions::orchestrator::is_verify_tool_name(name) {
+            let verdict = result
+                .structured_content
+                .as_ref()
+                .and_then(|v| v.get("verdict"))
+                .and_then(|v| v.as_str());
+            if verify::is_genuine_pass(result) {
+                latest_check = Some(true);
+            } else if verdict == Some("fail") {
+                latest_check = Some(false);
+            }
+        } else if let Some((command, exit_code, output)) = shell_call_parts(call, result) {
+            // Within one command: its edits, then its checks, then its commit
+            // (`sed -i … && npm test && git commit -am …`).
+            if exit_code == Some(0) && shell_command_mutates_tree_in(&command, dir) {
+                last_edit = Some(index);
+                latest_check = None;
+            }
+            if let Some(evidence) = verify::observe_shell_run(&command, exit_code, &output, dir) {
+                if shell_check_passed(&evidence) {
+                    latest_check = Some(true);
+                } else if evidence.attribution != verify::FailureAttribution::Environment {
+                    latest_check = Some(false);
+                }
+            }
+            if shell_commit_succeeded(&command, exit_code, &output) {
+                last_commit = Some(index);
+            }
+        } else if (crate::agents::nested_tool_evidence::is_host_nested_mutation(request)
+            || is_mutating_tool_name(name))
+            && result.is_error != Some(true)
+            && !crate::agents::platform_extensions::developer::edit::is_no_change_result(result)
+        {
+            last_edit = Some(index);
+            latest_check = None;
+        }
+    }
+    // `>=`: a `git commit --amend` is itself a tree change and a commit.
+    last_edit.is_some_and(|edit| last_commit.is_some_and(|commit| commit >= edit))
+        && latest_check == Some(true)
+}
+
+/// H4 (2026-11-06): whether `dir`'s worktree has nothing uncommitted
+/// (`git status --porcelain` prints nothing). `false` when git fails.
+pub async fn worktree_is_clean(dir: &std::path::Path) -> bool {
+    tokio::process::Command::new("git")
+        .arg("--no-optional-locks")
+        .arg("-C")
+        .arg(dir)
+        .args(["status", "--porcelain"])
+        .output()
+        .await
+        .is_ok_and(|out| out.status.success() && out.stdout.iter().all(u8::is_ascii_whitespace))
+}
+
+/// Lane E2b: whether any tool result in `messages` carries one of the
+/// legacy-environment signatures (no `pkg_resources`, `jinja2.Markup` gone…).
+fn messages_show_legacy_env_error(messages: &[Message]) -> bool {
+    use crate::agents::platform_extensions::worktree_env::has_legacy_env_signature;
+    use crate::conversation::message::MessageContent;
+    messages
+        .iter()
+        .flat_map(|msg| &msg.content)
+        .filter_map(|content| match content {
+            MessageContent::ToolResponse(resp) => resp.tool_result.as_ref().ok(),
+            _ => None,
+        })
+        .any(|result| {
+            let structured = result.structured_content.as_ref().is_some_and(|s| {
+                ["stdout", "stderr"].iter().any(|key| {
+                    s.get(*key)
+                        .and_then(|v| v.as_str())
+                        .is_some_and(has_legacy_env_signature)
+                })
+            });
+            structured
+                || result
+                    .content
+                    .iter()
+                    .filter_map(|c| c.as_text())
+                    .any(|t| has_legacy_env_signature(&t.text))
+        })
+}
+
+/// 2026-09-29 (b1 forensics, sympy-14711): the notice a goal worker stops
+/// with when the run's wall clock is nearly spent and it already has a
+/// verified candidate: a file change with a genuine verify pass after the
+/// last one. `remaining` is the run's remaining wall (`None`: an unbounded
+/// run, never stopped); below `reserve` no new turn starts, and the attempt
+/// ends normally so its work is checkpointed, reviewed and landed. `None`
+/// when the worker should keep going.
+pub fn land_before_wall_stop(
+    messages: &[Message],
+    remaining: Option<std::time::Duration>,
+    reserve: std::time::Duration,
+) -> Option<String> {
+    let remaining = remaining.filter(|remaining| *remaining < reserve)?;
+    wall_reserve_stop_notice(messages, remaining, reserve)
+}
+
+/// r53 (2026-11-10): whether this attempt has changed a file — the attempt
+/// [`land_before_wall_stop`] stops at the reserve, and whose in-flight model
+/// call the agent bounds by the reserve too (`agents::agent::turn_call_wall`).
+pub fn attempt_holds_change(messages: &[Message]) -> bool {
+    scan_verify_positions(messages).last_mutation.is_some()
+}
+
+/// The notice an attempt holding a change stops with at the run's wall
+/// reserve, verified or not (`None`: no change, nothing to stop for). Shared
+/// by the between-turn stop ([`land_before_wall_stop`]) and (r53, 2026-11-10)
+/// a model call cut mid-flight at the reserve.
+pub fn wall_reserve_stop_notice(
+    messages: &[Message],
+    remaining: std::time::Duration,
+    reserve: std::time::Duration,
+) -> Option<String> {
+    let positions = scan_verify_positions(messages);
+    let verified_candidate = positions.last_mutation.is_some()
+        && positions.last_verify.is_some()
+        && !positions.unverified_edits();
+    if verified_candidate {
+        return Some(format!(
+            "Stopping here: the run has {}s of wall clock left, less than the {}s kept for \
+             review and landing, and this attempt has a verified change. It goes to review and \
+             landing as it stands.",
+            remaining.as_secs(),
+            reserve.as_secs()
+        ));
+    }
+    // 2026-10-22 (W2 django-12262): the landing tail applies to an UNVERIFIED
+    // change too. The worker had edited and could not verify in time; letting
+    // it run on spent the tail, and review and landing were killed by the run
+    // ceiling with a reviewer-approved (0.5) candidate. Any file change inside
+    // the tail goes to review and landing as it stands: an unverified
+    // candidate the pipeline can still judge beats one the ceiling kills.
+    positions.last_mutation.is_some().then(|| {
+        format!(
+            "Stopping here: the run has {}s of wall clock left, less than the {}s kept for \
+             review and landing. This attempt's change is not verified yet; it goes to \
+             review and landing as it stands rather than being cut off by the run's ceiling.",
+            remaining.as_secs(),
+            reserve.as_secs()
+        )
+    })
+}
+
+/// Whether any `shell` result in `messages` is a recognised test run that
+/// counts as verification progress and whose progress key is new to `seen`
+/// (every new key is recorded). H4 (2026-11-06): with `real_work`, a
+/// recognised check that passed without a parsable summary
+/// ([`shell_check_passed`]) counts too.
+fn shell_runs_count_as_progress(
+    messages: &[Message],
+    dir: Option<&std::path::Path>,
+    seen: &mut std::collections::HashSet<String>,
+    real_work: bool,
+) -> bool {
+    use crate::agents::platform_extensions::developer::verify;
+    use crate::conversation::message::{tool_requests_by_id, MessageContent};
+    let requests = tool_requests_by_id(messages.iter().flat_map(|msg| &msg.content));
+    let mut counted = false;
+    for msg in messages {
+        for content in &msg.content {
+            let MessageContent::ToolResponse(resp) = content else {
+                continue;
+            };
+            let Some(request) = requests.get(resp.id.as_str()) else {
+                continue;
+            };
+            let Ok(call) = request.tool_call.as_ref() else {
+                continue;
+            };
+            let Ok(result) = resp.tool_result.as_ref() else {
+                continue;
+            };
+            let Some((command, exit_code, output)) = shell_call_parts(call, result) else {
+                continue;
+            };
+            let Some(evidence) = verify::observe_shell_run(&command, exit_code, &output, dir)
+            else {
+                continue;
+            };
+            if !(verify::shell_observed_counts_as_progress(&evidence)
+                || (real_work && shell_check_passed(&evidence)))
+            {
+                continue;
+            }
+            if seen.insert(evidence.progress_key()) {
+                counted = true;
+            }
+        }
+    }
+    counted
+}
+
+impl TurnProgress {
+    /// Whether this turn moved the work forward: a real file change, a
+    /// genuine passing check, or (H4, real work only) a new commit.
+    pub fn is_progress(&self) -> bool {
+        self.mutated || self.verified || self.committed
+    }
+}
+
+/// Why a run stopped at its turn limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnStop {
+    /// The hard limit was reached — a non-extendable cap, or the backstop
+    /// while the worker was still progressing.
+    Cap,
+    /// The worker reached a progress check without recent progress.
+    Stalled,
+    /// H4 (2026-11-06, GetLadle GL-1): the worker reached a check without
+    /// recent progress, or the backstop, holding a finished change — committed
+    /// after its last edit, the latest check since then passed, nothing left
+    /// uncommitted ([`WorkerTurnBudget::note_finished_candidate`]). Not a
+    /// failure: the run ends normally and the change goes to review and
+    /// landing as it stands.
+    Finished,
+}
+
+/// The decision taken when a run reaches its current turn limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnLimitVerdict {
+    /// Keep going: `used` turns are done, the limit is now `new_limit`.
+    Extend {
+        used: u32,
+        new_limit: u32,
+    },
+    Stop(TurnStop),
+}
+
+/// The reply loop's turn budget. With no backstop it is exactly the old flat
+/// cap (every non-worker session, and any caller-set explicit limit).
+#[derive(Debug, Clone)]
+pub struct WorkerTurnBudget {
+    limit: u32,
+    backstop: Option<u32>,
+    nudges_apply: bool,
+    last_progress_turn: Option<u32>,
+    last_guard_block_turn: Option<u32>,
+    has_mutated: bool,
+    first_edit_nudged: bool,
+    soft_notice_given: bool,
+    /// X5c: a wrap-up extension has been granted (at most one per run).
+    wrap_up_given: bool,
+    /// X5c: the wrap-up was granted but its notice has not been taken yet.
+    wrap_up_notice_pending: bool,
+    decided_limit: Option<u32>,
+    stop: Option<TurnStop>,
+    /// E2b: turns exempted from the limit so far (at most
+    /// [`ENV_REPAIR_EXEMPT_TURNS`]).
+    env_repair_exempt: u32,
+    /// H4: the loop's latest reading of whether the worker holds a finished
+    /// change ([`finished_candidate`] and a clean worktree).
+    finished_candidate: bool,
+}
+
+impl WorkerTurnBudget {
+    /// `backstop`: `Some` only for a dispatched goal worker whose budget is
+    /// extendable; clamped up to `max_turns`. `nudges_apply`:
+    /// [`turn_budget_nudge_applies`].
+    pub fn new(max_turns: u32, backstop: Option<u32>, nudges_apply: bool) -> Self {
+        Self {
+            limit: max_turns,
+            backstop: backstop.map(|b| b.max(max_turns)),
+            nudges_apply,
+            last_progress_turn: None,
+            last_guard_block_turn: None,
+            has_mutated: false,
+            first_edit_nudged: false,
+            soft_notice_given: false,
+            wrap_up_given: false,
+            wrap_up_notice_pending: false,
+            decided_limit: None,
+            stop: None,
+            env_repair_exempt: 0,
+            finished_candidate: false,
+        }
+    }
+
+    /// H4 (2026-11-06): record, before a decision, whether the worker holds a
+    /// finished change. The loop only ever sets it for real (unfenced) work.
+    pub fn note_finished_candidate(&mut self, finished: bool) {
+        self.finished_candidate = finished;
+    }
+
+    /// E2b: how many environment-repair turns were exempted from the limit;
+    /// for the attempt's receipt.
+    pub fn env_repair_exempt_turns(&self) -> u32 {
+        self.env_repair_exempt
+    }
+
+    /// The current turn limit.
+    pub fn limit(&self) -> u32 {
+        self.limit
+    }
+
+    /// The limit the final "commit now" nudge counts down to.
+    pub fn hard_limit(&self) -> u32 {
+        self.backstop.unwrap_or(self.limit)
+    }
+
+    /// Whether the soft budget can be extended at all.
+    pub fn is_extendable(&self) -> bool {
+        self.backstop.is_some()
+    }
+
+    /// Record what completed turn `turn` (1-based) showed.
+    /// Whether any turn so far changed a file.
+    pub fn has_mutated(&self) -> bool {
+        self.has_mutated
+    }
+
+    pub fn record_turn(&mut self, turn: u32, progress: TurnProgress) {
+        // E2b: an environment-repair turn is not paid for: the limit and
+        // backstop move out by one, up to the ceiling. Only a goal worker
+        // (an extendable, nudged budget) is given this; a flat cap is not.
+        if progress.env_repair
+            && self.nudges_apply
+            && self.backstop.is_some()
+            && self.env_repair_exempt < ENV_REPAIR_EXEMPT_TURNS
+        {
+            self.env_repair_exempt += 1;
+            self.limit += 1;
+            if let Some(backstop) = self.backstop.as_mut() {
+                *backstop += 1;
+            }
+        }
+        if progress.is_progress() {
+            self.last_progress_turn = Some(turn);
+        }
+        if progress.mutated {
+            self.has_mutated = true;
+        }
+        if progress.guard_blocked {
+            self.last_guard_block_turn = Some(turn);
+        }
+    }
+
+    /// Whether to fingerprint the worktree at the end of `turn` (`0`: before
+    /// the first turn), given whether a baseline is already held for the
+    /// next check. The first turn inside the progress window before that
+    /// check takes it, so a change made by a shell command (which
+    /// [`is_mutating_tool_name`] cannot see) inside the window still counts
+    /// as progress. "First turn inside", not "exactly one window before":
+    /// a soft budget no larger than the window, or a last block the
+    /// backstop cut shorter than the window, would otherwise never get a
+    /// baseline, and a worker progressing only through the shell would be
+    /// read as stalled. Call it after the turn's limit decision.
+    pub fn wants_worktree_baseline(&self, turn: u32, has_baseline: bool) -> bool {
+        self.backstop.is_some()
+            && !has_baseline
+            && turn < self.limit
+            && turn + PROGRESS_WINDOW_TURNS >= self.limit
+    }
+
+    /// Progress within the last [`PROGRESS_WINDOW_TURNS`] of `completed`
+    /// turns, with no runaway-loop block in that window.
+    pub fn progressing(&self, completed: u32, worktree_changed: bool) -> bool {
+        let window_start = completed.saturating_sub(PROGRESS_WINDOW_TURNS) + 1;
+        let recent = |turn: Option<u32>| turn.is_some_and(|t| t >= window_start);
+        (recent(self.last_progress_turn) || worktree_changed) && !recent(self.last_guard_block_turn)
+    }
+
+    /// Whether the current limit has been reached and not yet decided.
+    pub fn needs_decision(&self, turns_taken: u32) -> bool {
+        turns_taken >= self.limit && self.decided_limit != Some(self.limit)
+    }
+
+    /// Decide at the limit, after `completed` turns.
+    pub fn decide_at_limit(&mut self, completed: u32, worktree_changed: bool) -> TurnLimitVerdict {
+        self.decided_limit = Some(self.limit);
+        let verdict = match self.backstop {
+            None => TurnLimitVerdict::Stop(TurnStop::Cap),
+            Some(backstop) => {
+                let progressing = self.progressing(completed, worktree_changed);
+                if self.finished_candidate && (completed >= backstop || !progressing) {
+                    // H4 (2026-11-06, GetLadle GL-1): a committed, checked
+                    // change is a finished result, not a stall and not an
+                    // unfinished cap. A worker still looping without one keeps
+                    // every stop below.
+                    TurnLimitVerdict::Stop(TurnStop::Finished)
+                } else if completed >= backstop {
+                    TurnLimitVerdict::Stop(if progressing {
+                        TurnStop::Cap
+                    } else {
+                        TurnStop::Stalled
+                    })
+                } else if progressing {
+                    TurnLimitVerdict::Extend {
+                        used: completed,
+                        new_limit: (self.limit.max(completed) + TURN_EXTENSION_BLOCK).min(backstop),
+                    }
+                } else if self.has_mutated && self.nudges_apply && !self.wrap_up_given {
+                    // X5c: a stalled worker that holds edits gets one short
+                    // wrap-up extension (test once, commit, report) before
+                    // the stall ends the attempt. Same `Extend` verdict; the
+                    // loop reads [`Self::wrap_up_notice`] for the wording.
+                    self.wrap_up_given = true;
+                    self.wrap_up_notice_pending = true;
+                    TurnLimitVerdict::Extend {
+                        used: completed,
+                        new_limit: (self.limit.max(completed) + WRAP_UP_TURNS).min(backstop),
+                    }
+                } else {
+                    TurnLimitVerdict::Stop(TurnStop::Stalled)
+                }
+            }
+        };
+        match verdict {
+            TurnLimitVerdict::Extend { new_limit, .. } => {
+                self.limit = new_limit;
+                self.stop = None;
+            }
+            TurnLimitVerdict::Stop(stop) => self.stop = Some(stop),
+        }
+        verdict
+    }
+
+    /// X5c: whether the last extension was a wrap-up whose notice is still
+    /// to be taken (the loop then skips the ordinary extension notice).
+    pub fn wrap_up_pending(&self) -> bool {
+        self.wrap_up_notice_pending
+    }
+
+    /// X5c: the wrap-up instruction, once, after a wrap-up extension.
+    pub fn wrap_up_notice(&mut self) -> Option<String> {
+        if !std::mem::take(&mut self.wrap_up_notice_pending) {
+            return None;
+        }
+        Some(format!(
+            "Progress check: no file edit or passing check in the last {window} turns. You have \
+             {turns} turns to wrap up: run the one most relevant test or check once, commit what \
+             you have (`git add -A && git commit -m '<summary>'`), and end with a short report of \
+             what you changed and what remains. Do not start new investigation.",
+            window = PROGRESS_WINDOW_TURNS,
+            turns = WRAP_UP_TURNS,
+        ))
+    }
+
+    /// The loop's entry guard, once `turns_taken > limit()`: how the run
+    /// stops, or `None` when a decision taken here (the end-of-turn check was
+    /// skipped) extended it. That late decision has no worktree evidence.
+    pub fn stop_at_entry(&mut self, turns_taken: u32) -> Option<TurnStop> {
+        if self.decided_limit != Some(self.limit) {
+            if let TurnLimitVerdict::Extend { .. } =
+                self.decide_at_limit(turns_taken.saturating_sub(1), false)
+            {
+                return None;
+            }
+        }
+        Some(self.stop.unwrap_or(TurnStop::Cap))
+    }
+
+    /// The one-time first-edit nudge: a dispatched goal worker that can edit
+    /// and has not changed any file by [`FIRST_EDIT_NUDGE_TURN`].
+    pub fn first_edit_nudge(&mut self, turn: u32, can_edit: bool) -> Option<String> {
+        if !self.nudges_apply
+            || !self.is_extendable()
+            || !can_edit
+            || self.has_mutated
+            || self.first_edit_nudged
+            || turn < FIRST_EDIT_NUDGE_TURN
+        {
+            return None;
+        }
+        self.first_edit_nudged = true;
+        Some(first_edit_nudge_text(turn))
+    }
+
+    /// The one-time notice [`TURN_BUDGET_NUDGE_THRESHOLD`] turns before the
+    /// soft budget's progress check, so a worker that has not started editing
+    /// knows the check is coming.
+    pub fn soft_budget_notice(&mut self, turn: u32) -> Option<String> {
+        let backstop = self.backstop?;
+        if !self.nudges_apply
+            || self.soft_notice_given
+            || self.limit >= backstop
+            || turn + TURN_BUDGET_NUDGE_THRESHOLD != self.limit
+        {
+            return None;
+        }
+        self.soft_notice_given = true;
+        Some(format!(
+            "{remaining} turns remain before a progress check at turn {limit}. You may continue \
+             past it (up to turn {backstop}) only while you are making progress: a file edit or \
+             a passing check in the last {window} turns. Commit working increments as you go \
+             (`git add -A && git commit -m '<summary>'`).",
+            remaining = TURN_BUDGET_NUDGE_THRESHOLD,
+            limit = self.limit,
+            window = PROGRESS_WINDOW_TURNS,
+        ))
+    }
+
+    /// Whether any nudge may be shown to this session at all.
+    pub fn nudges_apply(&self) -> bool {
+        self.nudges_apply
+    }
+}
+
+/// The notice injected on entering an extension block.
+pub fn turn_extension_notice_text(used: u32, new_limit: u32, backstop: u32) -> String {
+    format!(
+        "You have used {used} turns. You are making progress, so you may continue to turn \
+         {new_limit} (hard limit {backstop}) and further while you keep making progress: a file \
+         edit or a passing check at least every {window} turns. Commit working increments as \
+         you go (`git add -A && git commit -m '<summary>'`).",
+        window = PROGRESS_WINDOW_TURNS,
+    )
+}
+
+/// The first-edit nudge's wording — model- and repo-neutral.
+pub fn first_edit_nudge_text(turn: u32) -> String {
+    format!(
+        "You have used {turn} turns without changing any file. You have enough context to \
+         start: make the first edit now and refine it after. If you still need to read \
+         anything, batch those reads into a single turn."
+    )
+}
+
+#[cfg(test)]
+mod worker_turn_budget_tests {
+    use super::*;
+
+    const EDIT: TurnProgress = TurnProgress {
+        mutated: true,
+        verified: false,
+        guard_blocked: false,
+        env_repair: false,
+        committed: false,
+    };
+    const READ: TurnProgress = TurnProgress {
+        mutated: false,
+        verified: false,
+        guard_blocked: false,
+        env_repair: false,
+        committed: false,
+    };
+
+    fn run(budget: &mut WorkerTurnBudget, turns: std::ops::RangeInclusive<u32>, p: TurnProgress) {
+        for turn in turns {
+            budget.record_turn(turn, p);
+        }
+    }
+
+    #[test]
+    fn soft_budget_with_recent_edit_extends() {
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        run(&mut budget, 1..=20, READ);
+        budget.record_turn(21, EDIT);
+        run(&mut budget, 22..=25, READ);
+        assert!(budget.needs_decision(25));
+        assert_eq!(
+            budget.decide_at_limit(25, false),
+            TurnLimitVerdict::Extend {
+                used: 25,
+                new_limit: 35
+            }
+        );
+        assert_eq!(budget.limit(), 35);
+        assert!(!budget.needs_decision(26));
+    }
+
+    #[test]
+    fn soft_budget_without_progress_in_window_stops_stalled() {
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        // An edit long ago does not count: the window is the last 6 turns.
+        // X5c: it holds an edit, so the first stall is a wrap-up extension;
+        // the next check without progress stops it.
+        budget.record_turn(10, EDIT);
+        run(&mut budget, 11..=25, READ);
+        assert!(matches!(
+            budget.decide_at_limit(25, false),
+            TurnLimitVerdict::Extend { .. }
+        ));
+        run(&mut budget, 26..=28, READ);
+        assert_eq!(
+            budget.decide_at_limit(28, false),
+            TurnLimitVerdict::Stop(TurnStop::Stalled)
+        );
+        assert_eq!(budget.stop_at_entry(29), Some(TurnStop::Stalled));
+        // A worker that never edited stops at the first stall.
+        let mut idle = WorkerTurnBudget::new(25, Some(60), true);
+        run(&mut idle, 1..=25, READ);
+        assert_eq!(
+            idle.decide_at_limit(25, false),
+            TurnLimitVerdict::Stop(TurnStop::Stalled)
+        );
+    }
+
+    // Lane E2b: environment-repair turns are exempt, up to a ceiling.
+    const ENV: TurnProgress = TurnProgress {
+        env_repair: true,
+        committed: false,
+        ..READ
+    };
+
+    #[test]
+    fn e2b_environment_repair_turns_do_not_count_toward_the_limit() {
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        run(&mut budget, 1..=5, ENV);
+        assert_eq!(budget.env_repair_exempt_turns(), 5);
+        assert_eq!(budget.limit(), 30);
+        assert_eq!(budget.hard_limit(), 65);
+        // Turn 25 is no longer the progress check.
+        assert!(!budget.needs_decision(25));
+        assert!(budget.needs_decision(30));
+    }
+
+    #[test]
+    fn e2b_the_exemption_is_capped() {
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        run(&mut budget, 1..=20, ENV);
+        assert_eq!(budget.env_repair_exempt_turns(), ENV_REPAIR_EXEMPT_TURNS);
+        assert_eq!(budget.limit(), 25 + ENV_REPAIR_EXEMPT_TURNS);
+        assert_eq!(budget.hard_limit(), 60 + ENV_REPAIR_EXEMPT_TURNS);
+    }
+
+    #[test]
+    fn e2b_ordinary_turns_and_non_workers_are_not_exempted() {
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        run(&mut budget, 1..=10, READ);
+        assert_eq!(budget.env_repair_exempt_turns(), 0);
+        assert_eq!(budget.limit(), 25);
+        let mut flat = WorkerTurnBudget::new(25, None, false);
+        run(&mut flat, 1..=5, ENV);
+        assert_eq!(flat.env_repair_exempt_turns(), 0);
+        assert_eq!(flat.limit(), 25);
+    }
+
+    #[test]
+    fn e2b_an_environment_turn_is_not_progress() {
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        run(&mut budget, 1..=25, ENV);
+        // 8 exempt, so the check is at 33 and nothing in the window is progress.
+        assert_eq!(budget.limit(), 33);
+        assert_eq!(
+            budget.decide_at_limit(33, false),
+            TurnLimitVerdict::Stop(TurnStop::Stalled)
+        );
+    }
+
+    #[test]
+    fn a_passing_verify_or_a_shell_change_counts_as_progress() {
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        budget.record_turn(
+            24,
+            TurnProgress {
+                verified: true,
+                ..READ
+            },
+        );
+        assert!(matches!(
+            budget.decide_at_limit(25, false),
+            TurnLimitVerdict::Extend { .. }
+        ));
+        let mut shell_only = WorkerTurnBudget::new(25, Some(60), true);
+        run(&mut shell_only, 1..=25, READ);
+        assert!(matches!(
+            shell_only.decide_at_limit(25, true),
+            TurnLimitVerdict::Extend { .. }
+        ));
+    }
+
+    #[test]
+    fn a_loop_guard_block_in_the_window_refuses_extension() {
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        budget.record_turn(22, EDIT);
+        budget.record_turn(
+            24,
+            TurnProgress {
+                guard_blocked: true,
+                ..READ
+            },
+        );
+        // X5c: holds an edit, so the first stall is a wrap-up; a second
+        // guard-blocked check stops.
+        assert!(matches!(
+            budget.decide_at_limit(25, false),
+            TurnLimitVerdict::Extend { .. }
+        ));
+        budget.record_turn(
+            27,
+            TurnProgress {
+                guard_blocked: true,
+                ..READ
+            },
+        );
+        assert_eq!(
+            budget.decide_at_limit(28, false),
+            TurnLimitVerdict::Stop(TurnStop::Stalled)
+        );
+    }
+
+    #[test]
+    fn hard_backstop_always_ends_the_run() {
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        let mut turn = 0;
+        loop {
+            turn += 1;
+            budget.record_turn(turn, EDIT);
+            if budget.needs_decision(turn) {
+                if let TurnLimitVerdict::Stop(stop) = budget.decide_at_limit(turn, false) {
+                    assert_eq!(stop, TurnStop::Cap, "still progressing at the backstop");
+                    break;
+                }
+            }
+            assert!(turn < 100, "the backstop must end the run");
+        }
+        assert_eq!(turn, 60);
+        assert_eq!(budget.limit(), 60);
+        // Not progressing at the backstop reads as stalled.
+        let mut idle = WorkerTurnBudget::new(25, Some(60), true);
+        idle.record_turn(25, EDIT);
+        idle.decide_at_limit(25, false);
+        idle.record_turn(35, EDIT);
+        idle.decide_at_limit(35, false);
+        idle.record_turn(45, EDIT);
+        idle.decide_at_limit(45, false);
+        idle.record_turn(54, EDIT);
+        idle.decide_at_limit(55, false);
+        assert_eq!(idle.limit(), 60);
+        assert_eq!(
+            idle.decide_at_limit(60, false),
+            TurnLimitVerdict::Stop(TurnStop::Stalled)
+        );
+    }
+
+    #[test]
+    fn explicit_limit_is_never_extended() {
+        // A caller-set `max_turns` (e.g. a reviewer given 3) has no backstop.
+        let mut budget = WorkerTurnBudget::new(3, None, true);
+        run(&mut budget, 1..=3, EDIT);
+        assert_eq!(
+            budget.decide_at_limit(3, true),
+            TurnLimitVerdict::Stop(TurnStop::Cap)
+        );
+        assert_eq!(budget.stop_at_entry(4), Some(TurnStop::Cap));
+        assert_eq!(budget.hard_limit(), 3);
+        assert_eq!(budget.first_edit_nudge(8, true), None);
+    }
+
+    #[test]
+    fn entry_guard_decides_when_the_end_of_turn_check_was_skipped() {
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        budget.record_turn(25, EDIT);
+        assert_eq!(budget.stop_at_entry(26), None);
+        assert_eq!(budget.limit(), 35);
+    }
+
+    #[test]
+    fn backstop_below_soft_is_clamped_up() {
+        let budget = WorkerTurnBudget::new(25, Some(10), true);
+        assert_eq!(budget.hard_limit(), 25);
+    }
+
+    #[test]
+    fn worktree_baseline_is_taken_one_window_before_each_check() {
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        assert!(!budget.wants_worktree_baseline(0, false));
+        assert!(!budget.wants_worktree_baseline(18, false));
+        assert!(budget.wants_worktree_baseline(19, false));
+        assert!(
+            !budget.wants_worktree_baseline(20, true),
+            "one baseline per check"
+        );
+        assert!(
+            !budget.wants_worktree_baseline(25, false),
+            "not at the check itself"
+        );
+        budget.record_turn(25, EDIT);
+        budget.decide_at_limit(25, false);
+        assert!(!budget.wants_worktree_baseline(25, false));
+        assert!(budget.wants_worktree_baseline(29, false));
+        assert!(!WorkerTurnBudget::new(25, None, true).wants_worktree_baseline(19, false));
+    }
+
+    /// A soft budget within the window gets its baseline before turn 1, and
+    /// a last block the backstop cut short gets one as it is entered.
+    #[test]
+    fn worktree_baseline_covers_short_budgets_and_a_truncated_last_block() {
+        let small = WorkerTurnBudget::new(3, Some(6), true);
+        assert!(small.wants_worktree_baseline(0, false));
+
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        for check in [25, 35, 45] {
+            budget.record_turn(check, EDIT);
+            budget.decide_at_limit(check, false);
+        }
+        budget.record_turn(55, EDIT);
+        assert_eq!(
+            budget.decide_at_limit(55, false),
+            TurnLimitVerdict::Extend {
+                used: 55,
+                new_limit: 60
+            }
+        );
+        assert!(
+            budget.wants_worktree_baseline(55, false),
+            "a 5-turn last block is shorter than the window"
+        );
+    }
+
+    #[test]
+    fn first_edit_nudge_fires_once_at_turn_8_only_without_an_edit() {
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        run(&mut budget, 1..=7, READ);
+        assert_eq!(budget.first_edit_nudge(7, true), None);
+        let text = budget
+            .first_edit_nudge(8, true)
+            .expect("turn 8, no edit yet");
+        assert!(text.contains("make the first edit now"), "{text}");
+        assert!(text.contains("8 turns"), "{text}");
+        assert_eq!(budget.first_edit_nudge(9, true), None, "fires at most once");
+
+        let mut edited = WorkerTurnBudget::new(25, Some(60), true);
+        edited.record_turn(5, EDIT);
+        assert_eq!(edited.first_edit_nudge(8, true), None);
+
+        let mut cannot_edit = WorkerTurnBudget::new(25, Some(60), true);
+        assert_eq!(cannot_edit.first_edit_nudge(8, false), None);
+
+        let mut not_a_worker = WorkerTurnBudget::new(25, Some(60), false);
+        assert_eq!(not_a_worker.first_edit_nudge(8, true), None);
+    }
+
+    // X5c: wrap-up extension for a stalled worker that holds edits.
+    fn stalled_with_edit() -> WorkerTurnBudget {
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        budget.record_turn(10, EDIT);
+        run(&mut budget, 11..=25, READ);
+        budget
+    }
+
+    #[test]
+    fn x5c_stalled_mutated_worker_gets_one_wrap_up_extension() {
+        let mut budget = stalled_with_edit();
+        assert_eq!(
+            budget.decide_at_limit(25, false),
+            TurnLimitVerdict::Extend {
+                used: 25,
+                new_limit: 25 + WRAP_UP_TURNS
+            }
+        );
+        assert_eq!(budget.limit(), 28);
+        assert!(budget.wrap_up_pending());
+        let text = budget.wrap_up_notice().expect("wrap-up notice");
+        assert!(text.contains("3 turns to wrap up"), "{text}");
+        assert!(text.contains("git commit"), "{text}");
+        assert!(text.contains("last 6 turns"), "{text}");
+        assert_eq!(budget.wrap_up_notice(), None, "produced once");
+        assert!(!budget.wrap_up_pending());
+    }
+
+    #[test]
+    fn x5c_stalled_worker_that_never_edited_gets_no_wrap_up() {
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        run(&mut budget, 1..=25, READ);
+        assert_eq!(
+            budget.decide_at_limit(25, false),
+            TurnLimitVerdict::Stop(TurnStop::Stalled)
+        );
+        assert_eq!(budget.wrap_up_notice(), None);
+    }
+
+    #[test]
+    fn x5c_after_the_wrap_up_no_progress_stops_and_progress_extends() {
+        let mut stalls = stalled_with_edit();
+        stalls.decide_at_limit(25, false);
+        run(&mut stalls, 26..=28, READ);
+        assert_eq!(
+            stalls.decide_at_limit(28, false),
+            TurnLimitVerdict::Stop(TurnStop::Stalled)
+        );
+
+        let mut moves = stalled_with_edit();
+        moves.decide_at_limit(25, false);
+        run(&mut moves, 26..=27, READ);
+        moves.record_turn(28, EDIT);
+        assert_eq!(
+            moves.decide_at_limit(28, false),
+            TurnLimitVerdict::Extend {
+                used: 28,
+                new_limit: 28 + TURN_EXTENSION_BLOCK
+            }
+        );
+    }
+
+    #[test]
+    fn x5c_no_wrap_up_at_the_backstop() {
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        budget.record_turn(54, EDIT);
+        for check in [25, 35, 45, 55] {
+            budget.decide_at_limit(check, false);
+        }
+        assert_eq!(budget.limit(), 60);
+        assert_eq!(
+            budget.decide_at_limit(60, false),
+            TurnLimitVerdict::Stop(TurnStop::Stalled)
+        );
+        assert!(!budget.wrap_up_pending());
+        // A wrap-up that would pass the backstop is clamped to it.
+        let mut near = WorkerTurnBudget::new(58, Some(60), true);
+        near.record_turn(5, EDIT);
+        assert_eq!(
+            near.decide_at_limit(58, false),
+            TurnLimitVerdict::Extend {
+                used: 58,
+                new_limit: 60
+            }
+        );
+    }
+
+    #[test]
+    fn x5c_stop_at_entry_after_a_wrap_up_extension_is_none() {
+        let mut budget = stalled_with_edit();
+        assert!(matches!(
+            budget.decide_at_limit(25, false),
+            TurnLimitVerdict::Extend { .. }
+        ));
+        // The loop consults the entry guard only past the limit; the wrap-up
+        // block ends at 28, so turn 29 with no progress stops as stalled.
+        assert_eq!(budget.limit(), 28);
+        assert_eq!(budget.stop_at_entry(29), Some(TurnStop::Stalled));
+        // Skipped end-of-turn check: the entry guard's late decision (no
+        // worktree evidence) also grants the wrap-up.
+        let mut late = stalled_with_edit();
+        assert_eq!(late.stop_at_entry(26), None);
+        assert_eq!(late.limit(), 28);
+    }
+
+    #[test]
+    fn extension_notice_states_used_and_remaining() {
+        let text = turn_extension_notice_text(25, 35, 60);
+        assert!(text.starts_with("You have used 25 turns."), "{text}");
+        assert!(
+            text.contains("continue to turn 35 (hard limit 60)"),
+            "{text}"
+        );
+        assert!(text.contains("every 6 turns"), "{text}");
+        assert!(text.contains("git commit"), "{text}");
+    }
+
+    #[test]
+    fn soft_budget_notice_fires_once_three_turns_before_the_check() {
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        assert_eq!(budget.soft_budget_notice(21), None);
+        let text = budget.soft_budget_notice(22).expect("3 before the check");
+        assert!(text.contains("progress check at turn 25"), "{text}");
+        assert_eq!(budget.soft_budget_notice(22), None);
+        // A non-extendable cap keeps only the existing final nudge.
+        assert_eq!(
+            WorkerTurnBudget::new(25, None, true).soft_budget_notice(22),
+            None
+        );
+    }
+
+    #[test]
+    fn final_nudge_counts_down_to_the_hard_backstop() {
+        let budget = WorkerTurnBudget::new(25, Some(60), true);
+        assert_eq!(turn_budget_nudge_text(22, budget.hard_limit(), true), None);
+        assert!(turn_budget_nudge_text(57, budget.hard_limit(), true)
+            .unwrap()
+            .starts_with("3 actions remain."));
+    }
+
+    #[test]
+    fn turn_progress_reads_edits_and_ignores_plain_text() {
+        use crate::conversation::message::MessageContent;
+        use rmcp::model::{CallToolRequestParams, CallToolResult, Content, Role};
+        let edit = Message::new(
+            Role::Assistant,
+            0,
+            vec![
+                MessageContent::tool_request(
+                    "e1",
+                    Ok(CallToolRequestParams::new("developer__edit".to_string())),
+                ),
+                MessageContent::tool_response(
+                    "e1",
+                    Ok(CallToolResult::success(vec![Content::text("ok")])),
+                ),
+            ],
+        );
+        assert!(turn_progress(std::slice::from_ref(&edit)).mutated);
+        let nudge = Message::user().with_text(first_edit_nudge_text(8));
+        assert_eq!(turn_progress(&[nudge]), TurnProgress::default());
+    }
+
+    /// 2026-09-29 (M3/P6): a recognised test run through `shell` that
+    /// passed counts as verification progress — once per command and
+    /// result, however many turns re-run it; a failing run does not count.
+    #[test]
+    fn a_passing_shell_test_run_counts_as_progress_once() {
+        use crate::conversation::message::MessageContent;
+        use rmcp::model::{CallToolRequestParams, CallToolResult, Content, Role};
+        let shell_turn = |id: &str, command: &str, stdout: &str, exit_code: i32| {
+            let call = CallToolRequestParams::new("developer__shell".to_string()).with_arguments(
+                serde_json::Map::from_iter([(
+                    "command".to_string(),
+                    serde_json::Value::String(command.to_string()),
+                )]),
+            );
+            let mut result = CallToolResult::success(vec![Content::text(stdout.to_string())]);
+            result.structured_content = Some(serde_json::json!({
+                "stdout": stdout,
+                "stderr": "",
+                "exit_code": exit_code,
+            }));
+            Message::new(
+                Role::Assistant,
+                0,
+                vec![
+                    MessageContent::tool_request(id, Ok(call)),
+                    MessageContent::tool_response(id, Ok(result)),
+                ],
+            )
+        };
+        let passing = "============ 3 passed in 0.12s ============\n";
+        let mut seen = std::collections::HashSet::new();
+        let first = shell_turn("s1", "python3 -m pytest tests/test_x.py", passing, 0);
+        let progress = turn_progress_with_shell_runs(std::slice::from_ref(&first), None, &mut seen);
+        assert!(progress.verified && progress.is_progress());
+        // The same command and result on a later turn is not new progress.
+        let again = shell_turn("s2", "python3  -m pytest tests/test_x.py", passing, 0);
+        let progress = turn_progress_with_shell_runs(std::slice::from_ref(&again), None, &mut seen);
+        assert!(!progress.verified, "the same result counts once");
+        // A failing run is never progress.
+        let failing = shell_turn(
+            "s3",
+            "python3 -m pytest tests/test_y.py",
+            "E   AssertionError: boom\n===== 1 failed, 2 passed in 0.2s =====\n",
+            1,
+        );
+        let progress =
+            turn_progress_with_shell_runs(std::slice::from_ref(&failing), None, &mut seen);
+        assert!(!progress.verified);
+        // A command that is not a test run is never progress.
+        let listing = shell_turn("s4", "ls -la", "3 passed in 0.1s\n", 0);
+        let progress =
+            turn_progress_with_shell_runs(std::slice::from_ref(&listing), None, &mut seen);
+        assert!(!progress.verified);
+        // `turn_progress` (no session state) counts a passing run too.
+        assert!(turn_progress(std::slice::from_ref(&first)).verified);
+    }
+
+    /// N4: an edit the tool reported as "no change" (the file's bytes are
+    /// what they were) is not progress; a real change is.
+    #[test]
+    fn turn_progress_ignores_a_no_change_edit() {
+        use crate::agents::platform_extensions::developer::edit::{EditTools, FileEditParams};
+        use crate::conversation::message::MessageContent;
+        use rmcp::model::{CallToolRequestParams, Role};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.py");
+        std::fs::write(&path, "a = 1\nb = 2\n").unwrap();
+        let edit_turn = |id: &str, before: &str, after: &str| {
+            let result = EditTools::new().file_edit(FileEditParams {
+                path: path.to_string_lossy().to_string(),
+                before: before.to_string(),
+                after: after.to_string(),
+            });
+            Message::new(
+                Role::Assistant,
+                0,
+                vec![
+                    MessageContent::tool_request(
+                        id,
+                        Ok(CallToolRequestParams::new("developer__edit".to_string())),
+                    ),
+                    MessageContent::tool_response(id, Ok(result)),
+                ],
+            )
+        };
+        let noop = edit_turn("n1", "a = 1", "a = 1");
+        let progress = turn_progress(std::slice::from_ref(&noop));
+        assert!(!progress.mutated, "identical replacement is not a mutation");
+        assert!(!progress.is_progress());
+        assert!(!conversation_mutated_files(std::slice::from_ref(&noop)));
+
+        let real = edit_turn("r1", "a = 1", "a = 3");
+        let progress = turn_progress(std::slice::from_ref(&real));
+        assert!(progress.mutated && progress.is_progress());
+
+        let mut budget = WorkerTurnBudget::new(3, Some(10), true);
+        budget.record_turn(1, turn_progress(std::slice::from_ref(&noop)));
+        assert!(
+            !budget.progressing(3, false),
+            "a no-op edit must not keep a worker going"
+        );
+        budget.record_turn(2, turn_progress(std::slice::from_ref(&real)));
+        assert!(budget.progressing(3, false));
+    }
+}
+
 #[cfg(test)]
 mod turn_budget_nudge_tests {
     use super::*;
@@ -3513,6 +5436,128 @@ mod tests {
             // through unchanged.
             delegate_tool_available: true,
         }
+    }
+
+    /// 2026-09-29 (b1 forensics, sympy-14711): land before the wall. A
+    /// worker with a verified change stops starting turns once the run's
+    /// remaining wall clock is inside the reserve; otherwise it goes on.
+    /// AH1: the mirrored anti-gaming prefix is the one the tool monitor uses.
+    #[test]
+    fn ah1_gaming_block_prefix_matches_the_tool_monitor() {
+        let result = CallToolResult::success(vec![Content::text(format!(
+            "{GAMING_BLOCK_TEXT_PREFIX} `verify` passed, but ..."
+        ))]);
+        assert!(is_gaming_block_result(&result));
+        let message = Message::user().with_tool_response("g1", Ok(result));
+        assert_eq!(
+            crate::tool_monitor::trailing_gaming_denials(&[message]),
+            1,
+            "the tool monitor reads the same text as a gaming denial"
+        );
+        assert!(!is_gaming_block_result(&CallToolResult::success(vec![
+            Content::text("ok")
+        ])));
+    }
+
+    /// AH1: the call-level predicate reads a shell tool's `command`.
+    #[test]
+    fn ah1_is_mutating_tool_call_reads_the_shell_command() {
+        let args = |command: &str| {
+            let mut map = serde_json::Map::new();
+            map.insert("command".to_string(), serde_json::json!(command));
+            map
+        };
+        assert!(is_mutating_tool_call("developer__edit", None));
+        assert!(is_mutating_tool_call(
+            "developer__shell",
+            Some(&args("git checkout -- tests/"))
+        ));
+        assert!(!is_mutating_tool_call(
+            "developer__shell",
+            Some(&args("git diff"))
+        ));
+        assert!(!is_mutating_tool_call("developer__shell", None));
+        assert!(!is_mutating_tool_call(
+            "developer__read",
+            Some(&args("git checkout ."))
+        ));
+    }
+
+    #[test]
+    fn land_before_the_wall_stops_a_changed_worker_inside_the_tail() {
+        let secs = std::time::Duration::from_secs;
+        let reserve = secs(150);
+        let verified = vec![
+            tool_exchange("developer__edit", "e1", true),
+            tool_exchange("developer__verify", "v1", true),
+        ];
+        let text = land_before_wall_stop(&verified, Some(secs(90)), reserve)
+            .expect("a verified change near the wall stops and lands");
+        assert!(text.contains("90s of wall clock left"), "{text}");
+        // Plenty of wall left, or an unbounded run: keep going.
+        assert_eq!(
+            land_before_wall_stop(&verified, Some(secs(900)), reserve),
+            None
+        );
+        assert_eq!(land_before_wall_stop(&verified, None, reserve), None);
+        // An edit after the last verify is not a verified candidate, but
+        // inside the landing tail it still stops and goes to review (W2
+        // django-12262), with the "not verified yet" notice.
+        let unverified = vec![
+            tool_exchange("developer__edit", "e1", true),
+            tool_exchange("developer__verify", "v1", true),
+            tool_exchange("developer__edit", "e2", true),
+        ];
+        let text = land_before_wall_stop(&unverified, Some(secs(90)), reserve)
+            .expect("an unverified change inside the tail still stops");
+        assert!(text.contains("not verified yet"), "{text}");
+        assert_eq!(
+            land_before_wall_stop(&unverified, Some(secs(900)), reserve),
+            None
+        );
+        // A vacuous pass is not verification, same treatment.
+        let vacuous = vec![
+            tool_exchange("developer__edit", "e1", true),
+            tool_exchange_vacuous_pass("v1", "only smoke checks ran"),
+        ];
+        assert!(land_before_wall_stop(&vacuous, Some(secs(90)), reserve)
+            .expect("stops")
+            .contains("not verified yet"));
+        // Nothing changed: nothing to land.
+        let read_only = vec![tool_exchange("developer__verify", "v1", true)];
+        assert_eq!(
+            land_before_wall_stop(&read_only, Some(secs(90)), reserve),
+            None
+        );
+    }
+
+    /// r53 (2026-11-10): a model call cut mid-flight at the reserve ends the
+    /// attempt with the between-turn stop's own notice, for a change verified
+    /// or not; only an attempt holding a change is bounded that way.
+    #[test]
+    fn a_call_cut_at_the_reserve_stops_with_the_between_turn_notice() {
+        let secs = std::time::Duration::from_secs;
+        let verified = vec![
+            tool_exchange("developer__edit", "e1", true),
+            tool_exchange("developer__verify", "v1", true),
+        ];
+        let unverified = vec![tool_exchange("developer__edit", "e1", true)];
+        let read_only = vec![tool_exchange("developer__verify", "v1", true)];
+        assert!(attempt_holds_change(&verified));
+        assert!(attempt_holds_change(&unverified));
+        assert!(!attempt_holds_change(&read_only));
+        assert_eq!(
+            wall_reserve_stop_notice(&verified, secs(180), secs(180)),
+            land_before_wall_stop(&verified, Some(secs(179)), secs(180))
+                .map(|t| t.replace("179s", "180s"))
+        );
+        assert!(wall_reserve_stop_notice(&unverified, secs(180), secs(180))
+            .expect("an unverified change stops too")
+            .contains("not verified yet"));
+        assert_eq!(
+            wall_reserve_stop_notice(&read_only, secs(180), secs(180)),
+            None
+        );
     }
 
     // ── the applicability gate ──────────────────────────────────────────────
@@ -4010,6 +6055,213 @@ mod tests {
             "got: {}",
             lines[1]
         );
+    }
+
+    // ── b3 forensics (pylint-4970): finishing on a check that does not discriminate ──
+
+    /// A successful edit of `path`.
+    fn v1_edit(id: &str, path: &str) -> Message {
+        let call = CallToolRequestParams::new("developer__edit".to_string()).with_arguments(
+            serde_json::Map::from_iter([(
+                "path".to_string(),
+                serde_json::Value::String(path.to_string()),
+            )]),
+        );
+        Message::new(
+            Role::Assistant,
+            0,
+            vec![
+                MessageContent::tool_request(id, Ok(call)),
+                MessageContent::tool_response(
+                    id,
+                    Ok(CallToolResult::success(vec![Content::text("edited")])),
+                ),
+            ],
+        )
+    }
+
+    /// A verify PASS carrying one genuine check per `(state, detail)`.
+    fn v1_verify(
+        id: &str,
+        verdict: &str,
+        checks: &[(
+            crate::agents::platform_extensions::developer::verify::Discriminates,
+            Option<&str>,
+        )],
+    ) -> Message {
+        use crate::agents::platform_extensions::developer::verify::{
+            CheckClass, CheckRecord, VerificationRecord,
+        };
+        let record = VerificationRecord {
+            checks: checks
+                .iter()
+                .enumerate()
+                .map(|(i, (state, detail))| CheckRecord {
+                    label: format!("check{i}"),
+                    class: CheckClass::Genuine,
+                    discriminates: *state,
+                    discrimination_detail: detail.map(str::to_string),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut result = CallToolResult::success(vec![Content::text("PASS")]);
+        result.structured_content = Some(serde_json::json!({
+            "kind": crate::agents::platform_extensions::developer::verify::VERIFICATION_OBSERVATION_KIND,
+            "command": "python3 repro.py",
+            "verdict": verdict,
+            "evidence": "PASS",
+            "record": record,
+        }));
+        Message::new(
+            Role::Assistant,
+            0,
+            vec![
+                MessageContent::tool_request(
+                    id,
+                    Ok(CallToolRequestParams::new("developer__verify".to_string())),
+                ),
+                MessageContent::tool_response(id, Ok(result)),
+            ],
+        )
+    }
+
+    const V1_SAME: &str = "TOTAL lines=4 duplicates=0 percent=0.00 before and after the change";
+
+    fn v1_same_check() -> (
+        crate::agents::platform_extensions::developer::verify::Discriminates,
+        Option<&'static str>,
+    ) {
+        (
+            crate::agents::platform_extensions::developer::verify::Discriminates::No,
+            Some(V1_SAME),
+        )
+    }
+
+    fn v1_hold_message() -> Message {
+        Message::user().with_text(non_discriminating_hold_text(V1_SAME))
+    }
+
+    #[test]
+    fn v1_holds_when_every_genuine_check_passes_with_the_change_reverted() {
+        let turn = vec![
+            v1_edit("e1", "pylint/checkers/similar.py"),
+            v1_verify("v1", "pass", &[v1_same_check()]),
+        ];
+        match non_discriminating_finish(&scan_finish_evidence(&turn)) {
+            NonDiscriminatingFinish::Hold { inject } => {
+                assert!(inject.contains(V1_SAME), "{inject}");
+                assert!(inject.contains("same result with and without"), "{inject}");
+                assert!(
+                    inject.contains("differs because of your change"),
+                    "{inject}"
+                );
+                assert!(inject.contains("right place"), "{inject}");
+                assert!(!inject.to_lowercase().contains("weaken"), "{inject}");
+            }
+            other => panic!("expected a hold, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn v1_caps_the_quoted_comparison() {
+        let long = "x".repeat(DISCRIMINATION_HOLD_QUOTE_MAX_CHARS * 3);
+        let text = non_discriminating_hold_text(&long);
+        assert!(text.contains(&"x".repeat(DISCRIMINATION_HOLD_QUOTE_MAX_CHARS)));
+        assert!(!text.contains(&"x".repeat(DISCRIMINATION_HOLD_QUOTE_MAX_CHARS + 1)));
+    }
+
+    #[test]
+    fn v1_does_not_hold_when_one_check_discriminates_or_the_comparison_is_unknown() {
+        use crate::agents::platform_extensions::developer::verify::Discriminates as D;
+        for checks in [
+            vec![v1_same_check(), (D::Yes, None)],
+            vec![(D::NotTested, None)],
+            vec![v1_same_check(), (D::NotTested, None)],
+        ] {
+            let turn = vec![
+                v1_edit("e1", "src/lib.py"),
+                v1_verify("v1", "pass", &checks),
+            ];
+            assert_eq!(
+                non_discriminating_finish(&scan_finish_evidence(&turn)),
+                NonDiscriminatingFinish::NotApplicable,
+                "{checks:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn v1_does_not_hold_a_docs_only_diff_or_a_blocked_environment() {
+        let docs = vec![
+            v1_edit("e1", "README.md"),
+            v1_verify("v1", "pass", &[v1_same_check()]),
+        ];
+        assert_eq!(
+            non_discriminating_finish(&scan_finish_evidence(&docs)),
+            NonDiscriminatingFinish::NotApplicable
+        );
+        let blocked = vec![
+            v1_edit("e1", "src/lib.py"),
+            v1_verify("v1", "pass", &[v1_same_check()]),
+            v1_verify("v2", "environment", &[]),
+        ];
+        assert!(scan_finish_evidence(&blocked).environment_blocked);
+        assert_eq!(
+            non_discriminating_finish(&scan_finish_evidence(&blocked)),
+            NonDiscriminatingFinish::NotApplicable
+        );
+    }
+
+    #[test]
+    fn v1_third_time_in_one_session_is_not_held_and_says_so() {
+        let mut turn = vec![
+            v1_edit("e1", "src/lib.py"),
+            v1_verify("v1", "pass", &[v1_same_check()]),
+        ];
+        turn.push(v1_hold_message());
+        assert!(matches!(
+            non_discriminating_finish(&scan_finish_evidence(&turn)),
+            NonDiscriminatingFinish::Hold { .. }
+        ));
+        turn.push(v1_hold_message());
+        assert_eq!(scan_finish_evidence(&turn).prior_discrimination_holds, 2);
+        assert_eq!(
+            non_discriminating_finish(&scan_finish_evidence(&turn)),
+            NonDiscriminatingFinish::HoldsSpent
+        );
+    }
+
+    #[tokio::test]
+    async fn v1_the_guard_holds_with_a_continue_and_respects_the_switch_and_hold_budget() {
+        let key = crate::cost_router::review_gate::DISCRIMINATION_RULE_KEY;
+        let guard = PrematureDoneGuard::new();
+        let turn = vec![
+            v1_edit("e1", "src/lib.py"),
+            v1_verify("v1", "pass", &[v1_same_check()]),
+        ];
+        {
+            let _g = env_lock::lock_env([(key, None::<&str>)]);
+            assert!(matches!(
+                guard.after_turn(&ctx(&turn, 0)).await,
+                AfterTurnAction::Continue { .. }
+            ));
+            // No room for another turn: the finish stands.
+            assert_eq!(
+                guard
+                    .after_turn(&ctx(&turn, crate::cost_router::MAX_HOLDS))
+                    .await,
+                AfterTurnAction::Allow
+            );
+        }
+        {
+            let _g = env_lock::lock_env([(key, Some("0"))]);
+            assert_eq!(
+                guard.after_turn(&ctx(&turn, 0)).await,
+                AfterTurnAction::Allow
+            );
+        }
     }
 
     /// The loop is bounded: a hook that keeps holding is eventually made to
@@ -4919,6 +7171,20 @@ mod tests {
                 "unset means on — mandated review should not need a second opt-in"
             );
         }
+    }
+
+    /// X3 — under filter-based acceptance the landing step runs the one
+    /// reviewer round; the worker-summoned mandate is off, whatever the knob.
+    #[tokio::test]
+    async fn x3_the_mandate_is_off_in_filters_mode() {
+        use crate::agents::platform_extensions::acceptance_landing::{AcceptanceMode, ModeGuard};
+        let _g = env_lock::lock_env([("REVIEWER_MANDATE", Some("true"))]);
+        {
+            let _mode = ModeGuard::set(AcceptanceMode::Filters);
+            assert!(!ReviewerMandate::new().is_enabled());
+        }
+        let _mode = ModeGuard::set(AcceptanceMode::Legacy);
+        assert!(ReviewerMandate::new().is_enabled());
     }
 
     // ── E1: honour the recipe's own trivial/docs/test/format-only skip ──────
@@ -6996,6 +9262,91 @@ mod tests {
         assert_eq!(consecutive_free_text_coordinator_turns(&user_only), 0);
     }
 
+    /// The CLI's startup failover notice (`goose-cli` session builder), built
+    /// the same way: an assistant-role `SystemNotification` the model never
+    /// sees.
+    fn startup_failover_notice() -> Message {
+        Message::assistant().with_system_notification(
+            crate::conversation::message::SystemNotificationType::InlineMessage,
+            "Startup failover: the selected coordinator is serving this run.",
+        )
+    }
+
+    /// CLI27 (recipe-smoke 05-positive-untrusted-responses): a journaled
+    /// startup notice ahead of the coordinator's FIRST free-text turn must
+    /// leave that turn a first strike — nudge, not park — and the second
+    /// visible free-text turn after the nudge still parks.
+    #[test]
+    fn consecutive_free_text_coordinator_turns_ignores_the_startup_failover_notice() {
+        let notice = startup_failover_notice();
+        assert!(!notice.is_agent_visible());
+        let mut messages = vec![
+            Message::user().with_text("do the thing"),
+            notice,
+            Message::assistant().with_text("Here is a plan. Say the word."),
+        ];
+        assert_eq!(consecutive_free_text_coordinator_turns(&messages), 1);
+        match Rule5HonestFailureGuard::decide(
+            true,
+            false,
+            false,
+            false,
+            final_message_reads_as_question(&messages),
+            consecutive_free_text_coordinator_turns(&messages),
+            0,
+        ) {
+            AfterTurnAction::Continue { inject } => assert_eq!(inject, RULE5_INJECT_TEXT),
+            other => panic!("expected the first-strike nudge, got {other:?}"),
+        }
+
+        messages.push(Message::user().with_text(RULE5_INJECT_TEXT));
+        messages.push(Message::assistant().with_text("Still just the plan."));
+        assert_eq!(consecutive_free_text_coordinator_turns(&messages), 2);
+        match Rule5HonestFailureGuard::decide(
+            true,
+            false,
+            false,
+            false,
+            final_message_reads_as_question(&messages),
+            consecutive_free_text_coordinator_turns(&messages),
+            1,
+        ) {
+            AfterTurnAction::Park { reason } => assert_eq!(reason, RULE5_PARK_REASON),
+            other => panic!("expected Park on the second visible strike, got {other:?}"),
+        }
+    }
+
+    /// Agent-invisible history is not a model turn in either direction: an
+    /// invisible free-text message adds no strike, and an invisible tool
+    /// exchange does not reset a visible free-text streak. A visible tool
+    /// call still resets (`..._resets_at_the_most_recent_tool_call`).
+    #[test]
+    fn consecutive_free_text_coordinator_turns_skips_agent_invisible_history() {
+        let invisible_text = vec![
+            Message::assistant()
+                .with_text("Archived free text the model never saw.")
+                .user_only(),
+            Message::assistant().with_text("Visible free text."),
+        ];
+        assert_eq!(
+            consecutive_free_text_coordinator_turns(&invisible_text),
+            1,
+            "invisible free text must not add a strike"
+        );
+
+        let invisible_tool_call = vec![
+            Message::assistant().with_text("Visible free text, strike one."),
+            Message::user().with_text(RULE5_INJECT_TEXT),
+            tool_exchange("decompose_roadmap", "call-archived", true).user_only(),
+            Message::assistant().with_text("Visible free text, strike two."),
+        ];
+        assert_eq!(
+            consecutive_free_text_coordinator_turns(&invisible_tool_call),
+            2,
+            "an invisible tool exchange must not reset the visible streak"
+        );
+    }
+
     /// Trait-impl level, mirroring `rule5_guard_allows_a_turn_that_escalated_
     /// even_with_no_other_tool_call` above but for the mid-session shape
     /// specifically: an `escalate` call anywhere in the turn releases a
@@ -7523,5 +9874,348 @@ mod tests {
             .unwrap();
         assert_eq!(cards.len(), 1);
         assert!(has_undispatched_ready_root_goal(&cards));
+    }
+
+    fn aj_git(dir: &std::path::Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// AJ1: the tree hash follows tracked content, not untracked files.
+    #[test]
+    fn aj_tree_content_hash_follows_tracked_content_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        aj_git(path, &["init", "-q"]);
+        std::fs::write(path.join("a.txt"), "one\n").unwrap();
+        aj_git(path, &["add", "a.txt"]);
+        aj_git(path, &["commit", "-q", "-m", "init"]);
+        let clean = tree_content_hash(path).unwrap();
+        assert_eq!(tree_content_hash(path).unwrap(), clean, "same content");
+
+        std::fs::write(path.join("scratch.py"), "print(1)\n").unwrap();
+        assert_eq!(
+            tree_content_hash(path).unwrap(),
+            clean,
+            "an untracked scratch file does not count"
+        );
+
+        std::fs::write(path.join("a.txt"), "onE\n").unwrap();
+        let changed = tree_content_hash(path).unwrap();
+        assert_ne!(changed, clean, "a one-byte change in a tracked file");
+
+        aj_git(path, &["checkout", "--", "a.txt"]);
+        assert_eq!(tree_content_hash(path).unwrap(), clean, "restored");
+        assert_eq!(tree_content_hash(&path.join("missing")), None);
+    }
+
+    /// AJ2: redirections outside the worktree are not mutations.
+    #[test]
+    fn aj_redirect_outside_the_worktree_is_not_a_mutation() {
+        let wt = std::path::Path::new("/work/tree");
+        for scratch in [
+            "cat foo > /tmp/x",
+            "cat foo > /private/tmp/x",
+            "pytest 2>&1 | tail",
+            "echo hi > /dev/null",
+        ] {
+            assert!(!shell_command_mutates_tree(scratch), "{scratch}");
+        }
+        assert!(!shell_command_mutates_tree_in(
+            "echo x > /home/other/x",
+            Some(wt)
+        ));
+        assert!(shell_command_mutates_tree_in(
+            "echo x > /work/tree/a.py",
+            Some(wt)
+        ));
+        assert!(shell_command_mutates_tree_in("echo x > a.py", Some(wt)));
+        assert!(shell_command_may_restore_tree(
+            "git -C d checkout -- tests/"
+        ));
+        assert!(!shell_command_may_restore_tree("sed -i s/a/b/ f"));
+    }
+}
+/// H4 (2026-11-06, GetLadle GL-1): a finished, tested change is not judged
+/// stalled; a worker without one still is.
+#[cfg(test)]
+mod h4_finished_candidate_tests {
+    use super::*;
+    use crate::conversation::message::MessageContent;
+    use rmcp::model::{CallToolRequestParams, CallToolResult, Content, Role};
+
+    const READ: TurnProgress = TurnProgress {
+        mutated: false,
+        verified: false,
+        guard_blocked: false,
+        env_repair: false,
+        committed: false,
+    };
+
+    fn call(id: &str, name: &str, args: serde_json::Value, result: CallToolResult) -> Message {
+        let serde_json::Value::Object(args) = args else {
+            panic!("object args");
+        };
+        Message::new(
+            Role::Assistant,
+            0,
+            vec![
+                MessageContent::tool_request(
+                    id,
+                    Ok(CallToolRequestParams::new(name.to_string()).with_arguments(args)),
+                ),
+                MessageContent::tool_response(id, Ok(result)),
+            ],
+        )
+    }
+
+    fn shell(id: &str, command: &str, stdout: &str, exit_code: i32) -> Message {
+        let mut result = CallToolResult::success(vec![Content::text(stdout.to_string())]);
+        result.structured_content = Some(serde_json::json!({
+            "stdout": stdout,
+            "stderr": "",
+            "exit_code": exit_code,
+        }));
+        call(
+            id,
+            "developer__shell",
+            serde_json::json!({ "command": command }),
+            result,
+        )
+    }
+
+    fn edit(id: &str) -> Message {
+        call(
+            id,
+            "developer__edit",
+            serde_json::json!({ "path": "src/App.jsx" }),
+            CallToolResult::success(vec![Content::text(
+                "Edited src/App.jsx (2 lines -> 3 lines)",
+            )]),
+        )
+    }
+
+    const CHECK: &str = "node scripts/check-route-casing.mjs";
+    const CHECK_OUT: &str = "PASS /MyRecipes -> /myrecipes\nPASS null -> null\n\nALL PASS\n";
+    const VITEST_OUT: &str = " Test Files  11 passed (11)\n      Tests  200 passed (200)\n";
+    const COMMIT: &str = "git add -A && git commit -m 'Make /myrecipes canonical'";
+    const COMMIT_OUT: &str = "[goal/20261106_2 e23e6e11] Make /myrecipes canonical\n 25 files changed, 168 insertions(+), 46 deletions(-)\n";
+
+    #[test]
+    fn a_commit_needs_a_new_commit_line_and_exit_zero() {
+        assert!(shell_commit_succeeded(COMMIT, Some(0), COMMIT_OUT));
+        assert!(shell_commit_succeeded(
+            "git -C /w commit -am x && git log --oneline -2",
+            Some(0),
+            COMMIT_OUT
+        ));
+        assert!(!shell_commit_succeeded(
+            COMMIT,
+            Some(1),
+            "nothing to commit, working tree clean\n"
+        ));
+        assert!(!shell_commit_succeeded(
+            "git commit --dry-run -am x",
+            Some(0),
+            COMMIT_OUT
+        ));
+        assert!(!shell_commit_succeeded(
+            "git log --oneline",
+            Some(0),
+            COMMIT_OUT
+        ));
+    }
+
+    #[test]
+    fn real_work_counts_a_commit_and_a_summaryless_passing_check_once() {
+        let mut seen = std::collections::HashSet::new();
+        let check = shell("c1", CHECK, CHECK_OUT, 0);
+        let commit = shell("c2", COMMIT, COMMIT_OUT, 0);
+        // Benchmark protocol (real_work false): exactly the previous rule.
+        let both = [check.clone(), commit.clone()];
+        let fenced =
+            turn_progress_for_worker(&both, None, &mut std::collections::HashSet::new(), false);
+        assert!(!fenced.is_progress(), "{fenced:?}");
+        assert_eq!(
+            fenced,
+            turn_progress_with_shell_runs(&both, None, &mut std::collections::HashSet::new())
+        );
+        // Real work: the passing check and the commit are progress…
+        let p = turn_progress_for_worker(std::slice::from_ref(&check), None, &mut seen, true);
+        assert!(p.verified && p.is_progress(), "{p:?}");
+        let p = turn_progress_for_worker(std::slice::from_ref(&commit), None, &mut seen, true);
+        assert!(p.committed && p.is_progress(), "{p:?}");
+        // …once: re-running the same check or re-showing the same commit is
+        // not new progress, so a looping worker is still caught.
+        let again = shell("c3", CHECK, CHECK_OUT, 0);
+        let p = turn_progress_for_worker(&[again], None, &mut seen, true);
+        assert!(!p.is_progress(), "{p:?}");
+        let again = shell("c4", "git commit --amend --no-edit", COMMIT_OUT, 0);
+        let p = turn_progress_for_worker(&[again], None, &mut seen, true);
+        assert!(!p.committed, "{p:?}");
+        // A failing check and a non-check command never count.
+        let failing = shell("c5", CHECK, "FAIL /MyRecipes -> /MyRecipes\n", 1);
+        assert!(!turn_progress_for_worker(&[failing], None, &mut seen, true).is_progress());
+        let listing = shell("c6", "ls -la", "ok\n", 0);
+        assert!(!turn_progress_for_worker(&[listing], None, &mut seen, true).is_progress());
+    }
+
+    #[test]
+    fn the_getladle_transcript_is_a_finished_candidate() {
+        // Edit, a check passes after it, commit: finished — even though a
+        // done-guard then asked for `verify`.
+        let transcript = vec![
+            edit("e1"),
+            shell("c1", CHECK, CHECK_OUT, 0),
+            shell("c2", "node node_modules/.bin/tsc -p tsconfig.json", "", 0),
+            shell("c3", "git status --short", " M src/App.jsx\n", 0),
+            shell("c4", COMMIT, COMMIT_OUT, 0),
+            Message::user().with_text(
+                "Do not declare this done. Run verify, read the errors, make one focused fix, \
+                 and run verify again.",
+            ),
+        ];
+        assert!(finished_candidate(&transcript, None));
+        // A recognised test runner's passing summary works the same way.
+        let vitest = vec![
+            edit("e1"),
+            shell("c1", "npx vitest run src/lib", VITEST_OUT, 0),
+            shell("c2", COMMIT, COMMIT_OUT, 0),
+        ];
+        assert!(finished_candidate(&vitest, None));
+    }
+
+    #[test]
+    fn an_unchecked_failing_or_uncommitted_change_is_not_finished() {
+        // Committed but never checked.
+        assert!(!finished_candidate(
+            &[edit("e1"), shell("c1", COMMIT, COMMIT_OUT, 0)],
+            None
+        ));
+        // Checked only BEFORE the last edit.
+        assert!(!finished_candidate(
+            &[
+                shell("c0", CHECK, CHECK_OUT, 0),
+                edit("e1"),
+                shell("c1", COMMIT, COMMIT_OUT, 0),
+            ],
+            None
+        ));
+        // The latest check failed.
+        assert!(!finished_candidate(
+            &[
+                edit("e1"),
+                shell("c1", CHECK, CHECK_OUT, 0),
+                shell("c2", CHECK, "FAIL a\n", 1),
+                shell("c3", COMMIT, COMMIT_OUT, 0),
+            ],
+            None
+        ));
+        // Edited again after the commit.
+        assert!(!finished_candidate(
+            &[
+                edit("e1"),
+                shell("c1", CHECK, CHECK_OUT, 0),
+                shell("c2", COMMIT, COMMIT_OUT, 0),
+                edit("e2"),
+            ],
+            None
+        ));
+        // Checked, never committed.
+        assert!(!finished_candidate(
+            &[edit("e1"), shell("c1", CHECK, CHECK_OUT, 0)],
+            None
+        ));
+        // No change at all.
+        assert!(!finished_candidate(
+            &[shell("c1", CHECK, CHECK_OUT, 0)],
+            None
+        ));
+    }
+
+    /// The GL-1 shape: an edit, then reads through the progress check and the
+    /// wrap-up, then a late decision at the loop's entry. With a finished
+    /// change it stops `Finished`; a worker without one still stops `Stalled`.
+    #[test]
+    fn a_finished_change_is_never_stalled_and_a_looping_worker_still_is() {
+        let edited = TurnProgress {
+            mutated: true,
+            ..READ
+        };
+        let shape = |finished: bool| {
+            let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+            budget.record_turn(10, edited);
+            for turn in 11..=25 {
+                budget.record_turn(turn, READ);
+            }
+            // The first stall with edits is the X5c wrap-up.
+            assert!(matches!(
+                budget.decide_at_limit(25, false),
+                TurnLimitVerdict::Extend { new_limit: 28, .. }
+            ));
+            assert!(budget.wrap_up_notice().is_some());
+            for turn in 26..=28 {
+                budget.record_turn(turn, READ);
+            }
+            budget.note_finished_candidate(finished);
+            budget.stop_at_entry(29)
+        };
+        assert_eq!(shape(true), Some(TurnStop::Finished));
+        assert_eq!(shape(false), Some(TurnStop::Stalled));
+
+        // A finished change at the first stall needs no wrap-up.
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        budget.record_turn(10, edited);
+        budget.note_finished_candidate(true);
+        assert_eq!(
+            budget.decide_at_limit(25, false),
+            TurnLimitVerdict::Stop(TurnStop::Finished)
+        );
+        // At the backstop a finished change is not an unfinished cap.
+        let mut budget = WorkerTurnBudget::new(25, Some(25), true);
+        budget.record_turn(25, edited);
+        budget.note_finished_candidate(true);
+        assert_eq!(
+            budget.decide_at_limit(25, false),
+            TurnLimitVerdict::Stop(TurnStop::Finished)
+        );
+        // A worker still progressing below the backstop keeps going even
+        // with a finished change in hand.
+        let mut budget = WorkerTurnBudget::new(25, Some(60), true);
+        budget.record_turn(24, edited);
+        budget.note_finished_candidate(true);
+        assert!(matches!(
+            budget.decide_at_limit(25, false),
+            TurnLimitVerdict::Extend { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn worktree_is_clean_reads_git_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        assert!(!worktree_is_clean(dir.path()).await, "not a repository");
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        assert!(!worktree_is_clean(dir.path()).await, "untracked file");
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "a"]);
+        assert!(worktree_is_clean(dir.path()).await);
     }
 }

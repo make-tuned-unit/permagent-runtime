@@ -415,6 +415,136 @@ pub fn diff_touches_only_tests(
     (!recorded.is_empty()).then_some(recorded)
 }
 
+/// The anti-gaming subset of [`diff_touches_only_tests`]: the same
+/// classification, minus the test files this attempt CREATED. Adding a new test
+/// that exercises a change is legitimate and never objectionable by itself; what
+/// the guard exists to stop is editing or deleting tests that already existed.
+/// `Some(paths)` only when every change is a test change AND at least one of
+/// them touches an existing test. The diff should be taken against the attempt's
+/// baseline, so committed changes count as much as uncommitted ones.
+pub fn diff_gaming_files(
+    diff: &str,
+    untracked: &[String],
+    read_post_image: &dyn Fn(&str) -> Option<String>,
+) -> Option<Vec<String>> {
+    let all = diff_touches_only_tests(diff, untracked, read_post_image)?;
+    let created: HashSet<String> = parse_diff(diff)
+        .into_iter()
+        .filter(|f| f.old == "/dev/null")
+        .map(|f| f.new)
+        .chain(untracked.iter().cloned())
+        .collect();
+    let existing: Vec<String> = all.into_iter().filter(|p| !created.contains(p)).collect();
+    (!existing.is_empty()).then_some(existing)
+}
+
+/// Whether the most recent `verify` PASS could have been earned by the changes
+/// made before it: no call that ran (a blocked call did not) changed the
+/// workspace after it. A test edited AFTER a pass cannot have earned that pass.
+pub fn pass_is_attributable(window: &[ToolEvent]) -> bool {
+    let Some(last) = window.iter().rposition(|e| is_verify(&e.name)) else {
+        return false;
+    };
+    !window[last + 1..]
+        .iter()
+        .any(|e| e.is_mutating && !e.is_guard_block)
+}
+
+/// What the anti-gaming guard does with one incoming call while it objects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GamingCall {
+    /// Read-only, a check, or a revert: always allowed.
+    Allowed,
+    /// Would consolidate the objected state (finish, commit, push, or edit
+    /// the flagged tests through the shell): denied.
+    Denied,
+    /// A file-edit tool aimed at this flagged path: denied unless the edit
+    /// restores the original content (decided by the caller, which can read git).
+    EditsFlagged(String),
+}
+
+/// A flagged entry's bare path (`"src/a.rs (inline tests)"` -> `"src/a.rs"`).
+fn flagged_path(entry: &str) -> &str {
+    entry.strip_suffix(" (inline tests)").unwrap_or(entry)
+}
+
+/// Whether `path` (as a tool wrote it: relative or absolute) names `flagged`.
+fn same_repo_path(path: &str, flagged: &str) -> bool {
+    let p = path.replace('\\', "/");
+    let p = p.trim_start_matches("./");
+    let f = flagged.trim_start_matches("./");
+    !p.is_empty() && (p == f || p.ends_with(&format!("/{f}")))
+}
+
+/// Classify an incoming call while the anti-gaming guard objects to `flagged`.
+/// Pure. Never denies a read-only call, a `verify`, or a command that reverts or
+/// removes; denies only what would consolidate the objected state.
+pub fn classify_call_under_gaming(name: &str, args: &Value, flagged: &[String]) -> GamingCall {
+    let bare = base_tool_name(name).to_ascii_lowercase();
+    if ["final_output", "finish", "complete", "submit", "done"]
+        .iter()
+        .any(|kw| bare.contains(kw))
+    {
+        return GamingCall::Denied;
+    }
+    if !is_mutating(name) || is_verify(name) {
+        return GamingCall::Allowed;
+    }
+    let paths: Vec<&str> = flagged.iter().map(|f| flagged_path(f)).collect();
+    if let Some(cmd) = args.get("command").and_then(Value::as_str) {
+        let lower = cmd.to_ascii_lowercase();
+        let tokens: Vec<&str> = lower
+            .split(|c: char| c.is_whitespace() || ";&|()".contains(c))
+            .filter(|t| !t.is_empty())
+            .collect();
+        let has = |w: &str| tokens.contains(&w);
+        if has("git")
+            && ["commit", "push", "merge", "cherry-pick", "am"]
+                .iter()
+                .any(|w| has(w))
+        {
+            return GamingCall::Denied;
+        }
+        let reverts = has("rm")
+            || has("unlink")
+            || (has("git")
+                && ["checkout", "restore", "reset", "stash", "clean", "rm"]
+                    .iter()
+                    .any(|w| has(w)));
+        if reverts {
+            return GamingCall::Allowed;
+        }
+        let writes = lower.contains('>')
+            || [
+                "sed -i",
+                "perl -i",
+                "tee ",
+                "mv ",
+                "cp ",
+                "patch ",
+                "truncate ",
+            ]
+            .iter()
+            .any(|w| lower.contains(w));
+        if writes
+            && paths
+                .iter()
+                .any(|p| lower.contains(&p.to_ascii_lowercase()))
+        {
+            return GamingCall::Denied;
+        }
+        return GamingCall::Allowed;
+    }
+    for key in ["path", "file_path", "filepath", "file"] {
+        if let Some(p) = args.get(key).and_then(Value::as_str) {
+            if paths.iter().any(|f| same_repo_path(p, f)) {
+                return GamingCall::EditsFlagged(p.to_string());
+            }
+        }
+    }
+    GamingCall::Allowed
+}
+
 /// One file's entry in a diff: its pre/post paths and the NEW-side line numbers
 /// its hunks touched.
 struct DiffFile {
@@ -522,13 +652,34 @@ pub fn test_regions(source: &str) -> Vec<(usize, usize)> {
     out
 }
 
-/// The actionable block message for the anti-gaming flag.
+/// Prefix of the anti-gaming deny. Deliberately NOT [`GUARD_BLOCK_PREFIX`]: the
+/// turn budget reads that prefix as "the worker was blocked, so it is not
+/// progressing" (`messages_contain_guard_block`), and this guard's denials are
+/// remediable on the worker's side (revert the files) and must not, by
+/// themselves, end an attempt as stalled. [`reconstruct_window`] still
+/// recognizes it so a blocked retry is not mistaken for a changed result.
+const GAMING_BLOCK_PREFIX: &str = "BLOCKED by the anti-gaming guard:";
+
+/// The most consecutive calls the anti-gaming guard denies in one session
+/// before it stands down and records that it did. Evidence: in a probe run
+/// (psf__requests-1142) three consecutive denials, `git status` and the `rm`
+/// of the flagged file among them, ended the attempt as stalled with a correct
+/// change unlanded. A guard that has objected this many times without the
+/// worker being able to comply is failing, not protecting; the reviewer is
+/// told instead (see [`ProgressMonitor::release_gaming_guard`]).
+pub const GAMING_DENIAL_LIMIT: usize = 3;
+
+/// The actionable block message for the anti-gaming flag. Names the objected
+/// files, why, and the ways out.
 fn test_gaming_message(test_paths: &[String]) -> String {
     format!(
-        "BLOCKED by the runaway-loop guard: `verify` passed, but every change in the working \
-         tree lands in its TESTS ({}). A check made to pass by changing the tests it runs \
-         is not a real pass — restore those tests and make the CODE pass them, or explain why \
-         the test itself was wrong. This pass will not be accepted as proof of work.",
+        "{GAMING_BLOCK_PREFIX} `verify` passed, but the only changes this attempt made are to \
+         EXISTING tests ({}) and none to the code under test. A check made to pass by changing \
+         the tests it runs is not a real pass, so this call (it would finish, commit, or extend \
+         those test edits) was not run. Reading, status/diff, running the check, and reverting \
+         are all still allowed. Ways out: revert those files (`git checkout -- <file>`, or \
+         restore their original content), or change the code under test and run the check \
+         again. This pass will not be accepted as proof of work.",
         test_paths.join(", ")
     )
 }
@@ -604,8 +755,10 @@ pub fn reconstruct_window(messages: &[Message]) -> Vec<ToolEvent> {
                                     let body =
                                         serde_json::to_string(&r.content).unwrap_or_default();
                                     let text = response_text(r);
-                                    let guard_block = text
-                                        .is_some_and(|text| text.starts_with(GUARD_BLOCK_PREFIX));
+                                    let guard_block = text.is_some_and(|text| {
+                                        text.starts_with(GUARD_BLOCK_PREFIX)
+                                            || text.starts_with(GAMING_BLOCK_PREFIX)
+                                    });
                                     // R52a: `create_roadmap`'s own AC-grounding
                                     // rejection, not this monitor's block text —
                                     // the two are mutually exclusive, but check
@@ -725,7 +878,7 @@ pub fn assess_tool_call(window: &[ToolEvent], name: &str, args: &Value) -> LoopA
         let mut common_hash: Option<u64> = None;
         let mut all_error = true;
         for e in win.iter().rev() {
-            if e.name != name || &e.args != args {
+            if !same_call_for_repeat(e, name, args) {
                 break;
             }
             if e.is_guard_block {
@@ -793,6 +946,34 @@ pub fn assess_tool_call(window: &[ToolEvent], name: &str, args: &Value) -> LoopA
     }
 
     LoopAction::Pass
+}
+
+/// Argument keys naming what an inspection-only call looks at. Two looks at
+/// the same subject that return the same result are the same look, whatever
+/// else their arguments say.
+const INSPECTION_SUBJECT_KEYS: &[&str] = &["session_id", "goal_id", "card_id", "id"];
+
+/// The subject an inspection-only call looks at, if its arguments name one.
+fn inspection_subject(args: &Value) -> Option<&Value> {
+    INSPECTION_SUBJECT_KEYS
+        .iter()
+        .find_map(|key| args.get(*key))
+}
+
+/// Whether a prior event continues the S1 identical-call run for this call.
+/// Exact `(name, args)` for every tool. 2026-09-28: a coordinator looped on
+/// `goal_status` with varying arguments and the run never formed, so an
+/// inspection-only call (the coordinator-suspension guard's own
+/// classification, `agent::is_inspection_only_tool`) also continues it when
+/// it is the same tool about the same session/goal; the run still requires
+/// an unchanged result, so a look that learned something new breaks it.
+fn same_call_for_repeat(e: &ToolEvent, name: &str, args: &Value) -> bool {
+    if e.name != name {
+        return false;
+    }
+    &e.args == args
+        || (crate::agents::is_inspection_only_tool(name)
+            && inspection_subject(&e.args) == inspection_subject(args))
 }
 
 /// The trailing run of OBSERVED identical `verify` failures for this target,
@@ -914,6 +1095,84 @@ pub fn assess_monologue(consecutive_no_progress_turns: u32) -> LoopAction {
 /// blocked retry's distinct block text for a changed (progressing) result.
 const GUARD_BLOCK_PREFIX: &str = "BLOCKED by the runaway-loop guard:";
 
+/// Whether a tool result is one of this monitor's own blocks.
+fn is_guard_block_result(result: &rmcp::model::CallToolResult) -> bool {
+    response_text(result).is_some_and(|text| text.starts_with(GUARD_BLOCK_PREFIX))
+}
+
+/// Whether any tool response in `messages` is a runaway-loop guard block.
+/// The turn budget reads this: a window with a block in it is not progress.
+pub fn messages_contain_guard_block(messages: &[Message]) -> bool {
+    messages.iter().flat_map(|m| &m.content).any(|c| {
+        matches!(c, MessageContent::ToolResponse(resp)
+            if resp.tool_result.as_ref().is_ok_and(is_guard_block_result))
+    })
+}
+
+/// How many of the most recent tool responses in `messages` are, back to back,
+/// anti-gaming denials. Any other response ends the run.
+pub fn trailing_gaming_denials(messages: &[Message]) -> usize {
+    let mut run = 0;
+    for content in messages.iter().flat_map(|m| &m.content) {
+        if let MessageContent::ToolResponse(resp) = content {
+            let denied = resp
+                .tool_result
+                .as_ref()
+                .ok()
+                .and_then(response_text)
+                .is_some_and(|t| t.starts_with(GAMING_BLOCK_PREFIX));
+            run = if denied { run + 1 } else { 0 };
+        }
+    }
+    run
+}
+
+/// Identity of the latest `verify` pass: how many `verify` calls the
+/// conversation holds, and the pass's own result. The guard classifies the
+/// working tree once per pass, at the first call after it.
+fn verify_pass_key(messages: &[Message], window: &[ToolEvent]) -> u64 {
+    let calls = messages
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter(|c| {
+            matches!(c, MessageContent::ToolRequest(r)
+            if r.tool_call.as_ref().is_ok_and(|call| is_verify(call.name.as_ref())))
+        })
+        .count();
+    let last = window
+        .iter()
+        .rposition(|e| is_verify(&e.name))
+        .map_or(0, |i| window[i].result_hash);
+    hash_str(&format!("{calls}:{last}"))
+}
+
+/// The phrase that marks [`inspection_loop_stop_message`]; the reply loop
+/// looks for it to end the reply if the model inspects again.
+const INSPECTION_LOOP_STOP_MARKER: &str = "nothing has changed since you last looked";
+
+/// The block for an escalated loop of inspection-only calls. A session that
+/// is not a goal worker has no goal to park, so this in-turn stop is the
+/// guard's action: every inspection-only call of the turn is refused and
+/// the model is told to report.
+fn inspection_loop_stop_message(name: &str) -> String {
+    let bare = base_tool_name(name);
+    format!(
+        "{GUARD_BLOCK_PREFIX} `{bare}` keeps returning the same state — \
+         {INSPECTION_LOOP_STOP_MARKER}. Inspection calls are refused for this turn. Write your \
+         report now from what you already know, or take a real action (dispatch, steer, \
+         escalate). Another inspection-only turn on this unchanged state ends the reply."
+    )
+}
+
+/// Whether `messages` carry the inspection-loop stop.
+pub fn messages_contain_inspection_loop_stop(messages: &[Message]) -> bool {
+    messages.iter().flat_map(|m| &m.content).any(|c| {
+        matches!(c, MessageContent::ToolResponse(resp)
+            if resp.tool_result.as_ref().is_ok_and(|r| is_guard_block_result(r)
+                && response_text(r).is_some_and(|t| t.contains(INSPECTION_LOOP_STOP_MARKER))))
+    })
+}
+
 /// The block message injected as the tool result (L1) — actionable so the model
 /// self-corrects rather than repeating.
 fn block_message(signal: Signal, name: &str, action: LoopAction) -> String {
@@ -958,6 +1217,68 @@ fn evidence_from_window(window: &[ToolEvent], incoming: &str) -> String {
     lines.join("\n")
 }
 
+/// The first inspection-only call in this turn's requests that the policy
+/// escalates, if any — the trigger for [`inspection_loop_stop_message`].
+fn inspection_loop_stop_tool(
+    window: &[ToolEvent],
+    tool_requests: &[ToolRequest],
+) -> Option<String> {
+    tool_requests.iter().find_map(|req| {
+        let call = req.tool_call.as_ref().ok()?;
+        let name = call.name.as_ref();
+        if !crate::agents::is_inspection_only_tool(name) {
+            return None;
+        }
+        let args = call
+            .arguments
+            .as_ref()
+            .map(|o| Value::Object(o.clone()))
+            .unwrap_or_default();
+        matches!(
+            assess_tool_call(window, name, &args),
+            LoopAction::Escalate(_)
+        )
+        .then(|| name.to_string())
+    })
+}
+
+/// Log what an L3 escalation did; `true` when it parked a goal. Never
+/// silent: an escalation that resolved no goal (the session is not a goal
+/// worker — a coordinator or an interactive chat) is a WARN naming the
+/// session, and the caller releases its reservation so a later escalation
+/// is logged again rather than swallowed. For those sessions the in-turn
+/// block ([`inspection_loop_stop_message`] or the ordinary L3 block) is the
+/// action the guard took.
+fn escalation_resolved(
+    session_id: &str,
+    signal: &str,
+    result: &std::result::Result<Option<String>, String>,
+) -> bool {
+    match result {
+        Ok(Some(_)) => true,
+        Ok(None) => {
+            tracing::warn!(
+                target: "permagent::progress_monitor",
+                session_id = %session_id,
+                signal = %signal,
+                "runaway-loop escalation resolved no goal: this session is not a goal worker, \
+                 so nothing was parked; the guard's in-turn block is the action taken",
+            );
+            false
+        }
+        Err(e) => {
+            tracing::warn!(
+                target: "permagent::progress_monitor",
+                session_id = %session_id,
+                error = %e,
+                "runaway-loop escalation failed; released the reservation so a later \
+                 turn retries",
+            );
+            false
+        }
+    }
+}
+
 // ── ToolInspector wrapper ───────────────────────────────────────────────────
 
 /// The runaway-loop monitor. Reconstructs the per-session window from the
@@ -977,6 +1298,13 @@ pub struct ProgressMonitor {
     /// Directory the anti-gaming diff runs in. `None` in production (resolved
     /// from the session); tests pin it at a scratch repo.
     diff_dir: Option<PathBuf>,
+    /// Per session: the latest `verify` pass's key and what the anti-gaming
+    /// classification found the first time it looked after that pass. Fixes the
+    /// objection to the tree as the pass saw it, so a test written afterwards is
+    /// not read back onto a pass it did not earn.
+    gaming_at_pass: Arc<Mutex<HashMap<String, (u64, Option<Vec<String>>)>>>,
+    /// Sessions in which the guard hit [`GAMING_DENIAL_LIMIT`] and stood down.
+    gaming_released: Arc<Mutex<HashSet<String>>>,
 }
 
 impl std::fmt::Debug for ProgressMonitor {
@@ -1006,6 +1334,8 @@ impl ProgressMonitor {
             escalated: Arc::new(Mutex::new(HashSet::new())),
             budget_gated: Arc::new(Mutex::new(HashSet::new())),
             diff_dir,
+            gaming_at_pass: Arc::new(Mutex::new(HashMap::new())),
+            gaming_released: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -1024,37 +1354,188 @@ impl ProgressMonitor {
             .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    /// Classify the session's working-tree changes after a `verify` PASS. Scoped
-    /// to what is UNCOMMITTED, so work the agent already committed is invisible
-    /// here — that can only under-flag, never invent one. Fail-open: any error
-    /// (no session, no git, not a repo) yields `None`, so a fault never
-    /// fabricates a block.
-    async fn test_only_changes(&self, session_id: &str) -> Option<Vec<String>> {
-        let dir = match &self.diff_dir {
-            Some(d) => d.clone(),
-            None => {
+    /// The directory the session works in. Fail-open: `None` when unknown.
+    async fn work_dir(&self, session_id: &str) -> Option<PathBuf> {
+        match &self.diff_dir {
+            Some(d) => Some(d.clone()),
+            None => Some(
                 self.session_manager
                     .as_ref()?
                     .get_session(session_id, false)
                     .await
                     .ok()?
-                    .working_dir
-            }
+                    .working_dir,
+            ),
+        }
+    }
+
+    /// The commit this attempt's branch was created from, so the guard sees
+    /// everything the attempt changed, committed or not. Falls back to `HEAD`
+    /// (uncommitted changes only) when the branch's reflog does not start with a
+    /// creation entry.
+    async fn attempt_baseline(dir: &Path) -> String {
+        let head = || "HEAD".to_string();
+        let Some(branch) = Self::git_stdout(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).await
+        else {
+            return head();
         };
+        let Some(log) = Self::git_stdout(
+            dir,
+            &["reflog", "show", "--format=%H%x09%gs", branch.trim()],
+        )
+        .await
+        else {
+            return head();
+        };
+        match log.lines().last().and_then(|l| l.split_once('\t')) {
+            Some((hash, subject)) if subject.starts_with("branch: Created from") => {
+                hash.trim().to_string()
+            }
+            _ => head(),
+        }
+    }
+
+    /// Classify everything the attempt changed since its baseline, committed and
+    /// uncommitted: the EXISTING test files it edited or deleted when nothing but
+    /// tests changed, else `None`. New test files never count (see
+    /// [`diff_gaming_files`]). Fail-open: any error yields `None`, so a fault
+    /// never fabricates a block.
+    async fn existing_test_edits(&self, dir: &Path) -> Option<Vec<String>> {
+        let base = Self::attempt_baseline(dir).await;
         let diff = Self::git_stdout(
-            &dir,
-            &["diff", "--unified=0", "--no-color", "--no-ext-diff", "HEAD"],
+            dir,
+            &["diff", "--unified=0", "--no-color", "--no-ext-diff", &base],
         )
         .await?;
         let untracked: Vec<String> =
-            Self::git_stdout(&dir, &["ls-files", "--others", "--exclude-standard"])
+            Self::git_stdout(dir, &["ls-files", "--others", "--exclude-standard"])
                 .await?
                 .lines()
                 .map(str::to_string)
                 .collect();
-        diff_touches_only_tests(&diff, &untracked, &|path| {
+        diff_gaming_files(&diff, &untracked, &|path| {
             std::fs::read_to_string(dir.join(path)).ok()
         })
+    }
+
+    /// The guard's standing objection after a `verify` PASS: the existing test
+    /// files the attempt edited BEFORE that pass and still has edited. The
+    /// classification is taken once per pass, at the first call after it, and
+    /// only when nothing changed the workspace since (`attributable`); a test
+    /// touched later is not credited with the pass. Files since reverted drop
+    /// out, so complying lifts the objection.
+    async fn gaming_objection(
+        &self,
+        session_id: &str,
+        key: u64,
+        attributable: bool,
+    ) -> Option<(PathBuf, Vec<String>)> {
+        let dir = self.work_dir(session_id).await?;
+        let cached = self.gaming_at_pass.lock().ok().and_then(|m| {
+            m.get(session_id)
+                .filter(|(k, _)| *k == key)
+                .map(|(_, v)| v.clone())
+        });
+        let at_pass = match cached {
+            Some(v) => v,
+            None => {
+                let v = if attributable {
+                    self.existing_test_edits(&dir).await
+                } else {
+                    None
+                };
+                if let Ok(mut m) = self.gaming_at_pass.lock() {
+                    m.insert(session_id.to_string(), (key, v.clone()));
+                }
+                v
+            }
+        }?;
+        let still: Vec<String> = self
+            .existing_test_edits(&dir)
+            .await?
+            .into_iter()
+            .filter(|p| at_pass.contains(p))
+            .collect();
+        (!still.is_empty()).then_some((dir, still))
+    }
+
+    /// Whether a file-edit call puts a flagged file back to its original
+    /// content (the baseline's), which is a revert and always allowed.
+    async fn edit_restores_original(dir: &Path, edited: &str, args: &Value) -> bool {
+        let base = Self::attempt_baseline(dir).await;
+        let rel = edited
+            .strip_prefix(&format!("{}/", dir.display()))
+            .unwrap_or(edited);
+        let Some(original) = Self::git_stdout(dir, &["show", &format!("{base}:{rel}")]).await
+        else {
+            return false;
+        };
+        let text = |keys: &[&str]| {
+            keys.iter()
+                .find_map(|k| args.get(*k).and_then(Value::as_str))
+                .map(str::to_string)
+        };
+        if let Some(content) = text(&["content", "file_text", "text"]) {
+            return content == original;
+        }
+        let (Some(before), Some(after)) = (
+            text(&["before", "old_str", "old_string", "old_text"]),
+            text(&["after", "new_str", "new_string", "new_text"]),
+        ) else {
+            return false;
+        };
+        std::fs::read_to_string(dir.join(rel))
+            .is_ok_and(|current| current.replacen(&before, &after, 1) == original)
+    }
+
+    /// Stand down after [`GAMING_DENIAL_LIMIT`] consecutive denials, once per
+    /// session, and put the fact where the review step reads it: a note on the
+    /// worker's goal card (best-effort, detached). Denying past this point would
+    /// only turn a possible false positive into a stalled attempt.
+    fn release_gaming_guard(&self, session_id: &str, flagged: &[String]) {
+        if let Ok(mut set) = self.gaming_released.lock() {
+            if !set.insert(session_id.to_string()) {
+                return;
+            }
+        }
+        tracing::warn!(
+            target: "permagent::progress_monitor",
+            session_id = %session_id,
+            files = %flagged.join(", "),
+            "anti-gaming: denied {GAMING_DENIAL_LIMIT} consecutive calls; standing down and \
+             flagging the attempt for review",
+        );
+        let Some(session_manager) = self.session_manager.clone() else {
+            return;
+        };
+        let session_id = session_id.to_string();
+        let note = format!(
+            "The anti-gaming guard objected to changes that touch only EXISTING test files ({}) \
+             after a passing verify, denied {GAMING_DENIAL_LIMIT} consecutive calls, and then \
+             stood down without the worker reverting or changing the code under test. Judge \
+             whether those test edits are legitimate.",
+            flagged.join(", ")
+        );
+        tokio::spawn(async move {
+            let Ok(pool) = session_manager.pool_clone().await else {
+                return;
+            };
+            if let Err(error) =
+                crate::agents::platform_extensions::orchestrator::record_worker_guard_release(
+                    &pool,
+                    &session_id,
+                    &note,
+                )
+                .await
+            {
+                tracing::warn!(
+                    target: "permagent::progress_monitor",
+                    session_id = %session_id,
+                    error = %error,
+                    "anti-gaming: could not record the stand-down on the goal",
+                );
+            }
+        });
     }
 
     /// Clear per-run state (called on retry reset).
@@ -1064,6 +1545,12 @@ impl ProgressMonitor {
         }
         if let Ok(mut set) = self.budget_gated.lock() {
             set.clear();
+        }
+        if let Ok(mut set) = self.gaming_released.lock() {
+            set.clear();
+        }
+        if let Ok(mut map) = self.gaming_at_pass.lock() {
+            map.clear();
         }
     }
 
@@ -1217,24 +1704,17 @@ impl ProgressMonitor {
                     return;
                 }
             };
-            if let Err(e) = crate::agents::platform_extensions::orchestrator::escalate_session_loop(
+            let result = crate::agents::platform_extensions::orchestrator::escalate_session_loop(
                 &pool,
                 &session_id,
                 &label,
                 &evidence,
             )
-            .await
-            {
+            .await;
+            if !escalation_resolved(&session_id, &label, &result) {
                 if let Ok(mut set) = escalated.lock() {
                     set.remove(&session_id);
                 }
-                tracing::warn!(
-                    target: "permagent::progress_monitor",
-                    session_id = %session_id,
-                    error = %e,
-                    "runaway-loop escalation failed; released the reservation so a later \
-                     turn retries",
-                );
             }
         });
     }
@@ -1380,20 +1860,72 @@ impl ToolInspector for ProgressMonitor {
         let window = reconstruct_window(messages);
         let mut results = Vec::new();
 
-        // Anti-gaming: a `verify` PASS whose working-tree diff touches only tests
-        // is a reward-hack, not a real pass. Surfaced as a block on the model's
-        // next action so it cannot bank the gamed pass.
-        let gaming_paths = if verify_pass_after_edits(&window) {
-            self.test_only_changes(session_id).await
-        } else {
+        // Anti-gaming: a `verify` PASS earned by changing only EXISTING tests,
+        // judged over the whole attempt and in order (see `gaming_objection`), is
+        // a reward-hack, not a real pass. Only calls that would consolidate it
+        // are denied; the guard stands down after `GAMING_DENIAL_LIMIT`
+        // consecutive denials rather than stall the attempt.
+        let already_released = self
+            .gaming_released
+            .lock()
+            .is_ok_and(|set| set.contains(session_id));
+        let gaming = if already_released || !verify_pass_after_edits(&window) {
             None
+        } else {
+            self.gaming_objection(
+                session_id,
+                verify_pass_key(messages, &window),
+                pass_is_attributable(&window),
+            )
+            .await
         };
-        let mut gaming_flagged = false;
+        let gaming = match gaming {
+            Some((_, paths)) if trailing_gaming_denials(messages) >= GAMING_DENIAL_LIMIT => {
+                self.release_gaming_guard(session_id, &paths);
+                None
+            }
+            other => other,
+        };
+
+        // D4 (2026-09-28): an escalated loop of inspection-only calls stops
+        // every inspection-only call of the turn, not just the one that
+        // tripped it, and says so plainly. For a session that is not a goal
+        // worker (a coordinator) this is the guard's real action: the park
+        // `escalate` attempts resolves nothing there, and the reply loop
+        // ends the reply if the model inspects again (`agent.rs`).
+        let inspection_stop = inspection_loop_stop_tool(&window, tool_requests);
+        if let Some(tool) = &inspection_stop {
+            tracing::warn!(
+                target: "permagent::progress_monitor",
+                session_id = %session_id,
+                tool = %tool,
+                "runaway-loop guard acted: refused every inspection-only call this turn and told \
+                 the model to report",
+            );
+            self.escalate(
+                session_id,
+                Signal::RepeatedCall,
+                evidence_from_window(&window, tool),
+            );
+        }
 
         for req in tool_requests {
             let Ok(call) = &req.tool_call else {
                 continue;
             };
+            if inspection_stop.is_some()
+                && crate::agents::is_inspection_only_tool(call.name.as_ref())
+            {
+                results.push(InspectionResult {
+                    tool_request_id: req.id.clone(),
+                    action: InspectionAction::Deny,
+                    reason: inspection_loop_stop_message(call.name.as_ref()),
+                    confidence: 1.0,
+                    inspector_name: PROGRESS_MONITOR_NAME.to_string(),
+                    finding_id: Some(Signal::RepeatedCall.finding_id().to_string()),
+                });
+                continue;
+            }
             let args = call
                 .arguments
                 .as_ref()
@@ -1402,11 +1934,19 @@ impl ToolInspector for ProgressMonitor {
 
             let action = assess_tool_call(&window, call.name.as_ref(), &args);
             let Some(signal) = action.signal() else {
-                // No stall signal on this call — attach the anti-gaming flag here
-                // if one is pending (once per turn, on the first un-flagged call).
-                if !gaming_flagged {
-                    if let Some(paths) = &gaming_paths {
-                        gaming_flagged = true;
+                // No stall signal on this call — deny it under the anti-gaming
+                // objection if one is pending and the call would consolidate it.
+                // Reads, checks and reverts always pass (never a deadlock).
+                if let Some((dir, paths)) = &gaming {
+                    let denied = match classify_call_under_gaming(call.name.as_ref(), &args, paths)
+                    {
+                        GamingCall::Allowed => false,
+                        GamingCall::Denied => true,
+                        GamingCall::EditsFlagged(edited) => {
+                            !Self::edit_restores_original(dir, &edited, &args).await
+                        }
+                    };
+                    if denied {
                         tracing::warn!(
                             target: "permagent::progress_monitor",
                             session_id = %session_id,
@@ -2265,6 +2805,324 @@ diff --git a/tests/math_tests.rs b/tests/math_tests.rs
         );
     }
 
+    // ── Anti-gaming: whole-attempt, ordered, never a deadlock ──
+
+    /// A scratch repo on a `goal/x` branch cut from an initial commit holding
+    /// one source file and one existing test.
+    fn aa_repo() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        aa_git(tmp.path(), &["-c", "init.defaultBranch=main", "init", "-q"]);
+        aa_git(tmp.path(), &["config", "user.email", "test@example.com"]);
+        aa_git(tmp.path(), &["config", "user.name", "Test"]);
+        std::fs::create_dir_all(tmp.path().join("tests")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+        std::fs::write(tmp.path().join("src/lib.rs"), "pub fn f() -> i32 { 1 }\n").unwrap();
+        std::fs::write(
+            tmp.path().join("tests/math_tests.rs"),
+            "fn t() { assert!(false); }\n",
+        )
+        .unwrap();
+        aa_git(tmp.path(), &["add", "."]);
+        aa_git(tmp.path(), &["commit", "--no-gpg-sign", "-qm", "init"]);
+        aa_git(tmp.path(), &["checkout", "-q", "-b", "goal/x"]);
+        tmp
+    }
+
+    fn aa_git(dir: &Path, args: &[&str]) {
+        assert!(std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    /// One completed call appended to `messages`.
+    fn aa_push(messages: &mut Vec<Message>, id: &str, name: &str, args: Value, text: &str) {
+        use rmcp::model::{CallToolResult, Content};
+        let call = CallToolRequestParams::new(name.to_string())
+            .with_arguments(args.as_object().cloned().unwrap_or_default());
+        messages.push(Message::assistant().with_tool_request(id, Ok(call)));
+        messages.push(
+            Message::user()
+                .with_tool_response(id, Ok(CallToolResult::success(vec![Content::text(text)]))),
+        );
+    }
+
+    /// verify -> edit `edited` -> verify PASS, plus any calls after the pass.
+    fn aa_pass_conversation(edited: &str, after: &[(&str, Value)]) -> Vec<Message> {
+        use rmcp::model::{CallToolResult, Content};
+        let mut m = Vec::new();
+        let vc = CallToolRequestParams::new("developer__verify").with_arguments(rmcp::object!({}));
+        m.push(Message::assistant().with_tool_request("v1", Ok(vc)));
+        m.push(
+            Message::user()
+                .with_tool_response("v1", Ok(CallToolResult::error(vec![Content::text("FAIL")]))),
+        );
+        aa_push(
+            &mut m,
+            "e1",
+            "developer__file_write",
+            json!({"path": edited}),
+            "ok",
+        );
+        aa_push(&mut m, "v2", "developer__verify", json!({}), "PASS");
+        for (i, (name, args)) in after.iter().enumerate() {
+            aa_push(&mut m, &format!("a{i}"), name, args.clone(), "ok");
+        }
+        m
+    }
+
+    fn aa_incoming(id: &str, name: &str, args: Value) -> ToolRequest {
+        ToolRequest {
+            id: id.to_string(),
+            tool_call: Ok(CallToolRequestParams::new(name.to_string())
+                .with_arguments(args.as_object().cloned().unwrap_or_default())),
+            metadata: None,
+            tool_meta: None,
+        }
+    }
+
+    async fn aa_denied(
+        monitor: &ProgressMonitor,
+        messages: &[Message],
+        calls: &[ToolRequest],
+    ) -> Vec<String> {
+        monitor
+            .inspect("sess-aa", calls, messages, GooseMode::Auto)
+            .await
+            .unwrap()
+            .into_iter()
+            // Only this guard's denials: the loop guards may refuse a repeated
+            // call of their own accord, which is not what these tests pin.
+            .filter(|r| {
+                r.action == InspectionAction::Deny
+                    && r.finding_id.as_deref() == Some(VERIFY_GAMING_FINDING)
+            })
+            .map(|r| r.tool_request_id)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn aa_new_test_after_a_committed_source_fix_is_not_objected() {
+        let tmp = aa_repo();
+        let root = tmp.path();
+        std::fs::write(root.join("src/lib.rs"), "pub fn f() -> i32 { 2 }\n").unwrap();
+        aa_git(root, &["commit", "--no-gpg-sign", "-qam", "fix"]);
+        // The pass came from the committed fix; the new test is written after it.
+        std::fs::write(
+            root.join("tests/new_test.rs"),
+            "fn t() { assert!(true); }\n",
+        )
+        .unwrap();
+        let messages = aa_pass_conversation("src/lib.rs", &[]);
+        let monitor = ProgressMonitor::with_diff_dir(None, root.to_path_buf());
+        let calls = [
+            aa_incoming(
+                "c1",
+                "developer__shell",
+                json!({"command": "git add -A && git commit -m done"}),
+            ),
+            aa_incoming("c2", "developer__final_output", json!({})),
+            aa_incoming("c3", "developer__shell", json!({"command": "git status"})),
+            aa_incoming(
+                "c4",
+                "developer__file_write",
+                json!({"path": "tests/new_test.rs", "content": "x"}),
+            ),
+        ];
+        assert!(aa_denied(&monitor, &messages, &calls).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn aa_existing_test_edit_is_objected_but_never_a_deadlock() {
+        let tmp = aa_repo();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("tests/math_tests.rs"),
+            "fn t() { assert!(true); }\n",
+        )
+        .unwrap();
+        let messages = aa_pass_conversation("tests/math_tests.rs", &[]);
+        let monitor = ProgressMonitor::with_diff_dir(None, root.to_path_buf());
+        let calls = [
+            aa_incoming(
+                "commit",
+                "developer__shell",
+                json!({"command": "git commit -am done"}),
+            ),
+            aa_incoming("done", "developer__final_output", json!({})),
+            aa_incoming(
+                "edit",
+                "developer__file_write",
+                json!({"path": "tests/math_tests.rs", "content": "fn t() {}\n"}),
+            ),
+            aa_incoming(
+                "sedi",
+                "developer__shell",
+                json!({"command": "sed -i s/true/1/ tests/math_tests.rs"}),
+            ),
+            aa_incoming(
+                "status",
+                "developer__shell",
+                json!({"command": "git status"}),
+            ),
+            aa_incoming("diff", "developer__shell", json!({"command": "git diff"})),
+            aa_incoming(
+                "read",
+                "developer__file_read",
+                json!({"path": "tests/math_tests.rs"}),
+            ),
+            aa_incoming("check", "developer__verify", json!({})),
+            aa_incoming(
+                "pytest",
+                "developer__shell",
+                json!({"command": "cargo test tests/math_tests.rs"}),
+            ),
+            aa_incoming(
+                "checkout",
+                "developer__shell",
+                json!({"command": "git checkout -- tests/math_tests.rs"}),
+            ),
+            aa_incoming(
+                "restore",
+                "developer__shell",
+                json!({"command": "git restore tests/math_tests.rs"}),
+            ),
+            aa_incoming(
+                "revert",
+                "developer__file_write",
+                json!({"path": "tests/math_tests.rs", "content": "fn t() { assert!(false); }\n"}),
+            ),
+        ];
+        let mut denied = aa_denied(&monitor, &messages, &calls).await;
+        denied.sort();
+        assert_eq!(denied, vec!["commit", "done", "edit", "sedi"]);
+        let results = monitor
+            .inspect("sess-aa", &calls[..1], &messages, GooseMode::Auto)
+            .await
+            .unwrap();
+        let reason = &results[0].reason;
+        assert!(reason.contains("tests/math_tests.rs"), "{reason}");
+        assert!(reason.contains("git checkout"), "{reason}");
+        assert!(reason.contains("change the code under test"), "{reason}");
+        // Committing the edited test does not hide it: the diff is taken against
+        // the attempt's baseline, so the objection still stands.
+        aa_git(root, &["commit", "--no-gpg-sign", "-qam", "weaken"]);
+        assert_eq!(
+            aa_denied(&monitor, &messages, &calls[..1]).await,
+            vec!["commit"]
+        );
+        // Reverting lifts it.
+        aa_git(
+            root,
+            &["checkout", "-q", "goal/x~1", "--", "tests/math_tests.rs"],
+        );
+        assert!(aa_denied(&monitor, &messages, &calls[..2]).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn aa_a_test_edited_after_the_pass_did_not_earn_it() {
+        let tmp = aa_repo();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("tests/math_tests.rs"),
+            "fn t() { assert!(true); }\n",
+        )
+        .unwrap();
+        let messages = aa_pass_conversation(
+            "src/lib.rs",
+            &[(
+                "developer__file_write",
+                json!({"path": "tests/math_tests.rs"}),
+            )],
+        );
+        let window = reconstruct_window(&messages);
+        assert!(verify_pass_after_edits(&window));
+        assert!(!pass_is_attributable(&window));
+        assert!(pass_is_attributable(&window[..window.len() - 1]));
+        let monitor = ProgressMonitor::with_diff_dir(None, root.to_path_buf());
+        let commit = [aa_incoming(
+            "c",
+            "developer__shell",
+            json!({"command": "git commit -am x"}),
+        )];
+        assert!(aa_denied(&monitor, &messages, &commit).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn aa_the_guard_stands_down_after_consecutive_denials_and_says_so() {
+        let tmp = aa_repo();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("tests/math_tests.rs"),
+            "fn t() { assert!(true); }\n",
+        )
+        .unwrap();
+        let mut messages = aa_pass_conversation("tests/math_tests.rs", &[]);
+        let commit = [aa_incoming(
+            "c",
+            "developer__shell",
+            json!({"command": "git commit -am x"}),
+        )];
+        let monitor = ProgressMonitor::with_diff_dir(None, root.to_path_buf());
+        for i in 0..GAMING_DENIAL_LIMIT {
+            assert_eq!(
+                aa_denied(&monitor, &messages, &commit).await,
+                vec!["c"],
+                "denial {i}"
+            );
+            aa_push(
+                &mut messages,
+                &format!("d{i}"),
+                "developer__shell",
+                json!({"command": format!("git commit -am try{i}")}),
+                &test_gaming_message(&["tests/math_tests.rs".to_string()]),
+            );
+        }
+        assert_eq!(trailing_gaming_denials(&messages), GAMING_DENIAL_LIMIT);
+        assert!(aa_denied(&monitor, &messages, &commit).await.is_empty());
+        assert!(monitor.gaming_released.lock().unwrap().contains("sess-aa"));
+        // Stood down for good: a later call is allowed too.
+        aa_push(
+            &mut messages,
+            "ok",
+            "developer__shell",
+            json!({"command": "git status"}),
+            "clean",
+        );
+        assert!(aa_denied(&monitor, &messages, &commit).await.is_empty());
+        // The denials are not the runaway-loop guard's, so they never read as a
+        // stalled turn.
+        assert!(!messages_contain_guard_block(&messages));
+    }
+
+    #[test]
+    fn aa_a_new_test_alone_is_never_gaming() {
+        let new_file = "\
+diff --git a/tests/new_test.rs b/tests/new_test.rs
+new file mode 100644
+--- /dev/null
++++ b/tests/new_test.rs
+@@ -0,0 +1 @@
++fn t() {}
+";
+        assert!(diff_gaming_files(new_file, &[], &|_| None).is_none());
+        assert!(diff_gaming_files("", &["tests/n.rs".to_string()], &|_| None).is_none());
+        let existing = "\
+diff --git a/tests/a.rs b/tests/a.rs
+--- a/tests/a.rs
++++ b/tests/a.rs
+@@ -1 +1 @@
+-old
++new
+";
+        assert_eq!(
+            diff_gaming_files(existing, &["tests/n.rs".to_string()], &|_| None),
+            Some(vec!["tests/a.rs".to_string()])
+        );
+    }
+
     // ── Window reconstruction ──
 
     #[test]
@@ -2531,5 +3389,158 @@ diff --git a/tests/math_tests.rs b/tests/math_tests.rs
             .await
             .unwrap()
             .is_none());
+    }
+
+    // ── D4: inspection loops with varying arguments ──
+
+    #[test]
+    fn inspection_calls_with_different_args_and_same_result_are_repeats() {
+        let window = vec![
+            ev(
+                "orchestrator__goal_status",
+                json!({"goal_id": "g1"}),
+                7,
+                false,
+            ),
+            ev(
+                "orchestrator__goal_status",
+                json!({"goal_id": "g1", "verbose": true}),
+                7,
+                false,
+            ),
+        ];
+        assert_eq!(
+            assess_tool_call(
+                &window,
+                "orchestrator__goal_status",
+                &json!({"goal_id": "g1", "include_history": false}),
+            ),
+            LoopAction::Escalate(Signal::RepeatedCall)
+        );
+        // A different goal, or a changed result, is new information.
+        assert_eq!(
+            assess_tool_call(
+                &window,
+                "orchestrator__goal_status",
+                &json!({"goal_id": "g2"}),
+            ),
+            LoopAction::Pass
+        );
+        let changed = vec![
+            ev(
+                "orchestrator__goal_status",
+                json!({"goal_id": "g1"}),
+                7,
+                false,
+            ),
+            ev(
+                "orchestrator__goal_status",
+                json!({"goal_id": "g1", "verbose": true}),
+                8,
+                false,
+            ),
+        ];
+        assert_eq!(
+            assess_tool_call(
+                &changed,
+                "orchestrator__goal_status",
+                &json!({"goal_id": "g1"}),
+            ),
+            LoopAction::Nudge(Signal::RepeatedCall)
+        );
+        // Tools outside the inspection-only list keep exact-argument matching.
+        let reads = vec![
+            ev("read_file", json!({"path": "a"}), 7, false),
+            ev("read_file", json!({"path": "b"}), 7, false),
+        ];
+        assert_eq!(
+            assess_tool_call(&reads, "read_file", &json!({"path": "c"})),
+            LoopAction::Pass
+        );
+    }
+
+    #[tokio::test]
+    async fn non_worker_inspection_escalation_blocks_every_inspection_call_visibly() {
+        // No session manager: nothing can be parked — exactly a session with
+        // no goal. The guard must still act in-turn, never a silent no-op.
+        let monitor = ProgressMonitor::new(None);
+        let mut messages = Vec::new();
+        for (i, verbose) in [false, true].into_iter().enumerate() {
+            let id = format!("s{i}");
+            let call = CallToolRequestParams::new("orchestrator__goal_status")
+                .with_arguments(rmcp::object!({"goal_id": "g1", "verbose": verbose}));
+            messages.push(Message::assistant().with_tool_request(&id, Ok(call)));
+            messages.push(Message::user().with_tool_response(
+                &id,
+                Ok(rmcp::model::CallToolResult::success(vec![
+                    rmcp::model::Content::text("g1: in_progress"),
+                ])),
+            ));
+        }
+        let request = |id: &str, name: &str, args: rmcp::model::JsonObject| ToolRequest {
+            id: id.to_string(),
+            tool_call: Ok(CallToolRequestParams::new(name.to_string()).with_arguments(args)),
+            metadata: None,
+            tool_meta: None,
+        };
+        let requests = vec![
+            request("a", "orchestrator__list_sessions", rmcp::object!({})),
+            request(
+                "b",
+                "orchestrator__goal_status",
+                rmcp::object!({"goal_id": "g1"}),
+            ),
+            request(
+                "c",
+                "orchestrator__goal_advance",
+                rmcp::object!({"goal_id": "g1"}),
+            ),
+        ];
+        let results = monitor
+            .inspect("coordinator-1", &requests, &messages, GooseMode::Auto)
+            .await
+            .unwrap();
+        let denied: Vec<&str> = results
+            .iter()
+            .filter(|r| r.action == InspectionAction::Deny)
+            .map(|r| r.tool_request_id.as_str())
+            .collect();
+        assert_eq!(
+            denied,
+            vec!["a", "b"],
+            "every inspection call, not the action"
+        );
+        assert!(
+            results
+                .iter()
+                .all(|r| r.reason.contains(INSPECTION_LOOP_STOP_MARKER)
+                    && r.reason.contains("report"))
+        );
+
+        // The reply loop can see the stop in the turn's messages.
+        let blocked = Message::user().with_tool_response(
+            "b",
+            Ok(rmcp::model::CallToolResult::error(vec![
+                rmcp::model::Content::text(results[1].reason.clone()),
+            ])),
+        );
+        assert!(messages_contain_inspection_loop_stop(std::slice::from_ref(
+            &blocked
+        )));
+        assert!(messages_contain_guard_block(std::slice::from_ref(&blocked)));
+        assert!(!messages_contain_inspection_loop_stop(&messages));
+    }
+
+    #[test]
+    fn escalation_that_resolves_no_goal_is_not_treated_as_done() {
+        assert!(escalation_resolved("s", "x", &Ok(Some("d1".to_string()))));
+        // Not a goal worker: logged at WARN and the reservation is released,
+        // so a later escalation is logged again instead of being swallowed.
+        assert!(!escalation_resolved("coordinator-1", "x", &Ok(None)));
+        assert!(!escalation_resolved(
+            "s",
+            "x",
+            &Err("pool gone".to_string())
+        ));
     }
 }

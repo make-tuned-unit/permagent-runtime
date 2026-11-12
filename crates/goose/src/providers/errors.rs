@@ -319,7 +319,7 @@ fn looks_like_rate_limit(lowercased: &str) -> bool {
 
 /// An auth rejection that a provider chose to send as something other than a
 /// 401/403 (some send 400 `authentication_error`, some say "invalid x-api-key").
-fn is_auth_message(msg: &str) -> bool {
+pub(crate) fn is_auth_message(msg: &str) -> bool {
     let m = msg.to_ascii_lowercase();
     m.contains("authentication_error")
         || m.contains("permission_error")
@@ -338,6 +338,14 @@ fn is_auth_message(msg: &str) -> bool {
 /// path and the salvage reviewer path share one classifier instead of two
 /// that could disagree).
 pub fn classify_unavailable(msg: &str) -> Option<&'static str> {
+    // A worker attempt a provider refusal ended names its own class
+    // (`super::refusal::ProviderRefusal::attempt_failure_text`).
+    if msg.contains("provider_refused_billing") {
+        return Some("billing");
+    }
+    if msg.contains("provider_refused_auth") {
+        return Some("auth");
+    }
     if is_billing_message(msg) {
         return Some("billing");
     }
@@ -497,6 +505,10 @@ fn provider_error_from_reqwest(error: &reqwest::Error) -> ProviderError {
 
 impl From<anyhow::Error> for ProviderError {
     fn from(error: anyhow::Error) -> Self {
+        let error = match error.downcast::<ProviderError>() {
+            Ok(provider_error) => return provider_error,
+            Err(error) => error,
+        };
         if let Some(reqwest_err) = error.downcast_ref::<reqwest::Error>() {
             return provider_error_from_reqwest(reqwest_err);
         }
@@ -723,6 +735,14 @@ impl GoogleErrorCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_not_sent_survives_anyhow_provider_conversion() {
+        let expected = ProviderError::NotSent("Applied generation became stale".into());
+        let converted = ProviderError::from(anyhow::Error::new(expected.clone()));
+        assert_eq!(converted, expected);
+        assert!(converted.is_permanent());
+    }
 
     #[test]
     fn stream_decode_is_a_transient_network_error() {

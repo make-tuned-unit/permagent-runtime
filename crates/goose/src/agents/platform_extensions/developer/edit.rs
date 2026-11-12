@@ -21,6 +21,78 @@ const DEFAULT_READ_MAX_LINES: usize = 2000;
 /// lines but enormous (e.g. a minified one-line bundle).
 const DEFAULT_READ_MAX_BYTES: usize = 100_000;
 
+/// Opening words of every `edit`/`write` result that left the file's bytes
+/// exactly as they were. A distinct, non-error result: nothing failed, but
+/// nothing changed either, so it must never read (or count) as an edit.
+///
+/// B0 run 2026-09-29 (worker `20260929_3`): an edit whose replacement equalled
+/// the text it replaced was reported as `Edited ... (7 lines -> 7 lines)` and
+/// counted as a file change by the turn budget's progress check.
+pub const NO_CHANGE_RESULT_PREFIX: &str = "No change:";
+
+/// Lines of context shown on each side of the target region in a no-change
+/// result.
+const NO_CHANGE_CONTEXT_LINES: usize = 2;
+/// Cap on the lines a no-change result shows.
+const NO_CHANGE_MAX_LINES: usize = 40;
+
+/// Whether `result` is a successful `edit`/`write` that changed nothing on
+/// disk ([`NO_CHANGE_RESULT_PREFIX`]). Such a call is not progress.
+pub fn is_no_change_result(result: &CallToolResult) -> bool {
+    result.is_error != Some(true)
+        && result.content.first().is_some_and(|content| {
+            matches!(&content.raw, rmcp::model::RawContent::Text(text)
+                if text.text.starts_with(NO_CHANGE_RESULT_PREFIX))
+        })
+}
+
+/// The lines of `content` around the byte range `start..end`, numbered
+/// 1-based, with [`NO_CHANGE_CONTEXT_LINES`] of context, so a no-change
+/// result shows the model what the target region reads now.
+fn numbered_region(content: &str, start: usize, end: usize) -> String {
+    let first_line = content
+        .get(..start.min(content.len()))
+        .map(|head| head.matches('\n').count())
+        .unwrap_or(0);
+    let last_line = content
+        .get(..end.min(content.len()))
+        .map(|head| head.matches('\n').count())
+        .unwrap_or(first_line)
+        .max(first_line);
+    let from = first_line.saturating_sub(NO_CHANGE_CONTEXT_LINES);
+    let to = (last_line + NO_CHANGE_CONTEXT_LINES).min(from + NO_CHANGE_MAX_LINES - 1);
+    content
+        .lines()
+        .enumerate()
+        .skip(from)
+        .take(to + 1 - from)
+        .map(|(index, line)| format!("{:>6}  {line}", index + 1))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The no-change result for an edit whose outcome equals the file as it is.
+/// `anchor` is text known to be in the file at the target region (the
+/// replacement, which is identical to what is there).
+fn edit_no_change_result(path: &str, content: &str, anchor: &str, why: &str) -> CallToolResult {
+    let region = content
+        .find(anchor)
+        .filter(|_| !anchor.is_empty())
+        .map(|start| numbered_region(content, start, start + anchor.len()));
+    let body = match region {
+        Some(region) => format!(
+            "{NO_CHANGE_RESULT_PREFIX} {path} was left unchanged \u{2014} {why}. Nothing was \
+             written, and this does not count as an edit. The target region currently reads:\n\
+             {region}"
+        ),
+        None => format!(
+            "{NO_CHANGE_RESULT_PREFIX} {path} was left unchanged \u{2014} {why}. Nothing was \
+             written, and this does not count as an edit."
+        ),
+    };
+    CallToolResult::success(vec![Content::text(body).with_priority(0.0)])
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FileReadParams {
     /// Path to the file to read.
@@ -155,6 +227,22 @@ impl EditTools {
         let is_new = !path.exists();
         let previous_len = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
 
+        // The file already holds exactly these bytes: writing them again
+        // changes nothing, so say so instead of reporting a write.
+        if !is_new && path.is_file() {
+            if let Ok(existing) = fs::read(&path) {
+                if existing == params.content.as_bytes() {
+                    return CallToolResult::success(vec![Content::text(format!(
+                        "{NO_CHANGE_RESULT_PREFIX} {} already has exactly this content ({} \
+                         lines), so nothing was written and this does not count as an edit.",
+                        params.path,
+                        params.content.lines().count()
+                    ))
+                    .with_priority(0.0)]);
+                }
+            }
+        }
+
         match fs::write(&path, &params.content) {
             Ok(()) => {
                 // Trust but verify: read the file back and compare, so a silent
@@ -246,17 +334,28 @@ impl EditTools {
                 if msg.starts_with("No match found")
                     && edit_already_applied(&content, &params.after)
                 {
-                    return CallToolResult::success(vec![Content::text(format!(
-                        "No changes needed: {} already contains the replacement text, so this \
-                         edit appears to have been applied previously. The file was left \
-                         unchanged.",
-                        params.path
-                    ))
-                    .with_priority(0.0)]);
+                    return edit_no_change_result(
+                        &params.path,
+                        &content,
+                        &params.after,
+                        "No changes needed: it already contains the replacement text, so this \
+                         edit appears to have been applied previously",
+                    );
                 }
                 return CallToolResult::error(vec![Content::text(msg).with_priority(0.0)]);
             }
         };
+
+        // The replacement equals the text it would replace: the file's bytes
+        // would come out identical. Report that, never "Edited".
+        if outcome.new_content == content {
+            return edit_no_change_result(
+                &params.path,
+                &content,
+                &params.after,
+                "the replacement text is identical to the text it would replace",
+            );
+        }
 
         // Lint-on-edit guardrail: reject an edit that introduces a syntax error the
         // pre-edit file did not have. Only NET-NEW breakage blocks the write — edits
@@ -1378,6 +1477,86 @@ mod tests {
         assert!(text.contains("applied previously"), "got: {text}");
         // File untouched.
         assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        assert!(
+            is_no_change_result(&result),
+            "a replayed edit changed nothing"
+        );
+    }
+
+    /// B0 run 2026-09-29: an edit whose replacement equals the text it
+    /// replaces used to report `Edited ... (7 lines -> 7 lines)` and count as
+    /// progress. It is a distinct, non-error "no change" result that shows the
+    /// target region as it reads now.
+    #[test]
+    fn edit_with_identical_replacement_reports_no_change_and_the_region() {
+        let dir = setup();
+        let path = dir.path().join("code.py");
+        let content = "import os\n\ndef f():\n    filters = [a, b, c]\n    return filters\n";
+        fs::write(&path, content).unwrap();
+        let before_mtime = fs::metadata(&path).unwrap().modified().unwrap();
+        let tools = EditTools::new();
+
+        let result = tools.file_edit(FileEditParams {
+            path: path.to_string_lossy().to_string(),
+            before: "    filters = [a, b, c]".to_string(),
+            after: "    filters = [a, b, c]".to_string(),
+        });
+
+        assert!(!result.is_error.unwrap_or(false), "not an error");
+        assert!(is_no_change_result(&result));
+        let text = extract_text(&result);
+        assert!(text.starts_with(NO_CHANGE_RESULT_PREFIX), "got: {text}");
+        assert!(!text.contains("Edited"), "must not read as an edit: {text}");
+        assert!(
+            text.contains("     4      filters = [a, b, c]"),
+            "shows the numbered target region: {text}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        assert_eq!(
+            fs::metadata(&path).unwrap().modified().unwrap(),
+            before_mtime,
+            "nothing was written"
+        );
+    }
+
+    /// A real change is still an ordinary edit.
+    #[test]
+    fn edit_that_changes_bytes_is_not_a_no_change_result() {
+        let dir = setup();
+        let path = dir.path().join("code.py");
+        fs::write(&path, "x = 1\n").unwrap();
+        let tools = EditTools::new();
+        let result = tools.file_edit(FileEditParams {
+            path: path.to_string_lossy().to_string(),
+            before: "x = 1".to_string(),
+            after: "x = 2".to_string(),
+        });
+        assert!(!result.is_error.unwrap_or(false));
+        assert!(!is_no_change_result(&result));
+        assert!(extract_text(&result).starts_with("Edited"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "x = 2\n");
+    }
+
+    /// A write of the bytes the file already holds changes nothing.
+    #[test]
+    fn write_of_identical_content_reports_no_change() {
+        let dir = setup();
+        let path = dir.path().join("same.txt");
+        fs::write(&path, "one\ntwo\n").unwrap();
+        let tools = EditTools::new();
+        let result = tools.file_write(FileWriteParams {
+            path: path.to_string_lossy().to_string(),
+            content: "one\ntwo\n".to_string(),
+        });
+        assert!(!result.is_error.unwrap_or(false));
+        assert!(is_no_change_result(&result), "{}", extract_text(&result));
+
+        let changed = tools.file_write(FileWriteParams {
+            path: path.to_string_lossy().to_string(),
+            content: "one\nthree\n".to_string(),
+        });
+        assert!(!is_no_change_result(&changed));
+        assert!(extract_text(&changed).contains("verified on disk"));
     }
 
     #[test]

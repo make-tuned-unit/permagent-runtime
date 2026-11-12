@@ -6,8 +6,12 @@ use axum::{
 };
 use permagent::config::Config;
 #[cfg(feature = "telemetry")]
-use permagent::posthog::emit_event;
-use permagent::posthog::TELEMETRY_ENABLED_KEY;
+use permagent::posthog::{emit_event, TELEMETRY_ENABLED_KEY};
+// The consent preference remains part of the local settings API in builds
+// without the PostHog sender. Keep its key readable/writable so disabling the
+// feature does not erase or change the user's opt-in choice.
+#[cfg(not(feature = "telemetry"))]
+const TELEMETRY_ENABLED_KEY: &str = "GOOSE_TELEMETRY_ENABLED";
 use permagent::session::crash_capture::{
     crash_reports_consented, export_redacted_bundle, CRASH_REPORTS_CONSENT_KEY,
 };
@@ -38,15 +42,19 @@ async fn send_telemetry_event(
     State(_state): State<Arc<AppState>>,
     Json(request): Json<TelemetryEventRequest>,
 ) -> StatusCode {
-    let event_name = request.event_name;
-    let properties = request.properties;
-
     #[cfg(feature = "telemetry")]
-    tokio::spawn(async move {
-        if let Err(e) = emit_event(&event_name, properties).await {
-            tracing::debug!("Failed to send telemetry event: {}", e);
-        }
-    });
+    {
+        let event_name = request.event_name;
+        let properties = request.properties;
+        tokio::spawn(async move {
+            if let Err(e) = emit_event(&event_name, properties).await {
+                tracing::debug!("Failed to send telemetry event: {}", e);
+            }
+        });
+    }
+
+    #[cfg(not(feature = "telemetry"))]
+    let _ = request;
 
     StatusCode::ACCEPTED
 }

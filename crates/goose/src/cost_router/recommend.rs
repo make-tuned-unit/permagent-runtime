@@ -67,7 +67,7 @@ use std::cmp::Ordering;
 
 use serde::Serialize;
 
-use super::knowledge::{lookup, lookup_with_confidence, LookupConfidence, ModelKnowledge};
+use super::knowledge::{LookupConfidence, ModelKnowledge, lookup, lookup_with_confidence};
 
 /// The diff-format reliability an EDIT model should clear. Below this, edits are
 /// more likely to fail to apply and need retries — the recommender still picks
@@ -949,11 +949,8 @@ fn builtin_provider_models() -> Vec<ProviderModels> {
         .map(|(provider, env)| ProviderModels {
             provider: provider.to_string(),
             api_key_env: env.to_string(),
-            models: super::knowledge::KNOWN_MODELS
-                .iter()
-                .filter(|m| m.provider == *provider && !m.is_local)
-                .map(|m| m.model.to_string())
-                .collect(),
+            // Discovered ∪ declarative ∪ knowledge base (one shared source).
+            models: super::discovered::available_models(provider),
         })
         .filter(|p| !p.models.is_empty())
         .collect()
@@ -1099,6 +1096,183 @@ pub fn ollama_base_url(raw: Option<String>) -> String {
     base.trim_end_matches('/').to_string()
 }
 
+/// Positive capability evidence returned by read-only Ollama `/api/show` on a
+/// loopback endpoint. Unknown/malformed/remote responses produce no record.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OllamaToolSupportObservation {
+    pub provider_id: String,
+    /// The configured normalized endpoint identity, kept distinct from a
+    /// transport-only localhost -> 127.0.0.1 rewrite.
+    pub endpoint_ref: String,
+    pub requested_model: String,
+    pub source: String,
+    pub observed_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Parse `/api/show` conservatively: only an explicit `tools` capability on a
+/// non-cloud payload is positive evidence. Absence is unknown, not false.
+pub fn parse_ollama_show_tool_support_json(body: &str) -> bool {
+    let Ok(show) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    parse_ollama_show_tool_support(&show)
+}
+
+pub fn parse_ollama_show_tool_support(show: &serde_json::Value) -> bool {
+    let Some(object) = show.as_object() else {
+        return false;
+    };
+    for field in ["remote_host", "remote_model"] {
+        if let Some(value) = object.get(field) {
+            let Some(value) = value.as_str() else {
+                return false;
+            };
+            if !value.is_empty() {
+                return false;
+            }
+        }
+    }
+    let Some(capabilities) = object
+        .get("capabilities")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return false;
+    };
+    // Mixed-type lists are malformed evidence; do not accept a partial parse.
+    if !capabilities.iter().all(serde_json::Value::is_string) {
+        return false;
+    }
+    capabilities
+        .iter()
+        .any(|capability| capability.as_str() == Some("tools"))
+}
+
+/// Return a safe transport URL and the exact configured endpoint identity for
+/// loopback-only probes. `localhost` rewrites to literal 127.0.0.1 without DNS.
+pub fn local_ollama_probe_urls(raw_host: Option<String>) -> Option<(String, String)> {
+    let endpoint_ref = ollama_base_url(raw_host);
+    let authority = endpoint_ref
+        .split_once("://")?
+        .1
+        .split(|c| matches!(c, '/' | '?' | '#'))
+        .next()?;
+    if authority.contains('@') {
+        return None;
+    }
+    let mut transport = url::Url::parse(&endpoint_ref).ok()?;
+    if transport.scheme() != "http"
+        || !transport.username().is_empty()
+        || transport.password().is_some()
+        || !matches!(transport.path(), "" | "/")
+        || transport.query().is_some()
+        || transport.fragment().is_some()
+    {
+        return None;
+    }
+    let local = match transport.host()? {
+        url::Host::Domain(host) if host.eq_ignore_ascii_case("localhost") => {
+            transport.set_host(Some("127.0.0.1")).ok()?;
+            true
+        }
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+        _ => false,
+    };
+    local.then(|| {
+        (
+            transport.to_string().trim_end_matches('/').to_string(),
+            endpoint_ref,
+        )
+    })
+}
+
+fn ollama_cloud_model_name(model: &str) -> bool {
+    model
+        .rsplit_once(':')
+        .is_some_and(|(_, tag)| tag == "cloud" || tag.ends_with("-cloud"))
+}
+
+/// Probe only read-only `/api/show` on a literal loopback Ollama endpoint.
+/// Calls are bounded to eight model tags, 3 seconds in aggregate, and 1 MiB
+/// per response. Redirects and proxy environment variables are disabled.
+pub async fn discover_ollama_tool_support_async(
+    raw_host: Option<String>,
+    models: &[String],
+) -> Vec<OllamaToolSupportObservation> {
+    let Some((transport_base, endpoint_ref)) = local_ollama_probe_urls(raw_host) else {
+        return Vec::new();
+    };
+    const MAX_MODELS: usize = 8;
+    const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(1))
+        .build()
+    else {
+        return Vec::new();
+    };
+    let url = format!("{transport_base}/api/show");
+    let probe = async {
+        let mut observations = Vec::new();
+        for model in models
+            .iter()
+            .filter(|model| !ollama_cloud_model_name(model))
+            .take(MAX_MODELS)
+        {
+            let response = client
+                .post(&url)
+                .json(&serde_json::json!({"model": model}))
+                .send()
+                .await;
+            let Ok(mut response) = response else { continue };
+            if !response.status().is_success() {
+                continue;
+            }
+            let mut body = Vec::new();
+            let mut too_large = false;
+            loop {
+                match response.chunk().await {
+                    Ok(Some(chunk))
+                        if body.len().saturating_add(chunk.len()) <= MAX_RESPONSE_BYTES =>
+                    {
+                        body.extend_from_slice(&chunk)
+                    }
+                    Ok(Some(_)) => {
+                        too_large = true;
+                        break;
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        too_large = true;
+                        break;
+                    }
+                }
+            }
+            if too_large {
+                continue;
+            }
+            let Ok(body) = std::str::from_utf8(&body) else {
+                continue;
+            };
+            if !parse_ollama_show_tool_support_json(body) {
+                continue;
+            }
+            observations.push(OllamaToolSupportObservation {
+                provider_id: "ollama".to_string(),
+                endpoint_ref: endpoint_ref.clone(),
+                requested_model: model.clone(),
+                source: "ollama_api_show_capabilities".to_string(),
+                observed_at: chrono::Utc::now(),
+            });
+        }
+        observations
+    };
+    tokio::time::timeout(OLLAMA_PROBE_TIMEOUT, probe)
+        .await
+        .unwrap_or_default()
+}
+
 /// Parse the model names out of an Ollama `/api/tags` body
 /// (`{"models":[{"name":"qwen3-coder:30b",…},…]}`). Pure; malformed → empty.
 /// Names are kept AS REPORTED (with their `:tag`) because that is the id the
@@ -1176,10 +1350,14 @@ fn discover_available_models_with(ollama_models: Vec<String>) -> Vec<AvailableMo
 
     let declarative: Vec<ProviderModels> = all_declarative_provider_configs()
         .into_iter()
-        .map(|c| ProviderModels {
-            provider: c.name,
-            api_key_env: c.api_key_env,
-            models: c.models.into_iter().map(|m| m.name).collect(),
+        .map(|c| {
+            // Discovered ∪ declarative ∪ knowledge base (one shared source).
+            let declared: Vec<String> = c.models.iter().map(|m| m.name.clone()).collect();
+            ProviderModels {
+                models: super::discovered::available_models_with(&c.name, &declared),
+                provider: c.name,
+                api_key_env: c.api_key_env,
+            }
         })
         .collect();
 
@@ -1215,6 +1393,8 @@ pub fn discover_available_models() -> Vec<AvailableModel> {
 /// call — otherwise a user with five Ollama models and an Anthropic key sees only
 /// the Anthropic side.
 pub async fn discover_available_models_async() -> Vec<AvailableModel> {
+    // Pick up what the providers' APIs reported since the cache was last loaded.
+    super::discovered::warm_cache().await;
     discover_available_models_with(discover_ollama_models_async().await)
 }
 
@@ -1810,10 +1990,9 @@ fn assign_reviewer_with_family_policy(
             let p = c.pick;
             let s = p.k.orchestration_strength;
             let cost = p.k.blended_cost_per_mtok();
-            let why =
-                if let Some(d) = c.displaced {
-                    let need = required_gain_for_price(d.k.blended_cost_per_mtok(), cost);
-                    format!(
+            let why = if let Some(d) = c.displaced {
+                let need = required_gain_for_price(d.k.blended_cost_per_mtok(), cost);
+                format!(
                     "{}/{} clears the {complexity} review floor ({floor:.2}) at agentic {s:.2}, \
                      ${cost:.2}/Mtok; the cheaper {}/{} is {:.3} below the floor and this \
                      model's +{:.3} advantage is proportionate to the {:.1}x price (needs >= \
@@ -1825,17 +2004,19 @@ fn assign_reviewer_with_family_policy(
                     floor - d.k.orchestration_strength,
                     s - d.k.orchestration_strength,
                     cost.max(PRICE_RATIO_MIN_COST_PER_MTOK)
-                        / d.k.blended_cost_per_mtok().max(PRICE_RATIO_MIN_COST_PER_MTOK),
+                        / d.k
+                            .blended_cost_per_mtok()
+                            .max(PRICE_RATIO_MIN_COST_PER_MTOK),
                 )
-                } else if c.clears_floor {
-                    format!(
-                        "cheapest cross-family model clearing the {complexity} review floor \
+            } else if c.clears_floor {
+                format!(
+                    "cheapest cross-family model clearing the {complexity} review floor \
                      ({floor:.2}): {}/{} at agentic {s:.2}, ${cost:.2}/Mtok — a pricier model \
                      is used only when every cheaper one falls short of the floor",
-                        p.provider, p.model
-                    )
-                } else {
-                    format!(
+                    p.provider, p.model
+                )
+            } else {
+                format!(
                     "cheapest cross-family candidate {}/{} is {:.3} below the {complexity} review \
                      floor ({floor:.2}), within the {MATERIAL_FLOOR_SHORTFALL:.2} margin, and no \
                      pricier floor-clearing model's advantage is proportionate to its price \
@@ -1844,7 +2025,7 @@ fn assign_reviewer_with_family_policy(
                     p.model,
                     floor - s
                 )
-                };
+            };
             (
                 Some(p.provider.clone()),
                 Some(p.model.clone()),
@@ -2472,10 +2653,12 @@ mod tests {
         let local = rec_for(&recs, WorkflowRole::Local);
         assert_eq!(local.model, "tiny");
         assert!(!local.floor_met);
-        assert!(local
-            .warnings
-            .iter()
-            .any(|w| w.contains("capability floor")));
+        assert!(
+            local
+                .warnings
+                .iter()
+                .any(|w| w.contains("capability floor"))
+        );
     }
 
     /// (c) When NO model clears a role's floor the recommender falls back to the
@@ -2710,10 +2893,12 @@ mod tests {
         }
         // MECHANICAL is not cache-heavy → no cache warning even on the same model.
         let mech = rec_for(&recs, WorkflowRole::Mechanical);
-        assert!(!mech
-            .warnings
-            .iter()
-            .any(|w| w.contains("no prompt caching")));
+        assert!(
+            !mech
+                .warnings
+                .iter()
+                .any(|w| w.contains("no prompt caching"))
+        );
     }
 
     #[test]
@@ -2737,10 +2922,11 @@ mod tests {
             "an EDIT pick below the diff-format floor must be flagged"
         );
         assert!(!edit.floor_met);
-        assert!(edit
-            .warnings
-            .iter()
-            .any(|w| w.contains("failed-edit retries")));
+        assert!(
+            edit.warnings
+                .iter()
+                .any(|w| w.contains("failed-edit retries"))
+        );
     }
 
     #[test]
@@ -3120,10 +3306,12 @@ diff --git a/src/api.rs b/src/api.rs\n\
         let json = a.to_json();
         assert_eq!(json["complexity"], "complex");
         assert_eq!(json["floor"], REVIEW_FLOOR_COMPLEX);
-        assert!(json["complexity_reasons"][0]
-            .as_str()
-            .unwrap()
-            .contains("shipping_quote"));
+        assert!(
+            json["complexity_reasons"][0]
+                .as_str()
+                .unwrap()
+                .contains("shipping_quote")
+        );
         assert_eq!(json["facts"]["call_sites"], 3);
         assert_eq!(json["pick_provider"], "google");
         assert_eq!(json["pick_model"], "gemini-3-pro");
@@ -3189,10 +3377,11 @@ diff --git a/src/api.rs b/src/api.rs\n\
             next.candidates.iter().all(|c| c.orchestration > 0.80),
             "only reviewers ranking above the unsure one are considered"
         );
-        assert!(next
-            .candidates
-            .iter()
-            .all(|c| c.model != "MiniMax-M2.5" && c.family != "deepseek"));
+        assert!(
+            next.candidates
+                .iter()
+                .all(|c| c.model != "MiniMax-M2.5" && c.family != "deepseek")
+        );
     }
 
     /// At COMPLEX there is no higher floor: escalate to the strongest
@@ -3441,6 +3630,158 @@ diff --git a/src/api.rs b/src/api.rs\n\
     }
 
     #[test]
+    fn ollama_show_tool_capability_is_positive_only_and_rejects_remote_malformed() {
+        assert_eq!(
+            local_ollama_probe_urls(Some("localhost".into())),
+            Some((
+                "http://127.0.0.1:11434".into(),
+                "http://localhost:11434".into()
+            ))
+        );
+        assert!(local_ollama_probe_urls(Some("192.168.1.22:11434".into())).is_none());
+        assert!(local_ollama_probe_urls(Some("https://ollama.com".into())).is_none());
+        assert!(local_ollama_probe_urls(Some("http://user@localhost:11434".into())).is_none());
+        assert!(local_ollama_probe_urls(Some("http://localhost:11434/api".into())).is_none());
+        assert!(local_ollama_probe_urls(Some("http://localhost:11434/?q=x".into())).is_none());
+        assert!(parse_ollama_show_tool_support_json(
+            r#"{"capabilities":["completion","tools"]}"#
+        ));
+        assert!(!parse_ollama_show_tool_support_json(
+            r#"{"capabilities":["completion"]}"#
+        ));
+        assert!(!parse_ollama_show_tool_support_json(
+            r#"{"capabilities":["tools"],"remote_host":"https://ollama.com"}"#
+        ));
+        assert!(!parse_ollama_show_tool_support_json("not-json"));
+        assert!(!parse_ollama_show_tool_support_json(
+            r#"{"capabilities":"tools"}"#
+        ));
+        assert!(!parse_ollama_show_tool_support_json(
+            r#"{"capabilities":["tools",7]}"#
+        ));
+        assert!(!parse_ollama_show_tool_support_json(
+            r#"{"capabilities":["tools"],"remote_host":7}"#
+        ));
+    }
+
+    async fn mock_ollama_show(
+        status: &str,
+        body: String,
+    ) -> (String, tokio::task::JoinHandle<Vec<u8>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let status = status.to_string();
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut scratch = [0u8; 4096];
+            let body_start;
+            loop {
+                let read = socket.read(&mut scratch).await.unwrap();
+                assert!(read > 0);
+                request.extend_from_slice(&scratch[..read]);
+                if let Some(position) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    body_start = position + 4;
+                    break;
+                }
+            }
+            let headers = String::from_utf8_lossy(&request[..body_start]).to_ascii_lowercase();
+            let content_length = headers
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("content-length:")
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                })
+                .unwrap_or(0);
+            while request.len().saturating_sub(body_start) < content_length {
+                let read = socket.read(&mut scratch).await.unwrap();
+                assert!(read > 0);
+                request.extend_from_slice(&scratch[..read]);
+            }
+            let mut response = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                body.len()
+            );
+            if status.starts_with("302") {
+                response.push_str("Location: http://127.0.0.1:1/api/show\r\n");
+            }
+            response.push_str("\r\n");
+            let _ = socket.write_all(response.as_bytes()).await;
+            let _ = socket.write_all(body.as_bytes()).await;
+            request
+        });
+        (format!("http://{address}"), task)
+    }
+
+    #[tokio::test]
+    async fn loopback_show_posts_exact_model_and_retains_endpoint_identity() {
+        let (endpoint, server) = mock_ollama_show(
+            "200 OK",
+            r#"{"capabilities":["completion","tools"]}"#.to_string(),
+        )
+        .await;
+        let model = "qwen2.5:7b".to_string();
+        let result =
+            discover_ollama_tool_support_async(Some(endpoint.clone()), &[model.clone()]).await;
+        let request = server.await.unwrap();
+        let request_text = String::from_utf8(request).unwrap();
+        assert!(request_text.starts_with("POST /api/show HTTP/1.1\r\n"));
+        assert!(request_text.contains(&format!("\r\n\r\n{{\"model\":\"{model}\"}}")));
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].endpoint_ref, endpoint);
+        assert_eq!(result[0].requested_model, model);
+    }
+
+    #[tokio::test]
+    async fn cloud_tags_are_filtered_before_any_show_request() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let models = vec!["qwen3-coder:480b-cloud".to_string()];
+        let result = discover_ollama_tool_support_async(Some(endpoint), &models).await;
+        assert!(result.is_empty());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept())
+                .await
+                .is_err(),
+            "cloud model tag must not cause a local API request"
+        );
+    }
+
+    #[tokio::test]
+    async fn show_redirect_malformed_and_oversized_response_are_unknown() {
+        let model = "qwen2.5:7b".to_string();
+        let (endpoint, server) =
+            mock_ollama_show("302 Found", r#"{"capabilities":["tools"]}"#.into()).await;
+        assert!(
+            discover_ollama_tool_support_async(Some(endpoint), std::slice::from_ref(&model))
+                .await
+                .is_empty()
+        );
+        let _ = server.await.unwrap();
+
+        let (endpoint, server) = mock_ollama_show("200 OK", "not json".into()).await;
+        assert!(
+            discover_ollama_tool_support_async(Some(endpoint), std::slice::from_ref(&model))
+                .await
+                .is_empty()
+        );
+        let _ = server.await.unwrap();
+
+        let oversized = format!(
+            r#"{{"capabilities":["tools"],"padding":"{}"}}"#,
+            "x".repeat(1024 * 1024)
+        );
+        let (endpoint, server) = mock_ollama_show("200 OK", oversized).await;
+        assert!(
+            discover_ollama_tool_support_async(Some(endpoint), std::slice::from_ref(&model))
+                .await
+                .is_empty()
+        );
+        let _ = server.await.unwrap();
+    }
+
+    #[test]
     fn parse_ollama_tags_keeps_reported_names_and_tolerates_garbage() {
         let body = r#"{"models":[{"name":"qwen3-coder:30b","size":1},{"name":"qwen3:latest"},{"name":"  "}]}"#;
         assert_eq!(
@@ -3482,12 +3823,14 @@ diff --git a/src/api.rs b/src/api.rs\n\
             AvailableModel::new("acme", "mystery-model"),        // unknown
         ];
         let out = recommend_from_available(&available);
-        assert!(out
-            .considered
-            .contains(&"anthropic/claude-sonnet-5".to_string()));
-        assert!(out
-            .unknown_models
-            .contains(&"acme/mystery-model".to_string()));
+        assert!(
+            out.considered
+                .contains(&"anthropic/claude-sonnet-5".to_string())
+        );
+        assert!(
+            out.unknown_models
+                .contains(&"acme/mystery-model".to_string())
+        );
         assert!(!out.recommendations.is_empty());
     }
 }

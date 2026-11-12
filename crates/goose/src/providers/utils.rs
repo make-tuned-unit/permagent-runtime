@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::fmt::Display;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -193,12 +193,29 @@ pub async fn handle_response_google_compat(response: Response) -> Result<Value, 
     }
 }
 
+/// `gpt-<major>[.<minor>]...` → (major, minor). Lets OpenAI-family rules follow version
+/// order instead of a hardcoded prefix list, so a new generation (gpt-6, gpt-6.1-sol …)
+/// inherits the newest known request shape instead of the oldest (gate 6, 2026-10-14:
+/// `gpt-6-luna` was sent `max_tokens` and every call 400'd).
+pub fn gpt_generation(model_name: &str) -> Option<(u32, u32)> {
+    let rest = model_name.to_ascii_lowercase();
+    let rest = rest.strip_prefix("gpt-")?;
+    let ver: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let mut parts = ver.split('.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: u32 = parts.next().and_then(|m| m.parse().ok()).unwrap_or(0);
+    Some((major, minor))
+}
+
 pub fn extract_reasoning_effort(model_name: &str) -> (String, Option<String>) {
     let is_reasoning_model = model_name.starts_with("o1")
         || model_name.starts_with("o2")
         || model_name.starts_with("o3")
         || model_name.starts_with("o4")
-        || model_name.starts_with("gpt-5");
+        || gpt_generation(model_name).is_some_and(|(major, _)| major >= 5);
 
     if !is_reasoning_model {
         return (model_name.to_string(), None);
@@ -383,17 +400,34 @@ fn unescape_json_values_in_place(value: &mut Value) {
 pub struct RequestLog {
     writer: Option<BufWriter<File>>,
     temp_path: PathBuf,
+    provenance: Option<Arc<Mutex<Value>>>,
+    retain_request: bool,
 }
 
 pub const LOGS_TO_KEEP: usize = 10;
+/// Opt-in for isolated benchmark runs: keep each request at its UUID path.
+/// This avoids both evidence loss and repeated renaming of a growing archive.
+pub const RETAIN_REQUEST_LOGS_ENV: &str = "PERMAGENT_RETAIN_REQUEST_LOGS";
 
 impl RequestLog {
     pub fn start<Payload>(model_config: &ModelConfig, payload: &Payload) -> Result<Self>
     where
         Payload: Serialize,
     {
-        let logs_dir = Paths::in_state_dir("logs");
-        fs_err::create_dir_all(&logs_dir)?;
+        Self::start_in(&Paths::in_state_dir("logs"), model_config, payload)
+    }
+
+    /// As [`RequestLog::start`], in `logs_dir`. The log is finished and rotated
+    /// in the same directory.
+    fn start_in<Payload>(
+        logs_dir: &std::path::Path,
+        model_config: &ModelConfig,
+        payload: &Payload,
+    ) -> Result<Self>
+    where
+        Payload: Serialize,
+    {
+        fs_err::create_dir_all(logs_dir)?;
 
         let request_id = Uuid::new_v4();
         let temp_name = format!("llm_request.{request_id}.jsonl");
@@ -416,6 +450,8 @@ impl RequestLog {
         Ok(Self {
             writer: Some(writer),
             temp_path,
+            provenance: None,
+            retain_request: std::env::var(RETAIN_REQUEST_LOGS_ENV).as_deref() == Ok("1"),
         })
     }
 
@@ -441,16 +477,153 @@ impl RequestLog {
     where
         Payload: Serialize,
     {
+        // Persist an observed ID promptly, including while a long response is
+        // still streaming. Model-less responses get their one line at finish.
+        let model_observed = self.provenance.as_ref().is_some_and(|p| {
+            !p.lock().unwrap_or_else(|e| e.into_inner())["returned_model"].is_null()
+        });
+        if model_observed {
+            self.write_provenance()?;
+        }
         self.write_json(&serde_json::json!({
             "data": data,
             "usage": usage,
         }))
     }
 
+    /// Capture the final wire body, after provider-specific sanitization. Never
+    /// infer server defaults from ModelConfig or a model name.
+    pub fn start_with_provenance(
+        model_config: &ModelConfig,
+        payload: &Value,
+        endpoint_host: Option<String>,
+    ) -> Result<Self> {
+        let mut log = Self::start(model_config, payload)?;
+        log.set_provenance(model_config, payload, endpoint_host);
+        Ok(log)
+    }
+
+    pub fn set_provenance(
+        &mut self,
+        model_config: &ModelConfig,
+        payload: &Value,
+        endpoint_host: Option<String>,
+    ) {
+        if self.provenance.is_some() {
+            return;
+        }
+        // Ollama's native /api/chat sampling settings live in options.
+        let sampling = |key: &str| {
+            payload
+                .get(key)
+                .or_else(|| payload.get("options").and_then(|options| options.get(key)))
+        };
+        let mut provenance = json!({
+            "requested_model": payload.get("model").and_then(Value::as_str)
+                .unwrap_or(&model_config.model_name),
+            "returned_model": null,
+            "response_observed": false,
+            "endpoint_host": endpoint_host,
+            "temperature": sampling("temperature"),
+            "temperature_sent": sampling("temperature").is_some(),
+            "top_p": sampling("top_p"),
+            "top_p_sent": sampling("top_p").is_some(),
+        });
+        for key in [
+            "reasoning",
+            "reasoning_effort",
+            "thinking",
+            "think",
+            "enable_thinking",
+        ] {
+            provenance[key] = payload.get(key).cloned().unwrap_or(Value::Null);
+        }
+        provenance["chat_template_enable_thinking"] = payload
+            .pointer("/chat_template_kwargs/enable_thinking")
+            .cloned()
+            .unwrap_or(Value::Null);
+        provenance["output_effort"] = payload
+            .pointer("/output_config/effort")
+            .cloned()
+            .unwrap_or(Value::Null);
+        self.provenance = Some(Arc::new(Mutex::new(provenance)));
+    }
+
+    fn observe_model(provenance: &Mutex<Value>, response: &Value) -> bool {
+        let mut provenance = provenance.lock().unwrap_or_else(|e| e.into_inner());
+        provenance["response_observed"] = json!(true);
+        if provenance["returned_model"].is_null() {
+            // Chat Completions / Ollama, Anthropic message_start, Responses API.
+            if let Some(model) = response
+                .get("model")
+                .and_then(Value::as_str)
+                .or_else(|| response.pointer("/message/model").and_then(Value::as_str))
+                .or_else(|| response.pointer("/response/model").and_then(Value::as_str))
+            {
+                provenance["returned_model"] = json!(model);
+            }
+        }
+        !provenance["returned_model"].is_null()
+    }
+
+    pub fn observe_response(&self, response: &Value) {
+        if let Some(provenance) = &self.provenance {
+            Self::observe_model(provenance, response);
+        }
+    }
+
+    /// Observe wire JSON before parsers discard model fields or synthesize usage.
+    /// Keep looking past model-less chunks; usage frames often omit the model.
+    pub fn observe_stream<S>(
+        &self,
+        stream: S,
+    ) -> impl futures::Stream<Item = Result<String>> + Send + Unpin
+    where
+        S: futures::Stream<Item = Result<String>> + Send + Unpin,
+    {
+        let provenance = self.provenance.clone();
+        let mut model_observed = false;
+        futures::StreamExt::map(stream, move |line| {
+            if !model_observed {
+                if let (Some(provenance), Ok(line)) = (&provenance, &line) {
+                    let data = line.strip_prefix("data:").unwrap_or(line).trim();
+                    if let Ok(response) = serde_json::from_str::<Value>(data) {
+                        model_observed = Self::observe_model(provenance, &response);
+                    }
+                }
+            }
+            line
+        })
+    }
+
+    /// Write once when the ID is known, or on completion/cancellation otherwise.
+    /// response_observed=false distinguishes no decoded response from an omitted ID.
+    fn write_provenance(&mut self) -> Result<()> {
+        if let Some(provenance) = self.provenance.take() {
+            let provenance = provenance.lock().unwrap_or_else(|e| e.into_inner());
+            self.write_json(&json!({"provenance": &*provenance}))?;
+            if let Some(writer) = self.writer.as_mut() {
+                writer.flush()?;
+            }
+        }
+        Ok(())
+    }
+
     fn finish(&mut self) -> Result<()> {
+        self.write_provenance()?;
         if let Some(mut writer) = self.writer.take() {
             writer.flush()?;
-            let logs_dir = Paths::in_state_dir("logs");
+            drop(writer);
+            if self.retain_request {
+                fs_err::rename(&self.temp_path, self.temp_path.with_extension("completed.jsonl"))?;
+                return Ok(());
+            }
+            // Rotate where the log was started, not wherever the state dir
+            // points now.
+            let logs_dir = match self.temp_path.parent() {
+                Some(dir) => dir.to_path_buf(),
+                None => Paths::in_state_dir("logs"),
+            };
             let log_path = |i| logs_dir.join(format!("llm_request.{}.jsonl", i));
 
             for i in (0..LOGS_TO_KEEP - 1).rev() {
@@ -542,6 +715,45 @@ pub fn json_escape_control_chars_in_string(s: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn request_log_retention_preserves_every_request_only_when_opted_in() {
+        // Its own logs directory: other tests that log provider requests write
+        // to the shared state dir, which made this test fail whenever one ran
+        // alongside it.
+        let _guard = env_lock::lock_env([(RETAIN_REQUEST_LOGS_ENV, None::<&str>)]);
+        for retain in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let logs_dir = root.path().join("logs");
+            std::env::set_var(RETAIN_REQUEST_LOGS_ENV, if retain { "1" } else { "0" });
+            let count = LOGS_TO_KEEP + 3;
+            for request in 0..count {
+                let mut log = RequestLog::start_in(
+                    &logs_dir,
+                    &ModelConfig::new("test").unwrap(),
+                    &json!({"request": request}),
+                )
+                .unwrap();
+                log.write_json(&json!({"completed": request})).unwrap();
+                log.finish().unwrap();
+                // Drop must not rotate or duplicate an already finished log.
+                drop(log);
+            }
+            let mut requests = Vec::new();
+            for entry in std::fs::read_dir(&logs_dir).unwrap() {
+                let path = entry.unwrap().path();
+                assert_eq!(path.to_string_lossy().ends_with(".completed.jsonl"), retain);
+                let text = std::fs::read_to_string(path).unwrap();
+                let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+                let request = lines[0]["input"]["request"].as_u64().unwrap() as usize;
+                assert_eq!(lines[1]["completed"].as_u64(), Some(request as u64));
+                requests.push(request);
+            }
+            requests.sort_unstable();
+            let first = if retain { 0 } else { count - LOGS_TO_KEEP };
+            assert_eq!(requests, (first..count).collect::<Vec<_>>());
+        }
+    }
 
     #[test]
     fn test_request_log_start_creates_logs_dir() {
@@ -907,5 +1119,23 @@ mod tests {
             parse_google_retry_delay(&payload),
             Some(Duration::from_secs(42))
         );
+    }
+}
+
+#[cfg(test)]
+mod gpt_generation_tests {
+    use super::*;
+
+    #[test]
+    fn newer_gpt_generations_are_reasoning_models() {
+        assert_eq!(gpt_generation("gpt-6-luna"), Some((6, 0)));
+        assert_eq!(gpt_generation("gpt-6.1-sol"), Some((6, 1)));
+        assert_eq!(gpt_generation("gpt-5.6-luna"), Some((5, 6)));
+        assert_eq!(gpt_generation("gpt-4o"), Some((4, 0)));
+        assert_eq!(gpt_generation("o3-mini"), None);
+        assert!(extract_reasoning_effort("gpt-6-luna").1.is_some());
+        assert!(extract_reasoning_effort("gpt-6.1-sol").1.is_some());
+        assert!(extract_reasoning_effort("gpt-5.4-mini").1.is_some());
+        assert!(extract_reasoning_effort("gpt-4o").1.is_none());
     }
 }

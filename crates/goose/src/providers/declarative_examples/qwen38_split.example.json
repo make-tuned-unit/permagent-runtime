@@ -2,7 +2,7 @@
   "name": "qwen38_split",
   "engine": "openai",
   "display_name": "Qwen3.8-27B (split)",
-  "description": "Optional llama-server split of Qwen3.8-27B over an OpenAI-compatible API. Set QWEN38_SPLIT_HOST to its base URL. It is never selected automatically: it takes part in a fallback only when your own config names it. Context is 4096 tokens when launched with -c 4096.",
+  "description": "EXAMPLE, not a default: split inference, one model served by a llama-server split across several machines behind one OpenAI-compatible endpoint. To use it, copy this file to <config dir>/custom_providers/qwen38_split.json (for example ~/.permagent/custom_providers/) and set QWEN38_SPLIT_HOST to the split's address. Context is 4096 tokens to match a split launched with -c 4096. Billing is self-hosted (keyless, no per-token charge).",
   "api_key_env": "",
   "base_url": "${QWEN38_SPLIT_HOST}/v1/chat/completions",
   "env_vars": [
@@ -12,9 +12,10 @@
       "secret": false,
       "primary": true,
       "default": "http://127.0.0.1:8081",
-      "description": "Base URL of the Qwen3.8-27B llama-server split (default: http://127.0.0.1:8081)"
+      "description": "Base URL of the split's OpenAI-compatible server (default: http://127.0.0.1:8081)"
     }
   ],
+  "cost_tier": "local_free",
   "models": [
     {
       "name": "qwen3.8-27b",

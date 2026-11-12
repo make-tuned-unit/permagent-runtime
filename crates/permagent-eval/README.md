@@ -238,6 +238,46 @@ to `--verdict-dir`, which `swe-summary` uses to show judge errors separately.
 Judge a patch directly with `swe-judge --patch-file gold.diff` or `--empty`
 (validation).
 
+**Landed vs. unlanded work.** A task counts as solved only when the harness
+LANDED its change into the workspace and the hidden tests pass (`solved`, also
+reported as `landed_resolved`). When the landed diff is empty or unresolved,
+`swe-judge` also judges the harness's best unlanded candidate: the newest
+`goal/<session id>` branch tip (or detached goal worktree HEAD under
+`.permagent-goal-worktrees`) that is ahead of the seed commit, not already
+landed, and has a non-empty diff, judged with the same judge and exclusions.
+The exit code stays the landed truth. Each row carries `candidate_resolved`,
+`candidate_source` (`<branch>@<sha>`, so a retried goal shows which attempt),
+`candidate_patch_bytes`; the summaries report `resolved_landed`,
+`resolved_including_candidates` and `lost_candidates` (solved by the model, not
+landed by the harness), with $/solved over both. Turn it off with
+`--no-candidate-judge`. The candidate judge only starts when its worst case
+still fits the oracle ceiling (`--time-budget-secs`, baked in by
+`swe-materialize`, whose default ceiling now covers two judges). Both the
+landed diff and the candidate drop any file the dataset's eval script resets
+and rewrites with its hidden test patch, so a regression test a worker wrote
+at the same path cannot make the hidden patch fail to apply.
+
+**Models that actually ran.** The harness prints `receipt role_models
+coordinator=… planner=… worker=… reviewer=… planner_fallbacks=N`; every row
+carries `role_models`/`planner_fallbacks`, the ledger's own `ledger_models`,
+and `unattributed_models` (in the ledger, named by no role). Reports show the
+tier label and the models that ran.
+
+**Materializing.** Each task is built in `<out>/.<id>.partial` and renamed to
+`<out>/<id>` only after its `task.yaml` is written; a rerun removes stale
+`.partial` dirs, skips complete tasks (refreshing `task.yaml`) unless
+`--force`, and `run --task <id>` on a half-built one says it is still being
+materialized. Blobs a checkout needs are listed with `git rev-list --objects
+--missing=print` and fetched in ONE batched `git fetch --stdin` (git >= 2.29),
+falling back to the old lazy checkout on failure; up to `--jobs` (default 3)
+repositories are materialized at once.
+
+**Re-judging offline.** `swe-rejudge --runs-dir <run --keep dir> --tasks-dir
+<tasks> [--task <id>]… [--tier <t>]… [--report <old.json>] --out <new.json>`
+re-runs the landed + candidate judge on kept run directories and rebuilds the
+rows from their ledgers and receipts. It never starts the harness or calls a
+model; feed `--out` to `swe-summary`.
+
 **Cost, turns, time.** Cost is the run's isolated ledger total (as for every
 task); "model calls" is the ledger's row count (one per provider response,
 sub-agents included); wall time is harness plus judge. `$/solved` is total

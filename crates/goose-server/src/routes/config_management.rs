@@ -81,9 +81,32 @@ pub struct ConfigResponse {
     /// projection so env/default-backed choices are not shown as blank.
     #[serde(default)]
     pub resolved_routes: HashMap<String, ResolvedModelRoute>,
+    /// The coding harness's configured per-role WORKER routes
+    /// (`PERMAGENT_ROLE_<ROLE>_PROVIDER/_MODEL`), each with its published
+    /// price. A role that is not listed runs on the coordinator
+    /// (`resolved_routes.harness`). Added 2026-11-06 (flow-tests Area 3 B1)
+    /// so the Build tab can show what a launch will actually spend on.
+    #[serde(default)]
+    pub harness_workers: Vec<ResolvedWorkerRoute>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+/// One configured coding-harness worker role and the model it routes to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ResolvedWorkerRoute {
+    /// `WorkflowRole` label, e.g. `mechanical`, `edit`, `review`.
+    pub role: String,
+    pub provider: String,
+    pub model: String,
+    /// Published USD per million input tokens; absent when no price is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_usd_per_mtok: Option<f64>,
+    /// Published USD per million output tokens; absent when no price is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_usd_per_mtok: Option<f64>,
+}
+
+// `Eq` dropped 2026-11-06: the harness row now carries f64 prices.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, ToSchema)]
 pub struct ResolvedModelRoute {
     pub provider: String,
     pub model: String,
@@ -97,6 +120,37 @@ pub struct ResolvedModelRoute {
     /// otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// `harness` only: the provider/model the user's config asked for, before
+    /// the coordinator gate. When it differs from `provider`/`model`, the run
+    /// is NOT on the user's chosen model and the Build tab must say so
+    /// (2026-11-06, flow-tests Area 3 B1). Absent on chat/voice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_model: Option<String>,
+    /// `harness` only: the graduated fallback the gate declined because it is
+    /// another provider and `harness_allow_provider_fallback` is off, as
+    /// `provider/model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declined_fallback: Option<String>,
+    /// `harness` only: published USD per million input/output tokens for the
+    /// route that runs, from the same pricing table the cost meter uses.
+    /// Absent when no price is known (e.g. a local model).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_usd_per_mtok: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_usd_per_mtok: Option<f64>,
+}
+
+/// Published (input, output) USD per Mtok for a route, if known.
+fn route_price_per_mtok(provider: &str, model: &str) -> (Option<f64>, Option<f64>) {
+    if provider.is_empty() || model.is_empty() {
+        return (None, None);
+    }
+    match permagent::providers::canonical::maybe_get_pricing(provider, model) {
+        Some(pricing) => (pricing.input, pricing.output),
+        None => (None, None),
+    }
 }
 
 fn source_label(source: RoleModelSource) -> &'static str {
@@ -121,6 +175,11 @@ fn resolved_route(
         model,
         source: source.to_string(),
         notice: None,
+        requested_provider: None,
+        requested_model: None,
+        declined_fallback: None,
+        input_usd_per_mtok: None,
+        output_usd_per_mtok: None,
     }
 }
 
@@ -136,12 +195,44 @@ fn harness_resolved_route(
     } else {
         source_label(effective.source)
     };
+    let (input_usd_per_mtok, output_usd_per_mtok) =
+        route_price_per_mtok(&effective.route.provider, &effective.route.model);
+    let (requested_provider, requested_model) = match effective.requested {
+        Some(requested) => (Some(requested.provider), Some(requested.model)),
+        None => (None, None),
+    };
     ResolvedModelRoute {
         provider: effective.route.provider,
         model: effective.route.model,
         source: source.to_string(),
         notice: effective.notice,
+        requested_provider,
+        requested_model,
+        declined_fallback: effective
+            .declined_fallback
+            .map(|r| format!("{}/{}", r.provider, r.model)),
+        input_usd_per_mtok,
+        output_usd_per_mtok,
     }
+}
+
+/// The configured coding-harness worker routes, priced. See
+/// [`ConfigResponse::harness_workers`].
+fn resolved_worker_routes() -> Vec<ResolvedWorkerRoute> {
+    permagent::cost_router::role_map::configured()
+        .into_iter()
+        .map(|(role, route)| {
+            let (input_usd_per_mtok, output_usd_per_mtok) =
+                route_price_per_mtok(&route.provider, &route.model);
+            ResolvedWorkerRoute {
+                role: role.as_str().to_string(),
+                provider: route.provider,
+                model: route.model,
+                input_usd_per_mtok,
+                output_usd_per_mtok,
+            }
+        })
+        .collect()
 }
 
 fn resolved_model_routes() -> HashMap<String, ResolvedModelRoute> {
@@ -179,6 +270,11 @@ fn resolved_model_routes() -> HashMap<String, ResolvedModelRoute> {
                 }
                 .to_string(),
                 notice: None,
+                requested_provider: None,
+                requested_model: None,
+                declined_fallback: None,
+                input_usd_per_mtok: None,
+                output_usd_per_mtok: None,
             },
             // `None` is the explicit voice=session choice. Expose the
             // effective session route rather than leaving the mobile control
@@ -207,6 +303,24 @@ pub struct ProviderDetails {
     /// clients can warn about the stale env value.
     #[serde(default)]
     pub env_override_active: bool,
+    /// Models the provider's own API reported on its last successful refresh
+    /// (the stored inventory). Empty until a refresh has stored something.
+    /// `metadata.known_models` is unchanged; clients show the union.
+    #[serde(default)]
+    pub discovered_models: Vec<DiscoveredModelDetails>,
+    /// RFC 3339 time of that refresh, when there is one.
+    #[serde(default)]
+    pub discovered_at: Option<String>,
+}
+
+/// One discovered model, as served next to `metadata.known_models`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DiscoveredModelDetails {
+    pub id: String,
+    pub context_limit: Option<usize>,
+    pub recommended: bool,
+    /// False when no price is known for this model yet.
+    pub priced: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -723,6 +837,7 @@ pub async fn read_all_config() -> Result<Json<ConfigResponse>, ErrorResponse> {
         config: values,
         effective_goose_mode,
         resolved_routes: resolved_model_routes(),
+        harness_workers: resolved_worker_routes(),
     }))
 }
 
@@ -738,6 +853,16 @@ pub async fn providers() -> Result<Json<Vec<ProviderDetails>>, ErrorResponse> {
     let default_provider_name = config.get_goose_provider().ok();
     let stored_secrets = config.all_secrets().unwrap_or_default();
 
+    // One read of the stored inventory serves every provider. It also warms the
+    // router's cache so the sync ladder/recommender see the same models.
+    let discovered = permagent::providers::inventory::all_discovered_snapshots().await;
+    permagent::cost_router::discovered::set_cache(
+        discovered
+            .iter()
+            .map(|(provider, snapshot)| (provider.clone(), snapshot.models.clone()))
+            .collect(),
+    );
+
     let providers = get_providers().await;
     let providers_response: Vec<ProviderDetails> = providers
         .into_iter()
@@ -745,6 +870,7 @@ pub async fn providers() -> Result<Json<Vec<ProviderDetails>>, ErrorResponse> {
             let is_configured = check_provider_configured(&metadata, provider_type);
             let is_default = default_provider_name.as_deref() == Some(metadata.name.as_str());
             let env_override_active = env_override_active(&metadata, &stored_secrets);
+            let snapshot = discovered.get(&metadata.name);
 
             ProviderDetails {
                 name: metadata.name.clone(),
@@ -753,6 +879,20 @@ pub async fn providers() -> Result<Json<Vec<ProviderDetails>>, ErrorResponse> {
                 is_default,
                 provider_type,
                 env_override_active,
+                discovered_models: snapshot
+                    .map(|s| {
+                        s.models
+                            .iter()
+                            .map(|m| DiscoveredModelDetails {
+                                id: m.id.clone(),
+                                context_limit: m.context_limit,
+                                recommended: m.recommended,
+                                priced: m.priced,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                discovered_at: snapshot.map(|s| s.last_updated_at.to_rfc3339()),
             }
         })
         .collect();
@@ -1110,14 +1250,79 @@ pub async fn get_provider_models(
         )));
     }
 
+    // The stored inventory is the source of truth while it is fresh; the live
+    // fetch below only runs when it is stale or empty.
+    let stored = permagent::providers::inventory::discovered_snapshot(&name)
+        .await
+        .map(|s| {
+            (
+                s.models.into_iter().map(|m| m.id).collect::<Vec<String>>(),
+                s.last_updated_at,
+            )
+        });
+    let stale = match choose_models_source(stored, chrono::Utc::now()) {
+        ModelsSource::Stored(models) => return Ok(Json(models)),
+        ModelsSource::Live { stale } => stale,
+    };
+
     let model_config = ModelConfig::new(&metadata.default_model)?.with_canonical_limits(&name);
     let provider = permagent::providers::create(&name, model_config, Vec::new()).await?;
 
     let models_result = provider.fetch_recommended_models().await;
 
     match models_result {
-        Ok(models) => Ok(Json(models)),
+        Ok(models) => {
+            store_live_models(&name, &models).await;
+            Ok(Json(models))
+        }
+        // A stale list beats an error: the provider is unreachable right now
+        // but the models it listed last time are still the best answer.
+        Err(_) if stale.as_ref().is_some_and(|s| !s.is_empty()) => {
+            Ok(Json(stale.unwrap_or_default()))
+        }
         Err(provider_error) => Err(provider_error.into()),
+    }
+}
+
+/// Where `GET /config/providers/{name}/models` gets its answer.
+#[derive(Debug, PartialEq)]
+pub(crate) enum ModelsSource {
+    /// The stored list, fresh enough to serve as is.
+    Stored(Vec<String>),
+    /// Ask the provider. `stale` is the older stored list, kept as a fallback.
+    Live { stale: Option<Vec<String>> },
+}
+
+/// Pure freshness decision: a stored list is served only when it is non-empty
+/// and was refreshed within the inventory's staleness window.
+pub(crate) fn choose_models_source(
+    stored: Option<(Vec<String>, chrono::DateTime<chrono::Utc>)>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> ModelsSource {
+    match stored {
+        Some((models, updated_at))
+            if !models.is_empty()
+                && permagent::providers::inventory::discovered_is_fresh(updated_at, now) =>
+        {
+            ModelsSource::Stored(models)
+        }
+        Some((models, _)) => ModelsSource::Live {
+            stale: Some(models),
+        },
+        None => ModelsSource::Live { stale: None },
+    }
+}
+
+/// Persist a live fetch so the next call is served from the store, and refresh
+/// the router's cache. Best-effort: a store failure never fails the request.
+async fn store_live_models(name: &str, models: &[String]) {
+    let storage = permagent::session::session_manager::SessionManager::instance()
+        .storage()
+        .clone();
+    let service = permagent::providers::inventory::ProviderInventoryService::new(storage);
+    match service.store_refreshed_models(name, models).await {
+        Ok(()) => permagent::cost_router::discovered::warm_cache().await,
+        Err(error) => tracing::warn!(provider = name, %error, "could not store fetched models"),
     }
 }
 
@@ -1930,6 +2135,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn models_route_serves_store_when_fresh_and_goes_live_when_stale() {
+        let now = chrono::Utc::now();
+        let ids = vec!["a".to_string(), "b".to_string()];
+
+        assert_eq!(
+            choose_models_source(Some((ids.clone(), now - chrono::Duration::hours(1))), now),
+            ModelsSource::Stored(ids.clone())
+        );
+        assert_eq!(
+            choose_models_source(Some((ids.clone(), now - chrono::Duration::hours(30))), now),
+            ModelsSource::Live {
+                stale: Some(ids.clone())
+            }
+        );
+        // A fresh but empty list is not an answer.
+        assert_eq!(
+            choose_models_source(Some((Vec::new(), now)), now),
+            ModelsSource::Live {
+                stale: Some(Vec::new())
+            }
+        );
+        assert_eq!(
+            choose_models_source(None, now),
+            ModelsSource::Live { stale: None }
+        );
+    }
+
+    #[test]
     fn model_route_roles_map_only_to_their_owned_pair() {
         assert_eq!(
             model_route_keys("chat"),
@@ -1994,6 +2227,7 @@ mod tests {
                 model: "claude-haiku".into(),
                 source: "configured".into(),
                 notice: None,
+                ..Default::default()
             }
         );
 
@@ -2014,6 +2248,7 @@ mod tests {
             model: "deepseek-chat".into(),
             source: "default".into(),
             notice: None,
+            ..Default::default()
         };
         let value = serde_json::to_value(response).expect("route is JSON-compatible");
         assert_eq!(value["provider"], "custom_deepseek");
@@ -2033,7 +2268,7 @@ mod tests {
         };
         let ctx = permagent::config::RoleContext::permissive();
         let route = harness_resolved_route(
-            permagent::config::model_roles::effective_harness_route_in(session_haiku, &ctx),
+            permagent::config::model_roles::effective_harness_route_in(session_haiku, true, &ctx),
         );
         let measured = ModelRole::Harness.measured_default();
         assert_eq!(route.provider, measured.provider);
@@ -2044,9 +2279,12 @@ mod tests {
             .as_str()
             .expect("a rerouted harness says why");
         assert!(notice.contains("anthropic/claude-haiku-4-5"), "{notice}");
+        // The Build tab compares these to say "not your chosen model".
+        assert_eq!(value["requested_provider"], "anthropic");
+        assert_eq!(value["requested_model"], "claude-haiku-4-5");
 
         let fresh = harness_resolved_route(
-            permagent::config::model_roles::effective_harness_route_in(|_| None, &ctx),
+            permagent::config::model_roles::effective_harness_route_in(|_| None, false, &ctx),
         );
         assert_eq!(fresh.source, "default");
         assert_eq!(fresh.notice, None);
@@ -2084,6 +2322,43 @@ mod tests {
         .expect("a network blip is not a verdict on the key");
         assert!(!inconclusive.live);
         assert!(inconclusive.note.unwrap().contains("connection reset"));
+    }
+
+    /// 2026-11-06, flow-tests Area 3 B1: without the opt-in the projection
+    /// shows the user's own model running, names the declined fallback, and
+    /// prices the route that runs.
+    #[test]
+    fn harness_projection_without_opt_in_keeps_the_users_provider() {
+        let session_haiku = |key: &str| match key {
+            "GOOSE_PROVIDER" => Some("anthropic".to_string()),
+            "GOOSE_MODEL" => Some("claude-haiku-4-5".to_string()),
+            _ => None,
+        };
+        let ctx = permagent::config::RoleContext::permissive();
+        let route = harness_resolved_route(
+            permagent::config::model_roles::effective_harness_route_in(session_haiku, false, &ctx),
+        );
+        assert_eq!(route.provider, "anthropic");
+        assert_eq!(route.model, "claude-haiku-4-5");
+        assert_eq!(route.source, "session_model");
+        assert_eq!(route.requested_provider.as_deref(), Some("anthropic"));
+        assert_eq!(route.requested_model.as_deref(), Some("claude-haiku-4-5"));
+        let measured = ModelRole::Harness.measured_default();
+        assert_eq!(
+            route.declined_fallback,
+            Some(format!("{}/{}", measured.provider, measured.model))
+        );
+        assert!(route
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("harness_allow_provider_fallback")));
+
+        // The default route has a published price.
+        let fresh = harness_resolved_route(
+            permagent::config::model_roles::effective_harness_route_in(|_| None, false, &ctx),
+        );
+        assert!(fresh.input_usd_per_mtok.is_some_and(|p| p > 0.0));
+        assert!(fresh.output_usd_per_mtok.is_some_and(|p| p > 0.0));
     }
 
     #[tokio::test]

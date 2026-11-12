@@ -16,6 +16,19 @@
 //! The map is a 2-space-indented tree; directory lines end with `/`. A matched
 //! line is only navigable together with its ancestor directories, so every
 //! slice here carries ancestry ([`matching_lines_with_ancestors`]).
+//!
+//! Since 2026-09-28 a goal worker's brief map is NOT the stored map: it is
+//! built from the worker's own worktree when the worktree is cut
+//! ([`worker_code_map_block`], on top of
+//! [`super::analyze::live_map`]). The stored map is only the fallback when
+//! that live build yields nothing, and `map_query` answers from a live map of
+//! the caller's working tree whenever the stored one is missing or older than
+//! the tree.
+
+use std::path::Path;
+
+use super::analyze::live_map::{self, BriefMapBounds};
+pub(crate) use super::goal_engine::WorkerMapRequest;
 
 /// Character budget for the dispatch-time injected code map. Roughly a
 /// thousand tokens — enough for the tree and top-level symbols of a mid-sized
@@ -184,22 +197,29 @@ pub(crate) fn format_code_map_block(content: &str, goal_text: &str) -> Option<St
     Some(block)
 }
 
-/// Pure: the `map_query` tool's answer for a fetched (or absent) map.
+/// Closing line of every `map_query` path slice: the map is a hint.
+const MAP_HINT_DISCLAIMER: &str =
+    "\nThe map is a hint, not the filesystem — confirm a path exists before editing it.";
+
+/// Pure: the `map_query` tool's path-slice answer for a map (or its absence).
 ///
-/// `map` is the stored map content when the project has one, `None` when it
-/// was never indexed (or the Brain is absent). Split from the Brain fetch and
-/// project resolution so every branch — ancestry, plural, no-map, budget cut —
-/// is unit-testable without a daemon.
+/// `map` is the tree-style map text — live (built from the caller's working
+/// tree) or stored — or `None` when there is none. `source` names which map
+/// answered and when it was built, or, when `map` is `None`, why there is no
+/// map. The answer never tells the caller to call an HTTP route: the agent
+/// reading it cannot. Split from the map fetch so every branch — ancestry,
+/// plural, no-map, budget cut — is unit-testable without a daemon.
 pub(crate) fn render_map_query(
     map: Option<&str>,
     term: &str,
-    project_label: &str,
-    project_id: &str,
+    label: &str,
+    source: &str,
+    max_chars: usize,
 ) -> String {
     let Some(map) = map.map(str::trim).filter(|m| !m.is_empty()) else {
         return format!(
-            "No code map is indexed for project {project_label}. Index it first with \
-             POST /api/projects/{project_id}/index-code, then query again."
+            "No code map is available for {label}: {source}. Use the `analyze` tool on a \
+             directory for a structure view, or run one targeted search."
         );
     };
 
@@ -216,26 +236,32 @@ pub(crate) fn render_map_query(
     }
 
     let lines: Vec<&str> = map.lines().collect();
+    // An identifier-shaped term matches its own spellings first (strong
+    // hits); only when no line holds it do its parts answer — `source` of
+    // `utm_source` alone matches paths all over a repo.
+    let spellings = live_map::identifier_spellings(term);
+    let strong = (!spellings.is_empty())
+        .then(|| matching_lines_with_ancestors(&lines, &spellings, max_chars))
+        .filter(|(_, chars)| *chars > 0);
     let (included, relevant_chars) =
-        matching_lines_with_ancestors(&lines, &terms, MAP_QUERY_MAX_CHARS);
+        strong.unwrap_or_else(|| matching_lines_with_ancestors(&lines, &terms, max_chars));
 
     if relevant_chars == 0 {
         return format!(
-            "No lines in project {project_label}'s code map match \"{term}\" \
-             (case-insensitive, trailing-plural tolerant). Try a different term, or run \
-             analyze on a directory for a live view — the map is a snapshot of the last index."
+            "No lines in the code map of {label} match \"{term}\" (case-insensitive, \
+             trailing-plural tolerant; map: {source}). Try a different term, or a symbol name."
         );
     }
 
     let mut shown = String::new();
-    let mut cut = relevant_chars > MAP_QUERY_MAX_CHARS;
+    let mut cut = relevant_chars > max_chars;
     for (i, line) in lines.iter().enumerate() {
         if !included[i] {
             continue;
         }
         // Cut at a line boundary so the slice never ends mid-entry, which
         // reads as a file that exists with a mangled name.
-        if shown.len() + line.len() + 1 > MAP_QUERY_MAX_CHARS {
+        if shown.len() + line.len() + 1 > max_chars {
             cut = true;
             break;
         }
@@ -244,8 +270,8 @@ pub(crate) fn render_map_query(
     }
 
     let mut answer = format!(
-        "Code map lines in project {project_label} matching \"{term}\" \
-         (each with its ancestor directories):\n{shown}"
+        "Code map lines in {label} matching \"{term}\" (each with its ancestor directories; \
+         map: {source}):\n{shown}"
     );
     if cut {
         answer.push_str(
@@ -253,13 +279,198 @@ pub(crate) fn render_map_query(
              narrow the term]",
         );
     }
-    answer.push_str(SNAPSHOT_DISCLAIMER);
+    answer.push_str(MAP_HINT_DISCLAIMER);
     answer
+}
+
+// ── The goal worker's map, built from its worktree at dispatch ───────────
+
+/// Why a skipped planner's target file leads "Start here", by skip reason.
+fn planner_skip_why(reason: &str) -> String {
+    match reason {
+        "routine_named_symbol" => "the request's named symbol is defined here".to_string(),
+        "routine_named_file" => "the request names this file".to_string(),
+        other => format!("the planner was skipped ({other}) on the strength of this file"),
+    }
+}
+
+/// The request for one goal, reading the planner's persisted scan (R3) — and,
+/// when the planner was skipped, the file the skip rested on
+/// (`planner_skipped.target`, first in `planner_files`) — off the card's
+/// metadata. Absent planning metadata (a goal not created through
+/// `decompose_roadmap`) leaves the planner lists empty; the map then works from
+/// the goal's own terms.
+pub(crate) fn worker_map_request(
+    project_id: &str,
+    title: &str,
+    description: &str,
+    card_metadata: &serde_json::Value,
+    compact_bounds: Option<(usize, usize)>,
+) -> WorkerMapRequest {
+    let planning = &card_metadata[super::orchestrator::ROADMAP_PLANNING_METADATA_KEY];
+    let signals = &planning["planner_complexity_signals"];
+    let skipped = &planning["planner_skipped"];
+    let planner_target = skipped["target"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|target| {
+            (
+                target.to_string(),
+                planner_skip_why(skipped["reason"].as_str().unwrap_or("unknown")),
+            )
+        });
+    let mut planner_files: Vec<String> = signals["identifier_reference_paths"]
+        .as_array()
+        .map(|paths| {
+            paths
+                .iter()
+                .filter_map(|p| p.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some((target, _)) = &planner_target {
+        planner_files.retain(|f| f != target);
+        planner_files.insert(0, target.clone());
+    }
+    let planner_identifiers = signals["identifiers"]
+        .as_array()
+        .map(|ids| {
+            ids.iter()
+                .filter_map(|i| i["identifier"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    WorkerMapRequest {
+        project_id: project_id.to_string(),
+        goal_text: format!("{title} {description}"),
+        planner_files,
+        planner_identifiers,
+        planner_target,
+        compact_bounds,
+    }
+}
+
+fn brief_bounds(tokens: usize, compact_bounds: Option<(usize, usize)>) -> BriefMapBounds {
+    BriefMapBounds {
+        budget_tokens: tokens,
+        max_chars: compact_bounds.map(|(_, chars)| chars),
+        max_lines: compact_bounds.map(|(lines, _)| lines),
+    }
+}
+
+/// Upper bound, in tokens, of what [`worker_code_map_block`] adds to a
+/// worker's first request — for the orchestrator's pre-dispatch window check,
+/// which runs before the worktree (and so the map) exists. Counted at 3 chars
+/// per token rather than the map's own 4, since a real tokenizer can count
+/// code denser than the heuristic; floored at the no-map line.
+pub(crate) fn worker_map_token_ceiling(compact_bounds: Option<(usize, usize)>) -> usize {
+    let chars = brief_bounds(live_map::configured_map_tokens(), compact_bounds).char_cap();
+    chars.div_ceil(3).max(64)
+}
+
+/// The project's stored map and its date, when the Brain is running and the
+/// project was ever indexed.
+async fn stored_code_map(project_id: &str) -> Option<(String, Option<String>)> {
+    let brain = super::get_global_brain()?;
+    let mem = brain
+        .get_memory_by_key(&format!("code:{project_id}:map"))
+        .await
+        .ok()??;
+    Some((mem.content, mem.created_at))
+}
+
+/// The map block for a goal worker, built from `worktree` — the tree the
+/// worker will actually edit — at the moment it exists. This per-dispatch
+/// build is the map's freshness guarantee; never replace it with a map built
+/// earlier (at launch, or for the main checkout): see
+/// [`super::analyze::live_map`]'s module doc.
+///
+/// Order of sources: the live worktree map; else the stored Brain map, framed
+/// as a recalled, unverified snapshot with its date; else one line saying
+/// there is no map and why. Every miss is logged (`permagent::code_map`)
+/// with the project, root and reason — never a silent skip.
+pub(crate) async fn worker_code_map_block(req: &WorkerMapRequest, worktree: &Path) -> String {
+    let tokens = live_map::configured_map_tokens();
+    let project = req.project_id.as_str();
+    let root = worktree.display().to_string();
+    if tokens == 0 {
+        let reason = format!("maps are disabled ({} is 0)", live_map::REPO_MAP_TOKENS_KEY);
+        tracing::warn!(
+            target: "permagent::code_map",
+            project,
+            root = %root,
+            reason = %reason,
+            "goal worker brief carries no code map",
+        );
+        return live_map::no_map_line(&reason);
+    }
+    let bounds = brief_bounds(tokens, req.compact_bounds);
+    let reason =
+        match live_map::build_live_map(worktree.to_path_buf(), live_map::DISPATCH_BUILD_TIMEOUT)
+            .await
+        {
+            Ok(live) => {
+                tracing::info!(
+                    target: "permagent::code_map",
+                    project,
+                    root = %root,
+                    parsed_files = live.parsed_files,
+                    parsed_now = live.parsed_now,
+                    "goal worker code map built from its worktree",
+                );
+                match live_map::render_brief_block(
+                    &live,
+                    &req.goal_text,
+                    &req.planner_files,
+                    &req.planner_identifiers,
+                    req.planner_target
+                        .as_ref()
+                        .map(|(path, why)| (path.as_str(), why.as_str())),
+                    &bounds,
+                ) {
+                    Some(block) => return block,
+                    None => format!("the map budget ({tokens} tokens) cannot hold a map"),
+                }
+            }
+            Err(reason) => reason,
+        };
+
+    if let Some((content, created_at)) = stored_code_map(project).await {
+        if let Some(block) = format_code_map_block(&content, &req.goal_text) {
+            tracing::warn!(
+                target: "permagent::code_map",
+                project,
+                root = %root,
+                reason = %reason,
+                "live code map unavailable at dispatch; the worker gets the stored map",
+            );
+            let dated = created_at.as_deref().unwrap_or("undated");
+            let framed = format!(
+                "STORED code map (fallback: the live map of your worktree could not be built — \
+                 {reason}). Recalled from Brain memory 'code:{project}:map', dated {dated}; NOT \
+                 verified against your worktree — where it conflicts with the code, the code \
+                 wins.\n{block}"
+            );
+            return live_map::fit_lines(&framed, bounds.char_cap(), bounds.max_lines);
+        }
+    }
+    tracing::warn!(
+        target: "permagent::code_map",
+        project,
+        root = %root,
+        reason = %reason,
+        "goal worker brief carries no code map (no live build and no stored map)",
+    );
+    live_map::no_map_line(&reason)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LABEL: &str = "project \"P\" (slug: p)";
+    const SOURCE: &str = "the live map of /repo (commit abc1234, built 2026-09-28T00:00:00Z)";
 
     /// A matched deep path must arrive WITH its ancestor directory lines — an
     /// orphan basename is not navigable — and unrelated siblings must not.
@@ -268,7 +479,13 @@ mod tests {
         let map =
             "crates/\n  goose/\n    src/\n      agents/\n        execution_receipt.rs [200L, 8F]\n\
                    other/\n  unrelated.rs [5L, 1F]\n";
-        let out = render_map_query(Some(map), "execution receipt", "\"P\" (slug: p)", "pid-1");
+        let out = render_map_query(
+            Some(map),
+            "execution receipt",
+            LABEL,
+            SOURCE,
+            MAP_QUERY_MAX_CHARS,
+        );
         assert!(out.contains("execution_receipt.rs"));
         for anc in ["crates/", "  goose/", "    src/", "      agents/"] {
             assert!(out.contains(anc), "missing ancestor {anc:?}");
@@ -281,30 +498,213 @@ mod tests {
     #[test]
     fn map_query_trailing_plural_matches_singular_lines() {
         let map = "src/\n  execution_receipt.rs [200L, 8F]\n  main.rs [10L, 1F]\n";
-        let out = render_map_query(Some(map), "receipts", "\"P\" (slug: p)", "pid-1");
+        let out = render_map_query(Some(map), "receipts", LABEL, SOURCE, MAP_QUERY_MAX_CHARS);
         assert!(out.contains("execution_receipt.rs"));
         assert!(!out.contains("main.rs"));
         // The mechanism: the plural term itself survives normalization.
         assert!(goal_terms("execution receipts").contains(&"receipts".to_string()));
     }
 
-    /// An unindexed project must say exactly that and point at the index
-    /// endpoint — not return an empty result that reads as "no matches".
+    /// No map at all must say so and why — not return an empty result that
+    /// reads as "no matches" — and must never send the agent to an HTTP route
+    /// it cannot call.
     #[test]
-    fn map_query_without_an_indexed_map_says_so_and_suggests_indexing() {
-        let out = render_map_query(None, "receipts", "\"P\" (slug: p)", "pid-1");
-        assert!(out.contains("No code map is indexed"));
-        assert!(out.contains("POST /api/projects/pid-1/index-code"));
+    fn map_query_without_a_map_says_why_and_names_no_http_route() {
+        let why = "no working directory is known for this session";
+        let out = render_map_query(None, "receipts", LABEL, why, MAP_QUERY_MAX_CHARS);
+        assert!(out.contains("No code map is available"));
+        assert!(out.contains(why));
+        for route_hint in ["POST ", "/api/", "http", "index-code"] {
+            assert!(!out.contains(route_hint), "{route_hint:?} in {out:?}");
+        }
         // Whitespace-only content is the same case as absent.
-        let blank = render_map_query(Some("   \n  "), "receipts", "\"P\" (slug: p)", "pid-1");
-        assert!(blank.contains("No code map is indexed"));
+        let blank = render_map_query(Some("   \n  "), "receipts", LABEL, why, 2_000);
+        assert!(blank.contains("No code map is available"));
+    }
+
+    /// Every answer names the map that answered.
+    #[test]
+    fn map_query_names_its_source() {
+        let map = "src/\n  main.rs [10L, 1F]\n";
+        let out = render_map_query(Some(map), "main", LABEL, SOURCE, MAP_QUERY_MAX_CHARS);
+        assert!(out.contains(SOURCE), "{out}");
+    }
+
+    /// Q1f (the 2026-09-29 run): an identifier-shaped term answers with the
+    /// lines holding it in any naming convention, not with every path that
+    /// holds one of its parts; with no such line, its parts answer as before.
+    #[test]
+    fn map_query_identifier_term_matches_its_spellings_before_its_parts() {
+        let map = "src/\n  db/\n    schema.ts [40L, 2F] utmSource utmMedium\n  \
+                   lib/\n    utm-source.ts [10L, 1F]\n  sources/\n    feed.ts [5L, 1F]\n  \
+                   components/\n    SourceBadge.tsx [8L, 1F]\n";
+        let out = render_map_query(Some(map), "utm_source", LABEL, SOURCE, MAP_QUERY_MAX_CHARS);
+        assert!(out.contains("schema.ts"), "{out}");
+        assert!(out.contains("utm-source.ts"), "{out}");
+        assert!(!out.contains("feed.ts"), "{out}");
+        assert!(!out.contains("SourceBadge.tsx"), "{out}");
+
+        let out = render_map_query(Some(map), "feed_source", LABEL, SOURCE, MAP_QUERY_MAX_CHARS);
+        assert!(out.contains("feed.ts"), "parts answer as a fallback: {out}");
+    }
+
+    /// The planner's persisted scan reaches the worker's map request; a card
+    /// without planning metadata still yields a request built from the goal.
+    #[test]
+    fn worker_map_request_reads_the_planner_scan_off_the_card() {
+        let metadata = serde_json::json!({
+            "roadmap_planning": {
+                "planner_complexity_signals": {
+                    "identifier_reference_paths": ["src/a.rs", "src/b.rs"],
+                    "identifiers": [{"identifier": "quoteShipping", "defined_in": ["src/a.rs"]}],
+                }
+            }
+        });
+        let req = worker_map_request("p1", "Title", "Desc", &metadata, Some((40, 1_600)));
+        assert_eq!(req.planner_files, vec!["src/a.rs", "src/b.rs"]);
+        assert_eq!(req.planner_identifiers, vec!["quoteShipping"]);
+        assert_eq!(req.goal_text, "Title Desc");
+        assert_eq!(req.compact_bounds, Some((40, 1_600)));
+
+        let bare = worker_map_request("p1", "T", "D", &serde_json::json!({}), None);
+        assert!(bare.planner_files.is_empty() && bare.planner_identifiers.is_empty());
+        assert_eq!(bare.planner_target, None);
+        assert_eq!(req.planner_target, None);
+    }
+
+    /// Q1 (the 2026-09-29 run): a skipped planner's target reaches the map
+    /// request — first among the planner's files and with its reason — so it
+    /// leads the worker's "Start here" list.
+    #[test]
+    fn worker_map_request_carries_the_planner_skip_target_first() {
+        let metadata = serde_json::json!({
+            "roadmap_planning": {
+                "planner_complexity_signals": {
+                    "identifier_reference_paths": [
+                        "src/lib/analytics.ts",
+                        "src/app/api/collect/route.ts",
+                    ],
+                },
+                "planner_skipped": {
+                    "reason": "routine_named_symbol",
+                    "target": "src/app/api/collect/route.ts",
+                    "signal": "a symbol the request names is defined only in src/app/api/collect/route.ts",
+                },
+            }
+        });
+        let req = worker_map_request("p1", "T", "D", &metadata, None);
+        assert_eq!(
+            req.planner_files,
+            vec!["src/app/api/collect/route.ts", "src/lib/analytics.ts"]
+        );
+        assert_eq!(
+            req.planner_target,
+            Some((
+                "src/app/api/collect/route.ts".to_string(),
+                "the request's named symbol is defined here".to_string()
+            ))
+        );
+    }
+
+    /// The skip target leads the rendered brief block, with its reason.
+    #[tokio::test]
+    async fn worker_code_map_block_leads_with_the_planner_skip_target() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "src/app/api/collect/route.ts",
+            "export function collectSkipQ1(req: Request) { return req; }\n",
+        );
+        write(
+            dir.path(),
+            "src/components/Widget.tsx",
+            "export function WidgetSkipQ1() { return null; }\n",
+        );
+        let metadata = serde_json::json!({
+            "roadmap_planning": {
+                "planner_skipped": {
+                    "reason": "routine_named_symbol",
+                    "target": "src/app/api/collect/route.ts",
+                },
+            }
+        });
+        let req = worker_map_request("no-such-project", "Tag widgets", "", &metadata, None);
+        let block = worker_code_map_block(&req, dir.path()).await;
+        assert!(
+            block.contains(
+                "Start here (most relevant first — why):\n- src/app/api/collect/route.ts — \
+                 the request's named symbol is defined here"
+            ),
+            "{block}"
+        );
+    }
+
+    fn write(root: &std::path::Path, rel: &str, body: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    /// The worker's brief map, with no Brain in the process (the harness
+    /// case): a tree with source yields the live block with its instruction
+    /// line and the planner's file; an empty tree yields the explicit
+    /// "no map" line with its reason.
+    #[tokio::test]
+    async fn worker_code_map_block_works_without_a_brain() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "src/pricing/discount.rs",
+            "pub fn apply_discount_wm(p: u32) -> u32 { p }\n",
+        );
+        write(
+            dir.path(),
+            "src/cart.rs",
+            "fn cart_total_wm() -> u32 { apply_discount_wm(3) }\n",
+        );
+        let req = WorkerMapRequest {
+            project_id: "no-such-project".to_string(),
+            goal_text: "Cap apply_discount_wm at 50 percent".to_string(),
+            planner_files: vec!["src/cart.rs".to_string()],
+            planner_identifiers: vec!["apply_discount_wm".to_string()],
+            planner_target: None,
+            compact_bounds: None,
+        };
+        let block = worker_code_map_block(&req, dir.path()).await;
+        assert!(
+            block.starts_with("Codebase map, built at dispatch"),
+            "{block}"
+        );
+        assert!(block.contains("Orient from it"), "{block}");
+        assert!(block.contains("- src/pricing/discount.rs — defines `apply_discount_wm`"));
+        assert!(block.contains("- src/cart.rs"), "{block}");
+
+        let compact = WorkerMapRequest {
+            compact_bounds: Some((40, 1_600)),
+            ..req.clone()
+        };
+        let small = worker_code_map_block(&compact, dir.path()).await;
+        assert!(
+            small.len() <= 1_600 && small.lines().count() <= 40,
+            "{small}"
+        );
+
+        let empty = tempfile::tempdir().unwrap();
+        write(empty.path(), "NOTES.md", "nothing to parse\n");
+        let none = worker_code_map_block(&req, empty.path()).await;
+        assert!(
+            none.starts_with("Codebase map: none for this dispatch"),
+            "{none}"
+        );
+        assert!(none.contains("no source file"), "{none}");
+        assert_eq!(none.lines().count(), 1, "one line: {none}");
     }
 
     /// A term matching nothing is a distinct, honest answer.
     #[test]
     fn map_query_with_no_matching_lines_says_so() {
         let map = "src/\n  main.rs [10L, 1F]\n";
-        let out = render_map_query(Some(map), "zzzz qqqq", "\"P\" (slug: p)", "pid-1");
+        let out = render_map_query(Some(map), "zzzz qqqq", LABEL, SOURCE, MAP_QUERY_MAX_CHARS);
         assert!(out.contains("match"), "must speak about matching");
         assert!(out.contains("No lines"));
         assert!(!out.contains("main.rs"));
@@ -318,7 +718,7 @@ mod tests {
         let big: String = (0..500)
             .map(|i| format!("widget{i:04}.rs [10L, 1F]\n"))
             .collect();
-        let out = render_map_query(Some(&big), "widget", "\"P\" (slug: p)", "pid-1");
+        let out = render_map_query(Some(&big), "widget", LABEL, SOURCE, MAP_QUERY_MAX_CHARS);
         assert!(out.contains("[output cut"), "cut must be announced");
         assert!(
             out.chars().count() < MAP_QUERY_MAX_CHARS + 400,

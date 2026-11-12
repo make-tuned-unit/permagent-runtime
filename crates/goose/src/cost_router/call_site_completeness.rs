@@ -891,9 +891,11 @@ mod tests {
         assert_eq!(changes[0].symbol, "shipping_quote");
         assert_eq!(changes[0].file, "src/lib.rs");
         assert!(changes[0].old_signature.contains("order: &Order) -> Quote"));
-        assert!(changes[0]
-            .new_signature
-            .contains("order: &Order, opts: &QuoteOpts) -> Quote"));
+        assert!(
+            changes[0]
+                .new_signature
+                .contains("order: &Order, opts: &QuoteOpts) -> Quote")
+        );
     }
 
     #[test]
@@ -978,9 +980,11 @@ mod tests {
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].symbol, "computeManualQuote");
         assert_eq!(changes[0].file, "src/shipping/quote.ts");
-        assert!(changes[0]
-            .new_signature
-            .contains("packageType: PackageType"));
+        assert!(
+            changes[0]
+                .new_signature
+                .contains("packageType: PackageType")
+        );
     }
 
     #[test]
@@ -1116,8 +1120,7 @@ mod tests {
                              }\n";
         // The definition file's own POST-change contents — its definition
         // line must never count as a call site of itself.
-        let shipping_quote_file =
-            "export function shippingQuote(order, region, opts) {\n\treturn { order, region, opts };\n}\n";
+        let shipping_quote_file = "export function shippingQuote(order, region, opts) {\n\treturn { order, region, opts };\n}\n";
 
         let repo_files = [
             ("src/shippingQuote.ts", shipping_quote_file),

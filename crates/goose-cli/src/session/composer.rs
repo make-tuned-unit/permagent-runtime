@@ -170,6 +170,10 @@ pub struct ComposerState {
     /// `permagent::providers::wait_status`. Pre-rendered rather than modelled
     /// here so this module stays pure and testable.
     pub provider_wait: Option<String>,
+    /// Lane Q4: the coordinator is suspended on its dispatched workers; what
+    /// they are doing, pre-rendered by `worker_wait_status`. A turn that says
+    /// nothing for minutes because a worker is busy must not read as hung.
+    pub worker_wait: Option<String>,
 }
 
 impl ComposerState {
@@ -188,6 +192,7 @@ impl ComposerState {
         self.turn_tokens = None;
         self.last_output_at = None;
         self.provider_wait = None;
+        self.worker_wait = None;
         self.maybe_exit = false;
     }
 
@@ -885,6 +890,11 @@ fn busy_status_line(state: &ComposerState) -> String {
     // A provider wait outranks everything: it is the only case where the agent
     // is doing nothing at all, and the only one with a number that counts down.
     if let Some(wait) = &state.provider_wait {
+        return format!("• {wait} · esc to interrupt");
+    }
+    // Lane Q4: suspended on dispatched workers — say what they are doing. The
+    // silence hint below would call a busy worker's wait "no output".
+    if let Some(wait) = &state.worker_wait {
         return format!("• {wait} · esc to interrupt");
     }
 
@@ -1893,6 +1903,16 @@ mod tty {
             self.state.mark_output();
         }
 
+        /// Lane Q4: the workers' status while the coordinator waits on them
+        /// (`None` when it is not waiting). Repaints only on a change.
+        pub fn set_worker_wait(&mut self, status: Option<String>) {
+            if self.state.worker_wait == status {
+                return;
+            }
+            self.state.worker_wait = status;
+            self.paint();
+        }
+
         /// Pull the current provider wait into the state. Called from the
         /// once-a-second tick rather than pushed from the retry layer, because
         /// the retry layer lives in another crate and has no business knowing a
@@ -2038,6 +2058,9 @@ impl Composer {
     }
     pub fn mark_output(&mut self) {
         self.state.mark_output();
+    }
+    pub fn set_worker_wait(&mut self, status: Option<String>) {
+        self.state.worker_wait = status;
     }
     pub fn suspend(&mut self) {}
     pub fn resume(&mut self) {}
@@ -2729,6 +2752,25 @@ mod tests {
         let mut state = idle();
         state.set_busy(true);
         state
+    }
+
+    /// Lane Q4 (user run 2026-09-29): a turn suspended on its workers shows
+    /// their progress, never the "no output — Ctrl+C" hint that read as hung.
+    #[test]
+    fn lane_q4_a_worker_wait_replaces_the_silence_hint() {
+        let mut state = busy_state();
+        state.phase = TurnPhase::RunningTool {
+            name: "orchestrator__goal_status".to_string(),
+            target: None,
+        };
+        state.busy_since = Some(Instant::now() - Duration::from_secs(300));
+        assert!(status_line(&state).contains("no output for"));
+        state.worker_wait = Some("Waiting on 1 worker (5m) · editing src/lib/utm.ts".to_string());
+        let line = status_line(&state);
+        assert!(line.contains("editing src/lib/utm.ts"), "{line}");
+        assert!(!line.contains("no output for"), "{line}");
+        state.set_busy(false);
+        assert!(state.worker_wait.is_none(), "a new turn starts without it");
     }
 
     /// The GLM case: four minutes of reasoning with nothing printed. The line

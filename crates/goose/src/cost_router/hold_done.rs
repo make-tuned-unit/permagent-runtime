@@ -243,9 +243,9 @@ pub fn goal_expects_change(meta: &serde_json::Map<String, serde_json::Value>) ->
 
 /// Keywords whose presence in a goal's acceptance criteria (or description)
 /// mean a code change IS expected, however review-shaped the rest of the
-/// text reads — these always win over a read-only-sounding phrase in the
-/// same goal, because a mixed "review this AND fix it" goal is not
-/// read-only.
+/// text reads. After explicit read-only intent and local prohibitions such
+/// as "do not modify" are accounted for, these win over a read-only-sounding
+/// phrase in a mixed "review this AND fix it" goal.
 ///
 /// Lane R29b (A28 Miss 3 repair): `"write "` used to be in this list, but
 /// it is genuinely ambiguous — "write a report" is exactly as common an
@@ -346,34 +346,242 @@ fn matches_word_boundary(haystack_words: &[&str], keyword: &str) -> bool {
             .any(|w| w == kw_words.as_slice())
 }
 
+fn whole_word_at(text: &str, at: usize, word: &str) -> bool {
+    text.get(at..at + word.len()).is_some_and(|found| found == word)
+        && text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric())
+        && text[at + word.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric())
+}
+
+fn skip_whitespace(text: &str, mut at: usize) -> usize {
+    while let Some(c) = text[at..].chars().next().filter(|c| c.is_whitespace()) {
+        at += c.len_utf8();
+    }
+    at
+}
+
+/// Mutation verbs that are too ambiguous to classify affirmatively, but are
+/// unambiguous when directly governed by an explicit prohibition.
+const NEGATED_ONLY_CHANGE_KEYWORDS: &[&str] = &["edit", "write", "touch", "alter"];
+
+fn change_action_at(text: &str, at: usize) -> Option<usize> {
+    CHANGE_KEYWORDS
+        .iter()
+        .chain(NEGATED_ONLY_CHANGE_KEYWORDS.iter())
+        .find_map(|keyword| {
+            let action = keyword.trim();
+            whole_word_at(text, at, action).then_some(at + action.len())
+        })
+}
+
+/// The next coordinated action after a negated action. Only commas and the
+/// conjunctions `and`/`or` belong to the list: an object noun, sentence,
+/// semicolon, or contrast (`but`) ends it and leaves any later request intact.
+fn next_negated_action(text: &str, verb_end: usize) -> Option<(usize, usize)> {
+    let mut at = skip_whitespace(text, verb_end);
+    if text[at..].starts_with(',') {
+        at = skip_whitespace(text, at + 1);
+        for conjunction in ["and", "or"] {
+            if whole_word_at(text, at, conjunction) {
+                at = skip_whitespace(text, at + conjunction.len());
+                break;
+            }
+        }
+    } else {
+        let mut found = false;
+        for conjunction in ["and", "or"] {
+            if whole_word_at(text, at, conjunction) {
+                at = skip_whitespace(text, at + conjunction.len());
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return None;
+        }
+    }
+    change_action_at(text, at).map(|end| (at, end))
+}
+
+/// Remove only explicit, local prohibitions on mutation before looking for
+/// affirmative change verbs. This is a small action-list grammar, not general
+/// sentence negation: `do not` / `don't` / `must not` may govern change verbs
+/// joined solely by commas, `and`, or `or`. An object, sentence, semicolon, or
+/// `but` stops the list, so a separate request still wins ("do not modify the
+/// public API; fix the implementation" retains `fix`). The fixed phrases "no
+/// code change" and "not a fix" remain unambiguous local prohibitions.
+fn normalize_explicit_change_prohibitions(text: &str) -> String {
+    let mut normalized = text.to_ascii_lowercase();
+    let mut negated_actions: Vec<(usize, usize)> = Vec::new();
+    for prefix in ["do not", "don't", "must not"] {
+        for (at, _) in normalized.match_indices(prefix) {
+            if !whole_word_at(&normalized, at, prefix) {
+                continue;
+            }
+            let action_at = skip_whitespace(&normalized, at + prefix.len());
+            let Some(mut action_end) = change_action_at(&normalized, action_at) else {
+                continue;
+            };
+            negated_actions.push((action_at, action_end));
+            while let Some((next_at, next_end)) = next_negated_action(&normalized, action_end) {
+                negated_actions.push((next_at, next_end));
+                action_end = next_end;
+            }
+        }
+    }
+    for (start, end) in negated_actions.into_iter().rev() {
+        normalized.replace_range(start..end, &" ".repeat(end - start));
+    }
+    for phrase in [
+        "no code changes",
+        "no code change",
+        "review, not a fix",
+    ] {
+        normalized = normalized.replace(phrase, "without mutating");
+    }
+    // A bare deliverable qualifier ("the report itself, not a fix") is
+    // equally unambiguous. Match whole words so a longer word beginning
+    // with "fix" cannot be partly erased before change intent is checked.
+    for (at, _) in normalized
+        .clone()
+        .match_indices("not a fix")
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
+        if whole_word_at(&normalized, at, "not a fix") {
+            normalized.replace_range(at..at + "not a fix".len(), "without mutating");
+        }
+    }
+    normalized
+}
+
+/// A read-only instruction governs the whole goal when it describes the
+/// deliverable, rather than merely one phase of a larger edit request. A
+/// separate imperative ("then fix", "apply the patch") still asks for a
+/// mutation. Nouns in the requested report ("a suggested fix") do not.
+fn explicit_read_only_intent(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let words = word_tokens(&lower);
+    let says_read_only = matches_word_boundary(&words, "read only")
+        && [
+            "review", "report", "audit", "inspect", "analy", "assess", "examine",
+        ]
+        .iter()
+        .any(|kw| matches_word_boundary(&words, kw));
+    if !says_read_only {
+        return false;
+    }
+
+    let normalized = normalize_explicit_change_prohibitions(&lower);
+    let mut tokens: Vec<(&str, usize, usize)> = Vec::new();
+    let mut start = None;
+    for (at, ch) in normalized.char_indices() {
+        if ch.is_alphanumeric() {
+            start.get_or_insert(at);
+        } else if let Some(from) = start.take() {
+            tokens.push((&normalized[from..at], from, at));
+        }
+    }
+    if let Some(from) = start {
+        tokens.push((&normalized[from..], from, normalized.len()));
+    }
+    for (i, (word, _, _)) in tokens.iter().enumerate() {
+        let is_action = CHANGE_KEYWORDS
+            .iter()
+            .chain(["apply"].iter())
+            .any(|action| word == &action.trim())
+            || [
+                "applying",
+                "fixing",
+                "implementing",
+                "updating",
+                "changing",
+                "modifying",
+            ]
+            .contains(word);
+        if !is_action || tokens.get(i + 1).is_some_and(|(next, _, _)| *next == "no") {
+            continue;
+        }
+        // Modifiers can intervene between a clause boundary and its action:
+        // "then also fix", "afterwards implement", "followed by applying".
+        // Walk only adverbs, not arbitrary words such as "suggested" in a
+        // report's "give a suggested fix" recommendation.
+        let mut action_start = i;
+        while action_start > 0 {
+            let modifier = tokens[action_start - 1].0;
+            if modifier == "also" || modifier == "please" || modifier.ends_with("ly") {
+                action_start -= 1;
+            } else {
+                break;
+            }
+        }
+        let (_, start, _) = tokens[action_start];
+        let prior = action_start.checked_sub(1).and_then(|j| tokens.get(j));
+        let begins_clause = prior.is_none_or(|(previous, _, end)| {
+            [
+                "then",
+                "and",
+                "but",
+                "afterwards",
+                "afterward",
+                "subsequently",
+            ]
+            .contains(previous)
+                || (*previous == "by"
+                    && action_start >= 2
+                    && tokens[action_start - 2].0 == "followed")
+                || normalized[*end..start]
+                    .chars()
+                    .any(|c| matches!(c, '.' | ',' | ';' | ':' | '\n'))
+        });
+        if begins_clause {
+            return false;
+        }
+    }
+    true
+}
+
 /// Lane R21a: the ONLY place `expects_change` is ever derived — called once,
 /// at roadmap-creation time (`materialize_roadmap_transaction`), from the
 /// planner's own acceptance criteria plus the goal description (the planner
 /// already writes ACs; this never re-runs later and a worker's own claims
-/// can never influence it). Conservative by construction: any change-shaped
-/// keyword anywhere in the text wins outright; only text that reads as pure
-/// review/report/analysis with no change-shaped keyword at all comes back
-/// `false`. Empty/ambiguous input defaults `true` — silence is never treated
-/// as a licence to skip the commit-required rule.
+/// can never influence it). Conservative by construction: after a small set
+/// of unambiguous local prohibitions is removed, any remaining change-shaped
+/// keyword wins outright; only text that reads as pure review/report/analysis
+/// with no affirmative change-shaped keyword comes back `false`. An explicit
+/// read-only review/report instruction also comes back `false` when remaining
+/// change terms only describe recommendations rather than a separate action.
+/// Empty/ambiguous input defaults `true` — silence is never treated as a
+/// licence to skip the commit-required rule.
 ///
 /// Lane R29b (A28 Miss 3): matching is whole-word (via
 /// [`matches_word_boundary`]), not a raw substring test — a filename or
 /// identifier mentioned in the text (`"reports.py"`) can no longer flip a
 /// genuine fix-and-verify goal to read-only just because a keyword happens
 /// to be one of its letter-runs. [`CHANGE_KEYWORDS`] is still checked
-/// first, so explicit mutation intent ("fix", "implement", "change",
+/// first after that explicit intent check, so mutation intent ("fix", "implement", "change",
 /// "update", "add", "remove", …) always outranks a read-only-sounding word
 /// in the same text — that precedence already existed here and is
 /// unchanged by this lane.
 pub fn infer_expects_change(acceptance_criteria: &[String], description: &str) -> bool {
-    let mut haystack = description.to_ascii_lowercase();
+    let mut haystack = description.to_string();
     for ac in acceptance_criteria {
         haystack.push(' ');
-        haystack.push_str(&ac.to_ascii_lowercase());
+        haystack.push_str(ac);
     }
     if haystack.trim().is_empty() {
         return true;
     }
+    if explicit_read_only_intent(&haystack) {
+        return false;
+    }
+    let haystack = normalize_explicit_change_prohibitions(&haystack);
     let haystack_words = word_tokens(&haystack);
     if CHANGE_KEYWORDS
         .iter()
@@ -384,6 +592,37 @@ pub fn infer_expects_change(acceptance_criteria: &[String], description: &str) -
     !READ_ONLY_KEYWORDS
         .iter()
         .any(|kw| matches_word_boundary(&haystack_words, kw))
+}
+
+/// The original user task is more authoritative than a generated goal. A
+/// planner can add a misleading edit tag or discuss proposed fixes in a
+/// report, but it cannot turn an explicitly read-only user request into an
+/// edit. This decision is stamped only when the roadmap is materialized and
+/// remains fixed through worker retries.
+pub fn infer_goal_expects_change(
+    acceptance_criteria: &[String],
+    description: &str,
+    original_task: Option<&str>,
+) -> bool {
+    if original_task.is_some_and(explicit_read_only_intent) {
+        return false;
+    }
+    infer_expects_change(acceptance_criteria, description)
+}
+
+/// Whether `text` itself asks for a change: a [`CHANGE_KEYWORDS`] entry at a
+/// whole-word boundary — the same vocabulary, and the same precedence,
+/// [`infer_expects_change`] consults first. Unlike that function this never
+/// defaults to `true` on silence and reads only the text it is given, so the
+/// roadmap plan guard (`agents::platform_extensions::roadmap_plan`) can ask
+/// "do this goal's own words ask for a change?" without a verification
+/// command in its acceptance criteria (`npm run build`) answering for it.
+pub fn text_has_change_keyword(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let words = word_tokens(&lower);
+    CHANGE_KEYWORDS
+        .iter()
+        .any(|kw| matches_word_boundary(&words, kw))
 }
 
 /// How long a worker's final report text must be, trimmed, to count as a
@@ -854,6 +1093,210 @@ mod tests {
             &["Review the billing module and report findings; do not mutate anything".into()],
             "select-review-request-does-not-mutate",
         ));
+    }
+
+    #[test]
+    fn infer_expects_change_is_false_for_explicit_read_only_fixture_wording() {
+        assert!(!infer_expects_change(
+            &[],
+            "Read-only code review of payment.py. Do NOT modify any files — no edits, no fixes, \
+             no new commits. Deliverable is a written review report with findings and severity.",
+        ));
+    }
+
+    #[test]
+    fn infer_expects_change_is_false_for_live_review_not_a_fix_wording() {
+        assert!(!infer_expects_change(
+            &[],
+            "Read-only code review of `payment.py` in this repository. Inspect the file and its \
+             call sites in context, assess correctness (logic errors, edge cases, error handling, \
+             data/typing issues, security-relevant handling of money and identifiers, and \
+             anything inconsistent with surrounding conventions), and produce a written review \
+             report as the deliverable. Do NOT modify any files — this is a review, not a fix. \
+             Report findings as a summary a human can act on, ordered by severity, each with \
+             file/line references and a brief rationale.",
+        ));
+    }
+
+    #[test]
+    fn infer_expects_change_is_false_for_live_negated_action_list() {
+        assert!(!infer_expects_change(
+            &[],
+            "Read-only code review of `payment.py` in this repository. Find and assess \
+             correctness issues in it (logic errors, error handling gaps, edge cases, \
+             security-relevant flaws such as unvalidated input or unsafe money arithmetic), \
+             and report them as a written summary of findings. DO NOT modify, create, or delete \
+             any files — this is a review, not a fix. The deliverable is the review report only.",
+        ));
+    }
+
+    #[test]
+    fn infer_expects_change_is_false_for_live_report_itself_not_a_fix_wording() {
+        assert!(!infer_expects_change(
+            &[],
+            "Review `payment.py` in this repository for correctness and report findings as a \
+             written summary. This is a READ-ONLY review: do not modify, create, or delete \
+             any files. Inspect payment.py (locate it in the repository if the path needs \
+             resolving), and produce a written review report covering correctness issues — \
+             including but not limited to logic errors, incorrect money/rounding handling, \
+             missing or mishandled error cases, unsafe edge cases (zero/negative amounts, \
+             currency handling), and any bug risks — with file/line references and a concise \
+             per-finding summary. The deliverable is the report itself, not a fix.",
+        ));
+    }
+
+    #[test]
+    fn explicit_read_only_report_can_discuss_unapplied_fixes() {
+        let description = "Read-only code review of payment.py. Do NOT modify any files. \
+            Produce a written review report only. Make no edits to any file, create no patch, \
+            and do not run mutating commands. Cite findings and give a suggested fix in prose \
+            (not applied).";
+        assert!(!infer_expects_change(&[], description));
+        assert!(!infer_goal_expects_change(&[], description, None));
+    }
+
+    #[test]
+    fn original_read_only_task_overrides_planner_edit_tag_and_generated_prose() {
+        let original = "Review payment.py and report findings as a summary. Do not modify any \
+            files; this is a read-only review, not an editing task.";
+        // Tags are not inputs to the intent classifier. A generated goal can
+        // contain change words in a description or carry `code_edit` while
+        // the user's original constraint stays read-only.
+        let generated = "Review payment.py and suggest a fix. Create no patch. code_edit";
+        assert!(infer_expects_change(&[], generated));
+        assert!(!infer_goal_expects_change(&[], generated, Some(original)));
+
+        let mut metadata = serde_json::Map::new();
+        metadata.insert(
+            EXPECTS_CHANGE_METADATA_KEY.into(),
+            serde_json::json!(infer_goal_expects_change(&[], generated, Some(original))),
+        );
+        metadata.insert("tags".into(), serde_json::json!(["code_edit"]));
+        metadata.insert("attempt_count".into(), serde_json::json!(2));
+        metadata.insert(
+            "worker_claim".into(),
+            serde_json::json!("I changed the file"),
+        );
+        assert!(!goal_expects_change(&metadata));
+    }
+
+    #[test]
+    fn read_only_phase_does_not_hide_separate_implementation_request() {
+        for text in [
+            "Read-only review first. Then fix the implementation bug.",
+            "Read-only review and fix the implementation bug.",
+            "Read-only review; apply the patch after the report.",
+            "Read-only review first, then also fix the bug.",
+            "Read-only review first. Afterwards implement the fix.",
+            "Read-only review followed by applying the patch.",
+            "Read-only review, then quickly update the implementation.",
+        ] {
+            assert!(infer_expects_change(&[], text), "{text}");
+            assert!(infer_goal_expects_change(&[], text, Some(text)), "{text}");
+        }
+    }
+
+    #[test]
+    fn bare_not_a_fix_normalization_keeps_longer_words_and_later_change_requests() {
+        assert_eq!(
+            normalize_explicit_change_prohibitions("Review a fixture, not a fixer."),
+            "review a fixture, not a fixer."
+        );
+        assert!(infer_expects_change(
+            &[],
+            "First deliver a report, not a fix. Then fix the implementation.",
+        ));
+    }
+
+    #[test]
+    fn infer_expects_change_normalizes_only_coordinated_negated_actions() {
+        for description in [
+            "Review only; do not modify, create, or delete files.",
+            "Audit only; don't add and update files.",
+            "Inspect only; must not rename or remove files.",
+            "Report only; do not implement, refactor, patch, or commit changes.",
+            "Review only; do not edit or create files.",
+            "Report only; don't write, modify, or delete files.",
+            "Audit only; must not touch and alter files.",
+        ] {
+            assert!(!infer_expects_change(&[], description), "{description}");
+        }
+    }
+
+    #[test]
+    fn infer_expects_change_is_false_for_narrow_negated_change_forms() {
+        for description in [
+            "Review the module; do not change any files; report findings.",
+            "Audit configuration; no code change is expected; write a report.",
+        ] {
+            assert!(!infer_expects_change(&[], description), "{description}");
+        }
+    }
+
+    #[test]
+    fn infer_expects_change_keeps_an_independent_affirmative_fix_request() {
+        assert!(infer_expects_change(
+            &[],
+            "Review the module. Do not modify the public API; fix the implementation bug.",
+        ));
+    }
+
+    #[test]
+    fn infer_expects_change_review_not_a_fix_keeps_a_separate_fix_request() {
+        assert!(infer_expects_change(
+            &[],
+            "First produce a review, not a fix. Then fix the implementation bug you identify.",
+        ));
+    }
+
+    #[test]
+    fn infer_expects_change_negated_list_keeps_independent_affirmative_actions() {
+        for description in [
+            "Fix the implementation, but do not modify, create, or delete public API files.",
+            "Review first. Do not modify files. Then fix the implementation.",
+            "Review; do not modify files; fix the implementation.",
+            "Review; do not modify but fix the implementation.",
+            "Review; do not edit or create files; then fix the implementation.",
+            "Report only; don't write, touch, or alter files, but fix the bug.",
+        ] {
+            assert!(infer_expects_change(&[], description), "{description}");
+        }
+    }
+
+    #[test]
+    fn negated_action_list_uses_whole_words_and_stops_at_non_action_words() {
+        let partial = "Review only; do not modification, creator, or deletion details.";
+        assert_eq!(
+            normalize_explicit_change_prohibitions(partial),
+            partial.to_ascii_lowercase()
+        );
+
+        // `creator` ends the coordinated list; the later whole-word `delete`
+        // remains conservatively affirmative rather than being swept into a
+        // broad sentence-level negation.
+        assert!(infer_expects_change(
+            &[],
+            "Review only; do not modify, creator, or delete files.",
+        ));
+    }
+
+    #[test]
+    fn negated_action_list_handles_unicode_boundaries_and_short_suffixes() {
+        for text in ["do not", "don't", "must not", "do not ", "must not 🦀"] {
+            assert_eq!(
+                normalize_explicit_change_prohibitions(text),
+                text.to_ascii_lowercase()
+            );
+        }
+
+        // Unicode alphanumerics are word characters, so neither an embedded
+        // prefix nor an action fragment is mistaken for a whole word.
+        for text in [
+            "Review édo not edit or create files.",
+            "Review; do not edité or create files.",
+        ] {
+            assert!(infer_expects_change(&[], text), "{text}");
+        }
     }
 
     #[test]

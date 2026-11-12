@@ -586,6 +586,33 @@ fn write_mcp_config_file(state_dir: &Path, json: &str) -> Result<NamedTempFile, 
 impl ProviderDef for ClaudeCodeProvider {
     type Provider = Self;
 
+    /// Adapter contract: declared here, never inferred from the provider name.
+    fn adapter_contract() -> crate::providers::base::AdapterContract {
+        crate::providers::base::AdapterContract {
+            billing: crate::providers::base::BillingClass::Subscription,
+            locality: crate::providers::base::AdapterLocality::Remote,
+            auth: crate::providers::base::AdapterAuth::Session,
+            is_cli: true,
+            endpoint: None,
+        }
+    }
+
+    /// Inventory presence = the configured CLI command resolves, the rule every
+    /// CLI adapter uses. The command key's compiled default is not evidence that
+    /// the CLI is installed. Presence is not login.
+    /// Presence here is this adapter's own evidence check, never a default.
+    fn configured_only_by_defaults() -> bool {
+        false
+    }
+
+    fn inventory_configured() -> bool {
+        let command: String = crate::config::Config::global()
+            .get_claude_code_command()
+            .unwrap_or_default()
+            .into();
+        crate::providers::acp_tooling::acp_adapter_installed(&command)
+    }
+
     fn metadata() -> ProviderMetadata {
         ProviderMetadata::new(
             CLAUDE_CODE_PROVIDER_NAME,
@@ -1478,5 +1505,87 @@ mod tests {
         let stdin_str = capture_stdin(&provider, stdin_reader).await;
         let response_data = extract_permission_response(&stdin_str, "stale_1");
         assert_eq!(response_data["behavior"], "deny");
+    }
+}
+
+/// `inventory_configured` through the real `Config::global()` path, in a
+/// re-invoked child of this test binary (the `storage_health` lock-child
+/// pattern, as in `codex.rs`). The child gets the command key, a temporary
+/// config root and a disabled keyring from its own environment only.
+#[cfg(test)]
+mod inventory_presence_tests {
+    use super::*;
+
+    const CHILD_GATE: &str = "PERMAGENT_CLAUDE_CODE_PRESENCE_CHILD";
+    const VERDICT_PREFIX: &str = "PERMAGENT_CLAUDE_CODE_PRESENCE_VERDICT=";
+
+    #[test]
+    #[ignore = "subprocess helper: run only by inventory_configured_in_child with --ignored"]
+    fn presence_child() {
+        if std::env::var_os(CHILD_GATE).is_none() {
+            return;
+        }
+        println!(
+            // Leading newline: libtest --nocapture prints `test <name> ... ` on
+            // the same line first, so the verdict must start its own line.
+            "\n{VERDICT_PREFIX}{}",
+            <ClaudeCodeProvider as ProviderDef>::inventory_configured()
+        );
+    }
+
+    fn inventory_configured_in_child(command: &std::path::Path) -> bool {
+        let root = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "providers::claude_code::inventory_presence_tests::presence_child",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD_GATE, "1")
+            .env("PERMAGENT_PATH_ROOT", root.path())
+            .env("PERMAGENT_DISABLE_KEYRING", "1")
+            .env("CLAUDE_CODE_COMMAND", command)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "child failed: {stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let verdicts: Vec<&str> = stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix(VERDICT_PREFIX))
+            .collect();
+        match verdicts.as_slice() {
+            ["true"] => true,
+            ["false"] => false,
+            other => panic!("expected exactly one verdict, got {other:?}: {stdout}"),
+        }
+    }
+
+    #[test]
+    fn claude_code_is_not_inventory_configured_when_its_command_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!inventory_configured_in_child(&dir.path().join("claude")));
+    }
+
+    /// An installed absolute path stays allowed and is only resolved, never run.
+    #[cfg(unix)]
+    #[test]
+    fn claude_code_is_inventory_configured_when_its_command_is_an_installed_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("claude");
+        let ran = dir.path().join("ran");
+        std::fs::write(&exe, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(inventory_configured_in_child(&exe));
+        assert!(
+            !ran.exists(),
+            "the presence check must not execute the command"
+        );
     }
 }

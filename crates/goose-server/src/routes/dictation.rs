@@ -118,7 +118,6 @@ pub struct ProvisionResponse {
 /// the bundle is simply absent — that's the normal dev case.
 #[cfg(feature = "local-inference")]
 async fn provision_handler(
-    State(_state): State<Arc<AppState>>,
     Json(req): Json<ProvisionRequest>,
 ) -> Result<Json<ProvisionResponse>, (StatusCode, String)> {
     let model = permagent::dictation::whisper::get_model(BUNDLED_MODEL_ID).ok_or((
@@ -139,10 +138,7 @@ async fn provision_handler(
     // No bundled model present (dev/unbundled build) — not an error.
     let src = std::path::Path::new(&req.bundled_path);
     if !src.is_file() {
-        return Ok(Json(ProvisionResponse {
-            status: "unavailable".to_string(),
-            model: None,
-        }));
+        return Ok(unavailable_provision_response());
     }
 
     if let Some(parent) = target.parent() {
@@ -184,10 +180,7 @@ async fn provision_handler(
 async fn provision_handler(
     Json(_req): Json<ProvisionRequest>,
 ) -> Result<Json<ProvisionResponse>, (StatusCode, String)> {
-    Ok(Json(ProvisionResponse {
-        status: "unavailable".to_string(),
-        model: None,
-    }))
+    Ok(unavailable_provision_response())
 }
 
 #[cfg(feature = "local-inference")]
@@ -203,6 +196,13 @@ fn set_dictation_model(model_id: &str) -> Result<(), (StatusCode, String)> {
                 format!("set config: {e}"),
             )
         })
+}
+
+fn unavailable_provision_response() -> Json<ProvisionResponse> {
+    Json(ProvisionResponse {
+        status: "unavailable".to_string(),
+        model: None,
+    })
 }
 
 async fn transcribe_handler(
@@ -293,6 +293,38 @@ mod feature_disabled_tests {
                 assert_eq!(message, "Dictation is not available in this build");
             }
             Ok(_) => panic!("feature-disabled build claimed transcription success"),
+        }
+    }
+}
+
+#[cfg(all(test, not(feature = "local-inference")))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn disabled_build_keeps_dictation_endpoints_unavailable() {
+        let temp = tempfile::tempdir().unwrap();
+        let bundled_path = temp.path().join("whisper-base-q8_0.gguf");
+        std::fs::write(&bundled_path, b"fixture model bytes").unwrap();
+        let provision = provision_handler(Json(ProvisionRequest {
+            bundled_path: bundled_path.to_string_lossy().into_owned(),
+        }))
+        .await
+        .unwrap();
+        assert_eq!(provision.0.status, "unavailable");
+        assert_eq!(provision.0.model, None);
+        assert_eq!(
+            std::fs::read(&bundled_path).unwrap(),
+            b"fixture model bytes"
+        );
+
+        let transcription = transcribe(Vec::new()).await;
+        match transcription {
+            Err((status, message)) => {
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(message, "Dictation is not available in this build");
+            }
+            Ok(_) => panic!("dictation must stay unavailable without local inference"),
         }
     }
 }

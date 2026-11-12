@@ -80,6 +80,13 @@ use tracing::{debug, error, info, instrument, warn};
 // this cap is the floor. Overridable per-session (`max_turns`) or via
 // `GOOSE_MAX_TURNS` for the rare legitimately-long autonomous run.
 const DEFAULT_MAX_TURNS: u32 = 50;
+
+/// Lean goal workers: most text-only replies answered with
+/// [`LEAN_TEXT_ONLY_NUDGE`] before the session may end without any change.
+const LEAN_TEXT_ONLY_NUDGE_LIMIT: u32 = 3;
+const LEAN_TEXT_ONLY_NUDGE: &str = "Your last response had no tool call, and you have not changed \
+any file yet, so the task is not done. Every response must include at least one tool call. \
+Continue with your next step now.";
 /// Consecutive turns whose tool calls could not be parsed, before giving up.
 /// Two: one retry with the error echoed back fixes the ordinary malformed
 /// call; a model that cannot recover twice will not recover on the third.
@@ -197,6 +204,74 @@ const EMPTY_TURN_OUTPUT_CAP_CONTINUATION: &str =
      or tool call. Continue: take the next concrete step with a tool call, and keep your \
      reasoning short.";
 
+/// Whether the model actually replied in one loop iteration. An iteration
+/// that re-sent its call after a transient failure (`retried_same_model`),
+/// moved it to another model (`switched_provider`), compacted history to
+/// recover from an overflow (`recovery_compacted`), or was refused by the
+/// provider (`refused`) produced nothing from the model: it is not a turn for
+/// the turn budget, its progress window, its nudges, or the empty-turn rule.
+fn model_replied(
+    retried_same_model: bool,
+    switched_provider: bool,
+    recovery_compacted: bool,
+    refused: bool,
+) -> bool {
+    !(retried_same_model || switched_provider || recovery_compacted || refused)
+}
+
+/// How long a headless session keeps re-sending through consecutive provider
+/// refusals before it ends the reply. Overridable through
+/// [`PROVIDER_REFUSAL_PATIENCE_SECS_KEY`]; the run's own wall-clock limit
+/// still bounds everything.
+const DEFAULT_PROVIDER_REFUSAL_PATIENCE_SECS: u64 = 600;
+const PROVIDER_REFUSAL_PATIENCE_SECS_KEY: &str = "PERMAGENT_PROVIDER_REFUSAL_PATIENCE_SECS";
+/// Back-off before re-sending a refused call when the shared pacer is not
+/// already holding the key.
+const REFUSAL_RESEND_BACKOFF: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn provider_refusal_patience() -> std::time::Duration {
+    std::time::Duration::from_secs(
+        Config::global()
+            .get_param::<u64>(PROVIDER_REFUSAL_PATIENCE_SECS_KEY)
+            .unwrap_or(DEFAULT_PROVIDER_REFUSAL_PATIENCE_SECS),
+    )
+}
+
+/// What the reply loop does after the provider refused a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefusalStep {
+    /// End the reply; the refusal notice already told the user.
+    EndReply,
+    /// A coordinator with a dispatched worker still running: wait on the
+    /// worker (no provider calls), then re-send.
+    SuspendOnWorkers,
+    /// Re-send the same call once the pacer allows.
+    Resend,
+}
+
+/// Pure: [`RefusalStep`] for a refusal. Interactive replies end (a person is
+/// there to resend). A headless session never treats a refusal as the model
+/// having nothing to say: it waits on its running workers if it has any, and
+/// otherwise re-sends until `refused_for` reaches `patience`.
+fn next_step_after_refusal(
+    headless: bool,
+    dispatched_running: bool,
+    refused_for: std::time::Duration,
+    patience: std::time::Duration,
+) -> RefusalStep {
+    if !headless {
+        return RefusalStep::EndReply;
+    }
+    if dispatched_running {
+        return RefusalStep::SuspendOnWorkers;
+    }
+    if refused_for >= patience {
+        RefusalStep::EndReply
+    } else {
+        RefusalStep::Resend
+    }
+}
+
 /// What the reply loop does with a turn that called no tool.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EmptyTurnDecision {
@@ -254,6 +329,87 @@ fn decide_empty_turn(
 
 /// Prompt-extra key under which an auto-skill proposal is offered for one reply.
 pub(crate) const SKILL_PROPOSALS_EXTENSION_KEY: &str = "skill_proposals";
+/// How many times one reply re-sends the SAME request after an empty or
+/// truncated provider response, before the continuation rule above applies.
+const MAX_EMPTY_RESPONSE_RETRIES: u32 = 2;
+
+/// Is a benchmark fence on (`PERMAGENT_WORKER_READ_FENCE` or
+/// `PERMAGENT_WORKER_NETWORK_FENCE`)? Both accept a bool or the integer 1,
+/// as their own readers do (`Config` turns `=1` into a JSON number).
+fn worker_benchmark_fence_on() -> bool {
+    let config = Config::global();
+    [
+        crate::security::write_jail::WORKER_READ_FENCE_KEY,
+        crate::agents::platform_extensions::developer::shell::WORKER_NETWORK_FENCE_KEY,
+    ]
+    .iter()
+    .any(|key| {
+        config
+            .get_param::<bool>(key)
+            .or_else(|_| config.get_param::<i64>(key).map(|n| n == 1))
+            .unwrap_or(false)
+    })
+}
+
+/// Should the loop re-send the identical request instead of judging this
+/// response as a model turn?
+///
+/// 2026-11-06 (docs/qa/growth-actions-review-2026-11-06.md, GL-1 attempt 1;
+/// flow-tests SUMMARY "Real-work findings" #3): on a real GetLadle task the
+/// worker's last response arrived as one reasoning token (`thinking: "The"`,
+/// no text, no tool call) and the attempt ended `worker_failed`. A response
+/// like that is a truncated provider stream, not the model's answer, so the
+/// same request goes out again, at most [`MAX_EMPTY_RESPONSE_RETRIES`] times
+/// in a row. Not retried:
+/// - a response cut off by the output cap (`max_output_tokens`): the same
+///   request hits the same cap, so the continuation rule handles it;
+/// - under a benchmark fence: benchmark runs keep their exact prior
+///   empty-turn behaviour.
+///
+/// Cancellation, refusals and stream errors never reach here (the caller
+/// only asks about a stream that completed normally); `max_turns` is
+/// untouched because a re-send is not a turn.
+fn should_retry_empty_response(
+    produced_text: bool,
+    requested_tool: bool,
+    incomplete_reason: Option<&str>,
+    retries_so_far: u32,
+    benchmark_fenced: bool,
+) -> bool {
+    !produced_text
+        && !requested_tool
+        && !benchmark_fenced
+        && retries_so_far < MAX_EMPTY_RESPONSE_RETRIES
+        && incomplete_reason
+            != Some(crate::providers::formats::openai_responses::INCOMPLETE_MAX_OUTPUT_TOKENS)
+}
+
+/// Backoff before re-send `retry` (1-based): 2 s, then 4 s.
+fn empty_response_retry_backoff(retry: u32) -> std::time::Duration {
+    if cfg!(test) {
+        return std::time::Duration::from_millis(1);
+    }
+    std::time::Duration::from_secs(2u64 << retry.saturating_sub(1).min(4))
+}
+
+/// The stated reason a run ends after the empty-response retries and the
+/// continuations were all spent (2026-11-06, see
+/// [`should_retry_empty_response`]).
+fn empty_response_failure_text(
+    retries: u32,
+    continuations: u32,
+    incomplete_reason: Option<&str>,
+) -> String {
+    format!(
+        "Stopped: the provider returned an empty / truncated response (no text, no tool call) \
+         {} times in a row ({retries} identical re-send(s), {continuations} continuation \
+         prompt(s)){}. The work so far is kept; re-run to continue.",
+        retries + continuations + 1,
+        incomplete_reason
+            .map(|r| format!("; last response incomplete: {r}"))
+            .unwrap_or_default()
+    )
+}
 
 /// Context needed for the reply function
 pub struct ReplyContext {
@@ -312,6 +468,12 @@ pub struct AgentRunnerConfig {
     /// extension-grant mechanism entirely and so is otherwise unreachable
     /// by the profile's tool-set narrowing.
     pub compact_worker_profile: bool,
+    /// `PERMAGENT_WORKER_PROFILE=lean`: a dispatched goal worker running the
+    /// lean profile. `new()` defaults this to `false`; only
+    /// `with_lean_worker_profile` (`InternalSubagentEngine::spawn`) sets it.
+    /// Read by `Agent::list_tools` (only [`LEAN_WORKER_TOOLS`] are listed)
+    /// and by `subagent_handler::build_subagent_prompt` (the lean template).
+    pub lean_worker_profile: bool,
     /// Only the headless coding recipe's top-level coordinator. Goal workers
     /// get fresh AgentRunnerConfig values and retain their own tool grants.
     pub headless_coding_coordinator: bool,
@@ -334,6 +496,7 @@ impl AgentRunnerConfig {
             disable_session_naming,
             goose_platform,
             compact_worker_profile: false,
+            lean_worker_profile: false,
             headless_coding_coordinator: false,
         }
     }
@@ -344,6 +507,12 @@ impl AgentRunnerConfig {
     /// worth of plumbing — it's set at exactly one call site.
     pub fn with_compact_worker_profile(mut self, compact: bool) -> Self {
         self.compact_worker_profile = compact;
+        self
+    }
+
+    /// Opt a dispatched goal worker into the lean profile (see the field).
+    pub fn with_lean_worker_profile(mut self, lean: bool) -> Self {
+        self.lean_worker_profile = lean;
         self
     }
 }
@@ -425,6 +594,12 @@ pub struct Agent {
     /// are auto-DENIED with a recorded skip (already always-allowed tools run
     /// normally). See `tool_execution.rs` for both enforcement points.
     pub(super) headless: std::sync::atomic::AtomicBool,
+    /// The hard backstop a dispatched goal worker's soft turn budget
+    /// (`SessionConfig::max_turns`) may be extended to while it is making
+    /// progress — see `after_turn::WorkerTurnBudget`. `None` (every other
+    /// agent): `max_turns` is a hard limit, as it always was. Set by the
+    /// subagent runner from `TaskConfig::hard_max_turns`.
+    turn_backstop: std::sync::Mutex<Option<u32>>,
 
     pub extension_manager: Arc<ExtensionManager>,
     pub(super) final_output_tool: Arc<Mutex<Option<FinalOutputTool>>>,
@@ -436,7 +611,8 @@ pub struct Agent {
     pub(super) tool_result_rx: ToolResultReceiver,
 
     pub(super) retry_manager: RetryManager,
-    pub(super) tool_inspection_manager: ToolInspectionManager,
+    pub(super) tool_inspection_manager: Arc<ToolInspectionManager>,
+    pub(super) guarded_nested_tool_executor: Arc<super::tool_execution::AgentNestedToolExecutor>,
     /// Hooks consulted at the one point the reply loop decides a turn is over.
     /// The `ToolInspector` chain covers "before a tool runs"; this covers
     /// "the model thinks it is finished" — see `crate::after_turn`.
@@ -459,6 +635,15 @@ pub struct Agent {
     /// turn's own visible text stays scrubbed of raw provider payloads,
     /// unchanged.
     last_context_length_failure: Mutex<Option<String>>,
+    /// The billing or authentication refusal this agent's reply ended on with
+    /// no fallback left ([`crate::providers::refusal`]). Read by a headless
+    /// caller (`subagent_handler::get_agent_messages`) after the stream ends,
+    /// so a worker attempt ends as "the provider refused", not "the worker
+    /// failed".
+    last_provider_refusal: Mutex<Option<crate::providers::refusal::ProviderRefusal>>,
+    /// Provider calls this agent's replies got a model answer from (not
+    /// refused, not re-sent). Zero when the provider refused every call.
+    accepted_model_calls: std::sync::atomic::AtomicU64,
     /// A fallback taken for a TRANSIENT provider failure, and when it ends.
     /// Set only by `fail_over_before_commit`; taken back at the next loop
     /// iteration after `until`, and always at the start of the next reply, so
@@ -488,16 +673,30 @@ pub struct Agent {
 /// fresh agent configs and keep their own implementation/verification tools.
 /// Match full public names so a same-named tool from another extension cannot
 /// inherit a coordinator grant.
+///
+/// J3 (2026-09-29 benchmark forensics): the code-reading tools (`read`,
+/// `tree`, `search`, `map_query`, `analyze`) and `delegate` are no longer
+/// granted. The recipe forbids the coordinator to implement, and their
+/// schemas rode every one of its calls; host code resolves any file the
+/// request names (`planner_complexity`), and each dispatched worker orients
+/// from its own worktree map.
+/// The whole tool set of a lean-profile goal worker
+/// (`PERMAGENT_WORKER_PROFILE=lean`): a shell, the two file writers (`edit`
+/// cannot create a file) and `verify`, whose passing run is the only build
+/// evidence the acceptance filters credit (`acceptance_wiring::builds_fact`).
+pub(crate) const LEAN_WORKER_TOOLS: &[&str] = &["edit", "shell", "verify", "write"];
+
+/// Whether a lean-profile goal worker is shown `name` (unprefixed or under
+/// the `developer` extension's prefix).
+pub(crate) fn lean_worker_allows_tool(name: &str) -> bool {
+    let base = name.strip_prefix("developer__").unwrap_or(name);
+    LEAN_WORKER_TOOLS.contains(&base)
+}
+
 pub(super) fn headless_coding_coordinator_allows_tool(name: &str) -> bool {
     matches!(
         name,
-        "read"
-            | "tree"
-            | "search"
-            | "map_query"
-            | "analyze"
-            | "delegate"
-            | "orchestrator__routing_roster"
+        "orchestrator__routing_roster"
             | "orchestrator__check_worker"
             | "orchestrator__decompose_roadmap"
             | "orchestrator__create_roadmap"
@@ -507,6 +706,14 @@ pub(super) fn headless_coding_coordinator_allows_tool(name: &str) -> bool {
             | "orchestrator__resume_roadmap"
             | "orchestrator__escalate"
     ) || name == FINAL_OUTPUT_TOOL_NAME
+}
+
+/// J3: extensions whose tools the headless coordinator is not granted at all
+/// (see [`headless_coding_coordinator_allows_tool`]) — their instructions are
+/// left out of its system prompt too, so it is not told how to use tools it
+/// does not have.
+pub(super) fn headless_coding_coordinator_hides_extension(name: &str) -> bool {
+    matches!(name, "developer" | "analyze" | "summon")
 }
 
 #[derive(Clone, Debug)]
@@ -904,6 +1111,172 @@ fn should_retry_first_byte_stall(
     provider_err.is_first_byte_provider_stall() && !stream_committed && !already_retried
 }
 
+/// A successful first-byte retry does not prove the stalled accepted request
+/// was unbilled. Keep its shared reservation hold unknown when settling the
+/// retry's authoritative usage, even when the retry itself was the only
+/// attempt observed by the retry evidence scope.
+fn retain_shared_hold_after_stream_settlement(
+    attempt_evidence: &crate::cost_router::authorized_attempts::AttemptEvidence,
+    first_byte_stall_retried: bool,
+) -> bool {
+    attempt_evidence.may_have_unsettled_billable_attempts() || first_byte_stall_retried
+}
+
+/// Reservation/governor stops are terminal operational decisions. They must
+/// never be treated as provider availability failures eligible for fallback.
+fn is_spend_governor_stop(error: &impl std::fmt::Display) -> bool {
+    error.to_string().contains("SPEND_GOVERNOR_STOP:")
+}
+
+/// 2026-09-29 (b1 forensics, sympy-14711): the named cause a provider call
+/// cancelled at the run's wall clock carries. A worker's model request got
+/// no response for 14.5 minutes until the bench killed the process; a call
+/// that produces nothing (no bytes, no error) is now cancelled once the run's
+/// remaining wall clock is spent — the provider's own budgets
+/// (`stream_budget`'s first-byte window and stall window) still fire first
+/// when they are shorter, so the bound is `min(existing budget, remaining
+/// wall)`. Surfaces as a transient `NetworkError`, never a permanent failure.
+pub(crate) const RUN_WALL_CALL_CANCELLED: &str = "run wall clock reached";
+
+/// The error a provider call cancelled at the run's wall clock returns.
+fn run_wall_call_error(wall: std::time::Duration) -> ProviderError {
+    ProviderError::NetworkError(format!(
+        "{RUN_WALL_CALL_CANCELLED}: the provider call produced nothing more before the run's \
+         remaining wall clock ({}s at the call's start) ran out, so it was cancelled",
+        wall.as_secs()
+    ))
+}
+
+/// r53 (2026-11-10): the named cause a goal worker's model call cut at the
+/// run's wall reserve carries — the time kept back for review and landing
+/// ([`crate::agents::platform_extensions::goal_engine::run_wall_reserve`]).
+/// The between-turn stop (`after_turn::land_before_wall_stop`) never saw a
+/// turn that started just outside the reserve: in r53 one deepseek-reasoner
+/// call ran 22.6 minutes (keep-alives held the stream open), the run ended
+/// with no review time left, and a correct change was withheld unreviewed.
+/// The agent ends the attempt on it as the between-turn stop does
+/// ([`is_run_wall_reserve_cut`]); it never fails over or retries.
+pub(crate) const RUN_WALL_RESERVE_REACHED: &str = "run wall reserve reached";
+
+/// The error a goal worker's model call cut at the run's wall reserve returns.
+fn run_wall_reserve_call_error(wall: std::time::Duration) -> ProviderError {
+    ProviderError::NetworkError(format!(
+        "{RUN_WALL_RESERVE_REACHED}: the call ran into the part of the run's wall clock kept for \
+         review and landing ({}s were left before it at the call's start), so it was stopped",
+        wall.as_secs()
+    ))
+}
+
+/// Whether `error` is a model call cut at the run's wall reserve.
+fn is_run_wall_reserve_cut(error: &ProviderError) -> bool {
+    matches!(error, ProviderError::NetworkError(msg) if msg.starts_with(RUN_WALL_RESERVE_REACHED))
+}
+
+/// What bounds one provider call of a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TurnCallWall {
+    /// How long the call may run (`None`: an unbounded run, no bound added).
+    wall: Option<std::time::Duration>,
+    /// The bound is the run's wall LESS its reserve (a goal worker holding a
+    /// change), so the cut ends the attempt rather than the run.
+    at_reserve: bool,
+}
+
+impl TurnCallWall {
+    fn cut_error(&self, wall: std::time::Duration) -> ProviderError {
+        if self.at_reserve {
+            run_wall_reserve_call_error(wall)
+        } else {
+            run_wall_call_error(wall)
+        }
+    }
+}
+
+/// Pure (r53, 2026-11-10): a goal worker holding a change (`holds_change`)
+/// stops its model call where the run's wall reserve begins, the same line
+/// the between-turn stop draws; any other call keeps the run's remaining wall
+/// as its bound. `remaining` is the run's remaining wall (`None`: unbounded).
+fn turn_call_wall(
+    remaining: Option<std::time::Duration>,
+    reserve: std::time::Duration,
+    holds_change: bool,
+) -> TurnCallWall {
+    match remaining {
+        Some(remaining) if holds_change => TurnCallWall {
+            wall: Some(remaining.saturating_sub(reserve)),
+            at_reserve: true,
+        },
+        remaining => TurnCallWall {
+            wall: remaining,
+            at_reserve: false,
+        },
+    }
+}
+
+/// The notice an attempt ends with when its model call was cut at the run's
+/// wall reserve: the between-turn stop's own wording.
+fn run_wall_reserve_stop_message(messages: &[Message]) -> Message {
+    let reserve = crate::agents::platform_extensions::goal_engine::run_wall_reserve();
+    let remaining = crate::agents::platform_extensions::goal_engine::remaining_run_wall()
+        .unwrap_or(reserve)
+        .min(reserve);
+    let text = crate::after_turn::wall_reserve_stop_notice(messages, remaining, reserve)
+        .unwrap_or_else(|| {
+            format!(
+                "Stopping here: the run has {}s of wall clock left, the {}s kept for review and \
+                 landing.",
+                remaining.as_secs(),
+                reserve.as_secs()
+            )
+        });
+    Message::assistant().with_text(text)
+}
+
+/// Start a provider call, cancelling it with the bound's error
+/// ([`TurnCallWall::cut_error`]) when it has not produced a stream within
+/// `bound.wall` (`None`: an unbounded run, no bound added).
+async fn start_within_run_wall<F>(
+    start: F,
+    bound: TurnCallWall,
+) -> Result<crate::providers::base::MessageStream, ProviderError>
+where
+    F: Future<Output = Result<crate::providers::base::MessageStream, ProviderError>>,
+{
+    match bound.wall {
+        None => start.await,
+        Some(wall) => match tokio::time::timeout(wall, start).await {
+            Ok(result) => result,
+            Err(_) => Err(bound.cut_error(wall)),
+        },
+    }
+}
+
+/// `stream`, with every item bounded by a deadline `bound.wall` from now
+/// (`None`: returned unchanged). An item that does not arrive by then ends
+/// the stream with the bound's error ([`TurnCallWall::cut_error`]).
+fn bound_stream_by_run_wall(
+    stream: crate::providers::base::MessageStream,
+    bound: TurnCallWall,
+) -> crate::providers::base::MessageStream {
+    let Some(wall) = bound.wall else {
+        return stream;
+    };
+    let deadline = tokio::time::Instant::now() + wall;
+    Box::pin(futures::stream::unfold(
+        (stream, false),
+        move |(mut inner, finished)| async move {
+            if finished {
+                return None;
+            }
+            match tokio::time::timeout_at(deadline, inner.next()).await {
+                Ok(Some(item)) => Some((item, (inner, false))),
+                Ok(None) => None,
+                Err(_) => Some((Err(bound.cut_error(wall)), (inner, true))),
+            }
+        },
+    ))
+}
+
 /// Lane R19c (G24 HIGH-1 + HIGH-2). Retry a first-byte-stalled provider
 /// stream exactly once, honestly against the cost reservation and bounded
 /// against the turn's own first-byte ceiling.
@@ -917,10 +1290,10 @@ fn should_retry_first_byte_stall(
 /// exactly one physical attempt (`extend_reservation(invocation_id, 1)`,
 /// the real ledger call `authorized_attempts::authorize_attempt` itself uses
 /// to extend — see that module's doc) and authorizes only that one attempt
-/// locally (`with_authorized_attempts(1, …)`, no further extension capability
-/// installed): if the retry's OWN internal transport-level retry logic wants
-/// more than the one attempt just paid for, it is correctly refused rather
-/// than silently re-granted a full fresh batch. `attempts_reserved: None`
+/// in a fixed non-extending authorization scope that retains the invocation
+/// identity for the durable attempt journal: if the retry's OWN internal
+/// transport-level retry logic wants more than the one attempt just paid for,
+/// it is correctly refused rather than silently re-granted a fresh batch. `attempts_reserved: None`
 /// (no paid hold on this call at all) skips the ledger entirely and retries
 /// directly, matching how the ORIGINAL call ran when it took no hold.
 ///
@@ -957,20 +1330,195 @@ async fn retry_first_byte_stall(
         // scope, exactly like the original call.
         return scoped_retry.await;
     }
-    match session_manager
-        .extend_reservation(&invocation.invocation_id, 1)
-        .await
-    {
+    retry_with_extended_reservation(
+        Arc::clone(session_manager),
+        invocation.invocation_id.clone(),
+        scoped_retry,
+    )
+    .await
+}
+
+/// Purchase exactly one first-byte retry, then run it under a fixed
+/// authorization that keeps the durable invocation identity but cannot buy
+/// additional attempts from inside the retry loop.
+async fn retry_with_extended_reservation<F>(
+    session_manager: Arc<crate::session::SessionManager>,
+    invocation_id: String,
+    retry: F,
+) -> Result<crate::providers::base::MessageStream, ProviderError>
+where
+    F: Future<Output = Result<crate::providers::base::MessageStream, ProviderError>> + Send,
+{
+    let extension_result = session_manager.extend_reservation(&invocation_id, 1).await;
+    retry_after_reservation_extension(session_manager, invocation_id, extension_result, retry).await
+}
+
+async fn retry_after_reservation_extension<F>(
+    session_manager: Arc<crate::session::SessionManager>,
+    invocation_id: String,
+    extension_result: Result<crate::session::CostReservationOutcome>,
+    retry: F,
+) -> Result<crate::providers::base::MessageStream, ProviderError>
+where
+    F: Future<Output = Result<crate::providers::base::MessageStream, ProviderError>> + Send,
+{
+    match extension_result {
         Ok(crate::session::CostReservationOutcome::Granted { .. }) => {
-            crate::cost_router::authorized_attempts::with_authorized_attempts(1, scoped_retry).await
+            crate::cost_router::authorized_attempts::with_non_extending_reservation_attempts(
+                session_manager,
+                invocation_id,
+                1,
+                retry,
+            )
+            .await
         }
-        Ok(other) => Err(ProviderError::ExecutionError(format!(
-            "the cost reservation for this call would not authorize a retry attempt: {other:?}"
+        Ok(other) => Err(first_byte_retry_refusal(format!(
+            "the cost reservation would not authorize one retry attempt: {other:?}"
         ))),
-        Err(extend_err) => Err(ProviderError::ExecutionError(format!(
-            "could not extend the reservation for a retry attempt: {extend_err}"
-        ))),
+        Err(extend_err) => {
+            if is_retry_extension_transient_error(&extend_err) {
+                Err(first_byte_retry_transient_refusal(format!(
+                    "could not extend the reservation for one retry attempt: {extend_err}"
+                )))
+            } else {
+                Err(first_byte_retry_refusal(format!(
+                    "could not extend the reservation for one retry attempt: {extend_err}"
+                )))
+            }
+        }
     }
+}
+
+fn is_retry_extension_transient_error(error: &anyhow::Error) -> bool {
+    if let Some(error) =
+        error.downcast_ref::<crate::cost_router::spend_governor::SpendGovernorError>()
+    {
+        return error.is_storage() || error.is_request_only_refusal();
+    }
+    // `SessionManager::extend_reservation` reaches its durable reservation
+    // store before the shared governor. SQLx errors there are persistence
+    // failures too: refuse this retry, but don't turn unavailable storage into
+    // a run-wide spend stop. The paid retry is never sent without the hold.
+    error.downcast_ref::<sqlx::Error>().is_some()
+}
+
+fn first_byte_retry_transient_refusal(reason: String) -> ProviderError {
+    ProviderError::ExecutionError(format!(
+        "first-byte retry refused because reservation extension could not be confirmed; retry not dispatched: {reason}"
+    ))
+}
+
+fn first_byte_retry_refusal(reason: String) -> ProviderError {
+    let marker = format!("SPEND_GOVERNOR_STOP: first-byte retry reservation refused: {reason}");
+    match crate::cost_router::spend_governor::stop_run_from_env(&marker) {
+        Ok(()) => ProviderError::ExecutionError(marker),
+        Err(latch_error) => ProviderError::ExecutionError(format!(
+            "{marker}; failed to persist run stop: {latch_error}"
+        )),
+    }
+}
+
+/// The reply loop's last message when `turns_taken > max_turns` ends it. Shared
+/// so a dispatched goal worker's engine (`goal_engine::InternalSubagentEngine`)
+/// can tell a turn-cap stop from any other failed run by this exact text.
+pub(crate) const MAX_TURNS_REACHED_TEXT: &str = "I've reached the maximum number of actions I can \
+     do without user input. Would you like me to continue?";
+
+/// The same ending as [`MAX_TURNS_REACHED_TEXT`] when a goal worker's
+/// progress check refused to extend its turn budget
+/// ([`crate::after_turn::TurnStop::Stalled`]). Starts with the same sentence,
+/// so anything that looks for the turn-cap stop by that sentence still finds
+/// it; `goal_engine` tells the two apart by the whole text.
+pub(crate) const MAX_TURNS_STALLED_TEXT: &str = "I've reached the maximum number of actions I can \
+     do without user input. I stopped at a progress check: my recent turns made no file edits \
+     and passed no checks.";
+
+/// H4 (2026-11-06, GetLadle GL-1): the closing message when a goal worker
+/// reaches its turn limit holding a finished change
+/// ([`crate::after_turn::TurnStop::Finished`]). Deliberately does NOT start
+/// with the turn-cap sentence: the run ends normally, not as a failure, and
+/// `goal_engine` must not read it as a cap or a stall.
+pub(crate) const TURN_LIMIT_FINISHED_TEXT: &str = "Stopping at the turn limit: this attempt's \
+     change is committed, its latest check passed and nothing is left uncommitted. It goes to \
+     review and landing as it stands.";
+
+/// The last message a turn-limit stop yields.
+fn turn_stop_text(stop: crate::after_turn::TurnStop) -> &'static str {
+    match stop {
+        crate::after_turn::TurnStop::Cap => MAX_TURNS_REACHED_TEXT,
+        crate::after_turn::TurnStop::Stalled => MAX_TURNS_STALLED_TEXT,
+        crate::after_turn::TurnStop::Finished => TURN_LIMIT_FINISHED_TEXT,
+    }
+}
+
+/// H4 (2026-11-06): whether a goal worker at a turn-limit decision holds a
+/// finished change — the transcript shows a commit after its last edit with
+/// the latest check passing ([`crate::after_turn::finished_candidate`]) AND
+/// the worktree has nothing uncommitted. Always `false` under benchmark
+/// protocol ([`crate::after_turn::real_work_progress_rules`]), so a fenced
+/// run stops exactly as before.
+async fn worker_holds_finished_change(
+    messages: &[Message],
+    working_dir: &std::path::Path,
+    real_work: bool,
+) -> bool {
+    real_work
+        && crate::after_turn::finished_candidate(messages, Some(working_dir))
+        && crate::after_turn::worktree_is_clean(working_dir).await
+}
+
+/// Untracked files whose size and modification time the fingerprint
+/// includes. Bounds the cost on a tree with many unignored files; changes
+/// past the bound still show through `status` when files appear or vanish.
+const FINGERPRINT_MAX_UNTRACKED_FILES: usize = 500;
+
+/// A cheap fingerprint of a worktree's state — HEAD, `status`, the diff
+/// against HEAD, and the size and mtime of each untracked file — so the turn
+/// budget can see a change a shell command made. Untracked files need their
+/// own term: `status` names them and `diff HEAD` skips them, so rewriting a
+/// file the worker created earlier would otherwise change nothing here.
+/// `None` when git is unavailable or `dir` is not a repository. Also read by
+/// the post-run drain (`orchestrator::drain_dispatched_goals_with`) to see a
+/// worker's worktree change between polls.
+pub(crate) async fn worktree_fingerprint(dir: &std::path::Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut untracked = Vec::new();
+    for args in [
+        &["rev-parse", "HEAD"][..],
+        &["status", "--porcelain=v1", "-uall"][..],
+        &["diff", "HEAD", "--no-color", "--no-ext-diff"][..],
+        &["ls-files", "--others", "--exclude-standard", "-z"][..],
+    ] {
+        let out = tokio::process::Command::new("git")
+            .arg("--no-optional-locks")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .await
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        out.stdout.hash(&mut hasher);
+        if args[0] == "ls-files" {
+            untracked = out.stdout;
+        }
+    }
+    for path in untracked
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .take(FINGERPRINT_MAX_UNTRACKED_FILES)
+    {
+        let Ok(metadata) = std::fs::metadata(dir.join(&*String::from_utf8_lossy(path))) else {
+            continue;
+        };
+        metadata.len().hash(&mut hasher);
+        if let Ok(modified) = metadata.modified() {
+            modified.hash(&mut hasher);
+        }
+    }
+    Some(hasher.finish())
 }
 
 // ── Y-poll-suspend: stop paying provider turns to watch unchanged workers ──
@@ -1037,7 +1585,7 @@ const INSPECTION_ONLY_TOOLS: &[&str] = &[
     "routing_roster",
 ];
 
-fn is_inspection_only_tool(tool_name: &str) -> bool {
+pub(crate) fn is_inspection_only_tool(tool_name: &str) -> bool {
     let base = tool_name.rsplit("__").next().unwrap_or(tool_name);
     INSPECTION_ONLY_TOOLS.contains(&base)
 }
@@ -1055,6 +1603,37 @@ struct DispatchPollGuard {
     /// look this rule allows (after a dispatch, or right after any state
     /// change); this needs to reach `2` before `observe_turn` says suspend.
     inspection_turns_since_change: u32,
+    /// The dispatched-goal state the coordinator was last TOLD by a resume
+    /// notice. 2026-09-28: whether anything changed used to be whatever the
+    /// drain happened to see first in its own fresh wait — every goal, every
+    /// time — so a goal parked in Review "changed" on every suspension, and
+    /// the model was woken seven times with the same line. `None` until the
+    /// first notice, when the state the model last looked at stands in.
+    last_reported: Option<std::collections::BTreeMap<String, crate::goal_state::GoalState>>,
+    /// The last notice was the settled one: nothing was running and it
+    /// carried every goal's final facts. From then on an inspection-only turn
+    /// that sees `last_reported` unchanged ends the reply (host-written).
+    settled_notice_delivered: bool,
+    /// D4 (2026-09-28): the runaway-loop guard stopped a loop of
+    /// inspection-only calls this reply and told the model to report
+    /// (`tool_monitor::inspection_loop_stop_message`). From then on an
+    /// inspection-only turn that learns nothing new ends the reply, the same
+    /// way it does after the settled notice.
+    loop_guard_stop_delivered: bool,
+}
+
+/// What a finished suspension hands back to the reply loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ResumeDecision {
+    /// Something changed since the last notice, or everything just settled
+    /// and the model has not had the settled facts yet: tell the model.
+    /// `settled` when nothing is running any more (the final notice).
+    Notify { settled: bool },
+    /// Settled, and the model already has the settled notice for exactly this
+    /// state: end the reply instead of paying for another look.
+    EndReply,
+    /// Still running and unchanged: keep waiting, tell the model nothing.
+    WaitAgain,
 }
 
 impl DispatchPollGuard {
@@ -1113,7 +1692,86 @@ impl DispatchPollGuard {
         self.last_snapshot = None;
         self.inspection_turns_since_change = 0;
     }
+
+    /// Whether this completed turn is an inspection-only look at exactly the
+    /// state the settled notice already reported — the one final turn after
+    /// that notice was spent looking instead of reporting, so the host ends
+    /// the reply. Uses the same inspection-only test as `observe_turn`.
+    fn repeats_settled_state(
+        &self,
+        tool_names: &[String],
+        snapshot: Option<&std::collections::BTreeMap<String, crate::goal_state::GoalState>>,
+    ) -> bool {
+        let inspection_only =
+            !tool_names.is_empty() && tool_names.iter().all(|name| is_inspection_only_tool(name));
+        if !inspection_only {
+            return false;
+        }
+        if self.loop_guard_stop_delivered
+            && (snapshot.is_none() || snapshot == self.last_reported.as_ref())
+        {
+            return true;
+        }
+        self.settled_notice_delivered
+            && snapshot.is_some()
+            && snapshot == self.last_reported.as_ref()
+    }
+
+    /// The runaway-loop guard stopped an inspection loop this turn: remember
+    /// what the model was looking at, so the next inspection-only turn on
+    /// the same state ends the reply ([`Self::repeats_settled_state`]).
+    fn record_loop_guard_stop(
+        &mut self,
+        snapshot: Option<&std::collections::BTreeMap<String, crate::goal_state::GoalState>>,
+    ) {
+        self.loop_guard_stop_delivered = true;
+        if let Some(snapshot) = snapshot {
+            self.last_reported = Some(snapshot.clone());
+        }
+    }
+
+    /// Decide what a finished wait tells the model. `after` is the state read
+    /// after the wait; `settled` is true when no dispatched attempt is still
+    /// running. "Changed" is measured against what the model was last told
+    /// (`last_reported`), or, before any notice, against what it last looked
+    /// at (`last_snapshot`) — never against what the wait itself saw first.
+    /// Call before [`Self::record_resume`], which forgets `last_snapshot`.
+    fn resume_decision(
+        &mut self,
+        after: &std::collections::BTreeMap<String, crate::goal_state::GoalState>,
+        settled: bool,
+    ) -> ResumeDecision {
+        let baseline = self.last_reported.as_ref().or(self.last_snapshot.as_ref());
+        let changed = baseline != Some(after);
+        if !changed && !settled {
+            return ResumeDecision::WaitAgain;
+        }
+        if !changed && self.settled_notice_delivered {
+            return ResumeDecision::EndReply;
+        }
+        // Changed, or settled with the final facts not yet delivered.
+        self.last_reported = Some(after.clone());
+        self.settled_notice_delivered = settled;
+        ResumeDecision::Notify { settled }
+    }
+
+    /// A wait that reached its silent-round ceiling still tells the model
+    /// something (see `MAX_SILENT_SUSPEND_ROUNDS`); record it as reported.
+    fn record_heartbeat(
+        &mut self,
+        after: &std::collections::BTreeMap<String, crate::goal_state::GoalState>,
+    ) {
+        self.last_reported = Some(after.clone());
+        self.settled_notice_delivered = false;
+    }
 }
+
+/// How many consecutive waits may end unchanged, with a worker still running,
+/// before the model is woken anyway with an explicit "no change" notice. An
+/// unchanged wait no longer wakes the model at all (2026-09-28); this bounds
+/// how long a worker that never settles can hold the reply silently —
+/// `(1 + MAX_SILENT_SUSPEND_ROUNDS) * cap`, 16 minutes at the default cap.
+const MAX_SILENT_SUSPEND_ROUNDS: u32 = 3;
 
 /// Suspend the reply loop on `drain_dispatched_goals` — the SAME host poller
 /// `CliSession::drain_dispatched_goals` uses after a headless run ends —
@@ -1140,67 +1798,249 @@ impl DispatchPollGuard {
 /// cancellation check at the top of the reply loop ends the turn exactly the
 /// way it always does, with no special-cased cleanup added here.
 ///
-/// Returns `None` on cancellation, or on the (deliberately rare —
-/// `CoordinatorDrainGuard` in `orchestrator.rs`) case where another drain is
-/// already running for this same coordinator: falling through to an ordinary
-/// turn beats deadlocking on a wait with no way to know when the other one
-/// will return. Otherwise returns a compact, human-readable summary of what
-/// changed — never a transcript dump — built only from the state
-/// transitions this wait actually observed plus the drain's own summary
-/// counts.
+/// Returns `None` on cancellation, otherwise what the reply loop does next.
+/// When another drain already holds this coordinator (`CoordinatorDrainGuard`
+/// in `orchestrator.rs`) the drain returns at once; that counts as one
+/// unchanged wait, paced by one poll interval, never a hot loop.
+///
+/// 2026-09-28 (coordinator `20260928_10`): with its only worker parked in
+/// Review, this woke the model seven times in three minutes with the same
+/// "status changed … worker: review" line — each drain starts with an empty
+/// memory, so its first sighting of every goal read as a change, and a
+/// settled goal let it return at once. Each wake was two more ~32k-token
+/// inspection turns. Now the wait repeats silently while nothing changed and
+/// something is still running; it notifies only when the state differs from
+/// what the model was last told ([`DispatchPollGuard::resume_decision`]);
+/// once nothing is running the notice carries every goal's final facts
+/// ([`format_settled_notice`]); and if that notice was already delivered for
+/// the same state, the host ends the reply ([`SuspendOutcome::EndReply`]).
 async fn suspend_for_dispatched_goals(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     coordinator_session_id: &str,
     cap: std::time::Duration,
     cancel_token: &Option<CancellationToken>,
-) -> Option<String> {
-    let poll_interval = std::time::Duration::from_secs(2).min(cap);
-    let transitions: Arc<std::sync::Mutex<Vec<(String, crate::goal_state::GoalState)>>> =
-        Arc::new(std::sync::Mutex::new(Vec::new()));
-    let transitions_for_closure = Arc::clone(&transitions);
-    let drain = crate::agents::platform_extensions::orchestrator::drain_dispatched_goals(
-        pool,
+    guard: &mut DispatchPollGuard,
+) -> Option<SuspendOutcome> {
+    // Lane Q4: lets the terminal show the workers' progress while this waits.
+    let _waiting = crate::agents::platform_extensions::orchestrator::CoordinatorWaitMark::begin(
         coordinator_session_id,
-        cap,
-        poll_interval,
-        crate::agents::platform_extensions::orchestrator::DrainCapPolicy::ReturnOnExpiry,
-        move |session_id, state| {
-            if let Ok(mut observed) = transitions_for_closure.lock() {
-                observed.push((session_id.to_string(), state));
-            }
-        },
     );
-    tokio::pin!(drain);
+    let poll_interval = std::time::Duration::from_secs(2).min(cap);
+    let mut silent_rounds = 0u32;
+    loop {
+        let transitions: Arc<std::sync::Mutex<Vec<(String, crate::goal_state::GoalState)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let transitions_for_closure = Arc::clone(&transitions);
+        let drain = crate::agents::platform_extensions::orchestrator::drain_dispatched_goals(
+            pool,
+            coordinator_session_id,
+            cap,
+            poll_interval,
+            crate::agents::platform_extensions::orchestrator::DrainCapPolicy::ReturnOnExpiry,
+            move |session_id, state| {
+                if let Ok(mut observed) = transitions_for_closure.lock() {
+                    observed.push((session_id.to_string(), state));
+                }
+            },
+        );
+        tokio::pin!(drain);
 
-    let result = match cancel_token {
-        Some(token) => {
-            tokio::select! {
-                biased;
-                _ = token.cancelled() => return None,
-                result = &mut drain => result,
+        let result = match cancel_token {
+            Some(token) => {
+                tokio::select! {
+                    biased;
+                    _ = token.cancelled() => return None,
+                    result = &mut drain => result,
+                }
             }
-        }
-        None => drain.await,
-    };
+            None => drain.await,
+        };
 
-    let observed = transitions.lock().ok()?.clone();
-    match result {
-        Ok(summary) => Some(format_compact_resume_notice(&observed, summary)),
-        Err(error) => {
-            tracing::warn!(
-                target: "permagentd::brain",
-                session_id = %coordinator_session_id,
-                %error,
-                "mid-turn dispatch-poll suspension could not read dispatched-goal state; \
-                 resuming the model turn rather than staying suspended against state it cannot \
-                 read anyway"
-            );
-            Some(format!(
-                "(Dispatched worker status could not be read while this turn was suspended: \
-                 {error}. Resuming.)"
-            ))
+        let observed = transitions.lock().ok()?.clone();
+        let summary = match result {
+            Ok(summary) => summary,
+            Err(error) => {
+                return Some(SuspendOutcome::Notice(unreadable_state_notice(
+                    coordinator_session_id,
+                    &error,
+                )))
+            }
+        };
+        let reports =
+            match crate::agents::platform_extensions::orchestrator::coordinator_goal_reports(
+                pool,
+                coordinator_session_id,
+            )
+            .await
+            {
+                Ok(reports) => reports,
+                Err(error) => {
+                    tracing::debug!(
+                        target: "permagentd::brain",
+                        session_id = %coordinator_session_id,
+                        %error,
+                        "mid-turn suspension could not read goal reports; falling back to the \
+                         drain's own notice"
+                    );
+                    return Some(SuspendOutcome::Notice(format_compact_resume_notice(
+                        &observed, summary,
+                    )));
+                }
+            };
+        let after: std::collections::BTreeMap<String, crate::goal_state::GoalState> = reports
+            .iter()
+            .map(|report| (report.card_id.clone(), report.state))
+            .collect();
+        let settled = reports.iter().all(|report| !report.attempt_running);
+        let changed_from = guard
+            .last_reported
+            .clone()
+            .or_else(|| guard.last_snapshot.clone())
+            .unwrap_or_default();
+        match guard.resume_decision(&after, settled) {
+            ResumeDecision::Notify { settled: true } => {
+                return Some(SuspendOutcome::Notice(format_settled_notice(&reports)));
+            }
+            ResumeDecision::Notify { settled: false } => {
+                let changes: Vec<(String, crate::goal_state::GoalState)> = reports
+                    .iter()
+                    .filter(|report| changed_from.get(&report.card_id) != Some(&report.state))
+                    .map(|report| {
+                        let who = report
+                            .worker_session_id
+                            .clone()
+                            .unwrap_or_else(|| report.card_id.clone());
+                        (who, report.state)
+                    })
+                    .collect();
+                return Some(SuspendOutcome::Notice(format_compact_resume_notice(
+                    &changes, summary,
+                )));
+            }
+            ResumeDecision::EndReply => {
+                return Some(SuspendOutcome::EndReply(format_host_final_summary(
+                    &reports,
+                )));
+            }
+            ResumeDecision::WaitAgain => {
+                silent_rounds += 1;
+                if silent_rounds > MAX_SILENT_SUSPEND_ROUNDS {
+                    guard.record_heartbeat(&after);
+                    return Some(SuspendOutcome::Notice(format_compact_resume_notice(
+                        &[],
+                        summary,
+                    )));
+                }
+                // A wait that returned at once (another drain already holds
+                // this coordinator) must not spin: pause one poll interval.
+                let pause = tokio::time::sleep(poll_interval);
+                match cancel_token {
+                    Some(token) => {
+                        tokio::select! {
+                            biased;
+                            _ = token.cancelled() => return None,
+                            _ = pause => {}
+                        }
+                    }
+                    None => pause.await,
+                }
+            }
         }
     }
+}
+
+/// What [`suspend_for_dispatched_goals`] hands back to the reply loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SuspendOutcome {
+    /// Resume the model on this notice.
+    Notice(String),
+    /// End the reply with this host-written summary as the final assistant
+    /// message — the model already has the settled facts and nothing moved.
+    EndReply(String),
+}
+
+fn unreadable_state_notice(coordinator_session_id: &str, error: &str) -> String {
+    tracing::warn!(
+        target: "permagentd::brain",
+        session_id = %coordinator_session_id,
+        %error,
+        "mid-turn dispatch-poll suspension could not read dispatched-goal state; resuming the \
+         model turn rather than staying suspended against state it cannot read anyway"
+    );
+    format!(
+        "(Dispatched worker status could not be read while this turn was suspended: {error}. \
+         Resuming.)"
+    )
+}
+
+/// The final notice once nothing dispatched is running: every goal's state,
+/// how its attempt ended, where its work is, its verify verdict and whether a
+/// human decision is pending — what an honest final report needs, so the
+/// model does not go looking in worker transcripts for it.
+fn format_settled_notice(
+    reports: &[crate::agents::platform_extensions::orchestrator::DispatchedGoalReport],
+) -> String {
+    let mut lines = vec![
+        "(Resuming — no dispatched worker is running any more; nothing you can poll will \
+         change until a human decides or you act. These are the recorded facts; no provider \
+         turns were spent waiting.)"
+            .to_string(),
+    ];
+    lines.extend(settled_goal_lines(reports));
+    lines.push(
+        "Write your final report from these facts now, or take a real action (dispatch, steer, \
+         escalate). Another inspection-only turn on this unchanged state ends the reply with a \
+         host-written summary."
+            .to_string(),
+    );
+    lines.join("\n")
+}
+
+/// The host's own final message when the model inspected again after the
+/// settled notice: the same facts, stated as the reply's end.
+fn format_host_final_summary(
+    reports: &[crate::agents::platform_extensions::orchestrator::DispatchedGoalReport],
+) -> String {
+    let mut lines = vec![
+        "Ending this reply: the dispatched work is settled and unchanged since the last \
+         notice, so no further provider turns are spent inspecting it. Final state:"
+            .to_string(),
+    ];
+    lines.extend(settled_goal_lines(reports));
+    lines.join("\n")
+}
+
+/// The host's final message when the model inspected again after the
+/// runaway-loop guard told it to report (D4): nothing it looked at changed,
+/// so the reply ends with the recorded facts instead of another look.
+fn format_loop_guard_final_summary(
+    reports: &[crate::agents::platform_extensions::orchestrator::DispatchedGoalReport],
+) -> String {
+    let mut lines = vec![
+        "Ending this reply: the runaway-loop guard stopped repeated inspection of unchanged \
+         state and the next turn inspected again, so no further provider turns are spent \
+         looking. Current state:"
+            .to_string(),
+    ];
+    lines.extend(settled_goal_lines(reports));
+    lines.join("\n")
+}
+
+fn settled_goal_lines(
+    reports: &[crate::agents::platform_extensions::orchestrator::DispatchedGoalReport],
+) -> Vec<String> {
+    if reports.is_empty() {
+        return vec!["  no dispatched goals found".to_string()];
+    }
+    reports
+        .iter()
+        .map(|report| {
+            format!(
+                "  {}",
+                crate::agents::platform_extensions::orchestrator::format_goal_report_line(report)
+            )
+        })
+        .collect()
 }
 
 /// Render what `suspend_for_dispatched_goals` observed as one compact
@@ -1211,11 +2051,15 @@ fn format_compact_resume_notice(
     transitions: &[(String, crate::goal_state::GoalState)],
     summary: crate::agents::platform_extensions::orchestrator::DrainSummary,
 ) -> String {
-    let mut lines = vec![
+    // 2026-09-28: the header claimed a change even when there was none.
+    let header = if transitions.is_empty() {
+        "(Resuming — no dispatched worker's status has changed for several waits; no provider \
+         turns were spent waiting.)"
+    } else {
         "(Resuming — a dispatched worker's status changed while this turn was suspended; \
          no provider turns were spent waiting.)"
-            .to_string(),
-    ];
+    };
+    let mut lines = vec![header.to_string()];
     if transitions.is_empty() {
         lines.push("  no further state changes observed before the wait cap".to_string());
     } else {
@@ -1326,34 +2170,47 @@ impl Agent {
         let session_manager = Arc::clone(&config.session_manager);
         let session_manager_for_inspectors = Arc::clone(&config.session_manager);
         let permission_manager = Arc::clone(&config.permission_manager);
+        let extension_manager = Arc::new(ExtensionManager::new(
+            provider.clone(),
+            session_manager,
+            goose_platform.to_string(),
+            capabilities,
+        ));
+        let tool_inspection_manager = Arc::new(Self::create_tool_inspection_manager(
+            permission_manager,
+            provider.clone(),
+            session_manager_for_inspectors,
+        ));
+        let tool_confirmation_router = ToolConfirmationRouter::new();
+        let guarded_nested_tool_executor =
+            Arc::new(super::tool_execution::AgentNestedToolExecutor::new(
+                Arc::downgrade(&extension_manager),
+                tool_inspection_manager.clone(),
+                Arc::clone(&config.session_manager),
+            ));
         Self {
             provider: provider.clone(),
             config,
             current_goose_mode: Mutex::new(initial_mode),
             headless: std::sync::atomic::AtomicBool::new(false),
-            extension_manager: Arc::new(ExtensionManager::new(
-                provider.clone(),
-                session_manager,
-                goose_platform.to_string(),
-                capabilities,
-            )),
+            turn_backstop: std::sync::Mutex::new(None),
+            extension_manager,
             final_output_tool: Arc::new(Mutex::new(None)),
             frontend_tools: Mutex::new(HashMap::new()),
             frontend_instructions: Mutex::new(None),
             prompt_manager: Mutex::new(PromptManager::new()),
-            tool_confirmation_router: ToolConfirmationRouter::new(),
+            tool_confirmation_router,
+            guarded_nested_tool_executor,
             tool_result_tx: tool_tx,
             tool_result_rx: Arc::new(Mutex::new(tool_rx)),
             retry_manager: RetryManager::new(),
             after_turn_manager: Self::create_after_turn_manager(),
-            tool_inspection_manager: Self::create_tool_inspection_manager(
-                permission_manager,
-                provider.clone(),
-                session_manager_for_inspectors,
-            ),
+            tool_inspection_manager,
             container: Mutex::new(None),
             last_extension_config_mtime: Mutex::new(None),
             last_context_length_failure: Mutex::new(None),
+            last_provider_refusal: Mutex::new(None),
+            accepted_model_calls: std::sync::atomic::AtomicU64::new(0),
             transient_failover: Mutex::new(None),
             skill_proposal_pending: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
@@ -1917,6 +2774,7 @@ impl Agent {
             };
         }
 
+        let goose_mode = self.current_goose_mode.lock().await.clone();
         let ctx = super::tool_execution::ToolCallContext::new(
             session.id.clone(),
             Some(session.working_dir.clone()),
@@ -1927,7 +2785,13 @@ impl Agent {
                 .await
                 .ok()
                 .map(|p| p.get_model_config().model_name.clone()),
-        );
+        )
+        .with_nested_execution(
+            goose_mode,
+            self.is_headless(),
+            self.guarded_nested_tool_executor.clone(),
+        )
+        .with_headless_coding_coordinator(self.config.headless_coding_coordinator);
 
         debug!("WAITING_TOOL_START: {}", tool_call.name);
 
@@ -2515,6 +3379,7 @@ impl Agent {
         // 1 of the 12 tools measured).
         if (extension_name.is_none() || extension_name.as_deref() == Some("platform"))
             && !self.config.compact_worker_profile
+            && !self.config.lean_worker_profile
         {
             prefixed_tools.push(platform_tools::load_feature_lesson_tool());
         }
@@ -2531,6 +3396,9 @@ impl Agent {
             )) == crate::agents::self_knowledge::InventoryStyle::Compact
         {
             prefixed_tools.push(platform_tools::describe_capability_tool());
+        }
+        if self.config.lean_worker_profile {
+            prefixed_tools.retain(|tool| lean_worker_allows_tool(&tool.name));
         }
 
         if extension_name.is_none() {
@@ -2600,6 +3468,18 @@ impl Agent {
         self.headless.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Let this agent's soft turn budget be extended, while it is making
+    /// progress, up to `backstop` turns. `None` keeps `max_turns` hard.
+    pub fn set_turn_backstop(&self, backstop: Option<u32>) {
+        if let Ok(mut slot) = self.turn_backstop.lock() {
+            *slot = backstop;
+        }
+    }
+
+    fn turn_backstop(&self) -> Option<u32> {
+        self.turn_backstop.lock().ok().and_then(|slot| *slot)
+    }
+
     /// R46a: record the raw provider-error text behind a context-length
     /// give-up, for [`Agent::take_context_length_failure`] to read after the
     /// reply stream ends. Called from exactly one place in the reply loop
@@ -2617,6 +3497,19 @@ impl Agent {
     /// Failed` instead of reporting a bare "Subagent runtime failed".
     pub async fn take_context_length_failure(&self) -> Option<String> {
         self.last_context_length_failure.lock().await.take()
+    }
+
+    /// Takes (clears) the terminal provider refusal (billing or
+    /// authentication, no fallback left) this agent's reply ended on, if any,
+    /// with the number of model calls the provider accepted before it.
+    pub async fn take_provider_refusal(
+        &self,
+    ) -> Option<(crate::providers::refusal::ProviderRefusal, u64)> {
+        let refusal = self.last_provider_refusal.lock().await.take()?;
+        let accepted = self
+            .accepted_model_calls
+            .load(std::sync::atomic::Ordering::Relaxed);
+        Some((refusal, accepted))
     }
 
     /// Handle a confirmation response for a tool request.
@@ -2758,9 +3651,14 @@ impl Agent {
                 let error_message = Message::assistant()
                     .with_text(e.to_string())
                     .with_visibility(true, false);
-                return Ok(Box::pin(stream::once(async move {
-                    Ok(AgentEvent::Message(error_message))
-                })));
+                let command_cancel_token = cancel_token.clone();
+                return Ok(Box::pin(async_stream::stream! {
+                    yield Ok(AgentEvent::Message(error_message));
+                    let cancelled = command_cancel_token
+                        .as_ref()
+                        .is_some_and(CancellationToken::is_cancelled);
+                    yield Ok(AgentEvent::RuntimeOutcome(runtime_outcome(true, cancelled)));
+                }));
             }
             Ok(Some(response)) if response.role == rmcp::model::Role::Assistant => {
                 session_manager
@@ -2781,6 +3679,7 @@ impl Agent {
                     .contains(&message_text.trim())
                     || message_text.trim() == "/clear";
 
+                let command_cancel_token = cancel_token.clone();
                 return Ok(Box::pin(async_stream::try_stream! {
                     yield AgentEvent::Message(user_message);
                     yield AgentEvent::Message(response);
@@ -2794,6 +3693,17 @@ impl Agent {
                             .conversation
                             .ok_or_else(|| anyhow!("Session has no conversation after history modification"))?;
                         yield AgentEvent::HistoryReplaced(updated_conversation);
+                    }
+
+                    // Only these commands have a proven completion boundary:
+                    // the persisted replacement has been reloaded and published.
+                    // Other assistant-role command responses can encode data or
+                    // user-facing errors, so leave their outcome unknown.
+                    if modifies_history {
+                        let cancelled = command_cancel_token
+                            .as_ref()
+                            .is_some_and(CancellationToken::is_cancelled);
+                        yield AgentEvent::RuntimeOutcome(runtime_outcome(false, cancelled));
                     }
                 }));
             }
@@ -2865,11 +3775,11 @@ impl Agent {
                 );
 
                 let compact_provider = self.provider().await?;
-                let compact_accounting = self.accounted_fast_completion(
+                let compact_accounting = self.compaction_completion(
                     &session,
                     Arc::clone(&compact_provider),
                     true,
-                );
+                ).await;
                 match compact_messages_accounted(
                     &session_config.id,
                     &conversation_to_compact,
@@ -2986,6 +3896,10 @@ impl Agent {
             session_config.max_turns,
             session.session_type,
         );
+        // A soft budget with a progress-gated extension, for a dispatched
+        // goal worker only (see `after_turn::WorkerTurnBudget`); every other
+        // session keeps `max_turns` as a flat, hard cap.
+        let turn_backstop = session_config.max_turns.and_then(|_| self.turn_backstop());
         let reply_stream_span = tracing::info_span!(target: "permagent::agents::agent", "reply_stream", session.id = %session_config.id);
         let inner = Box::pin(async_stream::try_stream! {
             // Working on entry; Drop records done/error on every exit path (#348).
@@ -2999,7 +3913,32 @@ impl Agent {
                     .get_param::<u32>("GOOSE_MAX_TURNS")
                     .unwrap_or(DEFAULT_MAX_TURNS)
             });
+            let mut turn_budget = crate::after_turn::WorkerTurnBudget::new(
+                max_turns,
+                turn_backstop,
+                turn_budget_nudge_eligible,
+            );
+            // Worktree fingerprint taken one progress window before the next
+            // check (`WorkerTurnBudget::wants_worktree_baseline`).
+            let mut worktree_baseline: Option<u64> = None;
+            // Progress keys of shell-observed test runs already counted.
+            let mut shell_progress_seen: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            // H4 (2026-11-06): a goal worker doing real work (not under
+            // benchmark protocol) also counts a passing shell check and a new
+            // commit as progress, and is never judged stalled while it holds a
+            // finished change.
+            let real_work_progress = turn_budget.is_extendable()
+                && turn_budget_nudge_eligible
+                && crate::after_turn::real_work_progress_rules();
+            if turn_budget.wants_worktree_baseline(0, false) {
+                // A soft budget within one window: baseline before turn 1.
+                worktree_baseline = worktree_fingerprint(&working_dir).await;
+            }
             let mut compaction_attempts = 0;
+            // `PERMAGENT_FORCE_COMPACTION_AFTER_TURNS` (smoke runs): off when unset.
+            let force_compaction_after = crate::context_mgmt::force_compaction_after_turns();
+            let mut force_compaction_done = false;
             let mut last_assistant_text = String::new();
             // S5 monologue guard (runaway-loop safety): consecutive no-tool
             // turns that produced no NEW conclusion (same text as the prior
@@ -3010,6 +3949,12 @@ impl Agent {
             // Consecutive turns that produced no text and no tool call, each
             // answered with a continuation — see `decide_empty_turn`.
             let mut empty_turn_continuations = 0u32;
+            // 2026-11-06: consecutive identical re-sends after an empty or
+            // truncated response — see `should_retry_empty_response`.
+            let mut empty_response_retries = 0u32;
+            // Lean goal workers: text-only replies answered with "include a
+            // tool call" before the worker has changed anything.
+            let mut lean_text_only_nudges = 0u32;
             // Consecutive turns whose tool calls could not be parsed. A
             // malformed call used to END the session — the single most common
             // weak-model failure mode, terminating instead of being corrected.
@@ -3048,6 +3993,10 @@ impl Agent {
             // transient failure: it was not a new model turn, so it does not
             // count against `max_turns`.
             let mut resending_same_call = false;
+            // N3: when the current run of consecutive provider refusals began
+            // (`None` once the model replies), bounding how long a headless
+            // session keeps re-sending — see `next_step_after_refusal`.
+            let mut refusal_streak_started: Option<std::time::Instant> = None;
             // R28a (HARNESS_LOOP_LOG.md "A27 analysis" misses 1/2): fires at
             // most once per reply, mirroring `monologue_nudged` above — see
             // `after_turn::turn_budget_nudge_text`'s own doc comment for why
@@ -3089,18 +4038,115 @@ impl Agent {
                 if !std::mem::take(&mut resending_same_call) {
                     turns_taken += 1;
                 }
-                if turns_taken > max_turns {
+                if turns_taken > turn_budget.limit() {
                     // Re-entry means the prior attempt still needed a tool
                     // follow-up or continuation; reaching this cap is not a
                     // completed reply even if that attempt's provider call
-                    // itself succeeded.
-                    state_guard.mark_error();
-                    yield AgentEvent::Message(
-                        Message::assistant().with_text(
-                            "I've reached the maximum number of actions I can do without user input. Would you like me to continue?"
-                        )
+                    // itself succeeded. A goal worker's soft budget was
+                    // normally already decided at the end of its last turn;
+                    // `stop_at_entry` is `None` only when that decision is
+                    // taken here and extends the run.
+                    //
+                    // H4 (2026-11-06, GetLadle GL-1): a late decision here is
+                    // where a worker that committed its change and was then
+                    // held by a done-guard got "stalled"; read whether it
+                    // holds a finished change first.
+                    if real_work_progress && turn_budget.needs_decision(turns_taken) {
+                        turn_budget.note_finished_candidate(
+                            worker_holds_finished_change(
+                                conversation.messages(),
+                                &working_dir,
+                                real_work_progress,
+                            )
+                            .await,
+                        );
+                    }
+                    if let Some(stop) = turn_budget.stop_at_entry(turns_taken) {
+                        if stop == crate::after_turn::TurnStop::Finished {
+                            info!(
+                                session_id = %session_config.id,
+                                turns_taken,
+                                "goal worker reached its turn limit holding a finished change"
+                            );
+                            state_guard.begin_iteration();
+                            yield AgentEvent::Message(
+                                Message::assistant().with_text(turn_stop_text(stop))
+                            );
+                            break;
+                        }
+                        state_guard.mark_error();
+                        yield AgentEvent::Message(
+                            Message::assistant().with_text(turn_stop_text(stop))
+                        );
+                        break;
+                    }
+                }
+                // Smoke-run knob: the normal compaction path, once, after N
+                // worker turns regardless of context size, so the compaction
+                // pin can be verified. Off (no-op) unless the key is set.
+                if crate::context_mgmt::force_compaction_due(
+                    force_compaction_after,
+                    turns_taken,
+                    &mut force_compaction_done,
+                ) {
+                    info!(
+                        session_id = %session_config.id,
+                        turns_taken,
+                        "forcing context compaction (PERMAGENT_FORCE_COMPACTION_AFTER_TURNS)"
                     );
-                    break;
+                    let compact_provider = self.provider().await?;
+                    let compact_accounting = self.compaction_completion(
+                        &session,
+                        Arc::clone(&compact_provider),
+                        true,
+                    ).await;
+                    match compact_messages_accounted(
+                        &session_config.id,
+                        &conversation,
+                        false,
+                        compact_accounting.as_ref(),
+                    )
+                    .await
+                    {
+                        Ok((compacted_conversation, usage)) => {
+                            session_manager.replace_conversation(&session_config.id, &compacted_conversation).await?;
+                            let _ = usage;
+                            conversation = compacted_conversation;
+                            yield AgentEvent::HistoryReplaced(conversation.clone());
+                        }
+                        Err(e) => {
+                            error!("Forced compaction failed: {}", e);
+                            yield AgentEvent::Message(
+                                Message::assistant().with_text(
+                                    format!("Ran into this error trying to compact: {e}.")
+                                )
+                            );
+                            state_guard.mark_error();
+                            break;
+                        }
+                    }
+                }
+                // 2026-09-29 (b1 forensics, sympy-14711): land before the
+                // wall. A goal worker holding a verified change starts no
+                // new turn once the run's remaining wall clock is inside the
+                // reserve for review and landing; the attempt ends normally
+                // (checkpoint → review → land) instead of being killed with
+                // its fix unlanded.
+                if turn_budget.nudges_apply() && turns_taken > 1 {
+                    if let Some(text) = crate::after_turn::land_before_wall_stop(
+                        conversation.messages(),
+                        crate::agents::platform_extensions::goal_engine::remaining_run_wall(),
+                        crate::agents::platform_extensions::goal_engine::run_wall_reserve(),
+                    ) {
+                        info!(
+                            session_id = %session_config.id,
+                            turns_taken,
+                            "goal worker stopped before the run's wall clock to land a verified change"
+                        );
+                        state_guard.begin_iteration();
+                        yield AgentEvent::Message(Message::assistant().with_text(text));
+                        break;
+                    }
                 }
 
                 // Clear the prior attempt's error only after the entry guards
@@ -3140,12 +4186,22 @@ impl Agent {
                 // exists (the ProgressMonitor S1–S5 and the S7 turn cap already
                 // bound a loop in the meantime).
 
-                let conversation_with_moim = super::moim::inject_moim(
-                    &session_config.id,
-                    conversation.clone(),
-                    &self.extension_manager,
-                    &working_dir,
-                ).await;
+                // Lean goal workers get no per-turn <info-msg> (time, working
+                // dir, Live Status/briefings): it is re-sent fresh every turn,
+                // so its ~450 tokens miss the provider prefix cache on every
+                // call (r44-parity-d: 1,536 missed tokens/call vs 398 for
+                // mini-swe-agent), and a headless worker uses none of it — its
+                // brief already names the execution directory.
+                let conversation_with_moim = if self.config.lean_worker_profile {
+                    conversation.clone()
+                } else {
+                    super::moim::inject_moim(
+                        &session_config.id,
+                        conversation.clone(),
+                        &self.extension_manager,
+                        &working_dir,
+                    ).await
+                };
 
                 // Prompt-cache observability. The prefix hash is emitted BEFORE
                 // the request so a turn that errors out still leaves the hash in
@@ -3344,6 +4400,62 @@ impl Agent {
                     }
                 };
 
+                // N3 (B0 run 2026-09-29): every session in this process draws
+                // from one pacer per provider + model. It is off until that
+                // key's first rate-limit refusal, then paces to the limit the
+                // provider named and holds for the wait it asked for; a
+                // coordinator's call waits behind a queued worker's. The
+                // request is sized only while the key is paced.
+                let mut pace_ticket = {
+                    use crate::providers::shared_pacer;
+                    let priority = if self.config.headless_coding_coordinator {
+                        shared_pacer::CallPriority::Coordinator
+                    } else {
+                        shared_pacer::CallPriority::Worker
+                    };
+                    let input_estimate =
+                        if shared_pacer::is_engaged(turn_provider.get_name(), &turn_model_name).await {
+                            Self::failover_request_tokens(
+                                &system_prompt,
+                                conversation_with_moim.messages(),
+                                &tools,
+                            )
+                            .await
+                            .map(|tokens| tokens as u64)
+                        } else {
+                            None
+                        };
+                    let admission = shared_pacer::admit(
+                        turn_provider.get_name(),
+                        &turn_model_name,
+                        input_estimate,
+                        invocation.reserved_output_tokens.map(|tokens| tokens as u64),
+                        priority,
+                    );
+                    match &cancel_token {
+                        Some(token) => {
+                            tokio::select! {
+                                biased;
+                                _ = token.cancelled() => None,
+                                ticket = admission => Some(ticket),
+                            }
+                        }
+                        None => Some(admission.await),
+                    }
+                };
+                if pace_ticket.is_none() {
+                    // Cancelled while waiting for the pacer: nothing was sent.
+                    if let Some(reservation_id) = invocation.reservation_id.as_deref() {
+                        crate::cost_router::authorized_attempts::finalize_missing_usage(
+                            &session_manager,
+                            reservation_id,
+                            true,
+                        )
+                        .await?;
+                    }
+                    break;
+                }
+
                 turn_timing.start_model();
                 // Lane R19c (G24 HIGH-2): marks when THIS turn started
                 // waiting for a first byte, so a first-byte-stall retry can
@@ -3387,6 +4499,17 @@ impl Agent {
                         }
                     }
                 }
+                // 2026-09-29 (b1 forensics, sympy-14711): no provider call may
+                // outlive the run's wall clock (`None` outside a bounded
+                // headless run: unchanged). r53 (2026-11-10): a goal worker
+                // holding a change stops at the run's wall reserve instead,
+                // so its change still gets reviewed.
+                let call_wall = turn_call_wall(
+                    crate::agents::platform_extensions::goal_engine::remaining_run_wall(),
+                    crate::agents::platform_extensions::goal_engine::run_wall_reserve(),
+                    turn_budget.nudges_apply()
+                        && crate::after_turn::attempt_holds_change(conversation.messages()),
+                );
                 // Carry the hold's count and extension authorizer into physical
                 // retries. Exhausting the count requires a new one-attempt grant.
                 // Unpaid work keeps the provider's retry policy unchanged.
@@ -3394,19 +4517,22 @@ impl Agent {
                     Arc::clone(&session_manager),
                     invocation.invocation_id.clone(),
                     invocation.attempts_reserved,
-                    Self::stream_response_from_provider(
-                        turn_provider.clone(),
-                        &session_config.id,
-                        &system_prompt,
-                        conversation_with_moim.messages(),
-                        &tools,
-                        &toolshim_tools,
-                        invocation.reserved_output_tokens,
+                    start_within_run_wall(
+                        Self::stream_response_from_provider(
+                            turn_provider.clone(),
+                            &session_config.id,
+                            &system_prompt,
+                            conversation_with_moim.messages(),
+                            &tools,
+                            &toolshim_tools,
+                            invocation.reserved_output_tokens,
+                        ),
+                        call_wall,
                     ),
                 )
                 .await;
                 let mut stream = match stream_result {
-                    Ok(stream) => stream,
+                    Ok(stream) => bound_stream_by_run_wall(stream, call_wall),
                     Err(error) => {
                         // A typed local admission refusal can prove that no
                         // retry reached HTTP. Every other pre-stream error may
@@ -3431,6 +4557,15 @@ impl Agent {
                             )
                             .await?;
                         }
+                        // r53 (2026-11-10): cut at the run's wall reserve: the
+                        // attempt ends as the between-turn stop ends it.
+                        if is_run_wall_reserve_cut(&error) {
+                            let message = run_wall_reserve_stop_message(conversation.messages());
+                            persist_turn_ending_message(&session_manager, &session_config.id, &message)
+                                .await;
+                            yield AgentEvent::Message(message);
+                            break;
+                        }
                         let message = Message::assistant()
                             .with_text(format!("Ran into this error: {error}."));
                         persist_turn_ending_message(&session_manager, &session_config.id, &message)
@@ -3450,6 +4585,21 @@ impl Agent {
                     .filter(|c| matches!(c, MessageContent::ToolRequest(_)))
                     .count()
                     .saturating_sub(pre_turn_tool_count);
+
+                let tool_pair_provider = self.provider().await?;
+                let tool_pair_accounting = self.compaction_completion(
+                    &session,
+                    Arc::clone(&tool_pair_provider),
+                    false,
+                ).await;
+                let tool_pair_summarization_task = maybe_summarize_tool_pairs_accounted(
+                    tool_pair_provider,
+                    session_config.id.clone(),
+                    conversation.clone(),
+                    tool_call_cut_off,
+                    current_turn_tool_count,
+                    tool_pair_accounting,
+                );
 
                 let mut no_tools_called = true;
                 // What this turn actually produced, for `decide_empty_turn`: any
@@ -3478,11 +4628,40 @@ impl Agent {
                 // transiently before anything reached the user, and the loop
                 // re-sends it to the SAME model after a backoff.
                 let mut did_retry_same_model_this_iteration = false;
+                // 2026-11-06: this call's response was empty or truncated and
+                // the identical request is re-sent (`should_retry_empty_response`).
+                // Unlike the transient-error retry the call completed and is
+                // billed, so its usage still settles the pacer below.
+                let mut did_retry_empty_response_this_iteration = false;
+                // Any `Err` frame on this stream: an errored stream is never
+                // judged as an empty response.
+                let mut stream_error_seen = false;
+                // r53 (2026-11-10): this call was cut at the run's wall
+                // reserve; once its usage is settled the attempt ends.
+                let mut reserve_cut_this_iteration = false;
+                // N3: the provider refused this call (a rate limit the retry
+                // layer could not wait out, or a first-byte stall that
+                // outlasted its retry) and nothing reached the model. It is
+                // not a model turn: no empty-turn continuation, no turn-budget
+                // bookkeeping; see `next_step_after_refusal`.
+                let mut provider_refused_this_iteration = false;
+                // The refusal was billing or authentication with no fallback
+                // left: waiting or re-sending cannot change it, so the run
+                // ends here (see `providers::refusal`). It is never an empty
+                // model turn and never meets an after-turn guard.
+                let mut terminal_refusal_this_iteration = false;
+                // The wait that refusal asked for, when it named one.
+                let mut refusal_retry_after: Option<std::time::Duration> = None;
                 // Tokens/tools shown to the user this stream: after this flips,
                 // a transient error must not silent-switch (the user already
                 // saw a partial answer). Billing/auth still announce.
                 let mut stream_committed = false;
                 let mut rejected_without_usage = false;
+                // Any `Ok` frame (content, reasoning, usage-only) seen on this
+                // stream: an in-band rate limit releases the hold only as the
+                // first frame. `in_band_admission_refusal` names that release.
+                let mut ok_frame_seen = false;
+                let mut in_band_admission_refusal = false;
                 let mut exit_chat = false;
                 // Lane R19a: a pre-first-byte provider stall gets exactly one
                 // retry of the identical request. This bounds it to one per
@@ -3509,10 +4688,18 @@ impl Agent {
                         stream_outcome.observe_message(response);
                     }
                     if let Err(error) = &next {
+                        // Read before this frame updates `ok_frame_seen`.
                         rejected_without_usage = crate::cost_router::authorized_attempts::is_unbilled_stream_error(
                             error, &attempt_evidence, stream_committed, first_byte_stall_retried,
+                            ok_frame_seen,
+                        );
+                        in_band_admission_refusal = crate::cost_router::authorized_attempts::is_in_band_admission_refusal(
+                            error, &attempt_evidence, stream_committed, first_byte_stall_retried,
+                            ok_frame_seen,
                         );
                     }
+                    ok_frame_seen |= next.is_ok();
+                    stream_error_seen |= next.is_err();
                     match next {
                         Ok((response, usage)) => {
                             compaction_attempts = 0;
@@ -3893,6 +5080,19 @@ impl Agent {
                                 no_tools_called = false;
                             }
                         }
+                        // r53 (2026-11-10): cut at the run's wall reserve. First
+                        // among the error arms so no retry or failover sends a
+                        // new call into the reserve; the attempt ends below,
+                        // once this call's usage is settled.
+                        Err(ref provider_err) if is_run_wall_reserve_cut(provider_err) => {
+                            tracing::info!(
+                                session_id = %session_config.id,
+                                error = %provider_err,
+                                "goal worker's model call stopped at the run's wall reserve; the attempt ends for review and landing"
+                            );
+                            reserve_cut_this_iteration = true;
+                            break;
+                        }
                         Err(ref provider_err @ ProviderError::ContextLengthExceeded(_)) => {
                             #[cfg(feature = "telemetry")]
                             crate::posthog::emit_error(provider_err.telemetry_type(), &provider_err.to_string());
@@ -4013,11 +5213,11 @@ impl Agent {
                             );
 
                             let compact_provider = self.provider().await?;
-                            let compact_accounting = self.accounted_fast_completion(
+                            let compact_accounting = self.compaction_completion(
                                 &session,
                                 Arc::clone(&compact_provider),
                                 true,
-                            );
+                            ).await;
                             let compaction_started = std::time::Instant::now();
                             let compaction_result = compact_messages_accounted(
                                 &session_config.id,
@@ -4106,6 +5306,18 @@ impl Agent {
                                 break;
                             }
 
+                            // No fallback left: the account has no credit. Say so
+                            // as the run's outcome instead of letting the loop
+                            // read the refusal as an empty model turn.
+                            let refusal = self.end_run_on_refusal(provider_err, &failed_provider, &turn_model_name).await;
+                            terminal_refusal_this_iteration = true;
+                            provider_refused_this_iteration = true;
+                            let user_msg = if self.is_headless() {
+                                format!("{user_msg}\n\n{}", refusal.message())
+                            } else {
+                                user_msg
+                            };
+
                             let notification_data = serde_json::json!({
                                 "top_up_url": top_up_url,
                             });
@@ -4167,6 +5379,14 @@ impl Agent {
                                 error = %provider_err,
                                 "transient provider failure before any reply; retrying the same model"
                             );
+                            // N3: teach the shared pacer, so every session on
+                            // this key holds for the provider's wait too.
+                            crate::providers::shared_pacer::observe_error(
+                                turn_provider.get_name(),
+                                &turn_model_name,
+                                provider_err,
+                            )
+                            .await;
                             sleep_before_same_model_retry(
                                 turn_provider.get_name(),
                                 provider_err,
@@ -4369,6 +5589,17 @@ impl Agent {
                                 break;
                             }
 
+                            // No fallback left: the key is refused. End the run with
+                            // that as its outcome, never as an empty model turn.
+                            let refusal = self.end_run_on_refusal(provider_err, &failed_provider, &turn_model_name).await;
+                            terminal_refusal_this_iteration = true;
+                            provider_refused_this_iteration = true;
+                            let outcome_note = if self.is_headless() {
+                                format!("\n\n{}", refusal.message())
+                            } else {
+                                String::new()
+                            };
+
                             // No raw payload in the reply: an auth body can carry a
                             // key fragment, and this text is also read aloud.
                             let message = Message::assistant().with_text(
@@ -4376,7 +5607,7 @@ impl Agent {
                                     "Authentication failed for your {provider_label}: the API key was rejected. \
                                      This is a credential problem with the model provider configured in Permagent — \
                                      not with any website, page, or service the agent was reading. \
-                                     Check that the provider's API key is set, valid, and has the required permissions, then resend your message."
+                                     Check that the provider's API key is set, valid, and has the required permissions, then resend your message.{outcome_note}"
                                 )
                             );
                             persist_streamed_then_notice(
@@ -4411,6 +5642,15 @@ impl Agent {
                                 Ok(provider) => provider.get_name().to_string(),
                                 Err(_) => String::new(),
                             };
+                            // N3: the shared pacer learns the limit and the
+                            // wait from this refusal, for every session on
+                            // this provider + model.
+                            crate::providers::shared_pacer::observe_error(
+                                turn_provider.get_name(),
+                                &turn_model_name,
+                                provider_err,
+                            )
+                            .await;
                             // Before giving up, move a turn that has shown the
                             // user nothing yet. `may_silent_precommit_failover`
                             // has always accepted a spent rate limit, but this
@@ -4464,6 +5704,10 @@ impl Agent {
                             .await;
                             yield AgentEvent::Message(message);
                             state_guard.mark_error();
+                            provider_refused_this_iteration = true;
+                            if let ProviderError::RateLimitExceeded { retry_delay, .. } = provider_err {
+                                refusal_retry_after = *retry_delay;
+                            }
                             break;
                         }
                         Err(ref provider_err @ ProviderError::RequestFailed(_)) => {
@@ -4544,27 +5788,58 @@ impl Agent {
                                 error = %provider_err,
                                 "provider_stall: first-byte stall, retrying the identical request once (Lane R19a)"
                             );
+                            let retry_wall = turn_call_wall(
+                                crate::agents::platform_extensions::goal_engine::remaining_run_wall(),
+                                crate::agents::platform_extensions::goal_engine::run_wall_reserve(),
+                                call_wall.at_reserve,
+                            );
                             match retry_first_byte_stall(
                                 &session_manager,
                                 &invocation,
                                 first_byte_wait_started,
-                                Self::stream_response_from_provider(
-                                    turn_provider.clone(),
-                                    &session_config.id,
-                                    &system_prompt,
-                                    conversation_with_moim.messages(),
-                                    &tools,
-                                    &toolshim_tools,
-                                    invocation.reserved_output_tokens,
+                                start_within_run_wall(
+                                    Self::stream_response_from_provider(
+                                        turn_provider.clone(),
+                                        &session_config.id,
+                                        &system_prompt,
+                                        conversation_with_moim.messages(),
+                                        &tools,
+                                        &toolshim_tools,
+                                        invocation.reserved_output_tokens,
+                                    ),
+                                    retry_wall,
                                 ),
                             )
                             .await
                             {
                                 Ok(fresh) => {
-                                    stream = fresh;
+                                    stream = bound_stream_by_run_wall(fresh, retry_wall);
                                     continue;
                                 }
                                 Err(retry_error) => {
+                                    if is_run_wall_reserve_cut(&retry_error) {
+                                        reserve_cut_this_iteration = true;
+                                        break;
+                                    }
+                                    if is_spend_governor_stop(&retry_error) {
+                                        let message = Message::assistant().with_system_notification(
+                                            SystemNotificationType::InlineMessage,
+                                            format!(
+                                                "The request stopped because the spend governor refused the retry: {retry_error}"
+                                            ),
+                                        );
+                                        persist_streamed_then_notice(
+                                            &session_manager,
+                                            &session_config.id,
+                                            &mut messages_to_add,
+                                            &mut conversation,
+                                            &message,
+                                        )
+                                        .await;
+                                        yield AgentEvent::Message(message);
+                                        state_guard.mark_error();
+                                        break;
+                                    }
                                     tracing::warn!(
                                         target: "permagent::provider_stall",
                                         session_id = %session_config.id,
@@ -4821,6 +6096,10 @@ impl Agent {
                             &invocation,
                             recognition_retrieval_id.as_deref(),
                             call_outcome,
+                            retain_shared_hold_after_stream_settlement(
+                                &attempt_evidence,
+                                first_byte_stall_retried,
+                            ),
                         )
                         .await
                         {
@@ -4847,6 +6126,15 @@ impl Agent {
                             break;
                         }
                     } else if let Some(reservation_id) = invocation.reservation_id.as_deref() {
+                        if rejected_without_usage && in_band_admission_refusal {
+                            tracing::info!(
+                                target: "permagent::cost_router",
+                                session_id = %session_config.id,
+                                reservation_id = %reservation_id,
+                                reason = "in_band_rate_rejection_before_first_frame",
+                                "releasing the hold: the provider refused admission before generating"
+                            );
+                        }
                         crate::cost_router::authorized_attempts::finalize_missing_usage(
                             &session_manager, reservation_id, rejected_without_usage,
                         ).await?;
@@ -4859,8 +6147,129 @@ impl Agent {
                         &invocation,
                         recognition_retrieval_id.as_deref(),
                         call_outcome,
+                        retain_shared_hold_after_stream_settlement(
+                            &attempt_evidence,
+                            first_byte_stall_retried,
+                        ),
                     )
                     .await?;
+                }
+                // 2026-11-06 (growth-actions-review GL-1 attempt 1): a stream
+                // that completed normally with no text and no tool call is a
+                // truncated provider response, not the model's turn. Drop it
+                // from the turn and re-send the identical request (bounded,
+                // with backoff). Its usage was already recorded above, so the
+                // re-sends are counted in the run's cost.
+                if no_tools_called
+                    && !exit_chat
+                    && !stream_error_seen
+                    && !is_token_cancelled(&cancel_token)
+                    && !provider_refused_this_iteration
+                    && !terminal_refusal_this_iteration
+                    && !did_retry_same_model_this_iteration
+                    && !did_switch_provider_this_iteration
+                    && !did_recovery_compact_this_iteration
+                    && should_retry_empty_response(
+                        produced_text_this_turn,
+                        requested_tool_this_turn,
+                        incomplete_reason_this_turn.as_deref(),
+                        empty_response_retries,
+                        worker_benchmark_fence_on(),
+                    )
+                {
+                    empty_response_retries += 1;
+                    let delay = empty_response_retry_backoff(empty_response_retries);
+                    warn!(
+                        session_id = %session_config.id,
+                        provider = %turn_provider.get_name(),
+                        model = %turn_model_name,
+                        attempt = empty_response_retries,
+                        max_retries = MAX_EMPTY_RESPONSE_RETRIES,
+                        delay_ms = delay.as_millis() as u64,
+                        incomplete_reason = ?incomplete_reason_this_turn,
+                        "provider returned an empty / truncated response (no text, no tool \
+                         call); re-sending the same request"
+                    );
+                    // Only the empty assistant response(s) are dropped.
+                    let kept: Vec<Message> = messages_to_add
+                        .messages()
+                        .iter()
+                        .filter(|message| message.role != rmcp::model::Role::Assistant)
+                        .cloned()
+                        .collect();
+                    messages_to_add = Conversation::new_unvalidated(kept);
+                    let pause = tokio::time::sleep(delay);
+                    match &cancel_token {
+                        Some(token) => {
+                            tokio::select! {
+                                _ = token.cancelled() => {}
+                                _ = pause => {}
+                            }
+                        }
+                        None => pause.await,
+                    }
+                    did_retry_empty_response_this_iteration = true;
+                }
+                // N3: a completed call tells the shared pacer what it really
+                // consumed; a failed or refused one keeps its full charge for
+                // the window (dropping the ticket).
+                if let Some(ticket) = pace_ticket.take() {
+                    let usage = terminal_usage
+                        .as_ref()
+                        .filter(|_| !provider_refused_this_iteration && !did_retry_same_model_this_iteration)
+                        .map(|usage| usage.usage);
+                    if let Some(usage) = usage {
+                        ticket
+                            .settle(
+                                usage.input_tokens.and_then(|n| u64::try_from(n).ok()),
+                                usage.output_tokens.and_then(|n| u64::try_from(n).ok()),
+                            )
+                            .await;
+                    }
+                }
+                // r53 (2026-11-10): the call was cut at the run's wall reserve
+                // and its usage is settled above: the attempt ends here, as the
+                // between-turn stop ends it, so its change goes to checkpoint,
+                // review and landing with the reserve still left.
+                if reserve_cut_this_iteration {
+                    let message = run_wall_reserve_stop_message(conversation.messages());
+                    persist_streamed_then_notice(
+                        &session_manager,
+                        &session_config.id,
+                        &mut messages_to_add,
+                        &mut conversation,
+                        &message,
+                    )
+                    .await;
+                    yield AgentEvent::Message(message);
+                    break;
+                }
+                // N2/N3 (B0 run 2026-09-29): whether the model actually
+                // replied this iteration. A call re-sent after a transient
+                // failure (same-model retry, silent failover, recovery
+                // compaction) or refused by the provider produced nothing:
+                // it is not a turn, it feeds no progress window, and no
+                // end-of-turn budget decision, nudge or empty-turn rule may
+                // run on it. Worker 3's turn-25 decision was taken on exactly
+                // such an iteration, and the retry's edit was then ignored.
+                let model_replied_this_iteration = model_replied(
+                    did_retry_same_model_this_iteration || did_retry_empty_response_this_iteration,
+                    did_switch_provider_this_iteration,
+                    did_recovery_compact_this_iteration,
+                    provider_refused_this_iteration,
+                );
+                if model_replied_this_iteration {
+                    self.accepted_model_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                // The identical call goes out again: not a new turn. (A
+                // failover or a recovery compaction changes the request and
+                // keeps counting, as before; they are bounded per reply.)
+                if did_retry_same_model_this_iteration
+                    || did_retry_empty_response_this_iteration
+                    || provider_refused_this_iteration
+                {
+                    resending_same_call = true;
                 }
                 // v60 (node A4): both flags are set only from provider-error
                 // arms, and each makes the loop re-run this turn. That re-run
@@ -4868,9 +6277,7 @@ impl Agent {
                 if !did_retry_same_model_this_iteration {
                     same_model_retries = 0;
                 }
-                retry_of_failed_call = (did_switch_provider_this_iteration
-                    || did_recovery_compact_this_iteration
-                    || did_retry_same_model_this_iteration)
+                retry_of_failed_call = (!model_replied_this_iteration)
                     .then(|| invocation.invocation_id.clone());
                 // A mid-turn failover re-runs this turn on a different model,
                 // so the prompt must be rebuilt for it. `prepare_tools_and_prompt`
@@ -4940,26 +6347,79 @@ impl Agent {
                         }
                         None => None,
                     };
-                    let should_suspend =
-                        dispatch_poll_guard.observe_turn(&tool_names_this_turn, snapshot);
+                    // 2026-09-28: the settled notice already gave the model
+                    // every goal's final facts; an inspection-only look at
+                    // the same unchanged state ends the reply here instead of
+                    // buying another provider turn.
+                    let settled_repeat = dispatch_poll_guard
+                        .repeats_settled_state(&tool_names_this_turn, snapshot.as_ref());
+                    // D4: the runaway-loop guard refused this turn's
+                    // inspection calls and told the model to report; a
+                    // further inspection-only turn ends the reply below.
+                    if !settled_repeat
+                        && crate::tool_monitor::messages_contain_inspection_loop_stop(
+                            messages_to_add.messages(),
+                        )
+                    {
+                        warn!(
+                            session_id = %session_config.id,
+                            "runaway-loop guard stopped an inspection loop; the next \
+                             inspection-only turn on unchanged state ends this reply"
+                        );
+                        dispatch_poll_guard.record_loop_guard_stop(snapshot.as_ref());
+                    }
+                    if settled_repeat {
+                        let summary = match drain_pool.as_ref() {
+                            Some(pool) => {
+                                crate::agents::platform_extensions::orchestrator::coordinator_goal_reports(
+                                    pool,
+                                    &session_config.id,
+                                )
+                                .await
+                                .ok()
+                            }
+                            None => None,
+                        };
+                        let reports = summary.unwrap_or_default();
+                        let text = if dispatch_poll_guard.loop_guard_stop_delivered
+                            && !dispatch_poll_guard.settled_notice_delivered
+                        {
+                            format_loop_guard_final_summary(&reports)
+                        } else {
+                            format_host_final_summary(&reports)
+                        };
+                        let message = Message::assistant().with_text(text);
+                        messages_to_add.push(message.clone());
+                        yield AgentEvent::Message(message);
+                        exit_chat = true;
+                    }
+                    let should_suspend = !settled_repeat
+                        && dispatch_poll_guard.observe_turn(&tool_names_this_turn, snapshot);
                     if should_suspend {
                         if let Some(pool) = drain_pool.as_ref() {
                             let drain_cap_secs: u64 = Config::global()
                                 .get_param(MID_TURN_DISPATCH_SUSPEND_SECS_KEY)
                                 .unwrap_or(DEFAULT_MID_TURN_DISPATCH_SUSPEND_CAP_SECS);
-                            let notice = suspend_for_dispatched_goals(
+                            let outcome = suspend_for_dispatched_goals(
                                 pool,
                                 &session_config.id,
                                 std::time::Duration::from_secs(drain_cap_secs),
                                 &cancel_token,
+                                &mut dispatch_poll_guard,
                             )
                             .await;
-                            match notice {
-                                Some(notice) => {
+                            match outcome {
+                                Some(SuspendOutcome::Notice(notice)) => {
                                     dispatch_poll_guard.record_resume();
                                     let message = Message::user().with_text(notice);
                                     messages_to_add.push(message.clone());
                                     yield AgentEvent::Message(message);
+                                }
+                                Some(SuspendOutcome::EndReply(summary)) => {
+                                    let message = Message::assistant().with_text(summary);
+                                    messages_to_add.push(message.clone());
+                                    yield AgentEvent::Message(message);
+                                    exit_chat = true;
                                 }
                                 None => {
                                     // Cancelled mid-wait: append nothing extra
@@ -4980,16 +6440,22 @@ impl Agent {
                 // that emits [valid, malformed] every turn (the ordinary
                 // truncation shape) run forever without ever reaching the
                 // bound.
-                if !saw_parse_failure_this_turn {
+                // N2: only a turn the model replied in can show it recovered.
+                if model_replied_this_iteration && !saw_parse_failure_this_turn {
                     consecutive_parse_failure_turns = 0;
                 }
                 // The empty-turn bound is for turns IN A ROW: any turn that said
                 // something or asked for a tool starts it again.
                 if produced_text_this_turn || requested_tool_this_turn {
                     empty_turn_continuations = 0;
+                    empty_response_retries = 0;
                 }
 
-                if no_tools_called {
+                // N3: only a turn in which the model actually replied is judged
+                // here. A refused or re-sent call is handled below (after the
+                // turn budget) and never earns a "Continue" nudge or a strike
+                // toward "N empty turns end the run".
+                if no_tools_called && model_replied_this_iteration {
                     // S5: count consecutive no-tool turns that reached no NEW
                     // conclusion (identical assistant text). A turn that says
                     // something new resets the run to 1.
@@ -5048,6 +6514,21 @@ impl Agent {
                             // permanent provider rejection. Both changed the inputs, so
                             // the turn is worth re-running rather than ending.
                         }
+                        None if self.config.lean_worker_profile
+                            && produced_text_this_turn
+                            && !requested_tool_this_turn
+                            && !turn_budget.has_mutated()
+                            && lean_text_only_nudges < LEAN_TEXT_ONLY_NUDGE_LIMIT =>
+                        {
+                            // mini-swe-agent's format-error recovery: a reply
+                            // with no command is not a finish. r44-parity-c2
+                            // sphinx-10673 ended twice on "Let me write the
+                            // edits now." with no tool call and no change made.
+                            lean_text_only_nudges += 1;
+                            let message = Message::user().with_text(LEAN_TEXT_ONLY_NUDGE);
+                            messages_to_add.push(message.clone());
+                            yield AgentEvent::Message(message);
+                        }
                         None => {
                             let empty_turn = decide_empty_turn(
                                 produced_text_this_turn,
@@ -5089,6 +6570,25 @@ impl Agent {
                                                 yield AgentEvent::HistoryReplaced(conversation.clone());
                                             } else {
                                                 exit_chat = true;
+                                                // 2026-11-06 (GL-1 attempt 1): say why
+                                                // the run ended, and end it as a
+                                                // failure, instead of a silent stop.
+                                                // Benchmark runs keep their prior
+                                                // behaviour.
+                                                if matches!(decision, EmptyTurnDecision::GiveUp { .. })
+                                                    && !worker_benchmark_fence_on()
+                                                {
+                                                    let message = Message::assistant().with_text(
+                                                        empty_response_failure_text(
+                                                            empty_response_retries,
+                                                            empty_turn_continuations,
+                                                            incomplete_reason_this_turn.as_deref(),
+                                                        ),
+                                                    );
+                                                    messages_to_add.push(message.clone());
+                                                    yield AgentEvent::Message(message);
+                                                    state_guard.mark_error();
+                                                }
                                             }
                                         }
                                         Err(e) => {
@@ -5119,16 +6619,240 @@ impl Agent {
                 // interactive chats — see `turn_budget_nudge_text`'s own doc
                 // comment. R62f: and `turn_budget_nudge_applies` keeps it off a
                 // capped top-level coordinator.
-                if !turn_budget_nudged {
-                    if let Some(nudge_text) = crate::after_turn::turn_budget_nudge_text(
+                //
+                // 2026-09-28: for a goal worker with an extendable budget the
+                // "remaining" here counts down to the HARD backstop; the soft
+                // budget is only a progress check (below).
+                //
+                // Progress-gated turn budget: record what this turn did (its
+                // own tool results only — the notices below are user text and
+                // never count), then, at the current limit, extend in blocks
+                // while the worker is progressing or record why it stops. The
+                // entry guard at the top of the loop ends the run on that
+                // stop, through the same failure path as the flat cap did.
+                // N2: only a turn the model actually replied in is recorded,
+                // judged at the limit, or answered with a budget notice.
+                if model_replied_this_iteration {
+                    // 2026-09-29 (M3/P6): a passing test run through the
+                    // shell counts as verification progress, once per
+                    // command and result (`shell_progress_seen`). H4: for
+                    // real work also a passing check without a parsable
+                    // summary, and a new commit.
+                    turn_budget.record_turn(
                         turns_taken,
-                        max_turns,
-                        turn_budget_nudge_eligible,
-                    ) {
-                        turn_budget_nudged = true;
-                        let nudge = Message::user().with_text(nudge_text);
+                        crate::after_turn::turn_progress_for_worker(
+                            messages_to_add.messages(),
+                            Some(working_dir.as_path()),
+                            &mut shell_progress_seen,
+                            real_work_progress,
+                        ),
+                    );
+                    let mut budget_notices: Vec<String> = Vec::new();
+                    if !exit_chat
+                        && turn_budget.is_extendable()
+                        && turn_budget.needs_decision(turns_taken)
+                    {
+                        let worktree_changed = match worktree_baseline.take() {
+                            Some(before) => worktree_fingerprint(&working_dir)
+                                .await
+                                .is_some_and(|now| now != before),
+                            None => false,
+                        };
+                        if real_work_progress {
+                            // H4 (2026-11-06): this turn's messages are not in
+                            // `conversation` yet.
+                            let transcript: Vec<Message> = conversation
+                                .messages()
+                                .iter()
+                                .chain(messages_to_add.messages().iter())
+                                .cloned()
+                                .collect();
+                            turn_budget.note_finished_candidate(
+                                worker_holds_finished_change(
+                                    &transcript,
+                                    &working_dir,
+                                    real_work_progress,
+                                )
+                                .await,
+                            );
+                        }
+                        let verdict = turn_budget.decide_at_limit(turns_taken, worktree_changed);
+                        info!(
+                            session_id = %session_config.id,
+                            turns_taken,
+                            worktree_changed,
+                            ?verdict,
+                            "goal worker reached a turn-budget progress check"
+                        );
+                        if let crate::after_turn::TurnLimitVerdict::Extend { used, new_limit } = verdict {
+                            // X5c: a wrap-up extension carries its own notice.
+                            if turn_budget.nudges_apply() && !turn_budget.wrap_up_pending() {
+                                budget_notices.push(crate::after_turn::turn_extension_notice_text(
+                                    used,
+                                    new_limit,
+                                    turn_budget.hard_limit(),
+                                ));
+                            }
+                        }
+                    }
+                    // X5c: taken after the decision (also after a late entry-guard
+                    // decision), so the wrap-up instruction is injected once.
+                    if let Some(text) = turn_budget.wrap_up_notice() {
+                        info!(
+                            session_id = %session_config.id,
+                            turns_taken,
+                            "goal worker stalled holding edits: granting a wrap-up extension"
+                        );
+                        budget_notices.push(text);
+                    }
+                    // After the decision, so a last block the backstop cut shorter
+                    // than the window takes its baseline as it is entered.
+                    if turn_budget.wants_worktree_baseline(turns_taken, worktree_baseline.is_some()) {
+                        worktree_baseline = worktree_fingerprint(&working_dir).await;
+                    }
+                    if !exit_chat {
+                        // Lean workers get no "edit now" push: across 41 sessions
+                        // it fired at turn 8-10 and led to edits before any
+                        // reproduction (r41-r43 trajectory review, 2026-10-30).
+                        let can_edit = !self.config.lean_worker_profile
+                            && tools
+                                .iter()
+                                .any(|tool| crate::after_turn::is_mutating_tool_name(&tool.name));
+                        if let Some(text) = turn_budget.first_edit_nudge(turns_taken, can_edit) {
+                            budget_notices.push(text);
+                        }
+                        if let Some(text) = turn_budget.soft_budget_notice(turns_taken) {
+                            budget_notices.push(text);
+                        }
+                    }
+                    for text in budget_notices {
+                        let nudge = Message::user().with_text(text);
                         messages_to_add.push(nudge.clone());
                         yield AgentEvent::Message(nudge);
+                    }
+                    if !turn_budget_nudged {
+                        if let Some(nudge_text) = crate::after_turn::turn_budget_nudge_text(
+                            turns_taken,
+                            turn_budget.hard_limit(),
+                            turn_budget_nudge_eligible,
+                        ) {
+                            turn_budget_nudged = true;
+                            let nudge = Message::user().with_text(nudge_text);
+                            messages_to_add.push(nudge.clone());
+                            yield AgentEvent::Message(nudge);
+                        }
+                    }
+                }
+
+                // N3 (B0 run 2026-09-29): after a provider refusal. It is not
+                // an empty model turn, so it never earns "Continue: take the
+                // next concrete step" and never counts toward ending the run.
+                // A headless coordinator with a worker running waits on that
+                // worker (zero provider calls) instead of spinning; any other
+                // headless session re-sends once the shared pacer allows,
+                // within a bounded patience; an interactive reply ends with
+                // the notice already shown.
+                if model_replied_this_iteration {
+                    refusal_streak_started = None;
+                } else if terminal_refusal_this_iteration {
+                    // Billing or authentication with no fallback: nothing to
+                    // wait for and nothing to re-send. Dispatched goals still
+                    // running are stopped or parked by the run-end path.
+                    exit_chat = true;
+                } else if provider_refused_this_iteration && !exit_chat {
+                    let refused_for = refusal_streak_started
+                        .get_or_insert_with(std::time::Instant::now)
+                        .elapsed();
+                    let drain_pool = self.config.session_manager.pool_clone().await.ok();
+                    let dispatched_running = match drain_pool.as_ref() {
+                        Some(pool) => crate::agents::platform_extensions::orchestrator::coordinator_worker_state_snapshot(
+                            pool,
+                            &session_config.id,
+                        )
+                        .await
+                        .map(|snapshot| {
+                            snapshot
+                                .values()
+                                .any(|state| *state == crate::goal_state::GoalState::InProgress)
+                        })
+                        .unwrap_or(false),
+                        None => false,
+                    };
+                    let step = next_step_after_refusal(
+                        self.is_headless(),
+                        dispatched_running,
+                        refused_for,
+                        provider_refusal_patience(),
+                    );
+                    warn!(
+                        session_id = %session_config.id,
+                        ?step,
+                        refused_for_secs = refused_for.as_secs(),
+                        dispatched_running,
+                        "provider refused the call; this is not a model turn"
+                    );
+                    match step {
+                        RefusalStep::EndReply => {
+                            exit_chat = true;
+                        }
+                        RefusalStep::SuspendOnWorkers => {
+                            if let Some(pool) = drain_pool.as_ref() {
+                                let drain_cap_secs: u64 = Config::global()
+                                    .get_param(MID_TURN_DISPATCH_SUSPEND_SECS_KEY)
+                                    .unwrap_or(DEFAULT_MID_TURN_DISPATCH_SUSPEND_CAP_SECS);
+                                let outcome = suspend_for_dispatched_goals(
+                                    pool,
+                                    &session_config.id,
+                                    std::time::Duration::from_secs(drain_cap_secs),
+                                    &cancel_token,
+                                    &mut dispatch_poll_guard,
+                                )
+                                .await;
+                                // The wait was spent on the workers, not on
+                                // the refusal: the patience clock restarts.
+                                refusal_streak_started = None;
+                                match outcome {
+                                    Some(SuspendOutcome::Notice(notice)) => {
+                                        dispatch_poll_guard.record_resume();
+                                        let message = Message::user().with_text(notice);
+                                        messages_to_add.push(message.clone());
+                                        yield AgentEvent::Message(message);
+                                    }
+                                    Some(SuspendOutcome::EndReply(summary)) => {
+                                        let message = Message::assistant().with_text(summary);
+                                        messages_to_add.push(message.clone());
+                                        yield AgentEvent::Message(message);
+                                        exit_chat = true;
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        RefusalStep::Resend => {
+                            // The shared pacer already holds this key for the
+                            // provider's wait; without it, back off here.
+                            let held = crate::providers::shared_pacer::held_for(
+                                turn_provider.get_name(),
+                                &turn_model_name,
+                            )
+                            .await;
+                            if held.is_none() {
+                                let pause = tokio::time::sleep(
+                                    refusal_retry_after
+                                        .unwrap_or(REFUSAL_RESEND_BACKOFF)
+                                        .min(REFUSAL_RESEND_BACKOFF),
+                                );
+                                match &cancel_token {
+                                    Some(token) => {
+                                        tokio::select! {
+                                            _ = token.cancelled() => {}
+                                            _ = pause => {}
+                                        }
+                                    }
+                                    None => pause.await,
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -5313,12 +7037,26 @@ impl Agent {
                 // twin of `HoldOutcome::Hold { inject_plan }`, which until now
                 // only ever fired on a goal card's InProgress → Review edge.
                 let after_turn_started = std::time::Instant::now();
-                if exit_chat && !self.after_turn_manager.is_empty() {
+                // A terminal provider refusal is not a coordinator turn that
+                // ended in free text: no guard may nudge or park it.
+                if exit_chat
+                    && !terminal_refusal_this_iteration
+                    && !self.after_turn_manager.is_empty()
+                {
+                    let nested_events = crate::agents::nested_tool_evidence::load_events_for_session(
+                        &session_manager,
+                        &session_config.id,
+                    )
+                    .await?;
+                    let after_turn_messages = crate::agents::nested_tool_evidence::expand_messages(
+                        conversation.messages(),
+                        &nested_events,
+                    );
                     let action = self
                         .after_turn_manager
                         .after_turn(&crate::after_turn::AfterTurnContext {
                             session_id: &session_config.id,
-                            messages: conversation.messages(),
+                            messages: &after_turn_messages,
                             prior_holds: after_turn_holds,
                             // `tools` is this turn's resolved tool list (same
                             // one sent to the provider) — CASE B: a recipe
@@ -5563,6 +7301,15 @@ impl Agent {
         request_tokens: Option<usize>,
         sticky: bool,
     ) -> Option<crate::cost_router::role_map::RoleModel> {
+        if is_spend_governor_stop(cause) {
+            tracing::warn!(
+                target: "permagent::cost_router",
+                session_id = %session_id,
+                error = %cause,
+                "spend governor stop is terminal; provider fallback is disabled"
+            );
+            return None;
+        }
         #[cfg(test)]
         let injected = {
             self.test_failover_request_tokens
@@ -5731,6 +7478,41 @@ impl Agent {
         .await
     }
 
+    /// Record that this run is ending on a provider refusal no fallback can
+    /// cover (billing or authentication): log it and keep it for the CLI's
+    /// exit status and end-of-run line ([`crate::providers::refusal`]).
+    async fn end_run_on_refusal(
+        &self,
+        err: &ProviderError,
+        provider: &str,
+        model: &str,
+    ) -> crate::providers::refusal::ProviderRefusal {
+        let role = if self.config.headless_coding_coordinator {
+            "coordinator"
+        } else if self.is_headless() {
+            "worker"
+        } else {
+            "session"
+        };
+        let refusal = crate::providers::refusal::ProviderRefusal {
+            class: err.refusal_class(),
+            provider: provider.to_string(),
+            model: model.to_string(),
+            role: role.to_string(),
+        };
+        warn!(
+            provider = %refusal.provider,
+            model = %refusal.model,
+            role = %refusal.role,
+            class = refusal.class.as_str(),
+            outcome = refusal.outcome(),
+            "provider refused every call and no fallback is configured; ending the run"
+        );
+        crate::providers::refusal::record_terminal(refusal.clone());
+        *self.last_provider_refusal.lock().await = Some(refusal.clone());
+        refusal
+    }
+
     /// Which seat this session fills, so its fallback is chosen for that job
     /// ([`crate::cost_router::fallback::failover_candidates`]). The coding
     /// harness's top-level coordinator is the one seat with a stricter gate;
@@ -5833,6 +7615,15 @@ impl Agent {
         request_tokens: Option<usize>,
         retries: usize,
     ) -> Option<Message> {
+        if is_spend_governor_stop(err) {
+            tracing::warn!(
+                target: "permagent::cost_router",
+                session_id = %session_id,
+                error = %err,
+                "spend governor stop is terminal; provider failover is disabled"
+            );
+            return None;
+        }
         let failed_provider = failed.get_name().to_string();
         let target = self
             .switch_to_permanent_failure_fallback(
@@ -6362,6 +8153,485 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn successful_first_byte_retry_keeps_the_original_shared_hold_unknown() {
+        use crate::agents::reply_parts::{record_provider_usage, ProviderInvocationContext};
+        use crate::session::session_manager::{CallOutcome, CallProvenance};
+        use crate::session::CostTier;
+
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("spend-governor.sqlite");
+        let _env = env_lock::lock_env([
+            (
+                "PERMAGENT_SPEND_GOVERNOR_DB",
+                Some(db_path.to_str().unwrap()),
+            ),
+            ("PERMAGENT_SPEND_SCOPE", Some("first-byte-settlement-test")),
+            ("PERMAGENT_SPEND_RUN_ID", Some("run")),
+            ("PERMAGENT_SPEND_RUN_CEILING_USD", Some("2")),
+            ("PERMAGENT_SPEND_AGGREGATE_CEILING_USD", Some("2")),
+            ("PERMAGENT_SPEND_PROVIDER_CEILINGS_JSON", None),
+        ]);
+        let _governor_env = crate::cost_router::spend_governor::EnvScopeForTest::enter();
+        let manager = Arc::new(SessionManager::new(temp.path().to_path_buf()));
+        let session = manager
+            .create_session(
+                temp.path().to_path_buf(),
+                "first-byte settlement".into(),
+                crate::session::SessionType::User,
+                crate::config::GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        let task = manager.begin_budget_task(&session.id).await.unwrap();
+        let governor = crate::cost_router::spend_governor::open_from_env()
+            .unwrap()
+            .unwrap();
+        let retry_scope_only_observes_one_accepted_attempt =
+            crate::cost_router::authorized_attempts::AttemptEvidence {
+                safe_rate_rejection: false,
+                all_not_sent: false,
+                sole_accepted_attempt: true,
+            };
+
+        for (invocation_id, had_first_byte_stall) in
+            [("stalled-then-retried", true), ("single-attempt", false)]
+        {
+            let local_grant = manager
+                .reserve_provider_invocation(
+                    invocation_id,
+                    &session.id,
+                    Some(&task),
+                    0.5,
+                    "2099-01-01T00:00:00Z",
+                    &crate::cost_router::budget::BudgetConfig::default(),
+                )
+                .await
+                .unwrap();
+            let crate::session::CostReservationOutcome::Granted { reservation_id } = local_grant
+            else {
+                panic!("expected local reservation grant, got {local_grant:?}");
+            };
+            governor
+                .reserve_for_dispatch(invocation_id, "anthropic", "claude-haiku-4-5", 0.5, 1)
+                .unwrap();
+            let invocation = ProviderInvocationContext {
+                invocation_id: invocation_id.to_string(),
+                provider: "anthropic".to_string(),
+                model: "claude-haiku-4-5".to_string(),
+                cost_tier: CostTier::PaidApi,
+                reservation_id: Some(reservation_id),
+                attempts_reserved: Some(1),
+                reserved_output_tokens: Some(128),
+                provenance: CallProvenance::default(),
+            };
+            let usage = ProviderUsage::new(
+                invocation.model.clone(),
+                crate::providers::base::Usage {
+                    input_tokens: Some(12),
+                    output_tokens: Some(5),
+                    total_tokens: Some(17),
+                    cache_read_input_tokens: Some(0),
+                    cache_write_input_tokens: Some(0),
+                },
+            )
+            .with_invocation_id(invocation.invocation_id.clone());
+
+            record_provider_usage(
+                Arc::clone(&manager),
+                &session.id,
+                session.schedule_id.clone(),
+                &usage,
+                false,
+                Some(&invocation),
+                None,
+                CallOutcome::default(),
+                retain_shared_hold_after_stream_settlement(
+                    &retry_scope_only_observes_one_accepted_attempt,
+                    had_first_byte_stall,
+                ),
+            )
+            .await
+            .unwrap();
+        }
+
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        let read_state = |invocation_id: &str| {
+            db.query_row(
+                "SELECT state, held_usd, settled_usd FROM spend_governor_invocations WHERE invocation_id = ?1",
+                [invocation_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, f64>(1)?,
+                        row.get::<_, Option<f64>>(2)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
+        let (retry_state, retry_held, retry_actual) = read_state("stalled-then-retried");
+        assert_eq!(retry_state, "unknown");
+        assert!((retry_held - 0.5).abs() < f64::EPSILON);
+        assert!(
+            retry_actual.is_none(),
+            "an unknown hold does not claim an authoritative settlement"
+        );
+
+        let (single_state, _single_held, single_actual) = read_state("single-attempt");
+        assert_eq!(single_state, "settled");
+        assert!(single_actual.is_some_and(|cost| cost > 0.0));
+
+        let session_pool = manager.pool_clone().await.unwrap();
+        let ledger_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM cost_ledger WHERE session_id = ?1 AND call_id IN ('stalled-then-retried', 'single-attempt')",
+        )
+        .bind(&session.id)
+        .fetch_one(&session_pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            ledger_count, 2,
+            "both actual costs remain in the session ledger"
+        );
+        let minimum_observed_cost: Option<f64> = sqlx::query_scalar(
+            "SELECT MIN(cost_usd) FROM cost_ledger WHERE session_id = ?1 AND call_id IN ('stalled-then-retried', 'single-attempt')",
+        )
+        .bind(&session.id)
+        .fetch_one(&session_pool)
+        .await
+        .unwrap();
+        assert!(minimum_observed_cost.is_some_and(|cost| cost > 0.0));
+        let estimated_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM cost_ledger WHERE session_id = ?1 AND call_id IN ('stalled-then-retried', 'single-attempt') AND is_estimated != 0",
+        )
+        .bind(&session.id)
+        .fetch_one(&session_pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            estimated_rows, 0,
+            "the regression uses known, measured pricing"
+        );
+    }
+
+    #[tokio::test]
+    async fn first_byte_retry_extension_refusal_stops_before_retry_dispatch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("governor.sqlite");
+        let _env = env_lock::lock_env([
+            (
+                "PERMAGENT_SPEND_GOVERNOR_DB",
+                Some(db_path.to_str().unwrap()),
+            ),
+            ("PERMAGENT_SPEND_SCOPE", Some("first-byte-refusal-test")),
+            ("PERMAGENT_SPEND_RUN_ID", Some("run")),
+            ("PERMAGENT_SPEND_RUN_CEILING_USD", Some("1")),
+            ("PERMAGENT_SPEND_AGGREGATE_CEILING_USD", Some("1")),
+            ("PERMAGENT_SPEND_PROVIDER_CEILINGS_JSON", None),
+        ]);
+        let _governor_env = crate::cost_router::spend_governor::EnvScopeForTest::enter();
+        let manager = Arc::new(crate::session::SessionManager::new(
+            temp.path().to_path_buf(),
+        ));
+        let session = manager
+            .create_session(
+                temp.path().to_path_buf(),
+                "first-byte refusal".into(),
+                crate::session::SessionType::User,
+                crate::config::GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        let task = manager.begin_budget_task(&session.id).await.unwrap();
+        let reserve = manager
+            .reserve_provider_invocation(
+                "first-byte-retry-call",
+                &session.id,
+                Some(&task),
+                0.5,
+                "2099-01-01T00:00:00Z",
+                &crate::cost_router::budget::BudgetConfig::default(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            reserve,
+            crate::session::CostReservationOutcome::Granted { .. }
+        ));
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let retry_calls = Arc::clone(&calls);
+        let retry = async move {
+            retry_calls.fetch_add(1, Ordering::SeqCst);
+            Err::<crate::providers::base::MessageStream, _>(ProviderError::NetworkError(
+                "should not dispatch".into(),
+            ))
+        };
+        let error = match retry_with_extended_reservation(
+            Arc::clone(&manager),
+            "first-byte-retry-call".into(),
+            retry,
+        )
+        .await
+        {
+            Ok(_) => panic!("a refused first-byte extension must not dispatch"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("SPEND_GOVERNOR_STOP:"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let config = crate::cost_router::spend_governor::SpendGovernorConfig::from_env()
+            .unwrap()
+            .unwrap();
+        let governor = crate::cost_router::spend_governor::SpendGovernor::new(config).unwrap();
+        assert!(governor.ensure_run_active().is_err());
+    }
+
+    #[tokio::test]
+    async fn first_byte_retry_storage_errors_refuse_only_the_retry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("governor.sqlite");
+        let _env = env_lock::lock_env([
+            (
+                "PERMAGENT_SPEND_GOVERNOR_DB",
+                Some(db_path.to_str().unwrap()),
+            ),
+            ("PERMAGENT_SPEND_SCOPE", Some("first-byte-storage-test")),
+            ("PERMAGENT_SPEND_RUN_ID", Some("run")),
+            ("PERMAGENT_SPEND_RUN_CEILING_USD", Some("1")),
+            ("PERMAGENT_SPEND_AGGREGATE_CEILING_USD", Some("1")),
+            ("PERMAGENT_SPEND_PROVIDER_CEILINGS_JSON", None),
+        ]);
+        let _governor_env = crate::cost_router::spend_governor::EnvScopeForTest::enter();
+        let manager = Arc::new(crate::session::SessionManager::new(
+            temp.path().to_path_buf(),
+        ));
+        let config = crate::cost_router::spend_governor::SpendGovernorConfig::from_env()
+            .unwrap()
+            .unwrap();
+        let governor = crate::cost_router::spend_governor::SpendGovernor::new(config).unwrap();
+        governor.ensure_run_active().unwrap();
+
+        let extension_errors = vec![
+            anyhow::Error::new(
+                crate::cost_router::spend_governor::SpendGovernorError::Storage(
+                    rusqlite::Error::InvalidQuery,
+                ),
+            )
+            .context("wrapped storage error"),
+            anyhow::Error::new(
+                crate::cost_router::spend_governor::SpendGovernorError::HoldsPending(
+                    "other calls still hold the remaining headroom".into(),
+                ),
+            ),
+            anyhow::Error::new(sqlx::Error::PoolTimedOut).context("wrapped pool timeout"),
+        ];
+        for extension_error in extension_errors {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let retry_calls = Arc::clone(&calls);
+            let retry = async move {
+                retry_calls.fetch_add(1, Ordering::SeqCst);
+                Err::<crate::providers::base::MessageStream, _>(ProviderError::NetworkError(
+                    "retry should not dispatch".into(),
+                ))
+            };
+            let error = match retry_after_reservation_extension(
+                Arc::clone(&manager),
+                "first-byte-retry-call".into(),
+                Err(extension_error),
+                retry,
+            )
+            .await
+            {
+                Err(error) => error,
+                Ok(_) => panic!("transient reservation failure must refuse the retry"),
+            };
+
+            assert!(!error.to_string().contains("SPEND_GOVERNOR_STOP:"));
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            governor
+                .ensure_run_active()
+                .expect("transient reservation failure must not latch a run stop");
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let retry_calls = Arc::clone(&calls);
+        let retry = async move {
+            retry_calls.fetch_add(1, Ordering::SeqCst);
+            Err::<crate::providers::base::MessageStream, _>(ProviderError::NetworkError(
+                "retry should not dispatch".into(),
+            ))
+        };
+        let error = match retry_after_reservation_extension(
+            Arc::clone(&manager),
+            "first-byte-hard-cap-call".into(),
+            Ok(crate::session::CostReservationOutcome::Refused {
+                scope: crate::cost_router::budget::BudgetScope::Task,
+                spent_usd: 0.5,
+                held_usd: 0.5,
+                requested_usd: 0.25,
+                ceiling_usd: 1.0,
+            }),
+            retry,
+        )
+        .await
+        {
+            Err(error) => error,
+            Ok(_) => panic!("a hard-cap refusal must not dispatch the retry"),
+        };
+        assert!(error.to_string().contains("SPEND_GOVERNOR_STOP:"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(governor.ensure_run_active().is_err());
+    }
+
+    #[test]
+    fn spend_governor_stop_is_a_terminal_operational_error() {
+        assert!(is_spend_governor_stop(&anyhow!(
+            "SPEND_GOVERNOR_STOP: reservation extension refused"
+        )));
+        assert!(!is_spend_governor_stop(&anyhow!("provider timed out")));
+    }
+
+    /// 2026-09-29 (b1 forensics, sympy-14711): a provider call that produces
+    /// nothing — no bytes, no error — is cancelled at the run's remaining
+    /// wall clock with its own named, transient cause.
+    #[tokio::test]
+    async fn a_silent_provider_call_is_cancelled_at_the_run_wall() {
+        let wall = TurnCallWall {
+            wall: Some(std::time::Duration::from_millis(100)),
+            at_reserve: false,
+        };
+        // A call that never starts a stream.
+        let never =
+            std::future::pending::<Result<crate::providers::base::MessageStream, ProviderError>>();
+        let error = match start_within_run_wall(never, wall).await {
+            Err(error) => error,
+            Ok(_) => panic!("a silent call must be cancelled"),
+        };
+        assert!(
+            matches!(&error, ProviderError::NetworkError(msg) if msg.starts_with(RUN_WALL_CALL_CANCELLED)),
+            "{error}"
+        );
+        assert!(!error.is_permanent(), "a wall cancellation is transient");
+
+        // A stream that started but never yields an item.
+        type Item = Result<(Option<Message>, Option<ProviderUsage>), ProviderError>;
+        let silent: crate::providers::base::MessageStream =
+            Box::pin(futures::stream::pending::<Item>());
+        let mut bounded = bound_stream_by_run_wall(silent, wall);
+        let started = tokio::time::Instant::now();
+        let item = bounded.next().await.expect("one error item");
+        assert!(started.elapsed() >= std::time::Duration::from_millis(100));
+        let error = item.err().expect("an error, not a message");
+        assert!(
+            error.to_string().contains(RUN_WALL_CALL_CANCELLED),
+            "{error}"
+        );
+        assert!(
+            bounded.next().await.is_none(),
+            "the stream ends after the cancellation"
+        );
+
+        // An unbounded run adds no bound: a ready stream passes through.
+        let one: crate::providers::base::MessageStream =
+            Box::pin(futures::stream::iter(vec![Ok::<_, ProviderError>((
+                None::<Message>,
+                None::<ProviderUsage>,
+            ))]));
+        let mut passthrough = bound_stream_by_run_wall(
+            one,
+            TurnCallWall {
+                wall: None,
+                at_reserve: false,
+            },
+        );
+        assert!(passthrough.next().await.expect("the item").is_ok());
+        assert!(passthrough.next().await.is_none());
+        assert!(
+            !is_run_wall_reserve_cut(&run_wall_call_error(std::time::Duration::from_secs(1))),
+            "the run's own wall is not the reserve"
+        );
+    }
+
+    /// r53 (2026-11-10): a goal worker holding a change stops its model call
+    /// where the run's wall reserve begins; any other call keeps the run's
+    /// remaining wall; an unbounded run adds no bound.
+    #[test]
+    fn a_goal_worker_holding_a_change_stops_its_call_at_the_wall_reserve() {
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(
+            turn_call_wall(Some(secs(214)), secs(180), true),
+            TurnCallWall {
+                wall: Some(secs(34)),
+                at_reserve: true,
+            }
+        );
+        // Already inside the reserve: no time at all.
+        assert_eq!(
+            turn_call_wall(Some(secs(100)), secs(180), true).wall,
+            Some(std::time::Duration::ZERO)
+        );
+        assert_eq!(
+            turn_call_wall(Some(secs(214)), secs(180), false),
+            TurnCallWall {
+                wall: Some(secs(214)),
+                at_reserve: false,
+            }
+        );
+        for holds_change in [true, false] {
+            assert_eq!(
+                turn_call_wall(None, secs(180), holds_change),
+                TurnCallWall {
+                    wall: None,
+                    at_reserve: false,
+                }
+            );
+        }
+    }
+
+    /// r53 (2026-11-10), sympy-18211: a reasoner call kept open by keep-alives
+    /// (no item for minutes) is cut at the reserve with the reserve's own
+    /// cause, which the turn loop ends the attempt on — never the run wall's,
+    /// which a failover or retry may act on.
+    #[tokio::test]
+    async fn a_call_cut_at_the_wall_reserve_carries_the_reserve_cause() {
+        let bound = turn_call_wall(
+            Some(std::time::Duration::from_millis(1100)),
+            std::time::Duration::from_secs(1),
+            true,
+        );
+        type Item = Result<(Option<Message>, Option<ProviderUsage>), ProviderError>;
+        let held_open: crate::providers::base::MessageStream =
+            Box::pin(futures::stream::pending::<Item>());
+        let mut bounded = bound_stream_by_run_wall(held_open, bound);
+        let started = tokio::time::Instant::now();
+        let error = bounded
+            .next()
+            .await
+            .expect("one error item")
+            .expect_err("an error, not a message");
+        assert!(started.elapsed() >= std::time::Duration::from_millis(100));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "cut at the reserve, not the run's wall"
+        );
+        assert!(is_run_wall_reserve_cut(&error), "{error}");
+        assert!(!error.is_permanent(), "{error}");
+        assert!(bounded.next().await.is_none());
+
+        let never =
+            std::future::pending::<Result<crate::providers::base::MessageStream, ProviderError>>();
+        match start_within_run_wall(never, bound).await {
+            Err(error) => assert!(is_run_wall_reserve_cut(&error), "{error}"),
+            Ok(_) => panic!("a call that never starts is cut too"),
+        }
+    }
+
     #[derive(Clone, Copy)]
     enum OutcomeFirstReply {
         Failure,
@@ -6664,6 +8934,1061 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial(routing_env)]
+    async fn handled_compact_command_emits_typed_success_after_history_replacement(
+    ) -> anyhow::Result<()> {
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_ROLE_COMPACTION_PROVIDER", Some("")),
+            ("PERMAGENT_ROLE_COMPACTION_MODEL", Some("")),
+        ]);
+        let directory = tempfile::tempdir()?;
+        let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+        let mut agent = Agent::with_config(AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            GoosePlatform::GooseCli,
+        ));
+        let session = manager
+            .create_session(
+                directory.path().to_path_buf(),
+                "compact runtime outcome".to_string(),
+                crate::session::session_manager::SessionType::User,
+                GooseMode::Auto,
+            )
+            .await?;
+        manager.begin_budget_task(&session.id).await?;
+        manager
+            .add_message(
+                &session.id,
+                &Message::user().with_text("Preserve this compact fixture."),
+            )
+            .await?;
+        let provider = Arc::new(OutcomeSequenceProvider {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            first_reply: OutcomeFirstReply::Text,
+            read_path: String::new(),
+            cancel_on_failure: None,
+        });
+        agent.update_provider(provider.clone(), &session.id).await?;
+
+        let mut reply = agent
+            .reply(
+                Message::user().with_text("/compact"),
+                SessionConfig {
+                    id: session.id.clone(),
+                    schedule_id: None,
+                    max_turns: Some(1),
+                    retry_config: None,
+                },
+                None,
+            )
+            .await?;
+        let mut outcome = None;
+        let mut event_order = Vec::new();
+        while let Some(event) = reply.next().await {
+            match event? {
+                AgentEvent::Message(message) if message.role == rmcp::model::Role::User => {
+                    event_order.push("user")
+                }
+                AgentEvent::Message(message) if message.role == rmcp::model::Role::Assistant => {
+                    event_order.push("assistant")
+                }
+                AgentEvent::HistoryReplaced(_) => event_order.push("history_replaced"),
+                AgentEvent::RuntimeOutcome(observed) => {
+                    event_order.push("outcome");
+                    outcome = Some(observed);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            event_order,
+            ["user", "assistant", "history_replaced", "outcome"]
+        );
+        assert_eq!(outcome, Some(AgentRuntimeOutcome::Succeeded));
+        assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let saved = manager.get_session(&session.id, true).await?;
+        let saved_conversation = saved
+            .conversation
+            .expect("compacted conversation persisted");
+        assert!(
+            saved_conversation.messages().iter().any(|message| {
+                message.content.iter().any(|content| {
+                    matches!(
+                        content,
+                        MessageContent::Text(text) if text.text.contains("Recovered successfully.")
+                    )
+                })
+            }),
+            "persisted compact summary should contain the provider's summary text"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(routing_env)]
+    async fn invalid_compaction_pin_emits_failure_without_replacing_history() -> anyhow::Result<()>
+    {
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_ROLE_COMPACTION_PROVIDER", Some("cursor-agent")),
+            (
+                "PERMAGENT_ROLE_COMPACTION_MODEL",
+                Some("not-the-current-model"),
+            ),
+        ]);
+        let directory = tempfile::tempdir()?;
+        let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+        let mut agent = Agent::with_config(AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            GoosePlatform::GooseCli,
+        ));
+        let session = manager
+            .create_session(
+                directory.path().to_path_buf(),
+                "invalid compaction pin outcome".to_string(),
+                crate::session::session_manager::SessionType::User,
+                GooseMode::Auto,
+            )
+            .await?;
+        manager.begin_budget_task(&session.id).await?;
+        manager
+            .add_message(
+                &session.id,
+                &Message::user().with_text("Original history marker."),
+            )
+            .await?;
+        let provider = Arc::new(OutcomeSequenceProvider {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            first_reply: OutcomeFirstReply::Text,
+            read_path: String::new(),
+            cancel_on_failure: None,
+        });
+        agent.update_provider(provider.clone(), &session.id).await?;
+        let before = manager
+            .get_session(&session.id, true)
+            .await?
+            .conversation
+            .unwrap();
+
+        let mut reply = agent
+            .reply(
+                Message::user().with_text("/compact"),
+                SessionConfig {
+                    id: session.id.clone(),
+                    schedule_id: None,
+                    max_turns: Some(1),
+                    retry_config: None,
+                },
+                None,
+            )
+            .await?;
+        let mut outcome = None;
+        let mut history_replaced = false;
+        while let Some(event) = reply.next().await {
+            match event? {
+                AgentEvent::RuntimeOutcome(observed) => outcome = Some(observed),
+                AgentEvent::HistoryReplaced(_) => history_replaced = true,
+                _ => {}
+            }
+        }
+        assert_eq!(outcome, Some(AgentRuntimeOutcome::Failed));
+        assert!(
+            !history_replaced,
+            "failed pinned compaction must not publish replacement history"
+        );
+        assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let after = manager
+            .get_session(&session.id, true)
+            .await?
+            .conversation
+            .unwrap();
+        assert_eq!(after.messages(), before.messages());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn assistant_text_command_error_does_not_emit_success_outcome() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+        let mut agent = Agent::with_config(AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            GoosePlatform::GooseCli,
+        ));
+        let session = manager
+            .create_session(
+                directory.path().to_path_buf(),
+                "assistant command error outcome".to_string(),
+                crate::session::session_manager::SessionType::User,
+                GooseMode::Auto,
+            )
+            .await?;
+        let provider = Arc::new(OutcomeSequenceProvider {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            first_reply: OutcomeFirstReply::Text,
+            read_path: String::new(),
+            cancel_on_failure: None,
+        });
+        agent.update_provider(provider.clone(), &session.id).await?;
+
+        let mut reply = agent
+            .reply(
+                Message::user().with_text("/prompts extension-that-does-not-exist"),
+                SessionConfig {
+                    id: session.id,
+                    schedule_id: None,
+                    max_turns: Some(1),
+                    retry_config: None,
+                },
+                None,
+            )
+            .await?;
+        let mut outcome = None;
+        let mut response_text = String::new();
+        while let Some(event) = reply.next().await {
+            match event? {
+                AgentEvent::RuntimeOutcome(observed) => outcome = Some(observed),
+                AgentEvent::Message(message) => {
+                    response_text.push_str(&message.as_concat_text());
+                }
+                _ => {}
+            }
+        }
+        assert!(response_text.contains("not found"), "{response_text}");
+        assert_eq!(
+            outcome, None,
+            "text-encoded command errors stay unclassified"
+        );
+        assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unknown_slash_command_does_not_short_circuit_provider_failure_outcome(
+    ) -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+        let mut agent = Agent::with_config(AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            GoosePlatform::GooseCli,
+        ));
+        let session = manager
+            .create_session(
+                directory.path().to_path_buf(),
+                "unknown command runtime outcome".to_string(),
+                crate::session::session_manager::SessionType::User,
+                GooseMode::Auto,
+            )
+            .await?;
+        manager.begin_budget_task(&session.id).await?;
+        let provider = Arc::new(OutcomeSequenceProvider {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            first_reply: OutcomeFirstReply::Failure,
+            read_path: String::new(),
+            cancel_on_failure: None,
+        });
+        agent.update_provider(provider.clone(), &session.id).await?;
+
+        let mut reply = agent
+            .reply(
+                Message::user().with_text("/not-a-real-command"),
+                SessionConfig {
+                    id: session.id,
+                    schedule_id: None,
+                    max_turns: Some(1),
+                    retry_config: None,
+                },
+                None,
+            )
+            .await?;
+        let mut outcome = None;
+        while let Some(event) = reply.next().await {
+            if let AgentEvent::RuntimeOutcome(observed) = event? {
+                outcome = Some(observed);
+            }
+        }
+        assert_eq!(outcome, Some(AgentRuntimeOutcome::Failed));
+        assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    // ── Progress-gated turn budget, end to end through `Agent::reply` ──
+    //
+    // Wired the way production wires a dispatched goal worker: a `SubAgent`
+    // session, the soft budget in `SessionConfig::max_turns`, the backstop
+    // through `set_turn_backstop`, and the real developer `read` / `write` /
+    // `shell` tools running in a temp working directory.
+
+    #[derive(Clone, Copy, Debug)]
+    enum BudgetStep {
+        /// `write` rewrites `progress.txt` with this turn's number.
+        Write,
+        /// `read` of `read{n}.txt` (distinct content per turn).
+        Read,
+        /// `shell` appends this turn's number to `shell.txt`.
+        Shell,
+        /// Plain text, no tool: the model is done.
+        Text,
+        /// The provider refuses the call with an in-band rate limit (inside
+        /// a 200 stream), which the loop re-sends to the same model.
+        RateLimitedInBand,
+        /// The provider refuses the call with a rate limit the transport
+        /// retry layer has already waited out.
+        RateLimited,
+        /// The provider refuses the call because the account has no credit.
+        CreditsExhausted,
+        /// A truncated response: one reasoning token, no text, no tool call
+        /// (2026-11-06, growth-actions-review GL-1 attempt 1).
+        ReasoningOnly,
+    }
+
+    struct BudgetScriptProvider {
+        calls: std::sync::atomic::AtomicUsize,
+        /// 1-based provider call number → what that turn does.
+        script: fn(usize) -> BudgetStep,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for BudgetScriptProvider {
+        fn get_name(&self) -> &str {
+            "turn-budget-fixture"
+        }
+        fn get_model_config(&self) -> crate::model::ModelConfig {
+            crate::model::ModelConfig::new_or_fail("gpt-5.4-mini")
+        }
+        fn cost_tier(&self) -> crate::session::CostTier {
+            crate::session::CostTier::LocalFree
+        }
+        async fn stream(
+            &self,
+            _model_config: &crate::model::ModelConfig,
+            _session_id: &str,
+            _system: &str,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> std::result::Result<crate::providers::base::MessageStream, ProviderError> {
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            let id = format!("budget-{n}");
+            let message = match (self.script)(n) {
+                BudgetStep::Write => Message::assistant().with_tool_request(
+                    &id,
+                    Ok(
+                        CallToolRequestParams::new("write").with_arguments(rmcp::object!({
+                            "path": "progress.txt",
+                            "content": format!("turn {n}\n"),
+                        })),
+                    ),
+                ),
+                BudgetStep::Read => Message::assistant().with_tool_request(
+                    &id,
+                    Ok(CallToolRequestParams::new("read")
+                        .with_arguments(rmcp::object!({"path": format!("read{n}.txt")}))),
+                ),
+                BudgetStep::Shell => Message::assistant().with_tool_request(
+                    &id,
+                    Ok(CallToolRequestParams::new("shell").with_arguments(
+                        rmcp::object!({"command": format!("echo turn {n} >> shell.txt")}),
+                    )),
+                ),
+                BudgetStep::Text => Message::assistant().with_text("Done."),
+                BudgetStep::ReasoningOnly => Message::assistant().with_thinking("The", ""),
+                BudgetStep::RateLimitedInBand => {
+                    return Err(ProviderError::RateLimitExceeded {
+                        details: format!(
+                            "{}fixture: {{\"code\":\"rate_limit_exceeded\",\"message\":\"Rate \
+                             limit reached. Please try again in 1ms.\"}}",
+                            crate::providers::errors::IN_BAND_STREAM_EVENT_MARKER
+                        ),
+                        retry_delay: Some(std::time::Duration::from_millis(1)),
+                    });
+                }
+                BudgetStep::RateLimited => {
+                    return Err(ProviderError::RateLimitExceeded {
+                        details: "fixture: tokens per minute".to_string(),
+                        retry_delay: Some(std::time::Duration::from_millis(1)),
+                    });
+                }
+                BudgetStep::CreditsExhausted => {
+                    return Err(ProviderError::CreditsExhausted {
+                        details: "fixture: credit balance too low".to_string(),
+                        top_up_url: None,
+                    });
+                }
+            };
+            Ok(crate::providers::base::stream_from_single_message(
+                message,
+                ProviderUsage::new(
+                    self.get_name().to_string(),
+                    crate::providers::base::Usage::default(),
+                ),
+            ))
+        }
+    }
+
+    #[derive(Debug)]
+    struct BudgetRun {
+        calls: usize,
+        outcome: Option<AgentRuntimeOutcome>,
+        last_assistant_text: String,
+        /// Every injected user-text message, with the provider call count
+        /// (= the turn it followed) at the moment it was yielded.
+        notices: Vec<(usize, String)>,
+        tool_errors: Vec<String>,
+        /// Provider calls the injected fallback served (0 when none).
+        failover_calls: usize,
+    }
+
+    impl BudgetRun {
+        fn notices_containing(&self, needle: &str) -> Vec<&(usize, String)> {
+            self.notices
+                .iter()
+                .filter(|(_, text)| text.contains(needle))
+                .collect()
+        }
+    }
+
+    /// `work_dir` gets `read1.txt` … `read20.txt` with distinct contents.
+    async fn run_budget_fixture(
+        script: fn(usize) -> BudgetStep,
+        max_turns: u32,
+        backstop: Option<u32>,
+        work_dir: &std::path::Path,
+    ) -> anyhow::Result<BudgetRun> {
+        run_budget_fixture_with_failover(script, None, max_turns, backstop, work_dir).await
+    }
+
+    /// As [`run_budget_fixture`], with a configured fallback model that
+    /// follows `failover` once the primary is refused permanently.
+    async fn run_budget_fixture_with_failover(
+        script: fn(usize) -> BudgetStep,
+        failover: Option<fn(usize) -> BudgetStep>,
+        max_turns: u32,
+        backstop: Option<u32>,
+        work_dir: &std::path::Path,
+    ) -> anyhow::Result<BudgetRun> {
+        for n in 1..=20 {
+            std::fs::write(
+                work_dir.join(format!("read{n}.txt")),
+                format!("content {n}\n"),
+            )?;
+        }
+        let data_dir = tempfile::tempdir()?;
+        let manager = Arc::new(SessionManager::new(data_dir.path().to_path_buf()));
+        let mut agent = Agent::with_config(AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            GoosePlatform::GooseCli,
+        ));
+        agent.set_headless(true);
+        let session = manager
+            .create_session(
+                work_dir.to_path_buf(),
+                "turn budget fixture".to_string(),
+                crate::session::session_manager::SessionType::SubAgent,
+                GooseMode::Auto,
+            )
+            .await?;
+        let task_message = Message::user().with_text("Make the change.");
+        // Worker sessions inherit identity in production. This standalone
+        // fixture must establish the same durable task boundary.
+        manager
+            .begin_budget_task_with_contract(&session.id, &task_message)
+            .await?;
+        agent
+            .add_extension(
+                ExtensionConfig::Builtin {
+                    name: "developer".to_string(),
+                    description: String::new(),
+                    display_name: None,
+                    timeout: None,
+                    bundled: None,
+                    available_tools: vec![
+                        "read".to_string(),
+                        "write".to_string(),
+                        "shell".to_string(),
+                    ],
+                },
+                &session.id,
+            )
+            .await?;
+        let provider = Arc::new(BudgetScriptProvider {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            script,
+        });
+        agent.update_provider(provider.clone(), &session.id).await?;
+        let failover_provider = failover.map(|script| {
+            Arc::new(BudgetScriptProvider {
+                calls: std::sync::atomic::AtomicUsize::new(0),
+                script,
+            })
+        });
+        if let Some(fallback) = failover_provider.clone() {
+            let fallback: Arc<dyn Provider> = fallback;
+            *agent.test_failover.lock().await = Some((
+                crate::cost_router::role_map::RoleModel {
+                    provider: "turn-budget-fixture".to_string(),
+                    model: "fallback-model".to_string(),
+                },
+                fallback,
+            ));
+        }
+        agent.after_turn_manager = crate::after_turn::AfterTurnManager::new();
+        if backstop.is_some() {
+            agent.set_turn_backstop(backstop);
+        }
+        let mut reply = agent
+            .reply(
+                task_message,
+                SessionConfig {
+                    id: session.id,
+                    schedule_id: None,
+                    max_turns: Some(max_turns),
+                    retry_config: None,
+                },
+                None,
+            )
+            .await?;
+        let mut run = BudgetRun {
+            calls: 0,
+            outcome: None,
+            last_assistant_text: String::new(),
+            notices: Vec::new(),
+            tool_errors: Vec::new(),
+            failover_calls: 0,
+        };
+        while let Some(event) = reply.next().await {
+            match event? {
+                AgentEvent::RuntimeOutcome(observed) => run.outcome = Some(observed),
+                AgentEvent::Message(message) => {
+                    let text = message.as_concat_text();
+                    if message.role == rmcp::model::Role::User && !text.is_empty() {
+                        run.notices.push((
+                            provider.calls.load(std::sync::atomic::Ordering::SeqCst),
+                            text,
+                        ));
+                    } else if message.role == rmcp::model::Role::Assistant && !text.is_empty() {
+                        run.last_assistant_text = text;
+                    }
+                    for content in &message.content {
+                        if let MessageContent::ToolResponse(response) = content {
+                            if !response
+                                .tool_result
+                                .as_ref()
+                                .is_ok_and(|result| !result.is_error.unwrap_or(false))
+                            {
+                                run.tool_errors.push(format!("{:?}", response.tool_result));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        run.calls = provider.calls.load(std::sync::atomic::Ordering::SeqCst);
+        run.failover_calls = failover_provider.map_or(0, |fallback| {
+            fallback.calls.load(std::sync::atomic::Ordering::SeqCst)
+        });
+        Ok(run)
+    }
+
+    const EXTENSION_NOTICE_MARK: &str = "You are making progress, so you may continue";
+    const FIRST_EDIT_NOTICE_MARK: &str = "make the first edit now";
+
+    fn git_fixture(dir: &std::path::Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    fn init_git_fixture(dir: &std::path::Path) {
+        git_fixture(dir, &["init", "-q"]);
+        std::fs::write(dir.join("tracked.txt"), "base\n").unwrap();
+        git_fixture(dir, &["add", "-A"]);
+        git_fixture(dir, &["commit", "-q", "-m", "base"]);
+    }
+
+    /// (a) A worker that edits every turn is extended past its soft budget
+    /// and stopped only at the backstop, as the cap stops a run today.
+    #[tokio::test]
+    async fn turn_budget_progressing_worker_is_extended_to_the_backstop() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(|_| BudgetStep::Write, 3, Some(6), work.path()).await?;
+        assert!(run.tool_errors.is_empty(), "writes must succeed: {run:?}");
+        assert_eq!(
+            run.calls, 6,
+            "extended past 3, stopped at the backstop: {run:?}"
+        );
+        assert_eq!(run.last_assistant_text, MAX_TURNS_REACHED_TEXT, "{run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed));
+        assert_eq!(
+            std::fs::read_to_string(work.path().join("progress.txt"))?,
+            "turn 6\n"
+        );
+        let extensions = run.notices_containing(EXTENSION_NOTICE_MARK);
+        assert_eq!(extensions.len(), 1, "{run:?}");
+        assert_eq!(extensions[0].0, 3, "injected at the soft-budget check");
+        assert!(extensions[0].1.starts_with("You have used 3 turns."));
+        assert!(extensions[0]
+            .1
+            .contains("continue to turn 6 (hard limit 6)"));
+        let commit_now = run.notices_containing("uncommitted work is discarded");
+        assert_eq!(commit_now.len(), 1, "{run:?}");
+        assert!(commit_now[0].0 >= 6 - 3, "within 3 turns of the backstop");
+        assert!(commit_now[0].1.starts_with("3 actions remain."));
+        Ok(())
+    }
+
+    /// (b) A worker that only reads stops at its soft budget as stalled.
+    #[tokio::test]
+    async fn turn_budget_stalled_worker_stops_at_the_soft_budget() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(|_| BudgetStep::Read, 3, Some(6), work.path()).await?;
+        assert!(run.tool_errors.is_empty(), "reads must succeed: {run:?}");
+        assert_eq!(run.calls, 3, "{run:?}");
+        assert_eq!(run.last_assistant_text, MAX_TURNS_STALLED_TEXT, "{run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed));
+        assert!(run.notices_containing(EXTENSION_NOTICE_MARK).is_empty());
+        Ok(())
+    }
+
+    /// (c) Without a backstop the explicit limit is hard: today's behaviour.
+    #[tokio::test]
+    async fn turn_budget_explicit_limit_is_hard() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(|_| BudgetStep::Write, 3, None, work.path()).await?;
+        assert!(run.tool_errors.is_empty(), "{run:?}");
+        assert_eq!(run.calls, 3, "{run:?}");
+        assert_eq!(run.last_assistant_text, MAX_TURNS_REACHED_TEXT);
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed));
+        assert!(run.notices_containing(EXTENSION_NOTICE_MARK).is_empty());
+        assert!(run.notices_containing(FIRST_EDIT_NOTICE_MARK).is_empty());
+        Ok(())
+    }
+
+    /// (d) The first-edit nudge fires once, at turn 8, only without an edit.
+    #[tokio::test]
+    async fn turn_budget_first_edit_nudge_fires_once_at_turn_8() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(
+            |n| {
+                if n <= 9 {
+                    BudgetStep::Read
+                } else {
+                    BudgetStep::Text
+                }
+            },
+            12,
+            Some(20),
+            work.path(),
+        )
+        .await?;
+        assert!(run.tool_errors.is_empty(), "{run:?}");
+        assert_eq!(run.calls, 10, "{run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Succeeded));
+        let nudges = run.notices_containing(FIRST_EDIT_NOTICE_MARK);
+        assert_eq!(nudges.len(), 1, "{run:?}");
+        assert_eq!(nudges[0].0, 8, "after turn 8");
+        assert!(nudges[0].1.starts_with("You have used 8 turns"));
+
+        let edited = tempfile::tempdir()?;
+        let run = run_budget_fixture(
+            |n| match n {
+                2 => BudgetStep::Write,
+                n if n <= 9 => BudgetStep::Read,
+                _ => BudgetStep::Text,
+            },
+            12,
+            Some(20),
+            edited.path(),
+        )
+        .await?;
+        assert!(run.tool_errors.is_empty(), "{run:?}");
+        assert_eq!(run.calls, 10, "{run:?}");
+        assert!(run.notices_containing(FIRST_EDIT_NOTICE_MARK).is_empty());
+        Ok(())
+    }
+
+    /// (e) A worker that changes the worktree only through the shell is seen
+    /// progressing through the git fingerprint, including in a last block
+    /// shorter than the window, and ends at the backstop as `turn_cap`.
+    #[tokio::test]
+    async fn turn_budget_shell_only_progress_is_extended() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        init_git_fixture(work.path());
+        let run = run_budget_fixture(|_| BudgetStep::Shell, 7, Some(9), work.path()).await?;
+        assert!(run.tool_errors.is_empty(), "shell must succeed: {run:?}");
+        assert_eq!(run.calls, 9, "{run:?}");
+        assert_eq!(run.last_assistant_text, MAX_TURNS_REACHED_TEXT, "{run:?}");
+        let extensions = run.notices_containing(EXTENSION_NOTICE_MARK);
+        assert_eq!(extensions.len(), 1, "{run:?}");
+        assert!(extensions[0]
+            .1
+            .contains("continue to turn 9 (hard limit 9)"));
+        Ok(())
+    }
+
+    /// N2 (B0 run 2026-09-29, worker `20260929_3`): the call at the
+    /// soft-budget boundary is rate-limited and re-sent; the retry edits. The
+    /// turn-3 decision must be taken on the retry's real turn — extended, not
+    /// stalled — and the failed call is not a turn.
+    #[tokio::test]
+    async fn turn_budget_rate_limited_call_at_the_boundary_is_judged_on_its_retry(
+    ) -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(
+            |n| match n {
+                1 | 2 => BudgetStep::Read,
+                3 => BudgetStep::RateLimitedInBand,
+                _ => BudgetStep::Write,
+            },
+            3,
+            Some(6),
+            work.path(),
+        )
+        .await?;
+        assert!(run.tool_errors.is_empty(), "{run:?}");
+        assert_eq!(
+            run.last_assistant_text, MAX_TURNS_REACHED_TEXT,
+            "extended to the backstop, never stalled: {run:?}"
+        );
+        assert_eq!(
+            run.calls, 7,
+            "6 turns plus the one refused call, which is not a turn: {run:?}"
+        );
+        let extensions = run.notices_containing(EXTENSION_NOTICE_MARK);
+        assert_eq!(extensions.len(), 1, "{run:?}");
+        assert_eq!(
+            extensions[0].0, 4,
+            "decided after the retry (call 4), not the refused call 3"
+        );
+        assert!(extensions[0].1.starts_with("You have used 3 turns."));
+        assert_eq!(
+            std::fs::read_to_string(work.path().join("progress.txt"))?,
+            "turn 7\n"
+        );
+        Ok(())
+    }
+
+    /// N2: a re-sent iteration advances no turn counter and fires no nudge:
+    /// the first-edit nudge lands after the retry that is turn 8.
+    #[tokio::test]
+    async fn turn_budget_resent_iteration_fires_no_nudge() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(
+            |n| match n {
+                8 => BudgetStep::RateLimitedInBand,
+                n if n <= 9 => BudgetStep::Read,
+                _ => BudgetStep::Text,
+            },
+            12,
+            Some(20),
+            work.path(),
+        )
+        .await?;
+        assert!(run.tool_errors.is_empty(), "{run:?}");
+        assert_eq!(run.calls, 10, "{run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Succeeded));
+        let nudges = run.notices_containing(FIRST_EDIT_NOTICE_MARK);
+        assert_eq!(nudges.len(), 1, "{run:?}");
+        assert_eq!(nudges[0].0, 9, "after the retry, not the refused call 8");
+        assert!(nudges[0].1.starts_with("You have used 8 turns"));
+        Ok(())
+    }
+
+    /// N3 (B0 run 2026-09-29, coordinator `20260929_1`): three provider
+    /// refusals in a row are not three empty model turns. No "Continue"
+    /// nudge is injected, the run does not end, and they cost no turns.
+    #[tokio::test]
+    async fn provider_refusals_in_a_row_are_not_empty_turns() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(
+            |n| match n {
+                1..=3 => BudgetStep::RateLimited,
+                4 => BudgetStep::Write,
+                _ => BudgetStep::Text,
+            },
+            3,
+            None,
+            work.path(),
+        )
+        .await?;
+        assert!(run.tool_errors.is_empty(), "{run:?}");
+        assert!(
+            run.notices_containing("Continue: take the next concrete step")
+                .is_empty(),
+            "a refusal is never answered with the empty-turn nudge: {run:?}"
+        );
+        assert!(run
+            .notices_containing("Your last response ran out")
+            .is_empty());
+        assert_eq!(
+            run.calls, 5,
+            "3 refusals re-sent, then 2 real turns: {run:?}"
+        );
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Succeeded), "{run:?}");
+        assert_eq!(run.last_assistant_text, "Done.");
+        assert_eq!(
+            std::fs::read_to_string(work.path().join("progress.txt"))?,
+            "turn 4\n"
+        );
+        Ok(())
+    }
+
+    /// H3 (2026-11-06, growth-actions-review GL-1 attempt 1): one truncated
+    /// response (`thinking: "The"`, no text, no tool call) is re-sent as the
+    /// same request. It is not a turn, gets no "Continue" nudge, and the run
+    /// carries on and finishes.
+    #[tokio::test]
+    async fn h3_a_truncated_response_is_resent_and_is_not_a_turn() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(
+            |n| match n {
+                1 => BudgetStep::Read,
+                2 => BudgetStep::ReasoningOnly,
+                3 => BudgetStep::Write,
+                _ => BudgetStep::Text,
+            },
+            3,
+            None,
+            work.path(),
+        )
+        .await?;
+        assert!(run.tool_errors.is_empty(), "{run:?}");
+        assert_eq!(run.calls, 4, "3 turns plus one re-send: {run:?}");
+        assert!(
+            run.notices_containing("Continue: take the next concrete step")
+                .is_empty(),
+            "{run:?}"
+        );
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Succeeded), "{run:?}");
+        assert_eq!(run.last_assistant_text, "Done.");
+        assert_eq!(
+            std::fs::read_to_string(work.path().join("progress.txt"))?,
+            "turn 3\n"
+        );
+        Ok(())
+    }
+
+    /// H3: two truncated responses in a row are both re-sent (the bound is
+    /// two), and neither costs a turn against a 2-turn cap.
+    #[tokio::test]
+    async fn h3_two_truncated_responses_are_resent_within_the_bound() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(
+            |n| match n {
+                1 | 2 => BudgetStep::ReasoningOnly,
+                3 => BudgetStep::Write,
+                _ => BudgetStep::Text,
+            },
+            2,
+            None,
+            work.path(),
+        )
+        .await?;
+        assert!(run.tool_errors.is_empty(), "{run:?}");
+        assert_eq!(run.calls, 4, "{run:?}");
+        // The only notice is the 2-turn cap's countdown after the first counted
+        // turn (call 3). It says one action remains, so neither re-send cost a
+        // turn, and no truncation nudge was injected.
+        assert_eq!(run.notices.len(), 1, "{run:?}");
+        assert_eq!(run.notices[0].0, 3, "{run:?}");
+        assert!(run.notices[0].1.starts_with("1 action remains."), "{run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Succeeded), "{run:?}");
+        Ok(())
+    }
+
+    /// H3: a provider that only ever returns truncated responses is re-sent
+    /// twice, then gets the two existing continuations, then the run ends
+    /// as a failure that names the cause — bounded, never silent.
+    #[tokio::test]
+    async fn h3_endless_truncated_responses_fail_with_a_stated_cause() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture(|_| BudgetStep::ReasoningOnly, 10, None, work.path()).await?;
+        assert_eq!(
+            run.calls, 5,
+            "2 re-sends + 1 judged turn + 2 continuations: {run:?}"
+        );
+        assert_eq!(
+            run.notices_containing("Continue: take the next concrete step")
+                .len(),
+            2,
+            "{run:?}"
+        );
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed), "{run:?}");
+        assert!(
+            run.last_assistant_text
+                .contains("provider returned an empty / truncated response"),
+            "{run:?}"
+        );
+        assert!(run.last_assistant_text.contains("5 times"), "{run:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn h3_empty_response_retry_rule() {
+        // Empty, uncapped, under the bound: re-send.
+        assert!(should_retry_empty_response(false, false, None, 0, false));
+        assert!(should_retry_empty_response(false, false, None, 1, false));
+        // Bounded.
+        assert!(!should_retry_empty_response(
+            false,
+            false,
+            None,
+            MAX_EMPTY_RESPONSE_RETRIES,
+            false
+        ));
+        // Text or a tool call: a real turn.
+        assert!(!should_retry_empty_response(true, false, None, 0, false));
+        assert!(!should_retry_empty_response(false, true, None, 0, false));
+        // The output cap: re-sending hits the same cap; the continuation
+        // rule (which tells the model to think less) handles it.
+        assert!(!should_retry_empty_response(
+            false,
+            false,
+            Some("max_output_tokens"),
+            0,
+            false
+        ));
+        // Benchmark fences keep the exact prior behaviour.
+        assert!(!should_retry_empty_response(false, false, None, 0, true));
+        let text = empty_response_failure_text(2, 2, Some("max_output_tokens"));
+        assert!(text.contains("5 times"), "{text}");
+        assert!(text.contains("max_output_tokens"), "{text}");
+    }
+
+    /// W2 (B0 run 2026-09-29): the provider refuses every call for billing
+    /// with no fallback. The run ends at once: one call, no empty-turn
+    /// "Continue", a failed outcome, and the refusal recorded for the CLI.
+    #[tokio::test]
+    async fn w2_billing_refusal_without_fallback_ends_the_run_at_once() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run =
+            run_budget_fixture(|_| BudgetStep::CreditsExhausted, 3, None, work.path()).await?;
+        assert_eq!(run.calls, 1, "never re-sent: {run:?}");
+        assert!(run.notices.is_empty(), "no Continue or nag text: {run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed), "{run:?}");
+        // The process-global keeps the first refusal, so another test in
+        // this binary may have recorded it; the class is what this asserts.
+        let refusal = crate::providers::refusal::terminal_refusal().expect("recorded");
+        assert!(refusal.class.is_terminal());
+        Ok(())
+    }
+
+    /// W2: with a fallback configured the existing fallback serves the turn.
+    #[tokio::test]
+    async fn w2_billing_refusal_with_a_fallback_takes_the_fallback_path() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let run = run_budget_fixture_with_failover(
+            |_| BudgetStep::CreditsExhausted,
+            Some(|_| BudgetStep::Text),
+            3,
+            None,
+            work.path(),
+        )
+        .await?;
+        assert_eq!(run.calls, 1, "{run:?}");
+        assert_eq!(run.failover_calls, 1, "{run:?}");
+        assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Succeeded), "{run:?}");
+        assert_eq!(run.last_assistant_text, "Done.");
+        Ok(())
+    }
+
+    #[test]
+    fn only_an_iteration_the_model_replied_in_is_a_turn() {
+        assert!(model_replied(false, false, false, false));
+        assert!(!model_replied(true, false, false, false));
+        assert!(!model_replied(false, true, false, false));
+        assert!(!model_replied(false, false, true, false));
+        assert!(!model_replied(false, false, false, true));
+    }
+
+    #[test]
+    fn a_refusal_suspends_a_coordinator_on_its_workers_and_never_ends_a_headless_run_early() {
+        let patience = std::time::Duration::from_secs(600);
+        let early = std::time::Duration::from_secs(5);
+        assert_eq!(
+            next_step_after_refusal(true, true, early, patience),
+            RefusalStep::SuspendOnWorkers
+        );
+        assert_eq!(
+            next_step_after_refusal(true, true, patience * 2, patience),
+            RefusalStep::SuspendOnWorkers,
+            "a running worker is waited on whatever the refusal streak"
+        );
+        assert_eq!(
+            next_step_after_refusal(true, false, early, patience),
+            RefusalStep::Resend
+        );
+        assert_eq!(
+            next_step_after_refusal(true, false, patience, patience),
+            RefusalStep::EndReply,
+            "bounded: a provider that never recovers ends the reply"
+        );
+        assert_eq!(
+            next_step_after_refusal(false, true, early, patience),
+            RefusalStep::EndReply,
+            "interactive: the notice asked the person to resend"
+        );
+    }
+
+    #[tokio::test]
+    async fn worktree_fingerprint_sees_edits_untracked_files_and_commits() {
+        let work = tempfile::tempdir().unwrap();
+        let dir = work.path();
+        assert_eq!(worktree_fingerprint(dir).await, None, "not a repository");
+        init_git_fixture(dir);
+        let base = worktree_fingerprint(dir).await.expect("a repository");
+        assert_eq!(worktree_fingerprint(dir).await, Some(base), "stable");
+
+        std::fs::write(dir.join("tracked.txt"), "edited\n").unwrap();
+        let edited = worktree_fingerprint(dir).await.unwrap();
+        assert_ne!(edited, base, "a tracked edit");
+
+        std::fs::write(dir.join("new.txt"), "one\n").unwrap();
+        let untracked = worktree_fingerprint(dir).await.unwrap();
+        assert_ne!(untracked, edited, "a new untracked file");
+        assert_eq!(worktree_fingerprint(dir).await, Some(untracked), "stable");
+
+        std::fs::write(dir.join("new.txt"), "one\ntwo\n").unwrap();
+        let rewritten = worktree_fingerprint(dir).await.unwrap();
+        assert_ne!(rewritten, untracked, "rewriting an untracked file");
+
+        git_fixture(dir, &["add", "-A"]);
+        git_fixture(dir, &["commit", "-q", "-m", "work"]);
+        let committed = worktree_fingerprint(dir).await.unwrap();
+        assert_ne!(committed, rewritten, "a commit");
+        assert_eq!(worktree_fingerprint(dir).await, Some(committed), "stable");
+    }
+
+    #[tokio::test]
     async fn headless_coordinator_hides_and_denies_worker_tools_without_narrowing_workers(
     ) -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
@@ -6702,8 +10027,8 @@ mod tests {
             .iter()
             .map(|tool| tool.name.as_ref())
             .collect();
-        assert!(coordinator_names.contains(&"read"));
-        for forbidden in ["edit", "write", "shell", "verify"] {
+        // J3: neither the implementation tools nor the code-reading ones.
+        for forbidden in ["edit", "write", "shell", "verify", "read", "tree", "search"] {
             assert!(
                 !coordinator_names.contains(&forbidden),
                 "{forbidden} was exposed"
@@ -7323,6 +10648,151 @@ mod tests {
             assert!(is_inspection_only_tool("view_session"));
             assert!(!is_inspection_only_tool("orchestrator__goal_advance"));
         }
+
+        /// Suspend the way the reply loop does: two unchanged inspection
+        /// turns, so `last_snapshot` holds what the model last looked at.
+        fn suspended_on(state: GoalState) -> DispatchPollGuard {
+            let mut guard = DispatchPollGuard::default();
+            let inspect = vec!["view_session".to_string()];
+            assert!(!guard.observe_turn(&inspect, Some(snapshot(state))));
+            assert!(guard.observe_turn(&inspect, Some(snapshot(state))));
+            guard
+        }
+
+        /// 2026-09-28 (coordinator `20260928_10`): with its worker parked
+        /// in Review the coordinator was woken seven times with the same
+        /// "status changed … review" notice. A wait that ends on the state
+        /// the model was last told is not a change: still running → wait on
+        /// silently; settled and already told → end the reply.
+        #[test]
+        fn an_unchanged_state_is_never_notified_twice() {
+            let mut guard = suspended_on(GoalState::InProgress);
+            assert_eq!(
+                guard.resume_decision(&snapshot(GoalState::InProgress), false),
+                ResumeDecision::WaitAgain,
+                "still running and unchanged: no notice, no model turn"
+            );
+
+            let mut guard = suspended_on(GoalState::InProgress);
+            assert_eq!(
+                guard.resume_decision(&snapshot(GoalState::Review), true),
+                ResumeDecision::Notify { settled: true }
+            );
+            guard.record_resume();
+            let inspect = vec!["view_session".to_string()];
+            assert!(!guard.observe_turn(&inspect, Some(snapshot(GoalState::Review))));
+            assert!(guard.observe_turn(&inspect, Some(snapshot(GoalState::Review))));
+            assert_eq!(
+                guard.resume_decision(&snapshot(GoalState::Review), true),
+                ResumeDecision::EndReply,
+                "the settled facts were already delivered for this exact state"
+            );
+        }
+
+        /// A real change since the last notice is always told, and "last
+        /// notice" is what the model was TOLD — not what the wait saw first.
+        #[test]
+        fn a_real_state_change_is_notified_against_the_last_report() {
+            let mut guard = suspended_on(GoalState::Ready);
+            assert_eq!(
+                guard.resume_decision(&snapshot(GoalState::InProgress), false),
+                ResumeDecision::Notify { settled: false }
+            );
+            guard.record_resume();
+            // The model then looks again twice at InProgress and suspends;
+            // the wait still sees InProgress — the model was told that.
+            let inspect = vec!["goal_status".to_string()];
+            assert!(!guard.observe_turn(&inspect, Some(snapshot(GoalState::InProgress))));
+            assert!(guard.observe_turn(&inspect, Some(snapshot(GoalState::InProgress))));
+            assert_eq!(
+                guard.resume_decision(&snapshot(GoalState::InProgress), false),
+                ResumeDecision::WaitAgain
+            );
+            assert_eq!(
+                guard.resume_decision(&snapshot(GoalState::Complete), true),
+                ResumeDecision::Notify { settled: true }
+            );
+        }
+
+        /// A goal already settled when the model starts polling (nothing
+        /// changed since its own look) still gets the one settled notice,
+        /// once.
+        #[test]
+        fn a_goal_settled_before_the_wait_gets_the_settled_notice_once() {
+            let mut guard = suspended_on(GoalState::Review);
+            assert_eq!(
+                guard.resume_decision(&snapshot(GoalState::Review), true),
+                ResumeDecision::Notify { settled: true }
+            );
+            assert_eq!(
+                guard.resume_decision(&snapshot(GoalState::Review), true),
+                ResumeDecision::EndReply
+            );
+        }
+
+        /// After the settled notice the model gets one final turn: an
+        /// inspection-only turn on the same state ends the reply; a real
+        /// action, or a state that moved, does not.
+        #[test]
+        fn after_the_settled_notice_only_an_unchanged_inspection_ends_the_reply() {
+            let mut guard = suspended_on(GoalState::InProgress);
+            let inspect = vec!["orchestrator__view_session".to_string()];
+            let act = vec!["orchestrator__goal_advance".to_string()];
+            let review = snapshot(GoalState::Review);
+            assert!(
+                !guard.repeats_settled_state(&inspect, Some(&review)),
+                "no settled notice delivered yet"
+            );
+            assert_eq!(
+                guard.resume_decision(&review, true),
+                ResumeDecision::Notify { settled: true }
+            );
+            guard.record_resume();
+
+            assert!(guard.repeats_settled_state(&inspect, Some(&review)));
+            assert!(!guard.repeats_settled_state(&act, Some(&review)));
+            assert!(!guard.repeats_settled_state(&inspect, Some(&snapshot(GoalState::Ready))));
+            assert!(!guard.repeats_settled_state(&inspect, None));
+        }
+
+        /// D4: after the runaway-loop guard stopped an inspection loop (a
+        /// coordinator has no goal to park), the next inspection-only turn
+        /// on the same state ends the reply — with or without dispatched
+        /// goals — while a real action or a changed state does not.
+        #[test]
+        fn after_a_loop_guard_stop_an_unchanged_inspection_ends_the_reply() {
+            let inspect = vec!["orchestrator__goal_status".to_string()];
+            let act = vec!["orchestrator__goal_advance".to_string()];
+            let running = snapshot(GoalState::InProgress);
+
+            let mut guard = DispatchPollGuard::default();
+            assert!(!guard.repeats_settled_state(&inspect, Some(&running)));
+            guard.record_loop_guard_stop(Some(&running));
+            assert!(guard.repeats_settled_state(&inspect, Some(&running)));
+            assert!(!guard.repeats_settled_state(&act, Some(&running)));
+            assert!(!guard.repeats_settled_state(&inspect, Some(&snapshot(GoalState::Review))));
+
+            let mut nothing_dispatched = DispatchPollGuard::default();
+            nothing_dispatched.record_loop_guard_stop(None);
+            assert!(nothing_dispatched.repeats_settled_state(&inspect, None));
+        }
+    }
+
+    mod turn_stop_tests {
+        use super::*;
+
+        /// A stalled stop keeps the turn-cap sentence (log scanners look for
+        /// it) but is a different text, so the engine can tag it `stalled`.
+        #[test]
+        fn stalled_stop_text_shares_the_cap_sentence_but_differs() {
+            let cap = turn_stop_text(crate::after_turn::TurnStop::Cap);
+            let stalled = turn_stop_text(crate::after_turn::TurnStop::Stalled);
+            assert_eq!(cap, MAX_TURNS_REACHED_TEXT);
+            assert_ne!(cap, stalled);
+            assert!(stalled.starts_with(
+                "I've reached the maximum number of actions I can do without user input."
+            ));
+        }
     }
 
     /// `suspend_for_dispatched_goals` against a real (temp-file) SQLite pool
@@ -7340,7 +10810,7 @@ mod tests {
         /// its own fixtures and tests in orchestrator.rs; reproducing a
         /// worker that genuinely reads as "still running" here needs an
         /// execution receipt the drain checks
-        /// (`worker_session_execution_receipt_is_terminal`), and a fixture
+        /// (`classify_worker_session_attempt`), and a fixture
         /// that fakes one would prove the fake, not the behaviour. So these
         /// cover the seam this module actually owns — the decision to
         /// suspend, the cancellation contract, and the shape of what comes
@@ -7369,6 +10839,7 @@ mod tests {
                 &coordinator.id,
                 std::time::Duration::from_secs(30),
                 &Some(token),
+                &mut DispatchPollGuard::default(),
             )
             .await;
             assert!(notice.is_none(), "a cancelled wait resumes nothing");
@@ -7444,6 +10915,51 @@ mod tests {
                 stalled.contains("1 parked") && !stalled.contains("wait cap."),
                 "a genuine stall park is named as such, never as a cap park: {stalled}"
             );
+            assert!(
+                !stalled.contains("status changed"),
+                "a notice with no transitions must not claim a change: {stalled}"
+            );
+        }
+
+        /// 2026-09-28: the settled notice carries what an honest final report
+        /// needs — including that a turn-cap stop is unfinished work and that
+        /// a human review is pending — and says what happens on another look.
+        #[test]
+        fn the_settled_notice_states_each_goals_final_facts() {
+            let report = crate::agents::platform_extensions::orchestrator::DispatchedGoalReport {
+                card_id: "01a0e95a".to_string(),
+                title: "Instrument CTA visibility".to_string(),
+                state: crate::goal_state::GoalState::Review,
+                worker_session_id: Some("20260928_11".to_string()),
+                attempt_running: false,
+                attempt_end: Some("turn_cap".to_string()),
+                worktree: Some("/tmp/wt".to_string()),
+                branch: Some("goal/20260928_11".to_string()),
+                commits_ahead: Some(1),
+                head_sha: Some("abc1234".to_string()),
+                verify: Some("verify passed".to_string()),
+                review_decision_pending: true,
+                last_error: None,
+            };
+            let notice = format_settled_notice(std::slice::from_ref(&report));
+            for expected in [
+                "no dispatched worker is running",
+                "review",
+                "turn cap with work in progress",
+                "worker 20260928_11",
+                "branch goal/20260928_11",
+                "1 commit(s) ahead of baseline, head abc1234",
+                "verify: verify passed",
+                "approve_review",
+                "ends the reply",
+            ] {
+                assert!(notice.contains(expected), "missing {expected:?}: {notice}");
+            }
+            assert!(!notice.contains("status changed"), "{notice}");
+
+            let host = format_host_final_summary(&[report]);
+            assert!(host.starts_with("Ending this reply"), "{host}");
+            assert!(host.contains("turn cap with work in progress"), "{host}");
         }
 
         /// The mid-turn cap has its own key: the post-run drain's

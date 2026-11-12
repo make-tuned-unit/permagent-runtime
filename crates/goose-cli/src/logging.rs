@@ -114,14 +114,34 @@ mod tests {
     use std::env;
     use tempfile::TempDir;
 
-    fn setup_temp_home() -> TempDir {
-        let temp_dir = TempDir::new().unwrap();
-        if cfg!(windows) {
-            env::set_var("USERPROFILE", temp_dir.path());
-        } else {
-            env::set_var("HOME", temp_dir.path());
+    /// A temporary home directory, and the home variable put back when it drops.
+    /// The variable used to stay pointed at the deleted directory for the rest of
+    /// the process, so anything a later test spawned recreated it.
+    struct TempHome {
+        _dir: TempDir,
+        var: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(previous) => env::set_var(self.var, previous),
+                None => env::remove_var(self.var),
+            }
         }
-        temp_dir
+    }
+
+    fn setup_temp_home() -> TempHome {
+        let dir = TempDir::new().unwrap();
+        let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let previous = env::var_os(var);
+        env::set_var(var, dir.path());
+        TempHome {
+            _dir: dir,
+            var,
+            previous,
+        }
     }
 
     #[test]

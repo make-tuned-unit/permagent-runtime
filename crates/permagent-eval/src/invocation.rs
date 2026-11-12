@@ -30,6 +30,10 @@
 //!   database so the whole ledger is exactly this run (parent + any sub-agents),
 //!   with no cross-run contamination.
 //! - `GOOSE_MODE=auto` — unattended tool execution (headless can't confirm).
+//! - `PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS=600` — a forgotten shell timeout
+//!   cannot consume the whole unattended task window.
+//! - `PERMAGENT_RETAIN_REQUEST_LOGS=1` — preserve request evidence in this
+//!   task's isolated data root instead of rotating away earlier worker calls.
 //! - `PERMAGENT_DISABLE_KEYRING=1` — read provider secrets from the environment
 //!   instead of blocking on the OS keychain. Set UNLESS the invocation was built
 //!   with `use_keyring: true` (`--use-keyring`), in which case this var is left
@@ -69,15 +73,26 @@ use std::path::{Path, PathBuf};
 ///   which would silently redirect "native" routing to the operator's model.
 /// - `PERMAGENT_BUDGET_*` — session/task budget gates, which could abort or
 ///   degrade an eval run mid-task and skew pass-rate.
+/// - `PERMAGENT_ROLE_WORKER_ESCALATION_*` (AR1) — the escalation worker. A run
+///   escalates a goal's final attempt only when its TIER says so
+///   ([`Tier::escalation_env`], set on top of this scrub); an operator's shell
+///   export must not switch it on for a run that did not ask.
 ///
+/// `PERMAGENT_REVIEW_PIN_STRICT` is also scrubbed by exact name: an ambient
+/// export must not silently turn cross-family review into self-review. A
+/// deliberate strict-review experiment can set it through the arm's env.
 /// Everything else (notably provider API keys) is inherited on purpose.
-pub const SCRUBBED_ENV_PREFIXES: [&str; 3] =
-    ["PERMAGENT_PACK_", "PERMAGENT_CHEAP_", "PERMAGENT_BUDGET_"];
+pub const SCRUBBED_ENV_PREFIXES: [&str; 4] = [
+    "PERMAGENT_PACK_",
+    "PERMAGENT_CHEAP_",
+    "PERMAGENT_BUDGET_",
+    "PERMAGENT_ROLE_WORKER_ESCALATION_",
+];
 
 /// True when `name` is a router-family variable that must not leak from the
 /// operator's environment into a child run (see [`SCRUBBED_ENV_PREFIXES`]).
 pub fn is_scrubbed_env(name: &str) -> bool {
-    SCRUBBED_ENV_PREFIXES
+    name == "PERMAGENT_REVIEW_PIN_STRICT" || SCRUBBED_ENV_PREFIXES
         .iter()
         .any(|prefix| name.starts_with(prefix))
 }
@@ -183,6 +198,8 @@ pub fn build_invocation(
             data_root.to_string_lossy().into_owned(),
         ),
         ("GOOSE_MODE".to_string(), "auto".to_string()),
+        ("PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS".to_string(), "600".to_string()),
+        ("PERMAGENT_RETAIN_REQUEST_LOGS".to_string(), "1".to_string()),
     ];
     let mut unset_envs: Vec<String> = Vec::new();
     if use_keyring {
@@ -191,6 +208,8 @@ pub fn build_invocation(
         envs.push(("PERMAGENT_DISABLE_KEYRING".to_string(), "1".to_string()));
     }
     envs.extend(tier.pack_env());
+    // AR1: the escalation worker, only when the tier names one.
+    envs.extend(tier.escalation_env());
 
     Invocation {
         program: permagent_bin.to_string(),
@@ -221,6 +240,15 @@ pub fn build_invocation(
 /// prompt's trailing blank lines are never semantically meaningful to the
 /// agent.
 ///
+/// The whole prompt is also wrapped in a minijinja `{% raw %}` region (see
+/// [`wrap_in_raw`]). Recipes are minijinja templates, so without it the task
+/// text is parsed as template source: benchmark b18/b19 (django__django-12262)
+/// died before the first model call on `{% hello greeting='hi' %}` in the issue
+/// text. The `{% raw %}` opener sits on the prompt's first line and the
+/// `{% endraw %}` closer on its last, so no newline is added and the prompt
+/// reaches the model byte-for-byte; a leading-space first line also no longer
+/// trips YAML's block-indentation auto-detection.
+///
 /// `title` (and every other key) is left completely untouched: this only
 /// ever adds or replaces the `prompt:` key. That matters beyond cosmetics —
 /// `is_coding_harness_recipe` gates repo-map injection on an EXACT title
@@ -236,7 +264,7 @@ pub fn recipe_with_prompt(base_recipe_yaml: &str, prompt: &str) -> String {
 
     let trimmed_prompt = prompt.trim_end_matches('\n');
     if !trimmed_prompt.is_empty() {
-        for line in trimmed_prompt.split('\n') {
+        for line in wrap_in_raw(trimmed_prompt).split('\n') {
             if line.is_empty() {
                 // A blank line inside the block scalar.
                 out.push('\n');
@@ -248,6 +276,26 @@ pub fn recipe_with_prompt(base_recipe_yaml: &str, prompt: &str) -> String {
         }
     }
     out
+}
+
+/// Wrap `text` in `{% raw %}…{% endraw %}`. A literal `{% endraw %}` (in any
+/// whitespace-control spelling) inside `text` would close the region early, so
+/// each is emitted as a string expression between a closed and a re-opened raw
+/// block — the standard Jinja trick. Mirrors `wrap_in_raw` in the `permagent`
+/// crate's `recipe::template_recipe`; duplicated because that crate depends on
+/// this one (a dependency back would be cyclic).
+fn wrap_in_raw(text: &str) -> String {
+    let endraw_re = regex::Regex::new(r"\{%[-+]?\s*endraw\s*[-+]?%\}").unwrap();
+    let body = endraw_re.replace_all(text, |caps: &regex::Captures| {
+        // Break only the literal tag's opening `{%` with a quoted two-character
+        // expression (no delimiters inside the string), then reopen raw for the
+        // rest of the tag — the same splice `template_recipe::wrap_in_raw` emits.
+        format!(
+            "{{% endraw %}}{{{{ \"{{%\" }}}}{{% raw %}}{}",
+            &caps[0][2..]
+        )
+    });
+    format!("{{% raw %}}{body}{{% endraw %}}")
 }
 
 /// Remove a top-level `"{key}:"` line — and, if present, its indented or
@@ -322,6 +370,8 @@ mod tests {
         );
         assert_eq!(inv.program, "permagent");
         assert_eq!(inv.cwd, PathBuf::from("/tmp/work"));
+        assert_eq!(inv.env("PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS"), Some("600"));
+        assert_eq!(inv.env("PERMAGENT_RETAIN_REQUEST_LOGS"), Some("1"));
 
         // recipe / provider / model all present and paired; the PROMPT is not
         // a separate arg — it lives inside the recipe file (see
@@ -421,6 +471,54 @@ mod tests {
         assert_eq!(inv2.env("PERMAGENT_PACK_EDIT_PROVIDER"), None);
     }
 
+    /// AR1: the escalation worker reaches the harness only through the tier,
+    /// and an ambient copy in the operator's shell is scrubbed.
+    #[test]
+    fn ar_escalation_worker_env_comes_from_the_tier_and_is_scrubbed_from_the_shell() {
+        let plain = build_invocation(
+            &spec(),
+            &Tier::builtin("dschat").unwrap(),
+            Path::new("/w"),
+            Path::new("/d"),
+            &recipe_path(),
+            "permagent",
+            false,
+        );
+        assert_eq!(plain.env("PERMAGENT_ROLE_WORKER_ESCALATION_PROVIDER"), None);
+        assert!(is_scrubbed_env("PERMAGENT_ROLE_WORKER_ESCALATION_MODEL"));
+        assert!(
+            !is_scrubbed_env("PERMAGENT_ROLE_EDIT_MODEL"),
+            "the other role keys are still the operator's"
+        );
+        assert!(!is_scrubbed_env("PERMAGENT_ROLE_EDIT_TEMPERATURE"));
+        assert!(!is_scrubbed_env("PERMAGENT_ROLE_ORCHESTRATE_TEMPERATURE"));
+        assert!(
+            is_scrubbed_env("PERMAGENT_ROLE_WORKER_ESCALATION_TEMPERATURE"),
+            "a sampling arm never reaches the escalation worker"
+        );
+
+        let tier = Tier::builtin("dschat")
+            .unwrap()
+            .with_escalation_worker("fake-prov", "fake-strong");
+        let inv = build_invocation(
+            &spec(),
+            &tier,
+            Path::new("/w"),
+            Path::new("/d"),
+            &recipe_path(),
+            "permagent",
+            false,
+        );
+        assert_eq!(
+            inv.env("PERMAGENT_ROLE_WORKER_ESCALATION_PROVIDER"),
+            Some("fake-prov")
+        );
+        assert_eq!(
+            inv.env("PERMAGENT_ROLE_WORKER_ESCALATION_MODEL"),
+            Some("fake-strong")
+        );
+    }
+
     #[test]
     fn max_turns_is_emitted_only_when_set() {
         let mut s = spec();
@@ -505,6 +603,7 @@ mod tests {
             "PERMAGENT_CHEAP_ANCHOR_MODEL",
             "PERMAGENT_BUDGET_TASK_HARD_USD",
             "PERMAGENT_BUDGET_SESSION_SOFT_USD",
+            "PERMAGENT_REVIEW_PIN_STRICT",
         ] {
             assert!(is_scrubbed_env(name), "{name} should be scrubbed");
         }
@@ -522,6 +621,20 @@ mod tests {
             "PERMAGENT_PLAYBOOK_ENABLED",
         ] {
             assert!(!is_scrubbed_env(name), "{name} should NOT be scrubbed");
+        }
+    }
+
+    /// Astra Q9.2: the compaction pin and the forced-compaction knob are
+    /// operator-declared arms of an identity smoke. They must reach the child
+    /// run, so no scrub prefix may sweep them.
+    #[test]
+    fn compaction_pin_and_force_knob_pass_through_the_scrub() {
+        for name in [
+            "PERMAGENT_ROLE_COMPACTION_PROVIDER",
+            "PERMAGENT_ROLE_COMPACTION_MODEL",
+            "PERMAGENT_FORCE_COMPACTION_AFTER_TURNS",
+        ] {
+            assert!(!is_scrubbed_env(name), "{name} must NOT be scrubbed");
         }
     }
 
@@ -590,13 +703,20 @@ mod tests {
         .join("\n")
     }
 
+    /// The `prompt:` value `recipe_with_prompt` produces for a prompt with no
+    /// literal `{% endraw %}` in it: the text between a raw opener and closer
+    /// (see the raw-wrapping note on `recipe_with_prompt`).
+    fn raw(prompt: &str) -> String {
+        format!("{{% raw %}}{prompt}{{% endraw %}}")
+    }
+
     #[test]
     fn recipe_with_prompt_round_trips_a_single_line_prompt() {
         let yaml = recipe_with_prompt(&base_recipe(), "build tic tac toe");
         let value: serde_yaml::Value = serde_yaml::from_str(&yaml).expect("valid yaml");
         assert_eq!(
             value["prompt"].as_str(),
-            Some("build tic tac toe"),
+            Some(raw("build tic tac toe").as_str()),
             "{yaml}"
         );
     }
@@ -609,7 +729,11 @@ mod tests {
         let prompt_key_lines = yaml.lines().filter(|l| l.starts_with("prompt:")).count();
         assert_eq!(prompt_key_lines, 1, "{yaml}");
         let value: serde_yaml::Value = serde_yaml::from_str(&yaml).expect("valid yaml");
-        assert_eq!(value["prompt"].as_str(), Some("fresh prompt"), "{yaml}");
+        assert_eq!(
+            value["prompt"].as_str(),
+            Some(raw("fresh prompt").as_str()),
+            "{yaml}"
+        );
     }
 
     #[test]
@@ -623,7 +747,11 @@ mod tests {
         assert_eq!(prompt_key_lines, 1, "{yaml}");
         assert!(yaml.contains("instructions_after: keep me"), "{yaml}");
         let value: serde_yaml::Value = serde_yaml::from_str(&yaml).expect("valid yaml");
-        assert_eq!(value["prompt"].as_str(), Some("fresh prompt"), "{yaml}");
+        assert_eq!(
+            value["prompt"].as_str(),
+            Some(raw("fresh prompt").as_str()),
+            "{yaml}"
+        );
     }
 
     #[test]
@@ -631,7 +759,11 @@ mod tests {
         let prompt = "line one\nline two\nline three";
         let yaml = recipe_with_prompt(&base_recipe(), prompt);
         let value: serde_yaml::Value = serde_yaml::from_str(&yaml).expect("valid yaml");
-        assert_eq!(value["prompt"].as_str(), Some(prompt), "{yaml}");
+        assert_eq!(
+            value["prompt"].as_str(),
+            Some(raw(prompt).as_str()),
+            "{yaml}"
+        );
     }
 
     #[test]
@@ -642,7 +774,11 @@ mod tests {
         let prompt = "context:\nfoo: bar\ndo the thing";
         let yaml = recipe_with_prompt(&base_recipe(), prompt);
         let value: serde_yaml::Value = serde_yaml::from_str(&yaml).expect("valid yaml");
-        assert_eq!(value["prompt"].as_str(), Some(prompt), "{yaml}");
+        assert_eq!(
+            value["prompt"].as_str(),
+            Some(raw(prompt).as_str()),
+            "{yaml}"
+        );
     }
 
     #[test]
@@ -661,5 +797,28 @@ mod tests {
             Some("Permagent Coding Harness"),
             "{yaml}"
         );
+    }
+
+    #[test]
+    fn recipe_with_prompt_round_trips_template_syntax_in_the_prompt() {
+        // The yaml `prompt` value is a raw-wrapped template; unwrapping it is
+        // minijinja's job, covered end to end by
+        // `recipe::template_recipe::foreign_syntax_tests` in the `permagent`
+        // crate. Here: the wrapper is the only addition, and the text is intact.
+        let prompt = "a {% hello %} b {{ not a var }} c {# c #} d {% endraw %} e";
+        let yaml = recipe_with_prompt(&base_recipe(), prompt);
+        let value: serde_yaml::Value = serde_yaml::from_str(&yaml).expect("valid yaml");
+        // The literal endraw is split so it cannot close the region early.
+        let expected = r#"{% raw %}a {% hello %} b {{ not a var }} c {# c #} d {% endraw %}{{ "{%" }}{% raw %} endraw %} e{% endraw %}"#;
+        assert_eq!(value["prompt"].as_str(), Some(expected), "{yaml}");
+    }
+
+    #[test]
+    fn recipe_with_prompt_keeps_a_leading_space_first_line_parseable() {
+        let prompt = "    indented first line\nsecond";
+        let yaml = recipe_with_prompt(&base_recipe(), prompt);
+        let value: serde_yaml::Value = serde_yaml::from_str(&yaml).expect("valid yaml");
+        let got = value["prompt"].as_str().unwrap();
+        assert!(got.contains("    indented first line\nsecond"), "{got}");
     }
 }

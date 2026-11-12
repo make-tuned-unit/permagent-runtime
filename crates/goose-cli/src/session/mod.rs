@@ -1,17 +1,21 @@
 mod brain_sync;
 mod builder;
+mod code_map_launch;
 mod completion;
 mod composer;
 mod editor;
 mod elicitation;
 mod export;
 pub(crate) mod harness_lease;
+pub(crate) mod headless_cost;
 mod input;
 mod output;
+pub mod run_outcome;
 pub(crate) mod spend_announce;
 pub mod streaming_buffer;
 mod task_execution_display;
 mod thinking;
+mod worker_wait_status;
 
 use crate::session::task_execution_display::{
     format_task_execution_notification, TASK_EXECUTION_NOTIFICATION_TYPE,
@@ -310,6 +314,11 @@ pub struct CliSession {
     /// session only. Lets other processes (the daemon's chat, a second
     /// terminal) see this run as live, and tell it apart from a dead one.
     harness_lease: Option<harness_lease::HarnessLease>,
+    /// 2026-11-06 (H1): the cap, in seconds, when the post-run drain ran it
+    /// out and stopped goals still running (`run_outcome::drain_gave_up`), so
+    /// the run's final message leads with that instead of a stopped goal's
+    /// "no candidate diff".
+    drain_gave_up_after_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -417,6 +426,29 @@ fn wants_headless_goal_drain(coding_harness: bool, cap: std::time::Duration) -> 
     coding_harness && !cap.is_zero()
 }
 
+/// Lane Q3: the terminal hung up. Writes to it now fail, and `print!` panics
+/// on a failed write — the composer's once-a-second repaint would take the
+/// process down in the middle of saving the workers' work. Point the standard
+/// descriptors at `/dev/null` first.
+#[cfg(unix)]
+fn detach_from_closed_terminal() {
+    use std::os::fd::AsRawFd;
+    let Ok(null) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/null")
+    else {
+        return;
+    };
+    for target in [libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+        // SAFETY: `null` is an open descriptor for the whole call, and dup2
+        // onto a standard descriptor only replaces what it points at.
+        unsafe {
+            libc::dup2(null.as_raw_fd(), target);
+        }
+    }
+}
+
 /// The reply stream reports provider failures as a typed terminal event even
 /// when reading the stream itself returned `Ok(())`. Only headless callers
 /// turn that event into a process failure; interactive sessions keep their
@@ -473,6 +505,7 @@ impl CliSession {
             recall_installed: false,
             memory_scope,
             harness_lease: None,
+            drain_gave_up_after_secs: None,
         }
     }
 
@@ -503,6 +536,110 @@ impl CliSession {
         if let Some(lease) = self.harness_lease.as_ref() {
             lease.finish(exit_status).await;
         }
+    }
+
+    /// Lane Q3 (user run 2026-09-29): the interactive session is ending with
+    /// goals it dispatched still running. Stop each worker, checkpoint its work
+    /// onto its goal branch, record `cancelled_by_user`, park the goal
+    /// resumably, and print what was saved and how to resume. The process used
+    /// to exit with the worker's new file uncommitted and the goal stuck
+    /// `in_progress`. One query and nothing printed when nothing is running.
+    async fn stop_dispatched_goals_at_exit(&self) {
+        if !self.coding_harness {
+            return;
+        }
+        let Ok(pool) = self.agent.config.session_manager.pool_clone().await else {
+            return;
+        };
+        match permagent::agents::platform_extensions::orchestrator::stop_dispatched_goals_for_cancel(
+            &pool,
+            &self.session_id,
+            permagent::agents::platform_extensions::orchestrator::INTERACTIVE_CANCEL_STOP_GRACE,
+        )
+        .await
+        {
+            Ok(reports) => {
+                for line in run_outcome::cancel_summary_lines(&reports) {
+                    println!("  {line}");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not stop the session's running goals at exit");
+            }
+        }
+    }
+
+    /// Lane Q3: after an interrupt, how many dispatched goals keep running and
+    /// what leaving the session does to them. `None` when none is running.
+    async fn background_workers_notice(&self) -> Option<String> {
+        let pool = self.agent.config.session_manager.pool_clone().await.ok()?;
+        let activity =
+            permagent::agents::platform_extensions::orchestrator::dispatched_worker_activity(
+                &pool,
+                &self.session_id,
+            )
+            .await
+            .ok()?;
+        run_outcome::background_workers_line(
+            activity
+                .iter()
+                .filter(|goal| goal.state == permagent::goal_state::GoalState::InProgress)
+                .count(),
+        )
+    }
+
+    /// Lane Q3: a closed terminal (SIGHUP) or a kill (SIGTERM) ended an
+    /// interactive harness process on the spot, its workers' work uncommitted.
+    /// This watcher runs the same stop-and-save as leaving the session, prints
+    /// the block to stderr when a terminal is still there, marks the lease and
+    /// exits. Aborted when the returned handle drops (the session ended by
+    /// itself). `None` for a non-harness session.
+    #[cfg(unix)]
+    fn spawn_exit_signal_watch(&self) -> Option<AbortOnDropHandle<()>> {
+        use tokio::signal::unix::{signal, SignalKind};
+        if !self.coding_harness {
+            return None;
+        }
+        let mut hangup = signal(SignalKind::hangup()).ok()?;
+        let mut terminate = signal(SignalKind::terminate()).ok()?;
+        let session_manager = self.agent.config.session_manager.clone();
+        let session_id = self.session_id.clone();
+        let lease = self.harness_lease.clone();
+        Some(AbortOnDropHandle::new(tokio::spawn(async move {
+            let hung_up = tokio::select! {
+                _ = hangup.recv() => true,
+                _ = terminate.recv() => false,
+            };
+            if hung_up {
+                detach_from_closed_terminal();
+            }
+            let lines = match session_manager.pool_clone().await {
+                Ok(pool) => {
+                    match permagent::agents::platform_extensions::orchestrator::stop_dispatched_goals_for_cancel(
+                        &pool,
+                        &session_id,
+                        permagent::agents::platform_extensions::orchestrator::INTERACTIVE_CANCEL_STOP_GRACE,
+                    )
+                    .await
+                    {
+                        Ok(reports) => run_outcome::cancel_summary_lines(&reports),
+                        Err(error) => {
+                            tracing::warn!(%error, "could not stop running goals on a signal");
+                            Vec::new()
+                        }
+                    }
+                }
+                Err(_) => Vec::new(),
+            };
+            let mut stderr = std::io::stderr();
+            for line in lines {
+                let _ = writeln!(stderr, "  {line}");
+            }
+            if let Some(lease) = lease {
+                lease.finish("cancelled").await;
+            }
+            std::process::exit(if hung_up { 129 } else { 143 });
+        })))
     }
 
     pub fn session_id(&self) -> &String {
@@ -793,6 +930,10 @@ impl CliSession {
         // Dedicated bottom-of-screen field. Without this, keystrokes echo into
         // the agent's stream (rustyline only owns the TTY between turns).
         self.composer = composer::Composer::try_install();
+        // Lane Q3: a closed terminal or a kill still stops and saves the
+        // workers this session dispatched.
+        #[cfg(unix)]
+        let _exit_signal_watch = self.spawn_exit_signal_watch();
 
         if let Some(prompt) = prompt {
             let msg = Message::user().with_text(&prompt);
@@ -863,6 +1004,9 @@ impl CliSession {
         }
 
         self.composer = None;
+        // Lane Q3: leaving the session stops what it dispatched and keeps the
+        // work (printed after the composer released the terminal).
+        self.stop_dispatched_goals_at_exit().await;
 
         // The closing figure, and the closing announcement. Both matter: the
         // terminal keeps the total where the user is looking, and the meter in
@@ -1589,11 +1733,66 @@ impl CliSession {
     /// Process a single message and exit
     pub async fn headless(&mut self, prompt: String) -> Result<()> {
         let message = Message::user().with_text(&prompt);
-        let result = self
-            .process_message(message, CancellationToken::default(), false)
+        let mode = permagent::agents::platform_extensions::orchestrator::pipeline_mode();
+        println!("receipt pipeline_mode: {}", mode.as_str());
+        let manager = self.agent.config.session_manager.clone();
+        let session_id = self.session_id.clone();
+        // G5b (measurement only): `--resume-checkpoint` published its request
+        // for this process; it is honoured only by the single-owner pipeline.
+        let resume = permagent::agents::platform_extensions::checkpoint::resume_request();
+        if resume.is_some()
+            && mode
+                != permagent::agents::platform_extensions::orchestrator::PipelineMode::SingleOwner
+        {
+            return Err(anyhow::anyhow!(
+                "--resume-checkpoint requires the single_owner pipeline"
+            ));
+        }
+        let result = mode
+            .run(
+                || async move {
+                    if let Some((dir, branch)) = resume {
+                        return permagent::agents::platform_extensions::orchestrator::resume_single_owner_from_checkpoint(
+                            manager,
+                            &session_id,
+                            &dir,
+                            &branch,
+                        )
+                        .await
+                        .map_err(anyhow::Error::msg);
+                    }
+                    permagent::agents::platform_extensions::orchestrator::dispatch_single_owner(
+                        manager,
+                        &session_id,
+                        &prompt,
+                    )
+                    .await
+                    .map_err(anyhow::Error::msg)
+                },
+                || self.process_message(message, CancellationToken::default(), false),
+            )
             .await;
         self.print_harness_overhead_line().await;
         result
+    }
+
+    /// 2026-11-06 (flow-tests area 3, B6): start the headless per-turn cost
+    /// lines (see [`headless_cost`]). `None` when `GOOSE_CLI_SHOW_COST=false`
+    /// or the output format is structured (`json`/`stream-json`).
+    pub(crate) async fn start_headless_cost_reporter(
+        &self,
+    ) -> Option<headless_cost::HeadlessCostReporter> {
+        let explicit = Config::global()
+            .get_param::<bool>("GOOSE_CLI_SHOW_COST")
+            .ok();
+        if !headless_cost::headless_cost_enabled(explicit, &self.output_format) {
+            return None;
+        }
+        headless_cost::HeadlessCostReporter::start(
+            self.agent.config.session_manager.clone(),
+            self.session_id.clone(),
+        )
+        .await
     }
 
     /// Print final harness receipts after the headless goal drain completes.
@@ -1623,8 +1822,34 @@ impl CliSession {
     /// runs (see `receipts::begin_run`).
     pub fn print_harness_receipts(&self) {
         println!("{}", permagent::cost_router::routing_receipt::format_line());
+        // J1: the models each role actually ran on, so a benchmark row is
+        // never labelled with one model when several ran.
+        println!(
+            "{}",
+            permagent::cost_router::routing_receipt::role_models_line()
+        );
         for line in permagent::receipts::snapshot().lines() {
             println!("{line}");
+        }
+        // X4b: how many candidates the acceptance filter judged each way.
+        // Printed after the contract lines, which keep their byte format.
+        println!(
+            "{}",
+            permagent::agents::platform_extensions::acceptance_landing::receipt_line()
+        );
+        println!(
+            "{}",
+            permagent::agents::platform_extensions::developer::shell_call_log::receipt_line()
+        );
+        println!(
+            "{}",
+            permagent::agents::platform_extensions::step_journal::receipt_line()
+        );
+        // The refusal class and provider, when the run ended on a billing or
+        // authentication refusal. A separate line: the `receipt …` lines
+        // above keep their byte format.
+        if let Some(refusal) = permagent::providers::refusal::terminal_refusal() {
+            println!("{}", refusal.line());
         }
         permagent::receipts::end_run();
     }
@@ -1783,10 +2008,11 @@ impl CliSession {
     /// remaining poll wait) through the same `handle_goal_timeout` path a
     /// cap expiry would have used, so a kill mid-drain still cannot leave a
     /// goal silently `InProgress`.
-    pub async fn drain_dispatched_goals(&self, cap: std::time::Duration) -> Result<()> {
+    pub async fn drain_dispatched_goals(&mut self, cap: std::time::Duration) -> Result<()> {
         if !wants_headless_goal_drain(self.coding_harness, cap) {
             return Ok(());
         }
+        let drain_started = std::time::Instant::now();
         if let Some(lease) = self.harness_lease.as_ref() {
             lease
                 .set_phase(permagent::harness_lease::LeasePhase::Draining)
@@ -1822,8 +2048,11 @@ impl CliSession {
                 // running is parked, never left silently `InProgress`.
                 permagent::agents::platform_extensions::orchestrator::DrainCapPolicy::ParkOnExpiry,
                 |worker_session_id, state| {
+                    // N5: called once per GOAL state change (the drain keys
+                    // it by card), so this names the goal's state, not a
+                    // per-session status.
                     output::render_notice(&format!(
-                        "goal worker {worker_session_id}: {}",
+                        "goal state: {} (seen via worker {worker_session_id})",
                         state.binding()
                     ));
                     // Lane R17a had a `permagent::receipts::write_sidecar()`
@@ -1847,37 +2076,30 @@ impl CliSession {
                 .await
             }
         };
+        // 2026-11-06 (H1, growth-actions-review-2026-11-06 GL-1 attempt 2):
+        // a cap that ran out with goals still running is the run giving up,
+        // not the worker failing — say so now, and keep it for the final
+        // message (`headless_goal_result`).
+        if let Ok(summary) = result.as_ref() {
+            if run_outcome::drain_gave_up(drain_started.elapsed(), cap, summary.timed_out) {
+                output::render_notice(&run_outcome::drain_gave_up_message(cap.as_secs()));
+                self.drain_gave_up_after_secs = Some(cap.as_secs());
+            }
+        }
         let mut drain_error = None;
         match result {
             Ok(summary) if summary.dispatched_anything() => {
+                // Run 2026-09-29: this used to read "N goal(s) finished, M
+                // still running at exit → parked", where M counted every goal
+                // the drain handed to the park path — including a goal
+                // waiting in Review on the user, which nothing was running
+                // and the park left untouched. Each goal's real outcome is
+                // printed by `headless_goal_result` after the salvage sweep
+                // (`run_outcome`); this line only says what the wait saw.
                 output::render_notice(&format!(
-                    "{} goal(s) finished, {} still running at exit \u{2192} parked",
-                    summary.finished, summary.timed_out
+                    "goal drain ended: {} goal(s) reached a final state while waiting",
+                    summary.finished
                 ));
-                // Lane R35a (A32 root cause 1): the line above alone cannot
-                // distinguish a worker genuinely still mid-attempt from a
-                // goal that already has a verified, committed PASS sitting
-                // unconsumed (the exact shape that flake traced) from one
-                // never dispatched at all — append one reason line per
-                // still-running goal, after the existing summary line so its
-                // own prefix/format never changes for anything parsing it.
-                if summary.timed_out > 0 {
-                    match permagent::agents::platform_extensions::orchestrator::still_running_goal_reasons_for_session(
-                        &pool,
-                        &self.session_id,
-                    )
-                    .await
-                    {
-                        Ok(reasons) => {
-                            for (card_id, reason) in reasons {
-                                output::render_notice(&format!("park_reason {card_id} {reason}"));
-                            }
-                        }
-                        Err(e) => {
-                            tracing::warn!("post-run park-reason summary failed (non-fatal): {e}");
-                        }
-                    }
-                }
                 // Harness loop, Lane V (V2): print exactly which of this
                 // run's dispatched goals actually LANDED (fast-forwarded
                 // onto the working directory's checked-out branch), not just
@@ -1956,14 +2178,43 @@ impl CliSession {
                 }
             }
         }
+        // 2026-09-29 (b1 forensics, psf-1142): a review still running is
+        // cancelled and recorded as `review_interrupted` (its decision stays
+        // open for a later run), and under auto-land no goal is left in
+        // Review without a recorded reason. Runs while the runtime is up so
+        // the cancelled reviewer call's reservation is settled.
+        let auto_land =
+            permagent::agents::platform_extensions::orchestrator::headless_auto_land_status(
+                &self.agent.config.session_manager,
+            )
+            .await
+            .unwrap_or(false);
+        match permagent::agents::platform_extensions::orchestrator::settle_unfinished_reviews_at_run_end(
+            &pool,
+            &self.session_id,
+            auto_land,
+        )
+        .await
+        {
+            Ok(notes) => {
+                for note in notes {
+                    output::render_notice(&note);
+                }
+            }
+            Err(e) => tracing::warn!("run-end review invariant check failed (non-fatal): {e}"),
+        }
         match drain_error {
             Some(error) => Err(anyhow::anyhow!("headless goal drain failed: {error}")),
             None => Ok(()),
         }
     }
 
-    /// Check final run-scoped goal states after the drain and salvage sweep.
-    /// An ordinary headless text run with no goals remains successful.
+    /// Check final run-scoped goal states after the drain and salvage sweep,
+    /// print one line per goal saying what actually happened to it, and
+    /// classify the run (`run_outcome`). An ordinary headless text run with no
+    /// goals remains successful. A run whose goals only await the user's
+    /// review (auto-land off) returns [`run_outcome::HeadlessAwaitingReview`],
+    /// which `main` turns into [`run_outcome::AWAITING_REVIEW_EXIT_CODE`].
     pub async fn headless_goal_result(
         &self,
         run_started_at: chrono::DateTime<chrono::Utc>,
@@ -1972,25 +2223,49 @@ impl CliSession {
             return Ok(());
         }
         let pool = self.agent.config.session_manager.pool_clone().await?;
-        let states = permagent::agents::platform_extensions::orchestrator::goal_states_for_session(
-            &pool,
-            &self.session_id,
-            run_started_at,
-        )
-        .await
-        .map_err(anyhow::Error::msg)?;
-        let unfinished: Vec<String> = states
-            .into_iter()
-            .filter(|(_, state)| *state != permagent::goal_state::GoalState::Complete)
-            .map(|(id, state)| format!("{id}={}", state.binding()))
-            .collect();
-        if unfinished.is_empty() {
-            Ok(())
-        } else {
-            Err(anyhow::anyhow!(
-                "headless run has unfinished goals: {}",
-                unfinished.join(", ")
-            ))
+        let facts =
+            permagent::agents::platform_extensions::orchestrator::run_end_goal_facts_for_session(
+                &pool,
+                &self.session_id,
+                run_started_at,
+            )
+            .await
+            .map_err(anyhow::Error::msg)?;
+        let outcomes = run_outcome::classify_goals(&facts);
+        // N5: goals, and under each goal its attempts and any change left on
+        // its branch — never one line per worker session.
+        if !outcomes.is_empty() {
+            output::render_notice(&run_outcome::run_count_line(&facts, &outcomes));
+        }
+        for (card_id, outcome) in &outcomes {
+            match facts.iter().find(|fact| &fact.card_id == card_id) {
+                Some(fact) => {
+                    output::render_notice(
+                        &run_outcome::goal_report_lines(fact, outcome).join("\n"),
+                    );
+                }
+                None => output::render_notice(&run_outcome::outcome_line(card_id, outcome)),
+            }
+        }
+        let auto_land =
+            permagent::agents::platform_extensions::orchestrator::headless_auto_land_status(
+                &self.agent.config.session_manager,
+            )
+            .await;
+        match run_outcome::run_verdict(&outcomes, auto_land) {
+            run_outcome::RunVerdict::Success => Ok(()),
+            run_outcome::RunVerdict::AwaitingReview => {
+                Err(anyhow::Error::new(run_outcome::HeadlessAwaitingReview {
+                    summary: run_outcome::tally(&outcomes),
+                }))
+            }
+            // 2026-11-06 (H1): led by the drain giving up when it did.
+            run_outcome::RunVerdict::Failed => {
+                Err(anyhow::anyhow!(run_outcome::with_drain_gave_up(
+                    run_outcome::failure_message(&outcomes),
+                    self.drain_gave_up_after_secs,
+                )))
+            }
         }
     }
 
@@ -2123,6 +2398,10 @@ impl CliSession {
         let mut fatal: Option<anyhow::Error> = None;
         let mut interrupt_kind: Option<bool> = None;
         let harness_lease = self.harness_lease.clone();
+        // Lane Q4: while the coordinator is suspended on its dispatched
+        // workers, show what they are doing (text output only).
+        let watch_workers = self.coding_harness && !is_json_mode && !is_stream_json_mode;
+        let mut wait_status = worker_wait_status::WaitStatusReporter::new(composer.is_some());
 
         use futures::StreamExt;
         loop {
@@ -2477,6 +2756,38 @@ impl CliSession {
                             _ => {}
                         }
                     }
+                    if watch_workers {
+                        match worker_wait_status::poll(
+                            &mut wait_status,
+                            &self.agent.config.session_manager,
+                            &self.session_id,
+                        )
+                        .await
+                        {
+                            Some(worker_wait_status::WaitUpdate::Pinned(line)) => {
+                                if let Some(c) = composer.as_mut() {
+                                    c.set_worker_wait(Some(line));
+                                }
+                            }
+                            Some(worker_wait_status::WaitUpdate::Clear) => {
+                                if let Some(c) = composer.as_mut() {
+                                    c.set_worker_wait(None);
+                                }
+                            }
+                            Some(worker_wait_status::WaitUpdate::Lines(lines)) => {
+                                if let Some(c) = composer.as_mut() {
+                                    c.prepare_output();
+                                }
+                                for line in lines {
+                                    output::render_notice(&line);
+                                }
+                                if let Some(c) = composer.as_mut() {
+                                    c.paint();
+                                }
+                            }
+                            None => {}
+                        }
+                    }
                 }
                 _ = cancel_token_clone.cancelled() => {
                     interrupt_kind = Some(true);
@@ -2504,6 +2815,13 @@ impl CliSession {
                     We've removed the conversation up to the most recent user message\n\
                     - depending on the error you may be able to continue",
                 );
+            }
+            // Lane Q3: an interrupt ends the coordinator's turn, not its
+            // workers' — say so, and what leaving the session does to them.
+            if user && interactive && watch_workers {
+                if let Some(line) = self.background_workers_notice().await {
+                    output::render_notice(&line);
+                }
             }
             if let Some(c) = composer.as_mut() {
                 c.paint();

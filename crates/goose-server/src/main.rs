@@ -18,8 +18,10 @@ mod forecaster_sweep;
 mod growth_sweep;
 mod logging;
 mod middleware;
+mod model_discovery;
 mod notification_router;
 mod openapi;
+mod pricing_refresh;
 mod proactive;
 /// Pin this test binary's config to a temp root before any test body runs.
 ///
@@ -119,8 +121,23 @@ enum Commands {
     },
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+// The runtime comes from `permagent::runtime::build_runtime`, not `#[tokio::main]`:
+// a headless reviewer round needs more than tokio's default 2 MiB worker stack
+// (see that module's documentation).
+fn main() -> anyhow::Result<()> {
+    permagent::runtime::build_runtime()?.block_on(async_main())
+}
+
+async fn async_main() -> anyhow::Result<()> {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--permagent-code-mode-worker") {
+        #[cfg(feature = "code-mode")]
+        return permagent::agents::platform_extensions::code_mode_worker::run_worker_stdio()
+            .await
+            .map_err(anyhow::Error::msg);
+        #[cfg(not(feature = "code-mode"))]
+        anyhow::bail!("Code Mode worker requested from a binary built without code-mode");
+    }
+
     // Capture panics to local crash reports for diagnostics (#299). Installed
     // first so a panic anywhere in startup is recorded. Bundling is consent-gated.
     permagent::session::crash_capture::install_panic_hook();

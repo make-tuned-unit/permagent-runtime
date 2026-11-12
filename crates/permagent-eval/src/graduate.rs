@@ -616,9 +616,11 @@ fn task_result_from_qual_evidence(t: &TaskQualificationEvidence) -> Result<TaskR
         "fail" => OracleOutcome::Fail,
         "errored" => OracleOutcome::Errored,
         "not_run" => OracleOutcome::NotRun,
+        "infra_error" => OracleOutcome::InfraError,
+        "provider_refused" => OracleOutcome::ProviderRefused,
         other => bail!(
             "task '{}': unrecognized qualification-record result label '{other}' — expected \
-             one of pass, fail, errored, not_run",
+             one of pass, fail, errored, not_run, infra_error, provider_refused",
             t.task_id
         ),
     };
@@ -700,6 +702,21 @@ fn task_result_from_qual_evidence(t: &TaskQualificationEvidence) -> Result<TaskR
         harness_timeout_secs: t.harness_timeout_secs,
         // Lane K10: same rule again — the qual.json schema carries this now.
         provider_error: t.provider_error.clone(),
+        // L1/L2: a qualification record carries none of these; never
+        // fabricated.
+        ledger_models: None,
+        provenance: None,
+        candidate_resolved: None,
+        candidate_source: None,
+        candidate_patch_bytes: None,
+        candidate_note: None,
+        orphans_killed: t.orphans_killed,
+        // Lane N: a qualification record carries none of these; never
+        // fabricated.
+        attempts_dispatched: None,
+        selector: None,
+        best_of: None,
+        infra_reason: None,
     })
 }
 
@@ -2001,7 +2018,18 @@ mod tests {
             harness_timeout_secs: None,
             seeded_state: false,
             provider_error: None,
+            orphans_killed: 0,
         }
+    }
+
+    /// W4: the `provider_refused` result label loads from a retained record
+    /// (it is not an unrecognized label).
+    #[test]
+    fn w4_provider_refused_label_loads_from_a_qualification_record() {
+        let t = qual_task("a", "provider_refused", 0.0, 1.0);
+        let r = task_result_from_qual_evidence(&t).unwrap();
+        assert_eq!(r.oracle, OracleOutcome::ProviderRefused);
+        assert!(!r.solved);
     }
 
     fn qual_record(

@@ -115,10 +115,16 @@ pub fn has_resumable_option(options: &[EscalationOption]) -> bool {
 /// Parameters for the `escalate` tool.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct EscalateParams {
-    /// What is being asked for: "credential" (a secret is needed),
+    /// What is being asked for: "credential" (the requested action needs
+    /// authentication, but a secret or its service/provider and secret-use
+    /// contract is missing from the request and available repository facts),
     /// "decision" (a choice between options), "capability" (a new
-    /// permission is needed), "information" (a question must be
-    /// answered), or "approval" (sign-off is needed). Any other value —
+    /// permission is needed), "information" (an ordinary question must be
+    /// answered), or "approval" (sign-off is needed). Do not guess a provider,
+    /// environment variable, or authentication method; ask for the missing
+    /// contract without requesting a secret value when runtime injection is
+    /// appropriate. Code merely mentioning credentials is not itself blocked.
+    /// Any other value —
     /// including a missing or unrecognized kind — is coerced to the
     /// closest of these five rather than rejected (e.g.
     /// "question"/"clarification"/"info" -> "information",
@@ -765,13 +771,12 @@ pub fn draft_from_payload(raw: serde_json::Value, source: &DraftSource) -> Decis
     }
 }
 
-/// Tool result text returned to the calling agent. The malformed path is
-/// success-with-notice: the caller is told to wait, not retry-loop.
+/// Tool result text returned to callers outside the headless correction rail.
 pub fn tool_result_text(draft: &DecisionDraft, decision_id: &str) -> String {
     match draft.kind {
         DecisionKind::Malformed => format!(
-            "Escalation recorded as malformed (decision {}). Validation issues: {}. \
-             A human will review it — do not retry; wait for resolution.",
+            "Invalid escalation request (audit {}). Validation issues: {}. \
+             No actionable decision was filed; correct the fields before retrying.",
             decision_id,
             draft.validation_errors.join("; ")
         ),
@@ -1442,8 +1447,8 @@ mod tests {
 
         let draft = draft_from_payload(json!({"kind": "vibes"}), &source());
         let text = tool_result_text(&draft, "d-2");
-        assert!(text.contains("malformed"));
-        assert!(text.contains("do not retry"));
+        assert!(text.contains("Invalid escalation request"));
+        assert!(text.contains("No actionable decision was filed"));
     }
 
     // ── DecisionSink seam ──

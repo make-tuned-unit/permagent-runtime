@@ -1,6 +1,8 @@
 pub mod edit;
+pub mod issue_observable;
 pub mod search;
 pub mod shell;
+pub mod shell_call_log;
 pub mod tree;
 pub mod verify;
 
@@ -70,7 +72,7 @@ fn developer_instructions() -> &'static str {
 }
 
 impl DeveloperClient {
-    pub fn new(_context: PlatformExtensionContext) -> Result<Self> {
+    pub fn new(context: PlatformExtensionContext) -> Result<Self> {
         let info = InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(EXTENSION_NAME, "1.0.0").with_title("Developer"))
             .with_instructions(developer_instructions());
@@ -81,7 +83,9 @@ impl DeveloperClient {
             edit_tools: Arc::new(EditTools::new()),
             tree_tool: Arc::new(TreeTool::new()),
             search_tool: Arc::new(SearchTool::new()),
-            verify_tool: Arc::new(VerifyTool::new()),
+            verify_tool: Arc::new(VerifyTool::with_session_manager(Arc::clone(
+                &context.session_manager,
+            ))),
         })
     }
 

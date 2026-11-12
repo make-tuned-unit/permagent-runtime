@@ -48,6 +48,7 @@ pub mod job_health;
 pub mod librarian;
 #[cfg(feature = "local-inference")]
 pub mod local_inference;
+pub mod model_discovery;
 pub mod model_review;
 pub mod ollama;
 pub mod onboarding;
@@ -214,6 +215,7 @@ pub fn configure(state: Arc<crate::state::AppState>) -> Router {
         .merge(workers::routes(state.clone()))
         .merge(findings::routes(state.clone()))
         .merge(model_review::routes(state.clone()))
+        .merge(model_discovery::routes())
         .merge(storage::routes(state.clone()))
         .merge(ollama::routes(state.clone()))
         .merge(packs::routes())

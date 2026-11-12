@@ -24,6 +24,29 @@ function formatCompact(n: number): string {
   return new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
 }
 
+/**
+ * The insights body, read tolerantly. The daemon has serialised this as
+ * camelCase (`totalSessions`) all along while this header read snake_case, so
+ * a body without the snake_case pair made `insights.total_sessions
+ * .toLocaleString()` throw in render and the History error boundary replaced
+ * the whole view. Either spelling is accepted; a body with neither number
+ * yields `null` (the header is simply not drawn).
+ */
+export function normalizeInsights(raw: unknown): { total_sessions: number; total_tokens: number } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const num = (...keys: string[]): number | null => {
+    for (const k of keys) {
+      const v = r[k];
+      if (typeof v === 'number' && Number.isFinite(v)) return v;
+    }
+    return null;
+  };
+  const sessions = num('total_sessions', 'totalSessions');
+  if (sessions === null) return null;
+  return { total_sessions: sessions, total_tokens: num('total_tokens', 'totalTokens') ?? 0 };
+}
+
 /** ≥1100px of available width, History becomes a Linear/Mail-style list + preview split (the
  *  coordinator's R1 ruling 2026-09-25) instead of one long single column —
  *  the width is otherwise wasted void or an over-stretched row. Below it, a
@@ -281,7 +304,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
   useEffect(() => { loadSessions(); }, [loadSessions]);
 
   useEffect(() => {
-    api.getSessionInsights().then(setInsights).catch(() => setInsights(null));
+    api.getSessionInsights().then(raw => setInsights(normalizeInsights(raw))).catch(() => setInsights(null));
   }, [sessions.length]);
 
   // Debounced server-side search over full message content (api.searchSessions

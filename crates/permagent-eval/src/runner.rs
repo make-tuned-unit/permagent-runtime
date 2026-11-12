@@ -159,6 +159,9 @@ pub struct RunConfig {
     /// Variable NAMES the arm removes from the child's inherited environment,
     /// merged into [`Invocation::unset_envs`].
     pub arm_unset: Vec<String>,
+    /// Fixed by the eval command and applied after every arm override so a
+    /// comparison arm cannot replace the run's spend limits or shared ledger.
+    pub spend_governor_env: Vec<(String, String)>,
     /// Lane K6 / K6-b: `--harness-timeout-secs <N>` — a per-INVOCATION
     /// override of the harness wall-clock ceiling that beats every other
     /// source (a task's own `harness_timeout_secs:` in `task.yaml` AND the
@@ -173,6 +176,30 @@ pub struct RunConfig {
     /// [`crate::qualification::TaskQualificationEvidence::harness_timeout_secs`]
     /// so latency evidence stays honest about which ceiling was actually used.
     pub harness_timeout_secs: Option<u64>,
+    /// `--withhold-unverified`: explicitly disable the harness's unattended
+    /// best-effort landing switch, so an `Unverified` candidate below the
+    /// landing bar is withheld (and, under the headless policy, earns its
+    /// escalated retry) instead of landing as `unverified_best_effort`.
+    /// `false` (the `Default`) keeps the 2026-10-22 benchmark behaviour.
+    pub withhold_unverified: bool,
+    /// `--provider-refusal-stop-after <N>`: how many CONSECUTIVE tasks whose
+    /// provider refused every call ([`OracleOutcome::ProviderRefused`], or a
+    /// K10 provider-unavailable marker) make [`run_tier`] stop launching
+    /// tasks for the tier. `None` uses
+    /// [`provider_unavailable::CONSECUTIVE_STOP_THRESHOLD`]. The rest are
+    /// recorded [`OracleOutcome::NotRun`] with the reason.
+    pub provider_refusal_stop_after: Option<usize>,
+    /// Lane D (b28 2026-10-04, b33 2026-10-06): `--min-free-local-gib <N>` —
+    /// the free space the runs-dir volume must have before a task starts.
+    /// `0.0` (the `Default`) disables the guard; the CLI default is 12.
+    pub min_free_local_gib: f64,
+    /// Lane D: `--disk-wait-secs` — how long [`run_tier`] waits for the floor
+    /// to be met before recording the task `infra_error` and moving on.
+    pub disk_wait_secs: u64,
+    /// Lane D: seconds between free-space polls while waiting (`0` = 60).
+    pub disk_poll_secs: u64,
+    /// Lane D: free-GiB probe override for tests; `None` shells out to `df`.
+    pub disk_probe: Option<fn(&Path) -> Option<f64>>,
 }
 
 /// Removes a run's scratch directory when dropped — on success AND on every
@@ -190,6 +217,22 @@ impl Drop for ScratchGuard {
             let _ = fs::remove_dir_all(&self.dir);
         }
     }
+}
+
+/// G5b-1: whether `PERMAGENT_CHECKPOINT_CAPTURE` is set to a capturing mode in
+/// the child's environment (the invocation's own, last write wins) or, absent
+/// there, the inherited one. Anything but the two capture modes is off.
+fn checkpoint_capture_requested(envs: &[(String, String)]) -> bool {
+    let from_invocation = envs
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "PERMAGENT_CHECKPOINT_CAPTURE")
+        .map(|(_, v)| v.clone());
+    let value = from_invocation.or_else(|| std::env::var("PERMAGENT_CHECKPOINT_CAPTURE").ok());
+    matches!(
+        value.as_deref().map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("observable_triggers") | Some("observable_plus_audit")
+    )
 }
 
 /// Lane R18c (A17 Class 3): a run-scoped `CARGO_TARGET_DIR`, set on BOTH the
@@ -231,19 +274,7 @@ pub fn run_task(task: &Task, tier: &Tier, cfg: &RunConfig, deps: &Deps<'_>) -> R
     fs::create_dir_all(&logs)?;
     seed_custom_providers(&data_root)?;
 
-    // Seed the workspace the agent will see and edit.
-    if task.has_workspace() {
-        copy_dir_contents(&task.workspace_dir(), &workdir).context("seeding task workspace")?;
-    }
-
-    // Real user projects are git repositories. Internal goal dispatch inside
-    // the harness (a worker sub-agent branching off the project) hard-requires
-    // a git baseline commit to isolate the worker's worktree from — see
-    // `resolve_internal_isolation` in
-    // crates/goose/src/agents/platform_extensions/goal_engine.rs — and errors
-    // out otherwise. A bare scratch directory would never look like a real
-    // project to that check, so give it one.
-    let seed_commit = seed_git_repo(&workdir, &task.spec.id).context("seeding git baseline")?;
+    let seed_commit = prepare_task_workspace(task, &workdir)?;
 
     // Lane K8: a fixture may ship `seed/harness_state.json` describing
     // pre-existing projects/roadmaps/goal cards a `category: "selection"`
@@ -315,6 +346,24 @@ pub fn run_task(task: &Task, tier: &Tier, cfg: &RunConfig, deps: &Deps<'_>) -> R
     let drain_secs = headless_drain_secs(effective_harness_timeout_secs);
     inv.envs
         .push(("PERMAGENT_HEADLESS_AUTOLAND".to_string(), "1".to_string()));
+    // User ruling 2026-10-22 ("benchmark/headless only"): an unattended eval run
+    // lands its best non-Fail candidate as `unverified_best_effort` instead of
+    // withholding it on a low reviewer score. Default OFF in the product.
+    // Set both states explicitly: omitting the switch when withholding would
+    // let an ambient best-effort=1 silently change this benchmark arm.
+    inv.envs.push((
+        crate::landing::UNATTENDED_BEST_EFFORT_ENV.to_string(),
+        if cfg.withhold_unverified { "0" } else { "1" }.to_string(),
+    ));
+    // Lane G1 / X9a2 (benchmark b12): keep every dispatched goal worker's shell
+    // inside its checkout. b12's cheap workers hunted the answer key on the
+    // host (`find . -iname "*test_patch*" -o -iname "*gold*"`, `grep -rn
+    // FAIL_TO_PASS` over another run's logs under /private/tmp); the
+    // acceptance filter's `answer_key_search` rule caught them, but each was a
+    // lost candidate. A protocol fence for benchmark runs only — default OFF
+    // in the product. See `goose::security::write_jail::read_fence_violation`.
+    inv.envs
+        .push(("PERMAGENT_WORKER_READ_FENCE".to_string(), "1".to_string()));
     inv.envs.push((
         "PERMAGENT_HEADLESS_DRAIN_SECS".to_string(),
         drain_secs.to_string(),
@@ -355,13 +404,36 @@ pub fn run_task(task: &Task, tier: &Tier, cfg: &RunConfig, deps: &Deps<'_>) -> R
     // as the inherited environment: an A/B arm that could be silently
     // overridden by either would measure nothing.
     inv.unset_envs.extend(cfg.arm_unset.iter().cloned());
-    inv.envs.extend(cfg.arm_env.iter().cloned());
+    inv.envs.extend(
+        cfg.arm_env
+            .iter()
+            .filter(|(name, _)| !name.starts_with("PERMAGENT_SPEND_"))
+            .cloned(),
+    );
+    inv.envs.extend(cfg.spend_governor_env.iter().cloned());
+    // G5b-1: when the arm (or the inherited environment) turns checkpoint
+    // capture on, point it at this run's own `checkpoints/`, a sibling of
+    // `workspace`/`data`/`logs` and outside every subtree `tools/post-run.sh`
+    // strips. Capture off (the default) adds nothing. Needs `--keep`, like
+    // every other kept artefact.
+    if checkpoint_capture_requested(&inv.envs)
+        && !inv.envs.iter().any(|(k, _)| k == "PERMAGENT_CHECKPOINT_DIR")
+    {
+        inv.envs.push((
+            "PERMAGENT_CHECKPOINT_DIR".to_string(),
+            run_dir.join("checkpoints").to_string_lossy().into_owned(),
+        ));
+    }
     let harness_log_path = logs.join("harness.log");
     let harness_run = deps.harness.run(
         &inv,
         Duration::from_secs(effective_harness_timeout_secs),
         &harness_log_path,
     )?;
+    // b19: the harness child has exited (or been group-killed); kill anything
+    // of this task's still running before the oracle grades, so an orphan
+    // cannot burn CPU or disk against the grading run.
+    let mut orphans_killed = sweep_orphans(&run_dir);
     // Snapshot before the oracle gets any access to the workspace/run tree.
     // A timed-out child may not have completed its drain or final atomic
     // sidecar write, so its file is diagnostic only, never qualifying timing.
@@ -396,12 +468,13 @@ pub fn run_task(task: &Task, tier: &Tier, cfg: &RunConfig, deps: &Deps<'_>) -> R
         "CARGO_TARGET_DIR".to_string(),
         cargo_target_dir_path.to_string_lossy().into_owned(),
     )];
+    let oracle_log_path = logs.join("oracle.log");
     let oracle_run = deps.oracle.run(
         &workdir,
         &task.spec.test,
         &oracle_envs,
         Duration::from_secs(task.spec.oracle_timeout_secs()),
-        &logs.join("oracle.log"),
+        &oracle_log_path,
     )?;
     // Lane K7: `timed_out` always wins over the raw exit code — see
     // `outcome_from_run`'s doc for why a SIGTERM'd process's own exit code
@@ -434,22 +507,54 @@ pub fn run_task(task: &Task, tier: &Tier, cfg: &RunConfig, deps: &Deps<'_>) -> R
     // instead of overriding the oracle's verdict. See
     // `provider_unavailable`'s module docs for the full rule and the
     // M31/M33 `dschat` evidence it was built from.
+    let spend_stop = shared_spend_stop_in_log(&harness_log_text);
     let provider_classification =
         provider_unavailable::classify_in_run(&tier.provider, &harness_log_text, &data_root);
     if provider_classification.unavailable {
         outcome = OracleOutcome::Errored;
     }
     signals.provider_unavailable_ignored = provider_classification.ignored_count;
-    let provider_error = if provider_classification.unavailable {
+    let mut provider_error = if provider_classification.unavailable {
         provider_classification.marker
     } else {
         None
     };
+    // The run ended on a billing/authentication refusal (the harness's own
+    // `provider_refusal …` line, or its distinct exit status): the provider
+    // never let the agent try, so this is not a `fail`. A task the oracle
+    // still passed (work landed before the credit ran out) keeps its pass.
+    if outcome != OracleOutcome::Pass {
+        if let Some(refusal) =
+            provider_unavailable::refusal_in_run(&harness_log_text, harness_run.exit)
+        {
+            outcome = OracleOutcome::ProviderRefused;
+            provider_error.get_or_insert(refusal);
+        }
+    }
+    if spend_stop.is_some() {
+        // This task launched and may have made paid progress. Keep an
+        // independently observed pass; otherwise count the interrupted task
+        // as attempted and errored, preserving its cost in the denominator.
+        if outcome != OracleOutcome::Pass {
+            outcome = OracleOutcome::Errored;
+        }
+        if let Some(marker) = spend_stop.as_ref() {
+            provider_error.get_or_insert(marker.clone());
+        }
+    }
 
     let reading = deps
         .cost
         .read_total(&data_root)
         .unwrap_or_else(|_| CostReading::unknown());
+    // L2: what the ledger saw run, for the role_models cross-check.
+    let ledger_models = deps.cost.read_models(&data_root).ok().flatten();
+    // L1: `swe-judge` prints its verdict (landed outcome plus the unlanded
+    // candidate it judged, if any) as one JSON line of the oracle log.
+    let judge_verdict = (task.spec.category == crate::swebench::SWE_CATEGORY)
+        .then(|| fs::read_to_string(&oracle_log_path).ok())
+        .flatten()
+        .and_then(|text| crate::swebench::verdict_from_oracle_log(&text));
 
     let mut result = TaskResult::new(
         task.spec.id.as_str(),
@@ -489,6 +594,9 @@ pub fn run_task(task: &Task, tier: &Tier, cfg: &RunConfig, deps: &Deps<'_>) -> R
         .map(|check| check.evaluate_detailed(&signals));
     result.selection_correct = selection_verdict.as_ref().map(|v| v.passed);
     result.selection_check_failures = selection_verdict.map(|v| v.failures).unwrap_or_default();
+    // Lane N: the best-of suffix of the acceptance receipt, on the result so
+    // the report can label the run pass@N.
+    result.record_best_of(&signals);
     result.signals = signals;
     result.receipt_source = receipt_source;
     result.seed_commit = Some(seed_commit);
@@ -503,12 +611,49 @@ pub fn run_task(task: &Task, tier: &Tier, cfg: &RunConfig, deps: &Deps<'_>) -> R
     // rejection until its wall-clock ceiling trips).
     if let Some(marker) = &provider_error {
         result.note = Some(format!("provider unavailable: {marker}"));
+    } else if let Some(stop) = spend_stop.as_ref() {
+        result.note = Some(stop.clone());
     } else if harness_run.timed_out {
         result.note = Some("harness run hit its wall-clock ceiling".to_string());
     } else if judge_infra_error {
         result.note = Some("the SWE-bench judge could not grade (see its verdict)".to_string());
     }
+    if let Some(stop) = spend_stop {
+        provider_error = Some(stop);
+    }
+    // Lane D3 (b33 2026-10-06): a harness child that died within seconds
+    // without one model call never attempted the task — the model must not
+    // carry it as a `fail`.
+    if let Some(reason) = classify_quick_infra_failure(
+        outcome,
+        harness_run.duration,
+        harness_run.timed_out,
+        harness_run.exit,
+        result.cost.ledger_rows,
+        &harness_log_text,
+        provider_error.is_some(),
+    ) {
+        result.oracle = OracleOutcome::InfraError;
+        result.solved = false;
+        result.note = Some(format!("infra_error: {reason}"));
+        result.infra_reason = Some(reason);
+    }
     result.provider_error = provider_error;
+    result.ledger_models = ledger_models;
+    if let Some(v) = &judge_verdict {
+        result.candidate_resolved = v.candidate_resolved();
+        result.candidate_source = v.candidate_source();
+        result.candidate_patch_bytes = v.candidate_patch_bytes();
+        result.candidate_note = match &v.candidate {
+            Some(c) if c.resolved.is_none() => c.reason.clone(),
+            Some(_) => None,
+            None => v.candidate_note.clone(),
+        };
+    }
+
+    orphans_killed += sweep_orphans(&run_dir);
+    result.orphans_killed = orphans_killed;
+    result.provenance = Some(crate::provenance::scan_run_logs(&run_dir));
 
     // `_scratch` cleans up the run dir here (and on every early return above).
     Ok(result)
@@ -545,6 +690,7 @@ enum BudgetStopReason {
     CapReached,
     UnknownCost,
     InvalidCap,
+    OperationalStop,
 }
 
 impl BudgetTracker {
@@ -573,6 +719,13 @@ impl BudgetTracker {
     /// should be skipped (marked not-run) rather than launched.
     pub fn cap_exceeded(&self) -> bool {
         self.stopped_after.is_some()
+    }
+
+    fn stop_operational(&mut self) {
+        if self.stopped_after.is_none() {
+            self.stopped_after = Some(self.attempted);
+            self.stop_reason = Some(BudgetStopReason::OperationalStop);
+        }
     }
 
     /// Record one attempted task's cost reading.
@@ -637,9 +790,15 @@ impl BudgetTracker {
         if self.announced {
             return None;
         }
-        let cap = self.cap_usd?;
         let n = self.stopped_after?;
         self.announced = true;
+        if self.stop_reason == Some(BudgetStopReason::OperationalStop) {
+            return Some(format!(
+                "BUDGET STOP: shared spend governor operational stop after {n} tasks; measured spend ${:.4}",
+                self.spent_usd
+            ));
+        }
+        let cap = self.cap_usd?;
         Some(
             match self.stop_reason.unwrap_or(BudgetStopReason::CapReached) {
                 BudgetStopReason::CapReached => format!(
@@ -653,6 +812,7 @@ impl BudgetTracker {
                 BudgetStopReason::InvalidCap => {
                     format!("BUDGET STOP: invalid cap ${cap:?}; no tasks launched")
                 }
+                BudgetStopReason::OperationalStop => unreachable!("handled above"),
             },
         )
     }
@@ -681,6 +841,7 @@ fn not_run_result(task: &Task, reason: BudgetStopReason) -> TaskResult {
                 "skipped: measured spend untrusted (ledger had an unpriced provider cost)"
             }
             BudgetStopReason::InvalidCap => "skipped: --budget-usd cap is invalid",
+            BudgetStopReason::OperationalStop => "skipped: shared spend governor operational stop",
         }
         .to_string(),
     );
@@ -702,6 +863,13 @@ fn provider_unavailable_not_run_result(task: &Task, marker: &str) -> TaskResult 
     );
     r.note = Some(format!("skipped: provider unavailable ({marker})"));
     r
+}
+
+fn shared_spend_stop_in_log(log: &str) -> Option<String> {
+    log.lines()
+        .find(|line| line.contains("SPEND_GOVERNOR_STOP:"))
+        .map(str::trim)
+        .map(str::to_string)
 }
 
 /// Run every task in `tasks` under `tier`, turning a per-task hard error into an
@@ -727,7 +895,8 @@ pub fn run_tier(
     deps: &Deps<'_>,
     budget: &mut BudgetTracker,
 ) -> Vec<TaskResult> {
-    let mut provider_unavailable = provider_unavailable::ConsecutiveTracker::new();
+    let mut provider_unavailable =
+        provider_unavailable::ConsecutiveTracker::with_threshold(cfg.provider_refusal_stop_after);
     tasks
         .iter()
         .map(|task| {
@@ -738,7 +907,16 @@ pub fn run_tier(
             if let Some(marker) = provider_unavailable.stopped_marker() {
                 return provider_unavailable_not_run_result(task, marker);
             }
+            // Lane D1: never start a task on a disk that cannot hold it.
+            if let Some(r) = disk_floor_gate(task, cfg, &mut std::thread::sleep) {
+                return r;
+            }
             let result = run_task(task, tier, cfg, deps).unwrap_or_else(|e| {
+                // Lane D2: a disk that filled under the run is the host's
+                // fault, not the model's.
+                if is_out_of_space(&format!("{e:#}")) {
+                    return infra_error_result(task, format!("local disk full: {e:#}"));
+                }
                 let mut r = TaskResult::new(
                     task.spec.id.as_str(),
                     task.spec.category.as_str(),
@@ -749,14 +927,172 @@ pub fn run_tier(
                 r
             });
             budget.record(&result.cost);
+            if result
+                .provider_error
+                .as_deref()
+                .is_some_and(|error| error.contains("SPEND_GOVERNOR_STOP:"))
+            {
+                budget.stop_operational();
+            }
             if let Some(msg) =
                 provider_unavailable.record(&tier.name, result.provider_error.as_deref())
             {
-                eprintln!("{msg}");
+                safe_eprintln(&msg);
             }
             result
         })
         .collect()
+}
+
+/// Lane D2 (b28/b33): write one line to stderr, ignoring every error. A plain
+/// `eprintln!` PANICS when the write fails, and on a full disk (stderr
+/// redirected to a log file) it did — `permagent-eval run` died in
+/// `std::io::stdio` after 46/59 and 56/59 tasks with no report.
+pub fn safe_eprintln(line: &str) {
+    write_line_ignoring_errors(&mut std::io::stderr(), line);
+}
+
+/// Lane D2: [`safe_eprintln`]'s stdout twin.
+pub fn safe_println(line: &str) {
+    write_line_ignoring_errors(&mut std::io::stdout(), line);
+}
+
+/// Write `line` and a newline to `w`, swallowing any error (`ENOSPC`, a closed
+/// pipe). Split out so the no-panic contract is testable with a failing writer.
+pub fn write_line_ignoring_errors<W: std::io::Write>(w: &mut W, line: &str) {
+    let _ = w.write_all(line.as_bytes());
+    let _ = w.write_all(b"\n");
+    let _ = w.flush();
+}
+
+/// Whether an error message is the OS's out-of-space failure.
+pub fn is_out_of_space(message: &str) -> bool {
+    message.contains("No space left on device") || message.contains("os error 28")
+}
+
+/// Parse the `Available` column (KiB) of `df -k`/`df -kP` output: the header
+/// names the column (macOS and Linux both put it fourth, but the header is
+/// trusted over the position), the last non-empty line is the data row.
+pub fn parse_df_available_kib(output: &str) -> Option<u64> {
+    let mut lines = output.lines().filter(|l| !l.trim().is_empty());
+    let header: Vec<&str> = lines.next()?.split_whitespace().collect();
+    let idx = header
+        .iter()
+        .position(|c| c.eq_ignore_ascii_case("Available") || c.eq_ignore_ascii_case("Avail"))?;
+    let row: Vec<&str> = lines.last()?.split_whitespace().collect();
+    row.get(idx)?.parse().ok()
+}
+
+/// Free GiB on the volume holding `path` (or its nearest existing ancestor),
+/// from `df -kP`. `None` when `df` cannot be run or its output is not
+/// understood — an enabled disk guard retries within its wait budget and
+/// records an infrastructure error if the measurement remains unavailable.
+pub fn free_gib(path: &Path) -> Option<f64> {
+    let mut probe = path;
+    while !probe.exists() {
+        probe = probe.parent()?;
+    }
+    let out = Command::new("df").arg("-kP").arg(probe).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let kib = parse_df_available_kib(&String::from_utf8_lossy(&out.stdout))?;
+    Some(kib as f64 / (1024.0 * 1024.0))
+}
+
+/// A task that was not graded because the host, not the model, failed it:
+/// [`OracleOutcome::InfraError`] (out of the pass-rate denominator) plus
+/// [`TaskResult::infra_reason`].
+pub fn infra_error_result(task: &Task, reason: impl Into<String>) -> TaskResult {
+    let reason = reason.into();
+    let mut r = TaskResult::new(
+        task.spec.id.as_str(),
+        task.spec.category.as_str(),
+        OracleOutcome::InfraError,
+        CostReading::unknown(),
+    );
+    r.note = Some(format!("infra_error: {reason}"));
+    r.infra_reason = Some(reason);
+    r
+}
+
+/// Lane D1: the pre-task disk guard. `None` = clear to start. Below the floor
+/// it polls every `disk_poll_secs` (default 60) for up to `disk_wait_secs`,
+/// then returns an `infra_error` result for the task — it never aborts the
+/// run. `sleep` is injected so the wait is testable.
+pub fn disk_floor_gate(
+    task: &Task,
+    cfg: &RunConfig,
+    sleep: &mut dyn FnMut(Duration),
+) -> Option<TaskResult> {
+    if cfg.min_free_local_gib <= 0.0 {
+        return None;
+    }
+    let probe = cfg.disk_probe.unwrap_or(free_gib);
+    let floor = cfg.min_free_local_gib;
+    let poll = if cfg.disk_poll_secs == 0 {
+        60
+    } else {
+        cfg.disk_poll_secs
+    };
+    let mut waited = 0u64;
+    loop {
+        let free = probe(&cfg.runs_root).filter(|free| free.is_finite() && *free >= 0.0);
+        if free.is_some_and(|free| free >= floor) {
+            return None;
+        }
+        let reason = match free {
+            Some(free) => format!("local disk floor: {free:.1} GiB free, floor {floor}"),
+            None => format!("local disk floor: free space unavailable, floor {floor}"),
+        };
+        if waited >= cfg.disk_wait_secs {
+            return Some(infra_error_result(task, reason));
+        }
+        safe_eprintln(&format!("waiting for disk: {reason}"));
+        let step = poll.min(cfg.disk_wait_secs - waited);
+        sleep(Duration::from_secs(step));
+        waited += step;
+    }
+}
+
+/// Lane D3 (b33 2026-10-06): a harness child that failed within 5 s with no
+/// model call (ledger rows = 0) — typically `Failed to persist provider
+/// config to session` on a full disk — never attempted the task. Returns the
+/// reason when so. A pass, a timeout, a provider refusal, a clean exit with
+/// no marker, and any run that made a model call are all left as graded.
+pub fn classify_quick_infra_failure(
+    outcome: OracleOutcome,
+    duration: Duration,
+    timed_out: bool,
+    exit: Option<i32>,
+    ledger_rows: u64,
+    harness_log: &str,
+    provider_error: bool,
+) -> Option<String> {
+    if !matches!(outcome, OracleOutcome::Fail | OracleOutcome::Errored)
+        || timed_out
+        || provider_error
+        || ledger_rows > 0
+        || duration >= Duration::from_secs(5)
+    {
+        return None;
+    }
+    if harness_log.contains("Failed to persist provider config") {
+        return Some(format!(
+            "harness child failed to start in {:.1}s with no model call: Failed to persist provider config",
+            duration.as_secs_f64()
+        ));
+    }
+    if exit == Some(0) {
+        return None;
+    }
+    Some(format!(
+        "harness child exited {} in {:.1}s with no model call",
+        exit.map_or("without a status".to_string(), |c| format!(
+            "with status {c}"
+        )),
+        duration.as_secs_f64()
+    ))
 }
 
 /// Copy the operator's declarative custom providers into this run's isolated
@@ -773,7 +1109,7 @@ pub fn run_tier(
 ///
 /// Missing or unreadable is not an error: most tiers are built-in providers that
 /// need none of this.
-fn seed_custom_providers(data_root: &Path) -> Result<()> {
+pub fn seed_custom_providers(data_root: &Path) -> Result<()> {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return Ok(());
     };
@@ -792,6 +1128,16 @@ fn seed_custom_providers(data_root: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Shared by real evaluations and the model-free environment audit. Preserve
+/// the seed copy semantics and the same untagged initial git commit.
+pub fn prepare_task_workspace(task: &Task, workdir: &Path) -> Result<String> {
+    fs::create_dir_all(workdir).with_context(|| format!("creating {}", workdir.display()))?;
+    if task.has_workspace() {
+        copy_dir_contents(&task.workspace_dir(), workdir).context("seeding task workspace")?;
+    }
+    seed_git_repo(workdir, &task.spec.id).context("seeding git baseline")
 }
 
 /// Recursively copy the *contents* of `src` into `dst`, overwriting files.
@@ -842,7 +1188,11 @@ pub fn seed_git_repo(workspace_dir: &Path, task_id: &str) -> Result<String> {
         workspace_dir,
         &["config", "user.email", "permagent-eval@localhost"],
     )?;
-    run_git(workspace_dir, &["add", "-A"])?;
+    // `--force`: the materialized tree is exactly the upstream checkout, and
+    // some of its tracked files match its own `.gitignore` (astropy ignores
+    // `*.c`, yet ships `bls.c`; b11–b13: every worker tree lacked it and the
+    // extension build failed). Everything present is part of the seed.
+    run_git(workspace_dir, &["add", "-A", "--force"])?;
     run_git(
         workspace_dir,
         &[
@@ -850,7 +1200,10 @@ pub fn seed_git_repo(workspace_dir: &Path, task_id: &str) -> Result<String> {
             "-q",
             "--allow-empty",
             "-m",
-            &format!("permagent-eval seed: {task_id}"),
+            &format!(
+                "{} {task_id}",
+                crate::acceptance::SANDBOX_ROOT_SUBJECT_PREFIX
+            ),
         ],
     )?;
     git_rev_parse_head(workspace_dir)
@@ -910,13 +1263,13 @@ fn git_rev_parse_head(workspace_dir: &Path) -> Result<String> {
 /// short per-task override (e.g. a fast fixture with a 30s timeout) from
 /// collapsing the window to zero or a negative number that `saturating_sub`
 /// would otherwise silently clamp to zero.
-fn headless_drain_secs(harness_timeout_secs: u64) -> u64 {
+pub fn headless_drain_secs(harness_timeout_secs: u64) -> u64 {
     harness_timeout_secs.saturating_sub(60).max(60)
 }
 
 /// A monotonically-unique suffix combining wall-clock nanos and a counter, so
 /// concurrent or same-nanosecond runs never collide.
-fn unique_stamp() -> String {
+pub fn unique_stamp() -> String {
     static CTR: AtomicU64 = AtomicU64::new(0);
     let n = CTR.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
@@ -977,6 +1330,10 @@ fn wait_with_timeout(
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
+            // b19: the child leading its group has exited, but whatever it
+            // started (the per-task daemon, a worker's `bash -c ... pytest`)
+            // may not have. Nothing a finished task started may outlive it.
+            signal_group(child.id(), "-KILL");
             return Ok((status.code(), false));
         }
         if start.elapsed() >= timeout {
@@ -984,10 +1341,17 @@ fn wait_with_timeout(
             let term_deadline = Instant::now() + grace;
             while Instant::now() < term_deadline {
                 if let Some(status) = child.try_wait()? {
+                    // Same reasoning as above: the leader's own exit says
+                    // nothing about its descendants.
+                    signal_group(child.id(), "-KILL");
                     return Ok((status.code(), true));
                 }
                 std::thread::sleep(Duration::from_millis(200));
             }
+            // SIGKILL the whole group BEFORE reaping the leader: `child.kill()`
+            // alone orphaned everything `permagent run` had spawned (b19, b7,
+            // b12: pytest processes running for days under launchd).
+            signal_group(child.id(), "-KILL");
             let _ = child.kill();
             let _ = child.wait();
             return Ok((None, true));
@@ -1006,6 +1370,133 @@ fn send_sigterm(pid: u32) {
     let _ = Command::new("kill")
         .args(["-TERM", &pid.to_string()])
         .status();
+    // The group too (b19): a child spawned with [`lead_own_process_group`] has
+    // pgid == pid, so `-pid` reaches its descendants. A child that is not a
+    // group leader has no such group and this is a harmless "no such process".
+    signal_group(pid, "-TERM");
+}
+
+/// Send `signal` (`-TERM` / `-KILL`) to the process group led by `pgid`
+/// through the same `kill` binary, so this crate still needs neither `nix` nor
+/// `libc`. `--` keeps the negative pgid from parsing as an option. Failure
+/// (no such group: the child was not a leader, or everything already exited)
+/// is expected and swallowed.
+fn signal_group(pgid: u32, signal: &str) {
+    let _ = Command::new("kill")
+        .args([signal, "--", &format!("-{pgid}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Make `cmd` the leader of its own process group (unix) so
+/// [`wait_with_timeout`] and the orphan sweep can kill everything it spawns.
+/// `Command::process_group` is std (stable since Rust 1.64), no `libc` needed.
+fn lead_own_process_group(cmd: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(not(unix))]
+    let _ = cmd;
+}
+
+/// Whether `args` (one process's command line) names `dir` as a path of its
+/// own: the match must end at the end of the string or at a non-name character,
+/// so run dir `…/t-17-4` never claims a sibling `…/t-17-45`.
+fn command_line_mentions_dir(args: &str, dir: &str) -> bool {
+    if dir.is_empty() {
+        return false;
+    }
+    args.match_indices(dir).any(|(at, _)| {
+        args[at + dir.len()..]
+            .chars()
+            .next()
+            .is_none_or(|next| !(next.is_alphanumeric() || next == '-' || next == '_'))
+    })
+}
+
+/// The processes in `ps -axo pid=,pgid=,args=` output whose command line names
+/// `run_dir`, as `(pid, args)`, never `self_pid`. Pure so it is unit-testable.
+fn orphans_in_ps_output(ps_output: &str, run_dir: &str, self_pid: u32) -> Vec<(u32, String)> {
+    ps_output
+        .lines()
+        .filter_map(|line| {
+            // `ps` right-aligns pid and pgid with runs of spaces, so peel the
+            // two leading fields off by hand rather than splitting on a count.
+            let rest = line.trim_start();
+            let (pid_field, rest) = rest.split_once(char::is_whitespace)?;
+            let pid: u32 = pid_field.parse().ok()?;
+            let (_pgid, args) = rest.trim_start().split_once(char::is_whitespace)?;
+            let args = args.trim();
+            (pid != self_pid && command_line_mentions_dir(args, run_dir))
+                .then(|| (pid, args.to_string()))
+        })
+        .collect()
+}
+
+/// Kill every process still running with this task's `run_dir` in its command
+/// line, and return how many it killed (one log line each).
+///
+/// b19 (sphinx-doc__sphinx-9320): a worker's `bash -c "cd <worktree> && python
+/// -m pytest"` outlived its task by 36 minutes and filled the disk, and two
+/// older orphans of the same shape (b7, b12) were still burning CPU days
+/// later. The group kill in [`wait_with_timeout`] is the primary defence; this
+/// is the net under it for anything that left the group (`setsid`, a double
+/// fork). It matches command lines only (`ps`, no `lsof`), so a process that
+/// merely has the run dir as its cwd is not seen on macOS; on Linux `/proc`
+/// is read for the cwd as well.
+fn sweep_orphans(run_dir: &Path) -> u32 {
+    let Ok(out) = Command::new("ps")
+        .args(["-axo", "pid=,pgid=,args="])
+        .output()
+    else {
+        return 0;
+    };
+    let dir = run_dir.to_string_lossy();
+    let mut victims = orphans_in_ps_output(
+        &String::from_utf8_lossy(&out.stdout),
+        &dir,
+        std::process::id(),
+    );
+    #[cfg(target_os = "linux")]
+    if let Ok(entries) = fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if pid == std::process::id() || victims.iter().any(|(p, _)| *p == pid) {
+                continue;
+            }
+            if let Ok(cwd) = fs::read_link(entry.path().join("cwd")) {
+                if cwd.starts_with(run_dir) {
+                    victims.push((pid, format!("(cwd {})", cwd.display())));
+                }
+            }
+        }
+    }
+    let mut killed = 0;
+    for (pid, args) in victims {
+        let ok = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if ok {
+            killed += 1;
+            let shown: String = args.chars().take(160).collect();
+            safe_eprintln(&format!(
+                "orphan sweep: killed pid {pid} still running under {dir}: {shown}"
+            ));
+        }
+    }
+    killed
 }
 
 /// Open a file and a clone for combined stdout+stderr capture.
@@ -1064,6 +1555,9 @@ impl HarnessRunner for SubprocessHarnessRunner {
             .stdout(out)
             .stderr(err);
         apply_env_policy(&mut cmd, inv, std::env::vars_os().map(|(k, _)| k));
+        // Own process group, so the timeout kill reaches the per-task daemon,
+        // worker shells and checks it spawns, not just this child (b19).
+        lead_own_process_group(&mut cmd);
         let mut child = cmd
             .spawn()
             .with_context(|| format!("spawning harness `{}`", inv.program))?;
@@ -1104,6 +1598,7 @@ impl OracleRunner for SubprocessOracleRunner {
         for (k, v) in envs {
             cmd.env(k, v);
         }
+        lead_own_process_group(&mut cmd);
         let mut child = cmd
             .spawn()
             .with_context(|| format!("spawning oracle `{program}`"))?;
@@ -1405,6 +1900,44 @@ mod tests {
     }
 
     #[test]
+    fn e5_shared_workspace_preparation_copies_ignored_seed_files_and_seeds_git() {
+        let root = tempfile::tempdir().unwrap();
+        let task = make_task(
+            &root.path().join("task"),
+            &[
+                (".gitignore", "*.c\n"),
+                ("extension.c", "seed source"),
+                (
+                    ".permagent-env-spec.json",
+                    "{\"repo\":\"org/repo\",\"version\":\"1.2\"}",
+                ),
+            ],
+            &[],
+        );
+        let workdir = root.path().join("audit/workspace");
+        let seed = prepare_task_workspace(&task, &workdir).unwrap();
+        assert_eq!(seed.len(), 40);
+        assert!(!task.workspace_dir().join(".git").exists());
+        assert_eq!(
+            fs::read_to_string(workdir.join("extension.c")).unwrap(),
+            "seed source"
+        );
+        let tracked = Command::new("git")
+            .args(["ls-files"])
+            .current_dir(&workdir)
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&tracked.stdout).contains("extension.c"));
+        let tags = Command::new("git")
+            .arg("tag")
+            .current_dir(&workdir)
+            .output()
+            .unwrap();
+        assert!(tags.stdout.is_empty());
+        assert_eq!(prepare_task_workspace(&task, &workdir).unwrap(), seed);
+    }
+
+    #[test]
     fn copy_dir_contents_recurses_and_overwrites() {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("src");
@@ -1483,6 +2016,29 @@ mod tests {
         let mut files = git_committed_files(&ws, &sha);
         files.sort();
         assert_eq!(files, vec!["a.txt".to_string(), "b.txt".to_string()]);
+    }
+
+    /// A tracked-upstream file the repository's own `.gitignore` matches is
+    /// still part of the seed (astropy's `*.c` / `bls.c`).
+    #[test]
+    fn seed_git_repo_keeps_files_the_gitignore_would_drop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("workspace");
+        fs::create_dir_all(ws.join("pkg")).unwrap();
+        fs::write(ws.join(".gitignore"), "*.c\n").unwrap();
+        fs::write(ws.join("pkg/bls.c"), "int run_bls(void) { return 0; }\n").unwrap();
+        fs::write(ws.join("pkg/core.py"), "x = 1\n").unwrap();
+        let sha = seed_git_repo(&ws, "demo-task").unwrap();
+        let mut files = git_committed_files(&ws, &sha);
+        files.sort();
+        assert_eq!(
+            files,
+            vec![
+                ".gitignore".to_string(),
+                "pkg/bls.c".to_string(),
+                "pkg/core.py".to_string()
+            ]
+        );
     }
 
     #[test]
@@ -1617,6 +2173,88 @@ mod tests {
         );
     }
 
+    /// An oracle that prints a `swe-judge` verdict line into its log, exits
+    /// 1 (landed diff unresolved), with a resolved unlanded candidate.
+    struct VerdictOracle(String);
+    impl OracleRunner for VerdictOracle {
+        fn run(
+            &self,
+            _w: &Path,
+            _a: &[String],
+            _envs: &[(String, String)],
+            _t: Duration,
+            log: &Path,
+        ) -> Result<OracleRun> {
+            fs::write(log, format!("swe-judge: x Unresolved\n{}\n", self.0))?;
+            Ok(OracleRun {
+                exit: Some(1),
+                timed_out: false,
+                duration: Duration::ZERO,
+            })
+        }
+    }
+
+    struct ModelsCost;
+    impl CostReader for ModelsCost {
+        fn read_total(&self, _d: &Path) -> Result<CostReading> {
+            Ok(CostReading::known(0.5, false, 4))
+        }
+        fn read_models(&self, _d: &Path) -> Result<Option<Vec<String>>> {
+            Ok(Some(vec![
+                "anthropic/claude-fable-5".to_string(),
+                "openai/gpt-5.4-mini".to_string(),
+            ]))
+        }
+    }
+
+    /// L1 + L2: the runner copies the judge's candidate verdict and the
+    /// ledger's models into the row; `solved` stays the landed truth.
+    #[test]
+    fn a_swe_row_carries_the_unlanded_candidate_and_the_ledger_models() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut swe = make_task(&tmp.path().join("swe"), &[("seed.txt", "s")], &[]);
+        swe.spec.category = crate::swebench::SWE_CATEGORY.to_string();
+        let verdict = serde_json::json!({
+            "instance_id": "x", "image": "i", "outcome": "unresolved",
+            "reason": "the agent produced no change", "patch_bytes": 0,
+            "patch_applied": false, "f2p_passed": 0, "f2p_total": 1,
+            "p2p_passed": 0, "p2p_total": 0, "f2p_failures": [], "p2p_failures": [],
+            "pulled": false, "pull_secs": null, "test_secs": null,
+            "remote_free_gib": null, "run_dir": null,
+            "candidate": {"branch": "goal/20260929_4", "sha": "abcdef0123456789",
+                "source": "goal/20260929_4@abcdef012345", "committer_time": 1,
+                "considered": 3, "patch_bytes": 812, "outcome": "resolved",
+                "resolved": true, "reason": null, "f2p_passed": 1, "p2p_passed": 0,
+                "test_secs": 30.0}
+        });
+        let cfg = RunConfig {
+            permagent_bin: "permagent".to_string(),
+            runs_root: tmp.path().join("runs"),
+            ..Default::default()
+        };
+        let deps = Deps {
+            harness: &FakeHarness {
+                drop_file: ("agent.txt".to_string(), "hi".to_string()),
+                exit: Some(0),
+            },
+            oracle: &VerdictOracle(verdict.to_string()),
+            cost: &ModelsCost,
+            recipe: &FakeRecipe,
+        };
+        let r = run_task(&swe, &Tier::builtin("frontier").unwrap(), &cfg, &deps).unwrap();
+        assert!(!r.solved, "solved keeps meaning landed and resolved");
+        assert_eq!(r.candidate_resolved, Some(true));
+        assert_eq!(
+            r.candidate_source.as_deref(),
+            Some("goal/20260929_4@abcdef012345")
+        );
+        assert_eq!(r.candidate_patch_bytes, Some(812));
+        assert!(r.resolved_including_candidate());
+        assert_eq!(r.ledger_models.as_ref().map(Vec::len), Some(2));
+        // No role_models receipt from this fake harness: both are unattributed.
+        assert_eq!(r.unattributed_models().len(), 2);
+    }
+
     /// The whole point of the peer-reported bug fix: `run_task` writes the
     /// per-task recipe file (base recipe + embedded prompt) into the run's
     /// scratch dir, and `--recipe` points at THAT file rather than a bare
@@ -1658,7 +2296,11 @@ mod tests {
         // …and the task's prompt ("do it", from `make_task`) is embedded as a
         // block-literal `prompt:` key, not passed as `-t`.
         assert!(recipe_content.contains("prompt: |-"), "{recipe_content}");
-        assert!(recipe_content.contains("  do it"), "{recipe_content}");
+        // It sits inside a raw region so recipe templating cannot touch it.
+        assert!(
+            recipe_content.contains("  {% raw %}do it{% endraw %}"),
+            "{recipe_content}"
+        );
     }
 
     /// A `RecipeSource` failure (e.g. the `--render-recipe` subprocess call
@@ -1893,6 +2535,142 @@ mod tests {
         }
         assert!(!b.cap_exceeded());
         assert!(b.take_stop_message().is_none());
+    }
+
+    #[test]
+    fn shared_governor_marker_is_classified_as_an_operational_stop() {
+        let marker = shared_spend_stop_in_log(
+            "ordinary log line\nerror: SPEND_GOVERNOR_STOP: provider ceiling reached\n",
+        )
+        .unwrap();
+        let mut budget = BudgetTracker::unlimited();
+        budget.record(&CostReading::known(0.17, false, 1));
+        budget.stop_operational();
+        assert!(budget.cap_exceeded());
+        assert_eq!(
+            budget.take_stop_message().as_deref(),
+            Some("BUDGET STOP: shared spend governor operational stop after 1 tasks; measured spend $0.1700")
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let skipped = not_run_result(
+            &make_task(&temp.path().join("remaining"), &[], &[]),
+            BudgetStopReason::OperationalStop,
+        );
+        assert_eq!(skipped.oracle, OracleOutcome::NotRun);
+        let mut interrupted = TaskResult::new(
+            "interrupted",
+            "classic",
+            OracleOutcome::Errored,
+            CostReading::known(0.17, false, 1),
+        );
+        interrupted.provider_error = Some(marker.clone());
+        let aggregate = crate::metrics::aggregate(&[interrupted, skipped]);
+        assert_eq!(aggregate.attempted, 1);
+        assert_eq!(aggregate.not_run, 1);
+        assert_eq!(aggregate.solved, 0);
+        assert_eq!(aggregate.total_cost_usd, Some(0.17));
+        assert!(marker.contains("provider ceiling reached"));
+        assert!(shared_spend_stop_in_log("ordinary complete call").is_none());
+    }
+
+    #[test]
+    fn run_tier_stops_after_marker_and_preserves_attempt_cost_and_real_pass() {
+        struct StopHarness {
+            calls: std::sync::atomic::AtomicUsize,
+            observed_governor_env: std::sync::Mutex<Vec<(Option<String>, Option<String>)>>,
+        }
+        impl HarnessRunner for StopHarness {
+            fn run(&self, inv: &Invocation, _t: Duration, log_path: &Path) -> Result<HarnessRun> {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.observed_governor_env.lock().unwrap().push((
+                    inv.env("PERMAGENT_SPEND_GOVERNOR_DB").map(str::to_string),
+                    inv.env("PERMAGENT_SPEND_RUN_CEILING_USD").map(str::to_string),
+                ));
+                fs::write(log_path, "SPEND_GOVERNOR_STOP: provider ceiling reached\n")?;
+                Ok(HarnessRun {
+                    exit: Some(1),
+                    timed_out: false,
+                    duration: Duration::from_secs(1),
+                    pid: None,
+                })
+            }
+        }
+
+        for (oracle_exit, expected) in [
+            (1, OracleOutcome::Errored),
+            (0, OracleOutcome::Pass),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let tasks: Vec<Task> = ["stopped", "must-not-launch"]
+                .iter()
+                .map(|id| make_task(&temp.path().join(id), &[], &[]))
+                .collect();
+            let harness = StopHarness {
+                calls: std::sync::atomic::AtomicUsize::new(0),
+                observed_governor_env: std::sync::Mutex::new(Vec::new()),
+            };
+            let oracle = ExitOracle(oracle_exit);
+            let cost = FixedCost(CostReading::known(0.17, false, 2));
+            let cfg = RunConfig {
+                permagent_bin: "permagent".into(),
+                runs_root: temp.path().join("runs"),
+                arm_unset: vec!["PERMAGENT_SPEND_GOVERNOR_DB".into()],
+                arm_env: vec![
+                    ("PERMAGENT_SPEND_RUN_CEILING_USD".into(), "999".into()),
+                ],
+                spend_governor_env: vec![
+                    (
+                        "PERMAGENT_SPEND_GOVERNOR_DB".into(),
+                        temp.path().join("shared.sqlite3").display().to_string(),
+                    ),
+                    ("PERMAGENT_SPEND_SCOPE".into(), "test-scope".into()),
+                    ("PERMAGENT_SPEND_RUN_ID".into(), "test-run".into()),
+                    ("PERMAGENT_SPEND_RUN_CEILING_USD".into(), "1".into()),
+                ],
+                ..Default::default()
+            };
+            let deps = Deps {
+                harness: &harness,
+                oracle: &oracle,
+                cost: &cost,
+                recipe: &FakeRecipe,
+            };
+            let mut budget = BudgetTracker::unlimited();
+            let results = run_tier(
+                &tasks,
+                &Tier::builtin("local").unwrap(),
+                &cfg,
+                &deps,
+                &mut budget,
+            );
+
+            assert_eq!(harness.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            assert_eq!(results.len(), 2);
+            assert_eq!(results[0].oracle, expected);
+            assert_eq!(results[0].cost.usd, Some(0.17));
+            assert!(results[0]
+                .provider_error
+                .as_deref()
+                .is_some_and(|text| text.contains("SPEND_GOVERNOR_STOP:")));
+            assert_eq!(results[1].oracle, OracleOutcome::NotRun);
+            assert_eq!(budget.spent_usd, 0.17);
+            assert!(budget.take_stop_message().unwrap().contains("after 1 tasks"));
+            assert_eq!(
+                harness.observed_governor_env.lock().unwrap().as_slice(),
+                &[(
+                    Some(temp.path().join("shared.sqlite3").display().to_string()),
+                    Some("1".into()),
+                )]
+            );
+            let aggregate = crate::metrics::aggregate(&results);
+            assert_eq!(aggregate.attempted, 1);
+            assert_eq!(aggregate.not_run, 1);
+            assert_eq!(aggregate.total_cost_usd, Some(0.17));
+            assert_eq!(
+                aggregate.solved,
+                if expected == OracleOutcome::Pass { 1 } else { 0 }
+            );
+        }
     }
 
     /// Lane K5: a ledger that DID record a provider call but could not price
@@ -2232,6 +3010,151 @@ mod tests {
         );
     }
 
+    const W4_REFUSAL_LOG: &str = "receipt cost_routing x=1\nprovider_refusal class=billing \
+        provider=acme role=coordinator model=m-1 outcome=provider_refused_billing\n";
+
+    fn w4_cfg(tmp: &Path, stop_after: Option<usize>) -> RunConfig {
+        RunConfig {
+            permagent_bin: "permagent".to_string(),
+            runs_root: tmp.join("runs"),
+            keep: false,
+            use_keyring: false,
+            provider_refusal_stop_after: stop_after,
+            ..Default::default()
+        }
+    }
+
+    /// W4 (runs-b4, 2026-09-29): a run that ended on a billing refusal is
+    /// `provider_refused`, not `fail`; after the default two in a row the rest
+    /// are `not_run` with the reason, and are never launched.
+    #[test]
+    fn w4_run_tier_stops_after_consecutive_provider_refusals_and_marks_the_rest_not_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tasks: Vec<Task> = ["t1", "t2", "t3", "t4"]
+            .iter()
+            .map(|id| make_task(&tmp.path().join(id), &[], &[]))
+            .collect();
+        let deps = Deps {
+            harness: &SequencedHarness::new(vec![
+                (W4_REFUSAL_LOG, Some(4)),
+                (W4_REFUSAL_LOG, Some(4)),
+            ]),
+            oracle: &ExitOracle(1),
+            cost: &FixedCost(CostReading::unknown()),
+            recipe: &FakeRecipe,
+        };
+        let mut budget = BudgetTracker::unlimited();
+        let results = run_tier(
+            &tasks,
+            &Tier::builtin("local").unwrap(),
+            &w4_cfg(tmp.path(), None),
+            &deps,
+            &mut budget,
+        );
+        assert_eq!(results.len(), 4);
+        for r in &results[..2] {
+            assert_eq!(r.oracle, OracleOutcome::ProviderRefused, "{r:?}");
+            assert!(!r.solved);
+            assert_eq!(
+                r.provider_error.as_deref(),
+                Some("billing refusal by provider acme (coordinator role)")
+            );
+        }
+        for r in &results[2..] {
+            assert_eq!(r.oracle, OracleOutcome::NotRun, "{r:?}");
+            assert!(r.note.as_deref().unwrap().contains("provider unavailable"));
+        }
+    }
+
+    /// W4: the stop count is the flag's; the exit status alone is enough
+    /// evidence when the line was lost.
+    #[test]
+    fn w4_stop_after_flag_changes_the_threshold_and_exit_4_is_evidence() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tasks: Vec<Task> = ["t1", "t2", "t3"]
+            .iter()
+            .map(|id| make_task(&tmp.path().join(id), &[], &[]))
+            .collect();
+        let deps = Deps {
+            harness: &SequencedHarness::new(vec![
+                ("no line", Some(4)),
+                ("no line", Some(4)),
+                ("no line", Some(4)),
+            ]),
+            oracle: &ExitOracle(1),
+            cost: &FixedCost(CostReading::unknown()),
+            recipe: &FakeRecipe,
+        };
+        let mut budget = BudgetTracker::unlimited();
+        let results = run_tier(
+            &tasks,
+            &Tier::builtin("local").unwrap(),
+            &w4_cfg(tmp.path(), Some(3)),
+            &deps,
+            &mut budget,
+        );
+        assert!(results
+            .iter()
+            .all(|r| r.oracle == OracleOutcome::ProviderRefused));
+    }
+
+    /// W4: a refusal followed by an ordinary graded task resets the count.
+    #[test]
+    fn w4_a_refusal_then_a_graded_task_resets_the_streak() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tasks: Vec<Task> = ["t1", "t2", "t3"]
+            .iter()
+            .map(|id| make_task(&tmp.path().join(id), &[], &[]))
+            .collect();
+        let deps = Deps {
+            harness: &SequencedHarness::new(vec![
+                (W4_REFUSAL_LOG, Some(4)),
+                ("all clear", Some(0)),
+                (W4_REFUSAL_LOG, Some(4)),
+            ]),
+            oracle: &ExitOracle(1),
+            cost: &FixedCost(CostReading::unknown()),
+            recipe: &FakeRecipe,
+        };
+        let mut budget = BudgetTracker::unlimited();
+        let results = run_tier(
+            &tasks,
+            &Tier::builtin("local").unwrap(),
+            &w4_cfg(tmp.path(), None),
+            &deps,
+            &mut budget,
+        );
+        assert_eq!(results[0].oracle, OracleOutcome::ProviderRefused);
+        assert_eq!(
+            results[1].oracle,
+            OracleOutcome::Fail,
+            "graded, not refused"
+        );
+        assert_eq!(results[2].oracle, OracleOutcome::ProviderRefused);
+    }
+
+    /// W4: a task the oracle still passed keeps its pass.
+    #[test]
+    fn w4_a_passing_task_is_not_turned_into_a_refusal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let task = make_task(&tmp.path().join("t1"), &[], &[]);
+        let deps = Deps {
+            harness: &SequencedHarness::new(vec![(W4_REFUSAL_LOG, Some(4))]),
+            oracle: &NeverOracle,
+            cost: &FixedCost(CostReading::unknown()),
+            recipe: &FakeRecipe,
+        };
+        let r = run_task(
+            &task,
+            &Tier::builtin("local").unwrap(),
+            &w4_cfg(tmp.path(), None),
+            &deps,
+        )
+        .unwrap();
+        assert_eq!(r.oracle, OracleOutcome::Pass);
+        assert!(r.provider_error.is_none());
+    }
+
     #[test]
     fn scratch_dir_removed_when_the_harness_errors() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2331,7 +3254,7 @@ mod tests {
     #[test]
     fn env_policy_scrubs_operator_router_env_for_a_native_routing_tier() {
         let tier = Tier::builtin("local").unwrap().with_pin_packs(false);
-        let inv = build_invocation(
+        let mut inv = build_invocation(
             &demo_spec(),
             &tier,
             Path::new("/w"),
@@ -2348,6 +3271,7 @@ mod tests {
             "PERMAGENT_CHEAP_PIN_MODEL",
             "PERMAGENT_CHEAP_ANCHOR_MODEL",
             "PERMAGENT_BUDGET_TASK_HARD_USD",
+            "PERMAGENT_REVIEW_PIN_STRICT",
             "ANTHROPIC_API_KEY",
             "PATH",
         ]
@@ -2363,6 +3287,7 @@ mod tests {
             "PERMAGENT_CHEAP_PIN_MODEL",
             "PERMAGENT_CHEAP_ANCHOR_MODEL",
             "PERMAGENT_BUDGET_TASK_HARD_USD",
+            "PERMAGENT_REVIEW_PIN_STRICT",
         ] {
             assert_eq!(
                 envs.get(std::ffi::OsStr::new(name)),
@@ -2384,6 +3309,24 @@ mod tests {
             envs.get(std::ffi::OsStr::new("PERMAGENT_PATH_ROOT")),
             Some(&Some(OsString::from("/d")))
         );
+        // Explicit arm settings still override the scrub and eval defaults.
+        for (name, value) in [
+            ("PERMAGENT_REVIEW_PIN_STRICT", "1"),
+            ("PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS", "900"),
+            ("PERMAGENT_RETAIN_REQUEST_LOGS", "0"),
+        ] {
+            inv.envs.push((name.into(), value.into()));
+        }
+        let mut explicit = Command::new(&inv.program);
+        apply_env_policy(&mut explicit, &inv, [OsString::from("PERMAGENT_REVIEW_PIN_STRICT")]);
+        let envs = env_map(&explicit);
+        for (name, value) in [
+            ("PERMAGENT_REVIEW_PIN_STRICT", "1"),
+            ("PERMAGENT_SHELL_DEFAULT_TIMEOUT_SECS", "900"),
+            ("PERMAGENT_RETAIN_REQUEST_LOGS", "0"),
+        ] {
+            assert_eq!(envs.get(std::ffi::OsStr::new(name)), Some(&Some(OsString::from(value))));
+        }
     }
 
     #[test]
@@ -2516,6 +3459,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let task = make_task(&tmp.path().join("demo"), &[], &[]);
         let cfg = RunConfig {
+            provider_refusal_stop_after: None,
             permagent_bin: "permagent".to_string(),
             runs_root: tmp.path().join("runs"),
             keep: false,
@@ -2529,6 +3473,7 @@ mod tests {
             ],
             arm_unset: vec!["SOME_AMBIENT_VAR".to_string()],
             harness_timeout_secs: None,
+            ..Default::default()
         };
         // Capture the invocation the runner hands to the harness.
         struct Capture(std::sync::Mutex<Option<Invocation>>);
@@ -2592,6 +3537,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let task = make_task(&tmp.path().join("demo"), &[], &[]);
         let cfg = RunConfig {
+            provider_refusal_stop_after: None,
             permagent_bin: "permagent".to_string(),
             runs_root: tmp.path().join("runs"),
             keep: false,
@@ -2599,6 +3545,7 @@ mod tests {
             arm_env: Vec::new(),
             arm_unset: Vec::new(),
             harness_timeout_secs: None,
+            ..Default::default()
         };
 
         struct CaptureHarness(std::sync::Mutex<Option<Invocation>>);
@@ -2732,13 +3679,64 @@ mod tests {
         let inv = capture.0.lock().unwrap().clone().unwrap();
 
         assert_eq!(inv.env("PERMAGENT_HEADLESS_AUTOLAND"), Some("1"));
+        assert_eq!(inv.env("PERMAGENT_UNATTENDED_BEST_EFFORT"), Some("1"));
         assert_eq!(inv.env("PERMAGENT_HEADLESS_DRAIN_SECS"), Some("840"));
+        // Lane G1: the benchmark read fence is on for every benchmark run.
+        assert_eq!(inv.env("PERMAGENT_WORKER_READ_FENCE"), Some("1"));
         // …and the report row records exactly what the child received.
         assert_eq!(result.headless_autoland.as_deref(), Some("1"));
         assert_eq!(result.headless_drain_secs.as_deref(), Some("840"));
         // Lane K6: the resolved ceiling that produced these numbers is
         // retained on the result too.
         assert_eq!(result.harness_timeout_secs, Some(900));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn withhold_unverified_overrides_ambient_best_effort_in_the_child() {
+        struct CheckChildEnv {
+            ambient: &'static str,
+            expected: &'static str,
+        }
+        impl HarnessRunner for CheckChildEnv {
+            fn run(&self, inv: &Invocation, _t: Duration, _l: &Path) -> Result<HarnessRun> {
+                let key = crate::landing::UNATTENDED_BEST_EFFORT_ENV;
+                // Seed only this subprocess, avoiding process-global env races.
+                let mut cmd = Command::new("sh");
+                cmd.args(["-c", "printf '%s' \"$PERMAGENT_UNATTENDED_BEST_EFFORT\""])
+                    .env(key, self.ambient);
+                apply_env_policy(&mut cmd, inv, [OsString::from(key)]);
+                let output = cmd.output()?;
+                assert!(output.status.success());
+                assert_eq!(String::from_utf8(output.stdout)?, self.expected);
+                Ok(HarnessRun {
+                    exit: Some(0),
+                    timed_out: false,
+                    duration: Duration::ZERO,
+                    pid: None,
+                })
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let task = make_task(&tmp.path().join("demo"), &[], &[]);
+        for (withhold, expected) in [(true, "0"), (false, "1")] {
+            for ambient in ["0", "1"] {
+                let cfg = RunConfig {
+                    permagent_bin: "permagent".into(),
+                    runs_root: tmp.path().join("runs"),
+                    withhold_unverified: withhold,
+                    ..Default::default()
+                };
+                let harness = CheckChildEnv { ambient, expected };
+                let deps = Deps {
+                    harness: &harness,
+                    oracle: &NeverOracle,
+                    cost: &UnknownCost,
+                    recipe: &FakeRecipe,
+                };
+                run_task(&task, &Tier::builtin("local").unwrap(), &cfg, &deps).unwrap();
+            }
+        }
     }
 
     /// Lane R60a: the child's daemon bridge (`brain_sync` recall, turn
@@ -2986,6 +3984,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let task = make_task(&tmp.path().join("demo"), &[], &[]);
         let cfg = RunConfig {
+            provider_refusal_stop_after: None,
             permagent_bin: "permagent".to_string(),
             runs_root: tmp.path().join("runs"),
             keep: false,
@@ -2999,6 +3998,7 @@ mod tests {
             ],
             arm_unset: Vec::new(),
             harness_timeout_secs: None,
+            ..Default::default()
         };
         let deps = Deps {
             harness: &FakeHarness {
@@ -3075,6 +4075,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let task = make_selection_task(&tmp.path().join("demo"));
         let cfg = RunConfig {
+            provider_refusal_stop_after: None,
             permagent_bin: "permagent".to_string(),
             runs_root: tmp.path().join("runs"),
             keep: false,
@@ -3082,6 +4083,7 @@ mod tests {
             arm_env: Vec::new(),
             arm_unset: Vec::new(),
             harness_timeout_secs: None,
+            ..Default::default()
         };
         let deps = Deps {
             harness: &HarnessWithLog {
@@ -3109,6 +4111,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let task = make_selection_task(&tmp.path().join("demo"));
         let cfg = RunConfig {
+            provider_refusal_stop_after: None,
             permagent_bin: "permagent".to_string(),
             runs_root: tmp.path().join("runs"),
             keep: false,
@@ -3116,6 +4119,7 @@ mod tests {
             arm_env: Vec::new(),
             arm_unset: Vec::new(),
             harness_timeout_secs: None,
+            ..Default::default()
         };
         let deps = Deps {
             // Wrong order: create_roadmap before decompose_roadmap.
@@ -3144,6 +4148,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let task = make_task(&tmp.path().join("demo"), &[], &[]);
         let cfg = RunConfig {
+            provider_refusal_stop_after: None,
             permagent_bin: "permagent".to_string(),
             runs_root: tmp.path().join("runs"),
             keep: false,
@@ -3151,6 +4156,7 @@ mod tests {
             arm_env: Vec::new(),
             arm_unset: Vec::new(),
             harness_timeout_secs: None,
+            ..Default::default()
         };
         let deps = Deps {
             harness: &HarnessWithSidecarAndLog {
@@ -3187,6 +4193,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let task = make_task(&tmp.path().join("demo"), &[], &[]);
         let cfg = RunConfig {
+            provider_refusal_stop_after: None,
             permagent_bin: "permagent".to_string(),
             runs_root: tmp.path().join("runs"),
             keep: false,
@@ -3194,6 +4201,7 @@ mod tests {
             arm_env: Vec::new(),
             arm_unset: Vec::new(),
             harness_timeout_secs: None,
+            ..Default::default()
         };
         let deps = Deps {
             harness: &HarnessWithSidecarAndLog {
@@ -3305,6 +4313,116 @@ mod tests {
         );
     }
 
+    /// Poll `kill -0` for up to 5s: true while `pid` is still a live process.
+    /// A killed grandchild may linger as a zombie for a moment until init
+    /// reaps it, hence the poll.
+    #[cfg(unix)]
+    fn pid_alive(pid: &str) -> bool {
+        for _ in 0..50 {
+            let alive = Command::new("kill")
+                .args(["-0", pid])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if !alive {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        true
+    }
+
+    /// b19: killing only the direct child orphaned its descendants. A shell
+    /// that backgrounds a `sleep` and waits must take the sleep down with it
+    /// when the timeout fires. The grace is short and test-local for the
+    /// reason the R17a/M21 tests above explain.
+    #[cfg(unix)]
+    #[test]
+    fn wait_with_timeout_kills_the_backgrounded_grandchild() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            &format!("sleep 300 & echo $! > {}; wait", pid_file.display()),
+        ]);
+        lead_own_process_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        // Let the shell record the grandchild's pid before the clock runs out.
+        for _ in 0..50 {
+            if pid_file.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let (_, timed_out) = wait_with_timeout(
+            &mut child,
+            Duration::from_millis(300),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(timed_out);
+        let pid = fs::read_to_string(&pid_file).unwrap().trim().to_string();
+        assert!(!pid_alive(&pid), "grandchild {pid} survived the group kill");
+    }
+
+    #[test]
+    fn orphan_matching_respects_path_boundaries() {
+        let dir = "/runs/t-17-4";
+        assert!(command_line_mentions_dir(
+            "bash -c cd /runs/t-17-4/workspace && pytest",
+            dir
+        ));
+        assert!(command_line_mentions_dir("tail -f /runs/t-17-4", dir));
+        assert!(!command_line_mentions_dir(
+            "tail -f /runs/t-17-45/logs",
+            dir
+        ));
+        let ps = "  101   101 /sbin/launchd\n  202   200 bash -c cd /runs/t-17-4/ws && pytest\n  303   303 tail /runs/t-17-45/x\n";
+        let found = orphans_in_ps_output(ps, dir, 999);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, 202);
+        assert!(
+            orphans_in_ps_output(ps, dir, 202).is_empty(),
+            "never our own pid"
+        );
+    }
+
+    /// b19: the post-task sweep kills (and counts) a process still running with
+    /// the run dir in its command line. The `; true` keeps `sh` from exec-ing
+    /// straight into `sleep`, which would replace the command line the sweep
+    /// reads; the planted process leads its own group so the test can also
+    /// clean up the `sleep` the sweep leaves behind.
+    #[cfg(unix)]
+    #[test]
+    fn sweep_orphans_kills_and_counts_a_planted_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let run_dir = dir.path().join("tier-task-1-0");
+        fs::create_dir_all(&run_dir).unwrap();
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg("sleep 300; true")
+            .arg(run_dir.join("planted"))
+            .current_dir(&run_dir);
+        lead_own_process_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id();
+        // Give `ps` a moment to see the process with its final command line.
+        std::thread::sleep(Duration::from_millis(300));
+        let killed = sweep_orphans(&run_dir);
+        let reaped = child.wait().unwrap();
+        signal_group(pid, "-KILL");
+        assert_eq!(
+            killed, 1,
+            "the planted shell is the only process naming the run dir"
+        );
+        assert!(
+            reaped.code().is_none(),
+            "killed by a signal, not a clean exit"
+        );
+    }
+
     /// An ordinary (non-selection) fixture must never carry a
     /// `selection_correct` verdict, regardless of what the log contains.
     #[test]
@@ -3312,6 +4430,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let task = make_task(&tmp.path().join("demo"), &[], &[]);
         let cfg = RunConfig {
+            provider_refusal_stop_after: None,
             permagent_bin: "permagent".to_string(),
             runs_root: tmp.path().join("runs"),
             keep: false,
@@ -3319,6 +4438,7 @@ mod tests {
             arm_env: Vec::new(),
             arm_unset: Vec::new(),
             harness_timeout_secs: None,
+            ..Default::default()
         };
         let deps = Deps {
             harness: &HarnessWithLog {
@@ -3466,5 +4586,186 @@ mod tests {
         let missing = run_task(&task, &Tier::builtin("local").unwrap(), &config, &deps).unwrap();
         assert_eq!(missing.first_tool_ms, None);
         assert_eq!(missing.native_wall_ms, None);
+    }
+
+    // ── Lane D: the runner never dies of a full disk (b28, b33) ────────────
+
+    /// A real `df -k` (macOS) and a Linux `df -kP` row parse to the same
+    /// Available column.
+    #[test]
+    fn d1_parses_the_available_column_of_df() {
+        let mac = "Filesystem   1024-blocks      Used Available Capacity iused      ifree %iused  Mounted on\n\
+                   /dev/disk3s5   971350180 903000000  12582912    99% 4000000 125829120    3%   /System/Volumes/Data\n";
+        assert_eq!(parse_df_available_kib(mac), Some(12_582_912));
+        let linux = "Filesystem     1K-blocks     Used Available Use% Mounted on\n\
+                     /dev/sda1      102400000 50000000  52400000  49% /\n";
+        assert_eq!(parse_df_available_kib(linux), Some(52_400_000));
+        assert_eq!(parse_df_available_kib(""), None);
+        assert_eq!(parse_df_available_kib("df: no such file\n"), None);
+    }
+
+    fn probe_one_gib(_: &Path) -> Option<f64> {
+        Some(1.0)
+    }
+    fn probe_fifty_gib(_: &Path) -> Option<f64> {
+        Some(50.0)
+    }
+
+    /// Below the floor for the whole wait budget: the task is an infra_error
+    /// carrying the reason, outside the pass-rate denominator, and the gate
+    /// polled instead of aborting.
+    #[test]
+    fn d1_the_gate_records_infra_error_after_the_wait_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let task = make_task(&tmp.path().join("demo"), &[], &[]);
+        let cfg = RunConfig {
+            runs_root: tmp.path().join("runs"),
+            min_free_local_gib: 12.0,
+            disk_wait_secs: 120,
+            disk_poll_secs: 60,
+            disk_probe: Some(probe_one_gib),
+            ..Default::default()
+        };
+        let mut slept = Vec::new();
+        let r = disk_floor_gate(&task, &cfg, &mut |d| slept.push(d)).expect("must gate");
+        assert_eq!(
+            slept,
+            vec![Duration::from_secs(60), Duration::from_secs(60)]
+        );
+        assert_eq!(r.oracle, OracleOutcome::InfraError);
+        assert!(!r.oracle.attempted());
+        assert_eq!(
+            r.infra_reason.as_deref(),
+            Some("local disk floor: 1.0 GiB free, floor 12")
+        );
+    }
+
+    #[test]
+    fn d1_unknown_disk_space_cannot_bypass_an_enabled_floor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let task = make_task(&tmp.path().join("demo"), &[], &[]);
+        let cfg = RunConfig {
+            runs_root: tmp.path().join("runs"),
+            min_free_local_gib: 12.0,
+            disk_wait_secs: 90,
+            disk_poll_secs: 60,
+            disk_probe: Some(|_| None),
+            ..Default::default()
+        };
+        let mut slept = Vec::new();
+        let result = disk_floor_gate(&task, &cfg, &mut |d| slept.push(d))
+            .expect("missing measurement must not admit a task");
+        assert_eq!(slept, vec![Duration::from_secs(60), Duration::from_secs(30)]);
+        assert_eq!(result.oracle, OracleOutcome::InfraError);
+        assert!(!result.oracle.attempted());
+        assert_eq!(result.infra_reason.as_deref(),
+            Some("local disk floor: free space unavailable, floor 12"));
+        let disabled = RunConfig { min_free_local_gib: 0.0, ..cfg };
+        assert!(disk_floor_gate(&task, &disabled, &mut |_| panic!("disabled gate must not wait")).is_none());
+    }
+
+    #[test]
+    fn d1_the_gate_is_silent_above_the_floor_and_when_disabled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let task = make_task(&tmp.path().join("demo"), &[], &[]);
+        let ok = RunConfig {
+            min_free_local_gib: 12.0,
+            disk_probe: Some(probe_fifty_gib),
+            ..Default::default()
+        };
+        assert!(disk_floor_gate(&task, &ok, &mut |_| panic!("must not wait")).is_none());
+        let off = RunConfig {
+            disk_probe: Some(probe_one_gib),
+            ..Default::default()
+        };
+        assert!(disk_floor_gate(&task, &off, &mut |_| panic!("must not wait")).is_none());
+    }
+
+    struct FailingWriter;
+    impl std::io::Write for FailingWriter {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from_raw_os_error(28))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from_raw_os_error(28))
+        }
+    }
+
+    #[test]
+    fn d2_a_progress_write_to_a_failing_writer_does_not_panic() {
+        write_line_ignoring_errors(&mut FailingWriter, "report written");
+        assert!(is_out_of_space("No space left on device (os error 28)"));
+        assert!(!is_out_of_space("permission denied"));
+    }
+
+    #[test]
+    fn d3_a_quick_zero_call_child_is_infra_not_a_model_failure() {
+        let quick = Duration::from_secs(1);
+        let why = classify_quick_infra_failure(
+            OracleOutcome::Errored,
+            quick,
+            false,
+            Some(1),
+            0,
+            "Error: Failed to persist provider config to session",
+            false,
+        )
+        .expect("infra");
+        assert!(why.contains("Failed to persist provider config"), "{why}");
+        // Any quick non-zero exit with no model call counts too.
+        assert!(classify_quick_infra_failure(
+            OracleOutcome::Fail,
+            quick,
+            false,
+            Some(2),
+            0,
+            "",
+            false
+        )
+        .is_some());
+        // Not infra: a pass, a call was made, slow, timed out, clean exit,
+        // or a provider refusal that already explains it.
+        for (o, d, t, e, rows, p) in [
+            (OracleOutcome::Pass, quick, false, Some(1), 0, false),
+            (OracleOutcome::Fail, quick, false, Some(1), 3, false),
+            (
+                OracleOutcome::Fail,
+                Duration::from_secs(5),
+                false,
+                Some(1),
+                0,
+                false,
+            ),
+            (OracleOutcome::Fail, quick, true, None, 0, false),
+            (OracleOutcome::Fail, quick, false, Some(0), 0, false),
+            (OracleOutcome::Fail, quick, false, Some(1), 0, true),
+        ] {
+            assert!(classify_quick_infra_failure(o, d, t, e, rows, "", p).is_none());
+        }
+    }
+}
+
+#[cfg(test)]
+mod g5b_checkpoint_env_tests {
+    use super::checkpoint_capture_requested;
+
+    fn env(value: &str) -> Vec<(String, String)> {
+        vec![("PERMAGENT_CHECKPOINT_CAPTURE".to_string(), value.to_string())]
+    }
+
+    #[test]
+    fn only_the_two_capture_modes_request_a_checkpoint_dir() {
+        assert!(checkpoint_capture_requested(&env("observable_triggers")));
+        assert!(checkpoint_capture_requested(&env(" Observable_Plus_Audit ")));
+        for off in ["off", "", "on", "true", "audit_sample"] {
+            assert!(!checkpoint_capture_requested(&env(off)), "{off:?}");
+        }
+    }
+
+    #[test]
+    fn the_last_write_in_the_invocation_wins() {
+        let mut envs = env("observable_triggers");
+        envs.push(("PERMAGENT_CHECKPOINT_CAPTURE".to_string(), "off".to_string()));
+        assert!(!checkpoint_capture_requested(&envs));
     }
 }

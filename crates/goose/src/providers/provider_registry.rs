@@ -1,5 +1,9 @@
-use super::base::{ModelInfo, Provider, ProviderDef, ProviderMetadata, ProviderType};
+use super::base::{
+    endpoint_locality, normalize_endpoint, AdapterAuth, AdapterContract, AdapterLocality,
+    BillingClass, ModelInfo, Provider, ProviderDef, ProviderMetadata, ProviderType,
+};
 use super::inventory::InventoryIdentityInput;
+use crate::config::declarative_providers::{DeclarativeCostTier, EnvVarConfig, ProviderEngine};
 use crate::config::{DeclarativeProviderConfig, ExtensionConfig};
 use crate::model::ModelConfig;
 use anyhow::Result;
@@ -20,12 +24,23 @@ pub type ProviderInventoryIdentityResolver =
 
 pub type ProviderInventoryConfiguredResolver = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// Whether an adapter's static catalogue describes its active endpoint (see
+/// `ProviderDef::catalogue_describes_endpoint`).
+pub type ProviderCatalogueScopeResolver = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Resolves an adapter's non-secret billing/locality/auth/endpoint contract at
+/// call time (it may read config such as a host setting).
+pub type ProviderAdapterContractResolver = Arc<dyn Fn() -> AdapterContract + Send + Sync>;
+
 #[derive(Clone)]
 pub struct ProviderEntry {
     metadata: ProviderMetadata,
     pub(crate) constructor: ProviderConstructor,
     pub(crate) inventory_identity: ProviderInventoryIdentityResolver,
     pub(crate) inventory_configured: ProviderInventoryConfiguredResolver,
+    pub(crate) catalogue_describes_endpoint: ProviderCatalogueScopeResolver,
+    pub(crate) configured_only_by_defaults: ProviderInventoryConfiguredResolver,
+    pub(crate) adapter_contract: ProviderAdapterContractResolver,
     pub(crate) cleanup: Option<ProviderCleanup>,
     provider_type: ProviderType,
     supports_inventory_refresh: bool,
@@ -50,6 +65,22 @@ impl ProviderEntry {
 
     pub fn inventory_configured(&self) -> bool {
         (self.inventory_configured)()
+    }
+
+    pub fn catalogue_describes_endpoint(&self) -> bool {
+        (self.catalogue_describes_endpoint)()
+    }
+
+    /// Routing-only: see `ProviderDef::configured_only_by_defaults`. Settings
+    /// and the model picker read `inventory_configured`, never this.
+    pub fn configured_only_by_defaults(&self) -> bool {
+        (self.configured_only_by_defaults)()
+    }
+
+    /// The adapter-declared billing/locality/auth/endpoint facts. Never read
+    /// from a provider or model name.
+    pub fn adapter_contract(&self) -> AdapterContract {
+        (self.adapter_contract)()
     }
 
     fn normalize_model_config(&self, mut model: ModelConfig) -> ModelConfig {
@@ -153,6 +184,51 @@ impl ProviderEntry {
     }
 }
 
+/// Pure: the adapter contract of a declarative provider, from what its JSON
+/// declares and the endpoint its `base_url` resolves to.
+///
+/// - Billing is the declared `cost_tier` (so `ollama_cloud` is metered and a
+///   provider declared `local_free` is self-hosted). With no declared tier an
+///   Ollama-engine provider on a loopback endpoint is self-hosted; on any other
+///   endpoint billing is `Unknown` (never free); every other engine is metered,
+///   matching the runtime's `PaidApi` default.
+/// - Locality is read from the resolved endpoint (loopback is local), never
+///   from the provider's name.
+/// - Auth is a key only when the provider requires one; otherwise keyless.
+pub fn declarative_adapter_contract(
+    cost_tier: Option<DeclarativeCostTier>,
+    engine_is_ollama: bool,
+    resolved_base_url: Option<&str>,
+    needs_api_key: bool,
+) -> AdapterContract {
+    let endpoint = resolved_base_url.and_then(|u| normalize_endpoint(u, None));
+    let locality = endpoint_locality(endpoint.as_deref());
+    let billing = match cost_tier {
+        Some(DeclarativeCostTier::LocalFree) => BillingClass::SelfHosted,
+        Some(DeclarativeCostTier::Subscription) => BillingClass::Subscription,
+        Some(DeclarativeCostTier::PaidApi) => BillingClass::MeteredApi,
+        None if engine_is_ollama => {
+            if locality == AdapterLocality::Local {
+                BillingClass::SelfHosted
+            } else {
+                BillingClass::Unknown
+            }
+        }
+        None => BillingClass::MeteredApi,
+    };
+    AdapterContract {
+        billing,
+        locality,
+        auth: if needs_api_key {
+            AdapterAuth::ApiKey
+        } else {
+            AdapterAuth::Keyless
+        },
+        is_cli: false,
+        endpoint,
+    }
+}
+
 #[derive(Default)]
 pub struct ProviderRegistry {
     pub(crate) entries: HashMap<String, ProviderEntry>,
@@ -184,6 +260,9 @@ impl ProviderRegistry {
                 }),
                 inventory_identity: Arc::new(F::inventory_identity),
                 inventory_configured: Arc::new(F::inventory_configured),
+                catalogue_describes_endpoint: Arc::new(F::catalogue_describes_endpoint),
+                configured_only_by_defaults: Arc::new(F::configured_only_by_defaults),
+                adapter_contract: Arc::new(F::adapter_contract),
                 cleanup: None,
                 provider_type: if preferred {
                     ProviderType::Preferred
@@ -279,6 +358,39 @@ impl ProviderRegistry {
             model_selection_hint: None,
         };
         let inventory_config_keys = custom_metadata.config_keys.clone();
+        let contract_cost_tier = config.cost_tier;
+        let contract_is_ollama = matches!(config.engine, ProviderEngine::Ollama);
+        let contract_base_url = config.base_url.clone();
+        // Non-secret placeholders only: resolving the endpoint must never read
+        // a secret.
+        let contract_env_vars: Vec<EnvVarConfig> = config
+            .env_vars
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| !e.secret)
+            .collect();
+        let contract_needs_key = config.requires_auth && !config.api_key_env.trim().is_empty();
+        // Routing-only (see `ProviderDef::configured_only_by_defaults`): a
+        // bundled provider that needs no key is configured by its defaults
+        // alone unless one of its own variables is explicitly set. A user's
+        // provider file is itself explicit configuration.
+        let declarative_default_only =
+            provider_type == ProviderType::Declarative && !contract_needs_key;
+        let default_evidence_keys: Vec<super::base::ConfigKey> = config
+            .env_vars
+            .iter()
+            .flatten()
+            .map(|ev| {
+                super::base::ConfigKey::new(
+                    &ev.name,
+                    ev.required,
+                    ev.secret,
+                    ev.default.as_deref(),
+                    ev.primary.unwrap_or(ev.required),
+                )
+            })
+            .collect();
 
         self.entries.insert(
             config.name.clone(),
@@ -292,10 +404,35 @@ impl ProviderRegistry {
                     })
                 }),
                 inventory_identity: Arc::new(inventory_identity),
+                // A declarative provider's model list is written for its own
+                // configured base URL, so it always describes that endpoint.
+                catalogue_describes_endpoint: Arc::new(|| true),
+                configured_only_by_defaults: Arc::new(move || {
+                    declarative_default_only
+                        && !default_evidence_keys.iter().any(|key| {
+                            super::inventory::config_key_is_explicitly_set(
+                                key,
+                                crate::config::Config::global(),
+                            )
+                        })
+                }),
                 inventory_configured: Arc::new(move || {
                     super::inventory::default_inventory_configured(
                         &inventory_config_keys,
                         crate::config::Config::global(),
+                    )
+                }),
+                adapter_contract: Arc::new(move || {
+                    let resolved = crate::config::declarative_providers::expand_env_vars(
+                        &contract_base_url,
+                        &contract_env_vars,
+                    )
+                    .ok();
+                    declarative_adapter_contract(
+                        contract_cost_tier,
+                        contract_is_ollama,
+                        resolved.as_deref(),
+                        contract_needs_key,
                     )
                 }),
                 cleanup: None,
@@ -401,6 +538,50 @@ mod tests {
         }
     }
 
+    /// Routing-only backstop: a bundled keyless provider is configured by its
+    /// defaults alone until one of its own variables is set; a user's provider
+    /// file is explicit configuration; a keyed provider never is. None of this
+    /// changes `inventory_configured`, which Settings and the model picker read.
+    #[test]
+    fn a_bundled_keyless_provider_is_configured_only_by_defaults_for_routing() {
+        let keyless = |name: &str| -> DeclarativeProviderConfig {
+            serde_json::from_value(serde_json::json!({
+                "name": name,
+                "engine": "openai",
+                "display_name": name,
+                "api_key_env": "",
+                "base_url": "${PERMAGENT_Q4_UNSET_HOST}/v1/chat/completions",
+                "env_vars": [{
+                    "name": "PERMAGENT_Q4_UNSET_HOST",
+                    "required": false,
+                    "secret": false,
+                    "primary": true,
+                    "default": "http://127.0.0.1:1"
+                }],
+                "models": [{ "name": "local-1", "context_limit": 4096 }],
+                "requires_auth": false,
+            }))
+            .expect("keyless declarative fixture")
+        };
+        let mut registry = ProviderRegistry::new();
+        register_declarative_provider(
+            &mut registry,
+            keyless("q4_bundled"),
+            ProviderType::Declarative,
+        );
+        register_declarative_provider(&mut registry, keyless("q4_user"), ProviderType::Custom);
+        register_declarative_provider(
+            &mut registry,
+            declarative_config("q4_keyed", true),
+            ProviderType::Declarative,
+        );
+        let bundled = &registry.entries["q4_bundled"];
+        assert!(bundled.configured_only_by_defaults());
+        assert!(bundled.inventory_configured(), "Settings still offers it");
+        assert!(!registry.entries["q4_user"].configured_only_by_defaults());
+        assert!(!registry.entries["q4_keyed"].configured_only_by_defaults());
+    }
+
     // ── Lane R1: the cassette choke point ───────────────────────────────
     //
     // `providers::create` / `create_with_named_model` / `create_with_default
@@ -468,6 +649,9 @@ mod tests {
                 anyhow::bail!("inventory identity is not used by the cassette tests")
             }),
             inventory_configured: Arc::new(|| true),
+            catalogue_describes_endpoint: Arc::new(|| true),
+            configured_only_by_defaults: Arc::new(|| false),
+            adapter_contract: Arc::new(AdapterContract::default),
             cleanup: None,
             provider_type: ProviderType::Builtin,
             supports_inventory_refresh: false,
@@ -665,5 +849,65 @@ mod tests {
             ProviderType::Custom,
         );
         assert!(api_key_of(&registry, "acme_open").is_none());
+    }
+
+    // ── G3b: the adapter contract is declared, never guessed from a name ──
+
+    #[test]
+    fn declarative_contract_bills_from_the_declared_tier_not_the_name() {
+        // A paid hosted API whose name resembles a local runtime.
+        let cloud = declarative_adapter_contract(
+            Some(DeclarativeCostTier::PaidApi),
+            false,
+            Some("https://ollama.com/v1/chat/completions"),
+            true,
+        );
+        assert_eq!(cloud.billing, BillingClass::MeteredApi);
+        assert_eq!(cloud.locality, AdapterLocality::Remote);
+        assert_eq!(cloud.auth, AdapterAuth::ApiKey);
+        assert_eq!(cloud.endpoint.as_deref(), Some("https://ollama.com:443"));
+
+        let lmstudio = declarative_adapter_contract(
+            Some(DeclarativeCostTier::LocalFree),
+            false,
+            Some("http://localhost:1234/v1/chat/completions"),
+            false,
+        );
+        assert_eq!(lmstudio.billing, BillingClass::SelfHosted);
+        assert_eq!(lmstudio.locality, AdapterLocality::Local);
+        assert_eq!(lmstudio.auth, AdapterAuth::Keyless);
+    }
+
+    #[test]
+    fn loopback_is_not_proof_of_free_usage() {
+        // Declared paid + loopback endpoint: local execution, still metered.
+        let proxy = declarative_adapter_contract(
+            Some(DeclarativeCostTier::PaidApi),
+            false,
+            Some("http://127.0.0.1:8080/v1/chat/completions"),
+            false,
+        );
+        assert_eq!(proxy.locality, AdapterLocality::Local);
+        assert_eq!(proxy.billing, BillingClass::MeteredApi);
+    }
+
+    #[test]
+    fn undeclared_ollama_engine_is_self_hosted_only_on_loopback() {
+        let local = declarative_adapter_contract(None, true, Some("http://localhost:11434"), false);
+        assert_eq!(local.billing, BillingClass::SelfHosted);
+        let remote =
+            declarative_adapter_contract(None, true, Some("http://gpu.example.invalid:11434"), false);
+        assert_eq!(remote.billing, BillingClass::Unknown);
+        assert_eq!(remote.locality, AdapterLocality::Remote);
+        let unresolved = declarative_adapter_contract(None, true, None, false);
+        assert_eq!(unresolved.billing, BillingClass::Unknown);
+        assert_eq!(unresolved.locality, AdapterLocality::Unknown);
+    }
+
+    #[test]
+    fn undeclared_non_ollama_engine_fails_closed_as_metered() {
+        let c = declarative_adapter_contract(None, false, Some("https://api.example.invalid"), true);
+        assert_eq!(c.billing, BillingClass::MeteredApi);
+        assert_eq!(c.locality, AdapterLocality::Remote);
     }
 }

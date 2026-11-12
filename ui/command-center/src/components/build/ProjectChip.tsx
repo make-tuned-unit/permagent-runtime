@@ -6,6 +6,7 @@ import { useTheme } from '../../styles/useTheme';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { Button } from '../common/Button';
 import { launchTooltip, SUBSCRIPTION_FIRST_HINT } from '../grow/codingAgents';
+import { harnessLaunchDetail, harnessLaunchLine, useHarnessLaunchRoute } from './harnessRoute';
 
 import { Tooltip } from '../common/Tooltip';
 const PERSONAL_ID = '00000000-0000-0000-0000-000000000001';
@@ -250,7 +251,26 @@ project, isCurrent, onLaunch, onVisit }: {
         />
       </button>
 
-      {expanded && (
+      {expanded && <ProjectAgents project={project} onLaunch={onLaunch} onVisit={onVisit} />}
+    </div>
+  );
+}
+
+/**
+ * The launch row under an expanded project. Its own component so the harness
+ * route is read from the daemon each time a row opens (the user may have
+ * changed models since), not once when the chip mounted.
+ */
+function ProjectAgents({ project, onLaunch, onVisit }: {
+  project: Project;
+  onLaunch: (p: Project, agent: string) => void;
+  onVisit: (p: Project) => void;
+}) {
+  const { colors } = useTheme();
+  // 2026-11-06, flow-tests Area 3 B1: name the model the Permagent button
+  // starts on, its price, and whether it is the user's choice — BEFORE launch.
+  const harnessRoute = useHarnessLaunchRoute();
+  return (
         <div id={`project-agents-${project.id}`} style={{ padding: `${space.xs}px ${space.md}px ${space.md}px ${space.md}px`, display: 'flex', gap: space.sm, flexWrap: 'wrap' }}>
           <div
             data-testid="subscription-first-hint"
@@ -292,6 +312,7 @@ project, isCurrent, onLaunch, onVisit }: {
             tooltip={launchTooltip(
               'permagent run --recipe permagent-coding --interactive',
               !!project.rootPath,
+              harnessRoute ? harnessLaunchDetail(harnessRoute) : null,
             )}
             onClick={() => onLaunch(project, 'permagent run --recipe permagent-coding --interactive')}
           />
@@ -301,9 +322,22 @@ project, isCurrent, onLaunch, onVisit }: {
             tooltip={!project.siteUrl ? "Add a site URL to open the project's site." : undefined}
             onClick={() => onVisit(project)}
           />
+          {harnessRoute && (
+            <div
+              data-testid="permagent-launch-route"
+              style={{
+                width: '100%',
+                fontSize: 10,
+                fontFamily: font.mono,
+                color: harnessRoute.differsFromChosen ? (colors.warning ?? colors.textMuted) : colors.textDim,
+                lineHeight: 1.35,
+                overflowWrap: 'anywhere',
+              }}
+            >
+              Permagent {harnessLaunchLine(harnessRoute)}
+            </div>
+          )}
         </div>
-      )}
-    </div>
   );
 }
 

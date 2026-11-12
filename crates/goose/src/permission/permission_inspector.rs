@@ -268,7 +268,9 @@ mod tests {
         cache: Option<PermissionLevel>,
         expected: InspectionAction,
     ) {
-        let pm = Arc::new(PermissionManager::new(tempfile::tempdir().unwrap().keep()));
+        // Held for the whole test: `.keep()` left one directory per case behind.
+        let config_dir = tempfile::tempdir().unwrap();
+        let pm = Arc::new(PermissionManager::new(config_dir.path().to_path_buf()));
         if let Some(level) = cache {
             pm.update_smart_approve_permission("tool", level);
         }

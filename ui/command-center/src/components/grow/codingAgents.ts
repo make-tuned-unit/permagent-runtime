@@ -71,10 +71,15 @@ export function codingAgentLaunchCommand(agent: CodingAgent, prompt: string): st
 
 const NO_ROOT = 'Add a root path to launch a terminal here.';
 
-/** Tooltip on a Projects launch button. Root-path gate wins; otherwise the cost policy. */
-export function launchTooltip(command: string, hasRoot: boolean): string {
+/** Tooltip on a Projects launch button. Root-path gate wins; otherwise the cost
+ *  policy, plus — for the metered harness, when the daemon has said — the
+ *  model it starts on (`harnessLaunchDetail`, 2026-11-06 Area 3 B1). */
+export function launchTooltip(command: string, hasRoot: boolean, harnessDetail?: string | null): string {
   if (!hasRoot) return NO_ROOT;
-  return codingAgentByCommand(command)?.tooltip ?? NO_ROOT;
+  const agent = codingAgentByCommand(command);
+  if (!agent) return NO_ROOT;
+  if (agent.costTier !== 'subscription' && harnessDetail) return `${agent.tooltip} ${harnessDetail}`;
+  return agent.tooltip;
 }
 
 /** Explain the billing route without promising a zero price. */

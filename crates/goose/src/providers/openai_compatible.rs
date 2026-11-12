@@ -78,7 +78,11 @@ impl OpenAiCompatibleProvider {
         tools: &[Tool],
     ) -> Result<MessageStream, ProviderError> {
         let payload = self.build_request(model_config, system, messages, tools, true)?;
-        let mut log = RequestLog::start(model_config, &payload)?;
+        let mut log = RequestLog::start_with_provenance(
+            model_config,
+            &payload,
+            self.api_client.endpoint_host(),
+        )?;
 
         let completions_path = format!("{}chat/completions", self.completions_prefix);
         let response = self
@@ -94,7 +98,7 @@ impl OpenAiCompatibleProvider {
                 let _ = log.error(e);
             })?;
 
-        stream_openai_compat(response, log)
+        stream_openai_compat(response, log, Some(model_config), Some(&payload))
     }
 }
 
@@ -193,9 +197,27 @@ fn check_context_length_exceeded(text: &str) -> bool {
         "maximum prompt length",
     ];
     let text_lower = text.to_lowercase();
+    // A rejected *parameter* that merely names max_tokens ("Unsupported parameter: 'max_tokens'
+    // ... Use 'max_completion_tokens'") is a request-shape error, not a context overflow;
+    // misreading it burned retries as "context limit exceeded after compaction" (gate 6, 2026-10-14).
+    if text_lower.contains("unsupported parameter") || text_lower.contains("unsupported_parameter") {
+        return false;
+    }
     check_phrases
         .iter()
         .any(|phrase| text_lower.contains(phrase))
+}
+
+#[cfg(test)]
+mod unsupported_parameter_tests {
+    use super::*;
+
+    #[test]
+    fn an_unsupported_max_tokens_parameter_is_not_a_context_overflow() {
+        let msg = r#"{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.","type":"invalid_request_error","param":"max_tokens","code":"unsupported_parameter"}}"#;
+        assert!(!check_context_length_exceeded(msg));
+        assert!(check_context_length_exceeded("This model's maximum context length is 128000 tokens"));
+    }
 }
 
 /// How long the provider asked us to wait, from the standard `Retry-After`
@@ -489,10 +511,24 @@ pub(crate) fn with_raw_line_liveness(
 pub fn stream_openai_compat(
     response: Response,
     mut log: RequestLog,
+    model_config: Option<&ModelConfig>,
+    request_payload: Option<&Value>,
 ) -> Result<MessageStream, ProviderError> {
+    if let (Some(model_config), Some(payload)) = (model_config, request_payload) {
+        log.set_provenance(
+            model_config,
+            payload,
+            response.url().host_str().map(str::to_owned),
+        );
+    }
     let stream = response.bytes_stream().map_err(std::io::Error::other);
 
-    Ok(Box::pin(try_stream! {
+    // 2026-09-30 (AH2a): an outer backstop over the whole shared consumer, so
+    // a response that goes silent for longer than every inner bound allows
+    // (sphinx-doc__sphinx-7985: 29 minutes, no error) ends as a retryable
+    // provider error instead of holding its reservation `pending`.
+    let outer_deadline = StreamBudget::from_env().outer_deadline();
+    let inner: MessageStream = Box::pin(try_stream! {
         let stream_reader = StreamReader::new(stream);
         let framed = FramedRead::new(stream_reader, LinesCodec::new())
             .map_err(Error::from);
@@ -516,6 +552,7 @@ pub fn stream_openai_compat(
             Arc::clone(&content_chars),
         );
 
+        let framed = log.observe_stream(framed);
         let message_stream = response_to_streaming_message(framed);
         pin!(message_stream);
         let mut budget = budget_source;
@@ -547,7 +584,11 @@ pub fn stream_openai_compat(
             log.write(&message, usage.as_ref().map(|f| f.usage).as_ref())?;
             yield (message, usage);
         }
-    }))
+    });
+    Ok(super::stream_budget::bound_message_stream(
+        inner,
+        outer_deadline,
+    ))
 }
 
 #[cfg(test)]
@@ -839,7 +880,8 @@ mod tests {
                 Ok::<_, std::io::Error>(bytes::Bytes::from(chunk.clone()))
             })));
         let log = throwaway_log();
-        let mut stream = stream_openai_compat(fake_response(body), log).expect("stream starts");
+        let mut stream =
+            stream_openai_compat(fake_response(body), log, None, None).expect("stream starts");
 
         let mut deltas = 0usize;
         let err = loop {
@@ -889,7 +931,8 @@ mod tests {
             futures::stream::pending::<Result<bytes::Bytes, std::io::Error>>(),
         ));
         let log = throwaway_log();
-        let mut stream = stream_openai_compat(fake_response(body), log).expect("stream starts");
+        let mut stream =
+            stream_openai_compat(fake_response(body), log, None, None).expect("stream starts");
 
         let started = std::time::Instant::now();
         let err = loop {
@@ -947,7 +990,8 @@ mod tests {
             Result<bytes::Bytes, std::io::Error>,
         >());
         let log = throwaway_log();
-        let mut stream = stream_openai_compat(fake_response(body), log).expect("stream starts");
+        let mut stream =
+            stream_openai_compat(fake_response(body), log, None, None).expect("stream starts");
 
         let started = std::time::Instant::now();
         let err = match StreamExt::next(&mut stream).await {
@@ -1010,7 +1054,8 @@ mod tests {
         });
         let body = reqwest::Body::wrap_stream(body_stream);
         let log = throwaway_log();
-        let mut stream = stream_openai_compat(fake_response(body), log).expect("stream starts");
+        let mut stream =
+            stream_openai_compat(fake_response(body), log, None, None).expect("stream starts");
 
         let started = std::time::Instant::now();
         match StreamExt::next(&mut stream).await {

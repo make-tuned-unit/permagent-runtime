@@ -37,8 +37,9 @@ import requests
 import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SLICE = os.path.join(HERE, "..", "swe-arm-30.yaml")
-INSTANCES = os.path.join(HERE, "..", "swe-arm-30.instances.jsonl")
+# `SWE_ARM_SLICE=swe-arm-60.yaml` validates the wider slice (X8); the 30 stays the default.
+SLICE = os.path.join(HERE, "..", os.environ.get("SWE_ARM_SLICE", "swe-arm-30.yaml"))
+INSTANCES = SLICE[: -len(".yaml")] + ".instances.jsonl"
 REMOTE_PRELUDE = (
     "export PATH=/opt/homebrew/bin:$HOME/.local/bin:$PATH; "
     "export DOCKER_HOST=unix://$HOME/.colima/default/docker.sock; "
@@ -162,7 +163,10 @@ def remote_validate(host, entry, row, gold, min_free, run_timeout, keep_logs):
         ok = res["gold1"]["resolved"] and res["gold2"]["resolved"] and not res["empty"]["resolved"]
         res["status"] = "valid" if ok else "invalid"
     finally:
-        ssh(host, f"docker rmi {shlex.quote(image)} >/dev/null 2>&1; colima ssh -- sudo fstrim /mnt/lima-colima >/dev/null 2>&1 || true")
+        # containerd frees the layers after `rmi` returns: trim, wait, trim
+        # again, so the next instance's disk check sees the space (X8).
+        ssh(host, f"docker rmi {shlex.quote(image)} >/dev/null 2>&1; colima ssh -- sudo fstrim -a >/dev/null 2>&1; "
+                  "sleep 10; colima ssh -- sudo fstrim -a >/dev/null 2>&1 || true")
         res["free_gib_after"] = round(free_gib(host), 1)
     return res
 

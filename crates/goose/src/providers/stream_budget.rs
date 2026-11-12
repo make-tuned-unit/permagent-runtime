@@ -614,9 +614,210 @@ impl StreamBudget {
     }
 }
 
+/// The HTTP client's own total request timeout, in seconds
+/// (`ApiClient::with_timeout`, `api_client.rs`). Mirrored here only to size
+/// [`StreamBudget::outer_deadline`]; the client keeps enforcing its own.
+pub const CLIENT_REQUEST_TIMEOUT_SECS: u64 = 600;
+/// How many mid-stream stall windows [`StreamBudget::outer_deadline`] allows
+/// on top of the first-byte window before the outer backstop fires.
+pub const OUTER_DEADLINE_STALL_MULTIPLE: u32 = 2;
+/// Slack added to [`StreamBudget::outer_deadline`] so the inner bounds
+/// (first-byte, stall, client timeout), which classify their failures, always
+/// fire first and the outer one is only ever the backstop.
+pub const OUTER_DEADLINE_MARGIN_SECS: u64 = 30;
+
+impl StreamBudget {
+    /// 2026-09-30 (AH2a): the longest a provider stream may go without
+    /// yielding ANYTHING (per `next()`, reset on every item) before an outer
+    /// timeout, independent of the inner liveness layers, ends it:
+    /// `max(first_byte + stall * N, client timeout) + margin`
+    /// ([`OUTER_DEADLINE_STALL_MULTIPLE`], [`CLIENT_REQUEST_TIMEOUT_SECS`],
+    /// [`OUTER_DEADLINE_MARGIN_SECS`]).
+    ///
+    /// Evidence: sphinx-doc__sphinx-7985 (`b7-dschat-forensics.md` Q2), a
+    /// worker's model call sat `pending` for 29 minutes with no error or
+    /// warning although the client timeout (600 s), first-byte (180 s) and
+    /// stall (120 s) bounds should each have fired within ~10 minutes; the
+    /// cause is unknown (a future wedged in a non-network await), so this
+    /// backstop does not depend on any of them. `None` (no backstop) only
+    /// when the operator disabled BOTH liveness windows (`0` = unlimited),
+    /// which is an explicit choice to allow arbitrarily long silences.
+    pub fn outer_deadline(&self) -> Option<Duration> {
+        let first_byte = self.first_byte_window();
+        let stall = self.stall_window();
+        if first_byte.is_none() && stall.is_none() {
+            return None;
+        }
+        let stall_or_default = stall.unwrap_or(Duration::from_secs(DEFAULT_STALL_SECS));
+        let first_byte_or_default =
+            first_byte.unwrap_or(Duration::from_secs(DEFAULT_FIRST_BYTE_SECS));
+        let inner = first_byte_or_default + stall_or_default * OUTER_DEADLINE_STALL_MULTIPLE;
+        Some(
+            inner.max(Duration::from_secs(CLIENT_REQUEST_TIMEOUT_SECS))
+                + Duration::from_secs(OUTER_DEADLINE_MARGIN_SECS),
+        )
+    }
+}
+
+/// 2026-09-30 (AH2b): the longest one provider response may legitimately
+/// take, from the environment: the total stream wall
+/// ([`MAX_SECS_ENV`], default [`DEFAULT_MAX_SECS`]) plus
+/// [`OUTER_DEADLINE_MARGIN_SECS`]; with that wall disabled, the outer
+/// backstop ([`StreamBudget::outer_deadline`]) instead. A reservation for a
+/// call still `pending` after this is not being served by any live stream.
+pub fn max_stream_duration_from_env() -> Duration {
+    let wall = env_u64(MAX_SECS_ENV, DEFAULT_MAX_SECS);
+    let base = if wall > 0 {
+        Duration::from_secs(wall)
+    } else {
+        StreamBudget::from_env()
+            .outer_deadline()
+            .unwrap_or(Duration::from_secs(DEFAULT_MAX_SECS))
+    };
+    base + Duration::from_secs(OUTER_DEADLINE_MARGIN_SECS)
+}
+
+/// 2026-09-30 (AH2a): bound `inner` so no single `next()` blocks longer than
+/// `deadline` (`None` = unbounded). On expiry the stream yields one ordinary,
+/// retryable provider error and ends: [`ProviderError::first_byte_stall`]
+/// while nothing has been delivered (the caller retries that once, nothing
+/// having streamed), [`ProviderError::stream_budget_exceeded`] after. The
+/// dropped inner stream releases its connection; the caller's normal error
+/// path settles the reservation (`finalize_missing_usage`).
+pub fn bound_message_stream(
+    inner: super::base::MessageStream,
+    deadline: Option<Duration>,
+) -> super::base::MessageStream {
+    use futures::StreamExt;
+    let Some(deadline) = deadline else {
+        return inner;
+    };
+    Box::pin(async_stream::stream! {
+        let mut inner = inner;
+        let mut delivered = 0u64;
+        loop {
+            match tokio::time::timeout(deadline, inner.next()).await {
+                Ok(Some(item)) => {
+                    delivered += 1;
+                    let failed = item.is_err();
+                    yield item;
+                    if failed {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    let detail = format!(
+                        "the provider call yielded nothing for {}s after {delivered} item(s), \
+                         longer than every inner bound allows; the outer backstop ended it \
+                         (the reservation is settled by the caller's error path)",
+                        deadline.as_secs()
+                    );
+                    yield Err(if delivered == 0 {
+                        ProviderError::first_byte_stall(detail)
+                    } else {
+                        ProviderError::stream_budget_exceeded(detail)
+                    });
+                    break;
+                }
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-09-30 (AH2a): a stream that never yields is ended by the outer
+    /// backstop with a retryable first-byte error.
+    #[tokio::test]
+    async fn ah2_a_stream_that_never_yields_is_ended_by_the_outer_timeout() {
+        use futures::StreamExt;
+        let never: super::super::base::MessageStream = Box::pin(futures::stream::pending());
+        let mut bounded = bound_message_stream(never, Some(Duration::from_millis(40)));
+        let err = bounded
+            .next()
+            .await
+            .expect("an error item, not silence")
+            .expect_err("the backstop yields an error");
+        assert!(err.is_first_byte_provider_stall(), "{err}");
+        assert!(
+            !err.is_permanent(),
+            "the retry logic must be free to retry it: {err}"
+        );
+        assert!(bounded.next().await.is_none(), "the stream ends after it");
+    }
+
+    /// After output has been delivered the backstop error is the budget one.
+    #[tokio::test]
+    async fn ah2_a_stall_after_output_is_a_budget_error_not_a_first_byte_one() {
+        use futures::StreamExt;
+        let item: Result<
+            (Option<Message>, Option<super::super::base::ProviderUsage>),
+            ProviderError,
+        > = Ok((Some(text_delta("hi")), None));
+        let inner: super::super::base::MessageStream =
+            Box::pin(futures::stream::iter(vec![item]).chain(futures::stream::pending()));
+        let mut bounded = bound_message_stream(inner, Some(Duration::from_millis(40)));
+        assert!(bounded.next().await.expect("first item").is_ok());
+        let err = bounded
+            .next()
+            .await
+            .expect("error item")
+            .expect_err("backstop");
+        assert!(err.is_stream_budget_exceeded(), "{err}");
+        assert!(!err.is_first_byte_provider_stall(), "{err}");
+    }
+
+    /// A healthy stream, and one with no deadline, pass through untouched.
+    #[tokio::test]
+    async fn ah2_a_healthy_stream_passes_through_the_outer_timeout() {
+        use futures::StreamExt;
+        let make = || -> super::super::base::MessageStream {
+            Box::pin(futures::stream::iter(vec![
+                Ok((Some(text_delta("a")), None)),
+                Ok((Some(text_delta("b")), None)),
+            ]))
+        };
+        for deadline in [Some(Duration::from_secs(5)), None] {
+            let items: Vec<_> = bound_message_stream(make(), deadline).collect().await;
+            assert_eq!(items.len(), 2);
+            assert!(items.iter().all(Result::is_ok));
+        }
+    }
+
+    /// The deadline sits above every inner bound and follows the formula.
+    #[test]
+    fn ah2_the_outer_deadline_sits_above_every_inner_bound() {
+        let budget = StreamBudget::new(None, None)
+            .with_stall(Some(Duration::from_secs(DEFAULT_STALL_SECS)))
+            .with_first_byte(Some(Duration::from_secs(DEFAULT_FIRST_BYTE_SECS)));
+        let deadline = budget.outer_deadline().expect("bounded by default");
+        assert_eq!(
+            deadline,
+            Duration::from_secs(CLIENT_REQUEST_TIMEOUT_SECS + OUTER_DEADLINE_MARGIN_SECS)
+        );
+        assert!(deadline > Duration::from_secs(DEFAULT_FIRST_BYTE_SECS + DEFAULT_STALL_SECS));
+        // A large stall window dominates the client timeout.
+        let slow = StreamBudget::new(None, None)
+            .with_stall(Some(Duration::from_secs(500)))
+            .with_first_byte(Some(Duration::from_secs(100)));
+        assert_eq!(
+            slow.outer_deadline(),
+            Some(Duration::from_secs(
+                100 + 500 * OUTER_DEADLINE_STALL_MULTIPLE as u64 + OUTER_DEADLINE_MARGIN_SECS
+            ))
+        );
+        // Both windows explicitly unlimited: no backstop.
+        assert_eq!(
+            StreamBudget::new(None, None)
+                .with_stall(None)
+                .with_first_byte_window(FirstByteWindow::Unlimited)
+                .outer_deadline(),
+            None
+        );
+    }
 
     fn text_delta(text: &str) -> Message {
         Message::assistant().with_text(text)

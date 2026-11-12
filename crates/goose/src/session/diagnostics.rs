@@ -116,8 +116,64 @@ pub fn latest_server_log_path() -> Option<PathBuf> {
 }
 
 pub fn latest_llm_log_path() -> Option<PathBuf> {
-    let path = Paths::in_state_dir("logs").join("llm_request.0.jsonl");
-    path.exists().then_some(path)
+    latest_completed_llm_log(&Paths::in_state_dir("logs"))
+}
+
+// Retained requests are finalized by rename; unfinished UUID logs must not
+// displace the latest complete request in diagnostics.
+fn latest_completed_llm_log(dir: &std::path::Path) -> Option<PathBuf> {
+    fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            if name != "llm_request.0.jsonl"
+                && !(name.starts_with("llm_request.") && name.ends_with(".completed.jsonl"))
+            {
+                return None;
+            }
+            let metadata = entry.metadata().ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            Some((metadata.modified().ok()?, entry.path()))
+        })
+        .max()
+        .map(|(_, path)| path)
+}
+
+#[cfg(test)]
+mod request_log_tests {
+    use super::*;
+
+    #[test]
+    fn latest_completed_log_supports_rotation_and_retention() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(latest_completed_llm_log(dir.path()), None);
+        let write =
+            |name: &str, seconds| {
+                let path = dir.path().join(name);
+                fs::write(&path, name).unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_times(std::fs::FileTimes::new().set_modified(
+                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds),
+                    ))
+                    .unwrap();
+                path
+            };
+        let rotated = write("llm_request.0.jsonl", 10);
+        assert_eq!(latest_completed_llm_log(dir.path()), Some(rotated.clone()));
+        let retained = write("llm_request.abc.completed.jsonl", 20);
+        write("llm_request.inflight.jsonl", 30);
+        write("llm_request.1.jsonl", 40);
+        assert_eq!(latest_completed_llm_log(dir.path()), Some(retained));
+        write("llm_request.0.jsonl", 50);
+        assert_eq!(latest_completed_llm_log(dir.path()), Some(rotated));
+    }
 }
 
 pub fn read_tail(path: &std::path::Path, max_lines: usize) -> Option<String> {

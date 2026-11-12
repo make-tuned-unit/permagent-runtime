@@ -647,7 +647,20 @@ export interface PermagentConfig {
    *  on daemons with the coordinator-gate projection — `harness`, which is the
    *  coordinator a coding-harness launch actually runs, after the gate. */
   resolved_routes?: Record<string, ResolvedModelRoute>;
+  /** Configured coding-harness worker roles (backend
+   *  ConfigResponse.harness_workers, 2026-11-06). A role not listed runs on
+   *  the coordinator (`resolved_routes.harness`). */
+  harness_workers?: ResolvedWorkerRoute[];
   [key: string]: unknown;
+}
+
+/** One configured coding-harness worker role (backend ResolvedWorkerRoute). */
+export interface ResolvedWorkerRoute {
+  role: string;
+  provider: string;
+  model: string;
+  input_usd_per_mtok?: number | null;
+  output_usd_per_mtok?: number | null;
 }
 
 /** One entry of `PermagentConfig.resolved_routes` (backend ResolvedModelRoute). */
@@ -659,6 +672,18 @@ export interface ResolvedModelRoute {
   source: string;
   /** Plain-words sentence when the route is not simply the configured one. */
   notice?: string | null;
+  /** `harness` only (2026-11-06): what the user's config asked for, before
+   *  the coordinator gate. Differs from provider/model when the run is NOT
+   *  on the user's chosen model. */
+  requested_provider?: string | null;
+  requested_model?: string | null;
+  /** `harness` only: a cross-provider fallback the gate declined because
+   *  `harness_allow_provider_fallback` is off, as `provider/model`. */
+  declined_fallback?: string | null;
+  /** `harness` only: published USD per million tokens for the route that
+   *  runs. Absent when no price is known (e.g. a local model). */
+  input_usd_per_mtok?: number | null;
+  output_usd_per_mtok?: number | null;
 }
 
 // ── Secret sources (GET/POST /config/secret-sources) ──
@@ -2324,10 +2349,27 @@ export const api = {
       is_configured: boolean;
       is_default?: boolean;
       provider_type: string;
+      /** Models the provider's own API reported on its last refresh. Absent
+       *  from a daemon that predates automatic model discovery. */
+      discovered_models?: Array<{ id: string; context_limit?: number | null; recommended?: boolean; priced?: boolean }>;
+      discovered_at?: string | null;
     }>>('/config/providers'),
 
   getProviderModels: (name: string) =>
     apiFetch<string[]>(`/config/providers/${encodeURIComponent(name)}/models`),
+
+  /** Ask the daemon to re-fetch every provider's model list now. Resolves
+   *  `{ available: false }` on a 404: a daemon without the route (the refresh
+   *  endpoint ships separately from the stored-inventory read path). */
+  refreshProviderModels: async (): Promise<{ available: boolean }> => {
+    try {
+      await apiFetch<unknown>('/config/models/refresh', { method: 'POST' });
+      return { available: true };
+    } catch (e) {
+      if ((e as { status?: number }).status === 404) return { available: false };
+      throw e;
+    }
+  },
 
   reloadConfig: () =>
     apiFetch<{ provider: string; keyTail: string }>('/config/reload', { method: 'POST' }),

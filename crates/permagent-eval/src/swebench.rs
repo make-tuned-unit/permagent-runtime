@@ -39,7 +39,7 @@
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -109,7 +109,10 @@ pub struct SliceEntry {
     /// Image repository without tag or digest, e.g.
     /// `ghcr.io/epoch-research/swe-bench.eval.arm64.django__django-11880`.
     pub image: String,
-    /// `sha256:<64 hex>` — the judge always runs `image@image_digest`.
+    /// `sha256:<64 hex>` — the judge always runs `image@image_digest`. Only a
+    /// `source: swe-bench-live` slice may leave it empty (the judge then runs
+    /// the bare image reference; X9 plan: pin digests before a real run).
+    #[serde(default)]
     pub image_digest: String,
     /// Sum of the compressed layer sizes, for the judge's disk-floor check.
     #[serde(default)]
@@ -119,6 +122,9 @@ pub struct SliceEntry {
 impl SliceEntry {
     /// The immutable reference the judge pulls and runs.
     pub fn image_ref(&self) -> String {
+        if self.image_digest.is_empty() {
+            return self.image.clone();
+        }
         format!("{}@{}", self.image, self.image_digest)
     }
 }
@@ -131,6 +137,10 @@ pub struct SliceManifest {
     /// Path of the instances JSONL, relative to the YAML file.
     pub instances_file: String,
     pub dataset: DatasetPin,
+    /// Benchmark the slice was generated from (`swe-bench-live` for the
+    /// [`crate::swe_live`] adapter); absent for SWE-bench Verified.
+    #[serde(default)]
+    pub source: Option<String>,
     pub instances: Vec<SliceEntry>,
 }
 
@@ -160,10 +170,12 @@ impl SliceManifest {
             if !seen.insert(e.instance_id.as_str()) {
                 bail!("instance {:?} is listed twice", e.instance_id);
             }
-            let digest_ok = e
-                .image_digest
-                .strip_prefix("sha256:")
-                .is_some_and(|hex| is_hex(hex, 64));
+            let digest_optional =
+                e.image_digest.is_empty() && self.source.as_deref() == Some("swe-bench-live");
+            let digest_ok = digest_optional
+                || e.image_digest
+                    .strip_prefix("sha256:")
+                    .is_some_and(|hex| is_hex(hex, 64));
             if !digest_ok {
                 bail!(
                     "instance {:?}: image_digest {:?} is not sha256:<64 hex>",
@@ -356,7 +368,9 @@ pub fn task_prompt(inst: &SweInstance) -> String {
          <issue>\n{issue}\n</issue>\n\
          \n\
          Guidelines:\n\
-         - Change non-test source files only; hidden tests will be run against your change.\n\
+         - Change non-test source files only. The project's own tests decide the result. Do not \
+         search this machine for test data, reference patches or other runs: everything \
+         outside this checkout is unavailable to you.\n\
          - Keep the change minimal and consistent with the surrounding code.\n\
          - The project's full test environment may not be installed here, so its test \
          suite may not run locally.\n",
@@ -453,6 +467,17 @@ pub struct JudgeConfig {
     pub verdict_dir: Option<PathBuf>,
     /// The Docker host ledger's lock timing (not a CLI flag; tests shorten it).
     pub ledger: LedgerTiming,
+    /// After an unresolved landed diff, also judge the harness's best
+    /// unlanded goal-branch candidate ([`judge_candidate`]). On by default;
+    /// `--no-candidate-judge` turns it off.
+    pub candidate_judge: bool,
+    /// The runner's oracle ceiling for this judge, in seconds, when known
+    /// (`swe-materialize` bakes it in as `--time-budget-secs`). The candidate
+    /// judge only starts when its whole worst case still fits, so the runner
+    /// never kills `swe-judge` mid-candidate and loses the landed verdict.
+    /// `None` = assume the single-judge default ceiling a task materialized
+    /// before this flag existed carries.
+    pub time_budget_secs: Option<u64>,
 }
 
 impl Default for JudgeConfig {
@@ -468,6 +493,8 @@ impl Default for JudgeConfig {
             container_memory: Some("2g".to_string()),
             verdict_dir: None,
             ledger: LedgerTiming::default(),
+            candidate_judge: true,
+            time_budget_secs: None,
         }
     }
 }
@@ -534,6 +561,12 @@ impl JudgeConfig {
                 dir.to_string_lossy().into_owned(),
             ]);
         }
+        if !self.candidate_judge {
+            args.push("--no-candidate-judge".to_string());
+        }
+        if let Some(secs) = self.time_budget_secs {
+            args.extend(["--time-budget-secs".to_string(), secs.to_string()]);
+        }
         args
     }
 
@@ -572,12 +605,33 @@ impl JudgeConfig {
             .saturating_add(JUDGE_OVERHEAD_SECS)
     }
 
+    /// The longest one `swe-judge` process can take: one judge, or two when
+    /// it may also judge an unlanded candidate.
+    pub fn oracle_worst_case_secs(&self) -> u64 {
+        if self.candidate_judge {
+            self.worst_case_secs().saturating_mul(2)
+        } else {
+            self.worst_case_secs()
+        }
+    }
+
     /// The runner-side oracle ceiling a materialized task gets by default:
-    /// past the judge's worst case, so the runner never kills `swe-judge`
-    /// (which cannot catch the signal) before its release step has run.
+    /// past the judge's worst case (both judges when candidate judging is
+    /// on), so the runner never kills `swe-judge` (which cannot catch the
+    /// signal) before its release step has run.
     pub fn default_oracle_timeout_secs(&self) -> u64 {
-        self.worst_case_secs()
+        self.oracle_worst_case_secs()
             .saturating_add(ORACLE_TIMEOUT_MARGIN_SECS)
+    }
+
+    /// The oracle ceiling this judge runs under: `time_budget_secs`, or for a
+    /// task materialized before that flag existed, the single-judge default
+    /// it was given then.
+    pub fn effective_time_budget_secs(&self) -> u64 {
+        self.time_budget_secs.unwrap_or_else(|| {
+            self.worst_case_secs()
+                .saturating_add(ORACLE_TIMEOUT_MARGIN_SECS)
+        })
     }
 
     /// Refuse an explicit oracle ceiling the judge could outlive.
@@ -663,15 +717,65 @@ pub struct MaterializeOptions {
     pub judge_bin: PathBuf,
     pub judge: JudgeConfig,
     pub limits: TaskLimits,
-    /// Re-create workspaces that already exist.
+    /// Rebuild tasks that are already complete.
     pub force: bool,
+    /// How many repositories to materialize at once (tasks sharing a
+    /// mirror always go one after another). 0 is treated as 1.
+    pub jobs: usize,
 }
 
-/// Write one task directory per selected entry. Returns the task ids written.
+/// Default for [`MaterializeOptions::jobs`].
+pub const DEFAULT_MATERIALIZE_JOBS: usize = 3;
+
+/// The temporary sibling a task is built in: `<tasks>/.<id>.partial`. It is
+/// renamed to `<tasks>/<id>` only once its `task.yaml` is written, so a
+/// visible task directory is always complete.
+pub fn partial_task_dir(out_dir: &Path, id: &str) -> PathBuf {
+    out_dir.join(format!(".{id}.partial"))
+}
+
+/// Fills a task's `workspace/` (the repository at its base commit) and says
+/// how, for the progress line. Injected so the atomic layout is tested
+/// without a network.
+pub type PopulateWorkspace<'a> = dyn Fn(&SweInstance, &Path) -> Result<String> + Sync + 'a;
+
+/// What [`materialize_one`] did with one task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MaterializedTask {
+    /// Built (or rebuilt with `--force`) and renamed into place.
+    Built(String),
+    /// Already complete; only its `task.yaml` was refreshed.
+    UpToDate,
+}
+
+/// Write one task directory per selected entry (see [`materialize_with`]).
 pub fn materialize(
     slice: &LoadedSlice,
     entries: &[&SliceEntry],
     opts: &MaterializeOptions,
+) -> Result<Vec<String>> {
+    let cache = opts.repo_cache.clone();
+    let populate = move |inst: &SweInstance, workspace: &Path| -> Result<String> {
+        let mirror = ensure_mirror(&cache, &inst.repo)?;
+        let report = checkout_at_with(&SystemGit, &mirror, &inst.base_commit, workspace)?;
+        Ok(report.describe())
+    };
+    materialize_with(slice, entries, opts, &populate)
+}
+
+/// Write one task directory per selected entry, atomically (each is built in
+/// [`partial_task_dir`] and renamed into place after its `task.yaml`),
+/// concurrently across repositories (at most `opts.jobs` at once; tasks of
+/// one repository share its mirror and go one after another). Stale
+/// `.partial` directories of the selected tasks are removed first; complete
+/// tasks are skipped (their `task.yaml` refreshed) unless `opts.force`.
+/// Returns the task ids written or refreshed, in `entries` order. Every
+/// task is attempted; any failure is reported after the rest finished.
+pub fn materialize_with(
+    slice: &LoadedSlice,
+    entries: &[&SliceEntry],
+    opts: &MaterializeOptions,
+    populate: &PopulateWorkspace<'_>,
 ) -> Result<Vec<String>> {
     opts.judge.validate()?;
     // The oracle runs with the run's scratch workspace as its cwd, which the
@@ -692,36 +796,152 @@ pub fn materialize(
         .with_context(|| format!("creating {}", opts.out_dir.display()))?;
     std::fs::create_dir_all(&opts.repo_cache)
         .with_context(|| format!("creating {}", opts.repo_cache.display()))?;
-    let mut written = Vec::new();
+    let mut instances: Vec<&SweInstance> = Vec::new();
     for entry in entries {
-        let inst = slice.instance(&entry.instance_id)?;
-        let task_dir = opts.out_dir.join(&inst.instance_id);
-        let workspace = task_dir.join("workspace");
-        let populated = workspace.is_dir()
-            && std::fs::read_dir(&workspace)
-                .map(|mut d| d.next().is_some())
-                .unwrap_or(false);
-        if opts.force && workspace.exists() {
-            std::fs::remove_dir_all(&workspace)
-                .with_context(|| format!("removing {}", workspace.display()))?;
+        instances.push(slice.instance(&entry.instance_id)?);
+    }
+    // A previous materialize killed mid-task left these; nothing else owns them.
+    for inst in &instances {
+        let partial = partial_task_dir(&opts.out_dir, &inst.instance_id);
+        if partial.exists() {
+            eprintln!("swe-materialize: removing stale {}", partial.display());
+            std::fs::remove_dir_all(&partial)
+                .with_context(|| format!("removing {}", partial.display()))?;
         }
-        if opts.force || !populated {
-            eprintln!(
-                "swe-materialize: {} @ {}",
-                inst.repo,
-                short_sha(&inst.base_commit)
-            );
-            let mirror = ensure_mirror(&opts.repo_cache, &inst.repo)?;
-            checkout_at(&mirror, &inst.base_commit, &workspace)
-                .with_context(|| format!("checking out {}", inst.instance_id))?;
+    }
+    // One queue entry per repository, in first-seen order.
+    let mut groups: Vec<(String, Vec<&SweInstance>)> = Vec::new();
+    for inst in instances.iter().copied() {
+        match groups.iter_mut().find(|(repo, _)| repo == &inst.repo) {
+            Some((_, list)) => list.push(inst),
+            None => groups.push((inst.repo.clone(), vec![inst])),
         }
-        let argv = judge_argv(&opts.judge_bin, &slice.path, &inst.instance_id, &opts.judge);
-        let yaml = render_task_yaml(inst, &argv, opts.limits)?;
-        std::fs::write(task_dir.join("task.yaml"), yaml)
-            .with_context(|| format!("writing {}/task.yaml", task_dir.display()))?;
-        written.push(inst.instance_id.clone());
+    }
+    let total = instances.len();
+    let jobs = opts.jobs.max(1).min(groups.len().max(1));
+    let queue = std::sync::Mutex::new(std::collections::VecDeque::from(groups));
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    let results: std::sync::Mutex<BTreeMap<String, std::result::Result<MaterializedTask, String>>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..jobs {
+            scope.spawn(|| loop {
+                let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                let Some((_repo, list)) = next else {
+                    break;
+                };
+                for inst in list {
+                    eprintln!(
+                        "swe-materialize: {} ({} @ {}) started",
+                        inst.instance_id,
+                        inst.repo,
+                        short_sha(&inst.base_commit)
+                    );
+                    let t = Instant::now();
+                    let r =
+                        materialize_one(slice, inst, opts, populate).map_err(|e| format!("{e:#}"));
+                    let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    let what = match &r {
+                        Ok(MaterializedTask::Built(detail)) => format!("built: {detail}"),
+                        Ok(MaterializedTask::UpToDate) => {
+                            "already complete (task.yaml refreshed)".to_string()
+                        }
+                        Err(e) => format!("FAILED: {e}"),
+                    };
+                    eprintln!(
+                        "swe-materialize: [{n}/{total}] {} {what} ({:.1}s)",
+                        inst.instance_id,
+                        t.elapsed().as_secs_f64()
+                    );
+                    results
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(inst.instance_id.clone(), r);
+                }
+            });
+        }
+    });
+    let results = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    let mut written = Vec::new();
+    let mut failed = Vec::new();
+    for inst in &instances {
+        match results.get(&inst.instance_id) {
+            Some(Ok(_)) => written.push(inst.instance_id.clone()),
+            Some(Err(e)) => failed.push(format!("{}: {e}", inst.instance_id)),
+            None => failed.push(format!("{}: not attempted", inst.instance_id)),
+        }
+    }
+    if !failed.is_empty() {
+        bail!(
+            "{} of {} task(s) failed to materialize (each left only its .partial directory, \
+             which the next run removes):\n{}",
+            failed.len(),
+            total,
+            failed.join("\n")
+        );
     }
     Ok(written)
+}
+
+/// Write `bytes` to `path` through a sibling temp file and a rename.
+fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    std::fs::write(&tmp, bytes).with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("renaming into {}", path.display()))
+}
+
+/// Lane E3: tell the worker's environment bootstrap which official
+/// `swebench` spec this task's repo and version map to. Only the public task
+/// metadata (repo, version) is written: nothing from the test patch, the
+/// FAIL_TO_PASS / PASS_TO_PASS lists or the eval script. A row without a
+/// version gets no marker (the bootstrap then probes as before).
+fn write_env_spec_marker(inst: &SweInstance, workspace: &Path) -> Result<()> {
+    if inst.repo.trim().is_empty() || inst.version.trim().is_empty() {
+        return Ok(());
+    }
+    let marker = serde_json::json!({ "repo": inst.repo, "version": inst.version });
+    let path = workspace.join(".permagent-env-spec.json");
+    std::fs::write(&path, format!("{marker}\n"))
+        .with_context(|| format!("writing {}", path.display()))
+}
+
+/// Build one task in its `.partial` sibling and rename it into place.
+pub fn materialize_one(
+    slice: &LoadedSlice,
+    inst: &SweInstance,
+    opts: &MaterializeOptions,
+    populate: &PopulateWorkspace<'_>,
+) -> Result<MaterializedTask> {
+    let id = &inst.instance_id;
+    let final_dir = opts.out_dir.join(id);
+    let partial = partial_task_dir(&opts.out_dir, id);
+    let argv = judge_argv(&opts.judge_bin, &slice.path, id, &opts.judge);
+    let yaml = render_task_yaml(inst, &argv, opts.limits)?;
+    if !opts.force && final_dir.join("task.yaml").is_file() {
+        // Complete: keep the workspace, refresh the oracle argv.
+        write_atomically(&final_dir.join("task.yaml"), yaml.as_bytes())?;
+        return Ok(MaterializedTask::UpToDate);
+    }
+    if partial.exists() {
+        std::fs::remove_dir_all(&partial)
+            .with_context(|| format!("removing {}", partial.display()))?;
+    }
+    let workspace = partial.join("workspace");
+    std::fs::create_dir_all(&workspace)
+        .with_context(|| format!("creating {}", workspace.display()))?;
+    let detail = populate(inst, &workspace).with_context(|| format!("checking out {id}"))?;
+    write_env_spec_marker(inst, &workspace)?;
+    std::fs::write(partial.join("task.yaml"), yaml)
+        .with_context(|| format!("writing {}/task.yaml", partial.display()))?;
+    // A forced rebuild, or a directory an older materialize left without its
+    // task.yaml (it could have been killed mid-checkout): replace it.
+    if final_dir.exists() {
+        std::fs::remove_dir_all(&final_dir)
+            .with_context(|| format!("removing {}", final_dir.display()))?;
+    }
+    std::fs::rename(&partial, &final_dir)
+        .with_context(|| format!("renaming {} to {}", partial.display(), final_dir.display()))?;
+    Ok(MaterializedTask::Built(detail))
 }
 
 fn short_sha(sha: &str) -> String {
@@ -792,60 +1012,294 @@ pub fn ensure_mirror(cache: &Path, repo: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// The result of one git invocation run through a [`GitRunner`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GitOutput {
+    pub success: bool,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+/// Runs `git <args>` (with optional stdin). Injected so the prefetch argv
+/// and its fallback are tested without touching a network.
+pub trait GitRunner: Sync {
+    fn run(&self, args: &[String], stdin: Option<&[u8]>) -> Result<GitOutput>;
+
+    /// `run` with extra environment (the checkout's private index file).
+    /// The default ignores `envs`, which is all a test fake needs.
+    fn run_with_env(&self, args: &[String], envs: &[(&str, &Path)]) -> Result<GitOutput> {
+        let _ = envs;
+        self.run(args, None)
+    }
+}
+
+/// The real `git`, with the same environment as the crate's other git calls.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemGit;
+
+impl GitRunner for SystemGit {
+    fn run(&self, args: &[String], stdin: Option<&[u8]>) -> Result<GitOutput> {
+        system_git(args, &[], stdin)
+    }
+
+    fn run_with_env(&self, args: &[String], envs: &[(&str, &Path)]) -> Result<GitOutput> {
+        system_git(args, envs, None)
+    }
+}
+
+fn system_git(args: &[String], envs: &[(&str, &Path)], stdin: Option<&[u8]>) -> Result<GitOutput> {
+    let mut cmd = Command::new("git");
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    cmd.args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("running `git {}`", args.join(" ")))?;
+    let writer = match (stdin, child.stdin.take()) {
+        (Some(bytes), Some(mut pipe)) => {
+            let bytes = bytes.to_vec();
+            Some(std::thread::spawn(move || {
+                let _ = pipe.write_all(&bytes);
+            }))
+        }
+        _ => None,
+    };
+    let out = child
+        .wait_with_output()
+        .with_context(|| format!("waiting for `git {}`", args.join(" ")))?;
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
+    Ok(GitOutput {
+        success: out.status.success(),
+        stdout: out.stdout,
+        stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+    })
+}
+
+fn run_git_ok(git: &dyn GitRunner, args: &[String]) -> Result<Vec<u8>> {
+    let out = git.run(args, None)?;
+    if !out.success {
+        bail!("`git {}` failed: {}", args.join(" "), out.stderr);
+    }
+    Ok(out.stdout)
+}
+
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|s| s.to_string()).collect()
+}
+
+/// `git rev-list --objects --missing=print <commit>` in the mirror: every
+/// object the commit's tree needs, the ones this blob-less mirror lacks
+/// printed as `?<oid>`. `--missing=print` turns off lazy fetching for the
+/// walk (git >= 2.17), so listing costs no network round trip per blob.
+pub fn missing_objects_argv(git_dir: &str, commit: &str) -> Vec<String> {
+    strings(&[
+        "--git-dir",
+        git_dir,
+        "rev-list",
+        "--objects",
+        "--missing=print",
+        commit,
+    ])
+}
+
+/// ONE fetch of every missing object, their ids on stdin: the same request
+/// git's own lazy fetch makes per object (`promisor-remote.c`), batched.
+/// Needs git >= 2.29 (`fetch --stdin`, `--no-write-fetch-head`).
+pub fn batch_fetch_argv(git_dir: &str) -> Vec<String> {
+    strings(&[
+        "--git-dir",
+        git_dir,
+        "-c",
+        "fetch.negotiationAlgorithm=noop",
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--recurse-submodules=no",
+        "--filter=blob:none",
+        "--stdin",
+        "origin",
+    ])
+}
+
+/// How the blobs of a checkout were obtained.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrefetchPath {
+    /// Every object was already local.
+    NothingMissing,
+    /// All missing objects came in one batched fetch.
+    Batched { objects: usize },
+    /// The listing or the batched fetch failed; the checkout fetches lazily,
+    /// as before.
+    Fallback { reason: String },
+}
+
+/// [`prefetch_blobs`]'s result, and the checkout time [`checkout_at_with`]
+/// adds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrefetchReport {
+    pub path: PrefetchPath,
+    pub prefetch_secs: f64,
+    pub checkout_secs: f64,
+}
+
+impl PrefetchReport {
+    /// One line for the progress output.
+    pub fn describe(&self) -> String {
+        let how = match &self.path {
+            PrefetchPath::NothingMissing => "no blobs missing".to_string(),
+            PrefetchPath::Batched { objects } => {
+                format!("prefetched {objects} blob(s) in one batch")
+            }
+            PrefetchPath::Fallback { reason } => {
+                format!("batched prefetch failed ({reason}); lazy checkout")
+            }
+        };
+        format!(
+            "{how} in {:.1}s, checkout {:.1}s",
+            self.prefetch_secs, self.checkout_secs
+        )
+    }
+}
+
+/// Fetch every blob `commit`'s tree needs in one request before checking it
+/// out of a blob-less mirror (checkout otherwise fetches them lazily, in
+/// small batches; django took over an hour). Plain git >= 2.29, no new
+/// dependency. Never fails: a failed listing or fetch is reported as
+/// [`PrefetchPath::Fallback`] and the caller's checkout proceeds as before.
+pub fn prefetch_blobs(git: &dyn GitRunner, mirror: &Path, commit: &str) -> PrefetchReport {
+    let t = Instant::now();
+    let git_dir = mirror.to_string_lossy().into_owned();
+    let path = (|| -> std::result::Result<PrefetchPath, String> {
+        let listed = git
+            .run(&missing_objects_argv(&git_dir, commit), None)
+            .map_err(|e| format!("{e:#}"))?;
+        if !listed.success {
+            return Err(format!(
+                "rev-list --missing=print failed: {}",
+                listed.stderr
+            ));
+        }
+        let missing: Vec<&str> = std::str::from_utf8(&listed.stdout)
+            .map_err(|_| "rev-list printed non-UTF-8".to_string())?
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix('?'))
+            .filter(|oid| !oid.is_empty())
+            .collect();
+        if missing.is_empty() {
+            return Ok(PrefetchPath::NothingMissing);
+        }
+        let mut stdin = missing.join("\n");
+        stdin.push('\n');
+        let fetched = git
+            .run(&batch_fetch_argv(&git_dir), Some(stdin.as_bytes()))
+            .map_err(|e| format!("{e:#}"))?;
+        if !fetched.success {
+            return Err(format!("batched fetch failed: {}", fetched.stderr));
+        }
+        Ok(PrefetchPath::Batched {
+            objects: missing.len(),
+        })
+    })()
+    .unwrap_or_else(|reason| PrefetchPath::Fallback { reason });
+    PrefetchReport {
+        path,
+        prefetch_secs: round1(t.elapsed().as_secs_f64()),
+        checkout_secs: 0.0,
+    }
+}
+
 /// Populate `dest` with the tree of `commit` (no `.git`, symlinks as plain
 /// files so the runner's copy never trips over a dangling link).
 pub fn checkout_at(mirror: &Path, commit: &str, dest: &Path) -> Result<()> {
+    checkout_at_with(&SystemGit, mirror, commit, dest).map(|_| ())
+}
+
+/// [`checkout_at`] through `git`, prefetching the commit's blobs in one
+/// batch first ([`prefetch_blobs`]).
+pub fn checkout_at_with(
+    git: &dyn GitRunner,
+    mirror: &Path,
+    commit: &str,
+    dest: &Path,
+) -> Result<PrefetchReport> {
     let git_dir = mirror.to_string_lossy().into_owned();
     let spec = format!("{commit}^{{commit}}");
-    if !git(
-        &[
-            "--git-dir",
-            git_dir.as_str(),
-            "cat-file",
-            "-e",
-            spec.as_str(),
-        ],
-        &[],
-    )?
-    .status
-    .success()
+    if !git
+        .run(
+            &strings(&[
+                "--git-dir",
+                git_dir.as_str(),
+                "cat-file",
+                "-e",
+                spec.as_str(),
+            ]),
+            None,
+        )?
+        .success
     {
-        git_ok(
-            &[
+        run_git_ok(
+            git,
+            &strings(&[
                 "--git-dir",
                 git_dir.as_str(),
                 "fetch",
                 "--quiet",
                 "origin",
                 commit,
-            ],
-            &[],
+            ]),
         )?;
     }
+    let mut report = prefetch_blobs(git, mirror, commit);
     std::fs::create_dir_all(dest).with_context(|| format!("creating {}", dest.display()))?;
     let index = dest
         .parent()
         .unwrap_or(dest)
         .join(format!(".swe-index-{}", std::process::id()));
     let work_tree = dest.to_string_lossy().into_owned();
-    let result = git_ok(
-        &[
-            "-c",
-            "core.symlinks=false",
-            "--git-dir",
-            git_dir.as_str(),
-            "--work-tree",
-            work_tree.as_str(),
-            "checkout",
-            "-f",
-            commit,
-            "--",
-            ".",
-        ],
-        &[("GIT_INDEX_FILE", index.as_path())],
-    );
+    let t = Instant::now();
+    let result = git
+        .run_with_env(
+            &strings(&[
+                "-c",
+                "core.symlinks=false",
+                "--git-dir",
+                git_dir.as_str(),
+                "--work-tree",
+                work_tree.as_str(),
+                "checkout",
+                "-f",
+                commit,
+                "--",
+                ".",
+            ]),
+            &[("GIT_INDEX_FILE", index.as_path())],
+        )
+        .and_then(|out| {
+            if out.success {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!(
+                    "`git checkout -f {commit}` failed: {}",
+                    out.stderr
+                ))
+            }
+        });
     let _ = std::fs::remove_file(&index);
-    result.map(|_| ())
+    report.checkout_secs = round1(t.elapsed().as_secs_f64());
+    result.map(|()| report)
 }
 
 /// The agent's change, as [`workspace_patch`] found it.
@@ -886,24 +1340,27 @@ pub fn workspace_run_dir(workspace: &Path) -> Option<String> {
         .map(|n| n.to_string_lossy().into_owned())
 }
 
-/// The agent's change: everything in `workspace` that differs from the
-/// runner's seed commit (the repository's root commit), untracked files
-/// included, harness-private directories excluded. Stages into the
-/// workspace's index, which is safe: grading is the last thing that touches
-/// the scratch workspace.
-pub fn workspace_patch(workspace: &Path) -> Result<WorkspacePatch> {
-    let ws = workspace.to_string_lossy().into_owned();
-    let excludes: Vec<String> = HARNESS_PRIVATE_PATHS
+/// Pathspec excludes for [`HARNESS_PRIVATE_PATHS`].
+fn harness_private_excludes() -> Vec<String> {
+    HARNESS_PRIVATE_PATHS
         .iter()
         .map(|p| format!(":(exclude){p}"))
-        .collect();
-    let mut add: Vec<&str> = vec!["-C", ws.as_str(), "add", "-A", "--", "."];
-    add.extend(excludes.iter().map(String::as_str));
-    git_ok(&add, &[])?;
-    let root = workspace_seed_commit(workspace)?;
+        .collect()
+}
+
+/// The `git diff` argv every judged patch is made with: `a/`/`b/` prefixes,
+/// raw paths, binary hunks, no renames, harness-private paths excluded.
+/// `to = None` diffs the index (`--cached`) against `from`; `Some(sha)`
+/// diffs the two commits.
+fn judged_diff_argv<'a>(
+    ws: &'a str,
+    from: &'a str,
+    to: Option<&'a str>,
+    excludes: &'a [String],
+) -> Vec<&'a str> {
     let mut diff: Vec<&str> = vec![
         "-C",
-        ws.as_str(),
+        ws,
         "-c",
         "diff.noprefix=false",
         "-c",
@@ -911,23 +1368,705 @@ pub fn workspace_patch(workspace: &Path) -> Result<WorkspacePatch> {
         "-c",
         "core.quotePath=false",
         "diff",
-        "--cached",
+    ];
+    if to.is_none() {
+        diff.push("--cached");
+    }
+    diff.extend([
         "--binary",
         "--no-color",
         "--no-ext-diff",
         "--no-renames",
         "--src-prefix=a/",
         "--dst-prefix=b/",
-        root.as_str(),
-        "--",
-        ".",
-    ];
+        from,
+    ]);
+    if let Some(to) = to {
+        diff.push(to);
+    }
+    diff.extend(["--", "."]);
     diff.extend(excludes.iter().map(String::as_str));
-    let bytes = git_ok_bytes(&diff, &[])?;
+    diff
+}
+
+/// The agent's change: everything in `workspace` that differs from the
+/// runner's seed commit (the repository's root commit), untracked files
+/// included, harness-private directories excluded. Stages into the
+/// workspace's index, which is safe: grading is the last thing that touches
+/// the scratch workspace.
+pub fn workspace_patch(workspace: &Path) -> Result<WorkspacePatch> {
+    let ws = workspace.to_string_lossy().into_owned();
+    let excludes = harness_private_excludes();
+    let mut add: Vec<&str> = vec!["-C", ws.as_str(), "add", "-A", "--", "."];
+    add.extend(excludes.iter().map(String::as_str));
+    git_ok(&add, &[])?;
+    let root = workspace_seed_commit(workspace)?;
+    let bytes = git_ok_bytes(&judged_diff_argv(&ws, &root, None, &excludes), &[])?;
     Ok(WorkspacePatch {
         bytes,
         seed_commit: root.clone(),
     })
+}
+
+// ---------------------------------------------------------------------------
+// Hidden test files, and the harness's unlanded goal-branch candidates
+// ---------------------------------------------------------------------------
+
+/// The files the dataset's eval script resets and rewrites before it runs
+/// the tests: every path of its `git checkout <base_commit> <paths…>` line,
+/// plus every file its hidden test patch (`diff --git a/<p> b/<p>`) touches.
+pub fn hidden_test_paths(eval_script: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for line in eval_script.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("git checkout ") {
+            let mut words = rest.split_whitespace();
+            if words.next().is_some_and(|c| is_hex(c, 40)) {
+                out.extend(words.filter(|w| *w != "--").map(str::to_string));
+            }
+        } else if let Some(rest) = t.strip_prefix("diff --git a/") {
+            if let Some((a, b)) = rest.split_once(" b/") {
+                out.insert(a.to_string());
+                out.insert(b.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Drop, from a judged patch, every file section the eval script resets and
+/// rewrites with its hidden test patch ([`hidden_test_paths`]). For a file
+/// that exists at the base commit this changes nothing (the eval script's
+/// `git checkout` discards the edit anyway); for a test file the hidden
+/// patch CREATES, a copy the agent (or a worker's regression test) already
+/// created would make the hidden patch's `git apply` fail with "already
+/// exists" and error the tests. Applied identically to the landed diff and
+/// to an unlanded candidate. Returns the patch and the dropped paths.
+pub fn strip_hidden_test_files(patch: &[u8], eval_script: &str) -> (Vec<u8>, Vec<String>) {
+    let hidden = hidden_test_paths(eval_script);
+    if hidden.is_empty() {
+        return (patch.to_vec(), Vec::new());
+    }
+    const HEADER: &[u8] = b"diff --git ";
+    let starts: Vec<usize> = (0..patch.len())
+        .filter(|&i| (i == 0 || patch[i - 1] == b'\n') && patch[i..].starts_with(HEADER))
+        .collect();
+    let Some(&first) = starts.first() else {
+        return (patch.to_vec(), Vec::new());
+    };
+    let mut out = patch[..first].to_vec();
+    let mut dropped = Vec::new();
+    for (n, &start) in starts.iter().enumerate() {
+        let end = starts.get(n + 1).copied().unwrap_or(patch.len());
+        let section = &patch[start..end];
+        let header_end = section
+            .iter()
+            .position(|&b| b == b'\n')
+            .unwrap_or(section.len());
+        let header = String::from_utf8_lossy(&section[HEADER.len()..header_end]).into_owned();
+        let hit = hidden
+            .iter()
+            .find(|p| header == format!("a/{p} b/{p}"))
+            .cloned();
+        match hit {
+            Some(path) => dropped.push(path),
+            None => out.extend_from_slice(section),
+        }
+    }
+    (out, dropped)
+}
+
+/// One harness goal branch (or detached goal worktree) tip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoalTip {
+    /// `goal/<session id>`, or `worktree:<dir>` for a goal worktree whose
+    /// HEAD is detached.
+    pub branch: String,
+    pub sha: String,
+    /// Committer time, unix seconds.
+    pub committer_time: i64,
+}
+
+/// Every goal tip in the run's repository: the branches the harness creates
+/// for each dispatched goal (`goal/<run id>`, made by `git worktree add -b`
+/// in `crates/goose/src/agents/platform_extensions/goal_engine.rs`
+/// `create_goal_worktree`; the run id is the worker session id), plus the
+/// HEAD of every linked worktree under `.permagent-goal-worktrees` that is
+/// not already one of those branches. Newest committer time first; ties by
+/// name, descending (so `goal/…_4` before `goal/…_3`).
+pub fn goal_tips(workspace: &Path) -> Result<Vec<GoalTip>> {
+    let ws = workspace.to_string_lossy().into_owned();
+    let refs = git_ok(
+        &[
+            "-C",
+            ws.as_str(),
+            "for-each-ref",
+            "--format=%(objectname) %(committerdate:unix) %(refname:short)",
+            "refs/heads/goal/",
+        ],
+        &[],
+    )?;
+    let mut tips: Vec<GoalTip> = Vec::new();
+    for line in refs.lines() {
+        let mut parts = line.trim().splitn(3, ' ');
+        let (Some(sha), Some(time), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        tips.push(GoalTip {
+            branch: name.to_string(),
+            sha: sha.to_string(),
+            committer_time: time.parse().unwrap_or(0),
+        });
+    }
+    // Linked worktrees: a goal worktree left on a detached HEAD, or on a
+    // branch outside `goal/`, still holds a candidate.
+    if let Ok(list) = git_ok(&["-C", ws.as_str(), "worktree", "list", "--porcelain"], &[]) {
+        for block in list.split("\n\n") {
+            let mut path = None;
+            let mut head = None;
+            let mut branch = None;
+            for line in block.lines() {
+                if let Some(p) = line.strip_prefix("worktree ") {
+                    path = Some(p.to_string());
+                } else if let Some(h) = line.strip_prefix("HEAD ") {
+                    head = Some(h.trim().to_string());
+                } else if let Some(b) = line.strip_prefix("branch ") {
+                    branch = Some(b.trim().trim_start_matches("refs/heads/").to_string());
+                }
+            }
+            let (Some(path), Some(head)) = (path, head) else {
+                continue;
+            };
+            if !Path::new(&path)
+                .components()
+                .any(|c| c.as_os_str() == ".permagent-goal-worktrees")
+            {
+                continue;
+            }
+            // Lane X1b: the dispatch baseline's detached checkout of the seed
+            // (`.baseline-<run id>`, beside the worker's tree) is a
+            // measurement, never a candidate.
+            if Path::new(&path)
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(".baseline-"))
+            {
+                continue;
+            }
+            if tips
+                .iter()
+                .any(|t| t.sha == head || Some(&t.branch) == branch.as_ref())
+            {
+                continue;
+            }
+            let name = branch.unwrap_or_else(|| {
+                format!(
+                    "worktree:{}",
+                    Path::new(&path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                )
+            });
+            let time = git_ok(
+                &[
+                    "-C",
+                    ws.as_str(),
+                    "log",
+                    "-1",
+                    "--format=%ct",
+                    head.as_str(),
+                ],
+                &[],
+            )
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+            .unwrap_or(0);
+            tips.push(GoalTip {
+                branch: name,
+                sha: head,
+                committer_time: time,
+            });
+        }
+    }
+    tips.sort_by(|a, b| {
+        b.committer_time
+            .cmp(&a.committer_time)
+            .then_with(|| b.branch.cmp(&a.branch))
+    });
+    Ok(tips)
+}
+
+/// The patch a commit makes against the seed: [`workspace_patch`]'s exact
+/// diff flags and exclusions, between two commits.
+pub fn commit_patch(workspace: &Path, seed: &str, sha: &str) -> Result<Vec<u8>> {
+    let ws = workspace.to_string_lossy().into_owned();
+    let excludes = harness_private_excludes();
+    git_ok_bytes(&judged_diff_argv(&ws, seed, Some(sha), &excludes), &[])
+}
+
+/// The chosen unlanded candidate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundCandidate {
+    pub tip: GoalTip,
+    pub patch: Vec<u8>,
+    /// Goal tips looked at (all of them, not only the eligible ones).
+    pub considered: usize,
+}
+
+/// The harness's best unlanded candidate: the newest goal tip (by committer
+/// time) that is ahead of `seed`, not already landed (not an ancestor of the
+/// workspace's HEAD), and whose diff against `seed` is non-empty. `None`
+/// when there is none.
+pub fn select_candidate(workspace: &Path, seed: &str) -> Result<Option<FoundCandidate>> {
+    Ok(select_candidates(workspace, seed, None, 1)?
+        .0
+        .into_iter()
+        .next())
+}
+
+/// Most distinct unlanded goal tips the candidate judge tries for one task
+/// when the run record names none. Evidence (b3, sphinx-10323): the harness's
+/// first attempt left a checkpoint identical to the reference fix and a later
+/// attempt's tip broke it; the judge graded only the newest tip and called the
+/// task unresolved. Each judge is a container run (minutes), so the cap is
+/// small: a goal has a handful of attempts (`automatic_limit: 3` in b3).
+pub const MAX_CANDIDATE_TIPS: usize = 3;
+
+/// The candidate the harness's own end-of-run summary named for a goal that
+/// did not land: `a change exists on <branch> @ <short sha> …`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportedCandidate {
+    pub branch: String,
+    pub short_sha: String,
+}
+
+/// The last `a change exists on <branch> @ <sha>` line of a run's
+/// `harness.log` (the end-of-run summary), or `None` when it names none.
+pub fn parse_reported_candidate(harness_log: &str) -> Option<ReportedCandidate> {
+    harness_log.lines().rev().find_map(|line| {
+        let rest = line.split("a change exists on ").nth(1)?;
+        let (branch, rest) = rest.split_once(" @ ")?;
+        let short_sha = rest.split_whitespace().next()?;
+        let branch = branch.trim();
+        (!branch.is_empty() && short_sha.chars().all(|c| c.is_ascii_hexdigit())).then(|| {
+            ReportedCandidate {
+                branch: branch.to_string(),
+                short_sha: short_sha.to_string(),
+            }
+        })
+    })
+}
+
+/// [`parse_reported_candidate`] over the `logs/harness.log` beside `workspace`
+/// (the runner's scratch dir holds both). `None` when there is no such log.
+pub fn reported_candidate_for_workspace(workspace: &Path) -> Option<ReportedCandidate> {
+    let ws = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let log = std::fs::read_to_string(ws.parent()?.join("logs").join("harness.log")).ok()?;
+    parse_reported_candidate(&log)
+}
+
+/// The eligible unlanded candidates, best first: when `reported` names a goal
+/// tip that is eligible, that tip alone; otherwise every distinct eligible tip
+/// newest first, at most `cap`. Eligible: ahead of `seed`, not already landed
+/// (not an ancestor of the workspace's HEAD), a non-empty diff against `seed`,
+/// and not byte-identical to a tip already listed (judging it again would
+/// spend a container to learn the same thing). The count is the goal tips
+/// looked at (all of them, not only the eligible ones).
+pub fn select_candidates(
+    workspace: &Path,
+    seed: &str,
+    reported: Option<&ReportedCandidate>,
+    cap: usize,
+) -> Result<(Vec<FoundCandidate>, usize)> {
+    let ws = workspace.to_string_lossy().into_owned();
+    let tips = goal_tips(workspace)?;
+    let considered = tips.len();
+    let head = git_ok(&["-C", ws.as_str(), "rev-parse", "HEAD"], &[])?
+        .trim()
+        .to_string();
+    let eligible = |tip: GoalTip| -> Result<Option<FoundCandidate>> {
+        if tip.sha == seed {
+            return Ok(None);
+        }
+        let range = format!("{seed}..{}", tip.sha);
+        let ahead: u64 = git_ok(
+            &["-C", ws.as_str(), "rev-list", "--count", range.as_str()],
+            &[],
+        )
+        .ok()
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or(0);
+        if ahead == 0 {
+            return Ok(None);
+        }
+        let landed = git(
+            &[
+                "-C",
+                ws.as_str(),
+                "merge-base",
+                "--is-ancestor",
+                tip.sha.as_str(),
+                head.as_str(),
+            ],
+            &[],
+        )?
+        .status
+        .success();
+        if landed {
+            return Ok(None);
+        }
+        let patch = commit_patch(workspace, seed, &tip.sha)?;
+        if patch.iter().all(u8::is_ascii_whitespace) {
+            return Ok(None);
+        }
+        Ok(Some(FoundCandidate {
+            tip,
+            patch,
+            considered,
+        }))
+    };
+    if let Some(named) = reported {
+        let hit = tips
+            .iter()
+            .find(|t| t.branch == named.branch && t.sha.starts_with(&named.short_sha))
+            .cloned();
+        if let Some(found) = hit.map(&eligible).transpose()?.flatten() {
+            return Ok((vec![found], considered));
+        }
+    }
+    let mut found: Vec<FoundCandidate> = Vec::new();
+    for tip in tips {
+        if found.len() >= cap {
+            break;
+        }
+        if let Some(candidate) = eligible(tip)? {
+            if !found.iter().any(|f| f.patch == candidate.patch) {
+                found.push(candidate);
+            }
+        }
+    }
+    Ok((found, considered))
+}
+
+/// Judge `found` in order with `judge_one` until one resolves (a resolved tip
+/// makes the later, worse-ranked ones moot) or one could not be judged for
+/// lack of oracle time (the later ones would not fit either). Pure over the
+/// injected judge, so the order and the stop rule are tested without a
+/// container.
+pub fn judge_tips_until_resolved(
+    found: &[FoundCandidate],
+    mut judge_one: impl FnMut(&FoundCandidate) -> CandidateVerdict,
+) -> Vec<CandidateVerdict> {
+    let mut judged = Vec::new();
+    for tip in found {
+        let verdict = judge_one(tip);
+        let stop = verdict.resolved == Some(true) || verdict.outcome.is_none();
+        judged.push(verdict);
+        if stop {
+            break;
+        }
+    }
+    judged
+}
+
+/// The task's one candidate verdict from the tips judged: the first that
+/// resolved (naming which tip in `source`), else the first tip (the reported
+/// or newest one). Every tip's result is kept in `tips_judged`, and
+/// `selection` says how the tips were chosen. `None` for an empty list.
+pub fn combine_tip_verdicts(
+    judged: Vec<CandidateVerdict>,
+    selection: &str,
+) -> Option<(usize, CandidateVerdict)> {
+    let index = judged
+        .iter()
+        .position(|c| c.resolved == Some(true))
+        .unwrap_or(0);
+    let tips: Vec<CandidateTip> = judged
+        .iter()
+        .map(|c| CandidateTip {
+            source: c.source.clone(),
+            sha: c.sha.clone(),
+            resolved: c.resolved,
+            reason: c.reason.clone(),
+        })
+        .collect();
+    let mut chosen = judged.into_iter().nth(index)?;
+    chosen.tips_judged = tips;
+    chosen.selection = Some(selection.to_string());
+    Some((index, chosen))
+}
+
+/// One tip's result inside a task's [`CandidateVerdict::tips_judged`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CandidateTip {
+    /// `<branch>@<short sha>`.
+    pub source: String,
+    pub sha: String,
+    pub resolved: Option<bool>,
+    pub reason: Option<String>,
+}
+
+/// After the landed judge: when it graded the landed diff unresolved (an
+/// empty diff included), judge the harness's best unlanded candidate
+/// ([`select_candidate`]) with the same judge, config and exclusions, and
+/// record it on `v.candidate` (or why not on `v.candidate_note`). Never runs
+/// when the landed diff resolved the task, or the landed judge errored.
+/// `v`'s own outcome (the landed truth, the oracle's exit) is never changed.
+///
+/// `time_budget` is the whole `swe-judge` process's ceiling, measured from
+/// `started`: the candidate judge starts only when its own worst case still
+/// fits, so the runner never kills the judge mid-candidate. `None` =
+/// unbounded (the offline re-judge). Returns the candidate patch judged.
+#[allow(clippy::too_many_arguments)]
+pub fn judge_candidate(
+    v: &mut JudgeVerdict,
+    landed_patch: &[u8],
+    inst: &SweInstance,
+    entry: &SliceEntry,
+    workspace: &Path,
+    cfg: &JudgeConfig,
+    exec: &dyn RemoteExec,
+    started: Instant,
+    time_budget: Option<Duration>,
+) -> Option<Vec<u8>> {
+    match v.outcome {
+        JudgeOutcome::Resolved => {
+            v.candidate_note =
+                Some("the landed diff resolved the task; no candidate judged".into());
+            return None;
+        }
+        JudgeOutcome::InfraError => {
+            v.candidate_note = Some("the landed judge could not grade; no candidate judged".into());
+            return None;
+        }
+        JudgeOutcome::Unresolved => {}
+    }
+    if !cfg.candidate_judge {
+        v.candidate_note = Some("candidate judging is off (--no-candidate-judge)".into());
+        return None;
+    }
+    let seed = match v.seed_commit.clone() {
+        Some(s) => s,
+        None => match workspace_seed_commit(workspace) {
+            Ok(s) => s,
+            Err(e) => {
+                v.candidate_note = Some(format!("no seed commit for a candidate: {e:#}"));
+                return None;
+            }
+        },
+    };
+    // The harness's own record of which change it stands behind wins; without
+    // one, each distinct unlanded tip is tried newest first up to
+    // `MAX_CANDIDATE_TIPS`, and the task's candidate is the first that resolves.
+    let reported = reported_candidate_for_workspace(workspace);
+    let (tips, _considered) =
+        match select_candidates(workspace, &seed, reported.as_ref(), MAX_CANDIDATE_TIPS) {
+            Ok(found) => found,
+            Err(e) => {
+                v.candidate_note = Some(format!("could not read the goal branches: {e:#}"));
+                return None;
+            }
+        };
+    if tips.is_empty() {
+        v.candidate_note = Some("no unlanded goal branch is ahead of the seed commit".into());
+        return None;
+    }
+    let judged = judge_tips_until_resolved(&tips, |found| {
+        judge_one_tip(
+            found,
+            landed_patch,
+            inst,
+            entry,
+            cfg,
+            exec,
+            started,
+            time_budget,
+        )
+    });
+    let selection = match &reported {
+        Some(named) if tips.len() == 1 && tips[0].tip.branch == named.branch => format!(
+            "the harness's reported candidate ({}@{})",
+            named.branch, named.short_sha
+        ),
+        _ => format!(
+            "newest-first goal tips, at most {MAX_CANDIDATE_TIPS}; {} tried",
+            judged.len()
+        ),
+    };
+    let (index, cv) = combine_tip_verdicts(judged, &selection)?;
+    v.candidate = Some(cv);
+    tips.into_iter().nth(index).map(|f| f.patch)
+}
+
+/// One unlanded tip judged with the same judge, config and exclusions as the
+/// landed diff (see [`judge_candidate`]).
+#[allow(clippy::too_many_arguments)]
+pub fn judge_one_tip(
+    found: &FoundCandidate,
+    landed_patch: &[u8],
+    inst: &SweInstance,
+    entry: &SliceEntry,
+    cfg: &JudgeConfig,
+    exec: &dyn RemoteExec,
+    started: Instant,
+    time_budget: Option<Duration>,
+) -> CandidateVerdict {
+    let worst = Duration::from_secs(cfg.worst_case_secs());
+    let mut cv = CandidateVerdict {
+        branch: found.tip.branch.clone(),
+        sha: found.tip.sha.clone(),
+        source: format!("{}@{}", found.tip.branch, short_sha(&found.tip.sha)),
+        committer_time: found.tip.committer_time,
+        considered: found.considered,
+        patch_bytes: found.patch.len(),
+        outcome: None,
+        resolved: None,
+        reason: None,
+        f2p_passed: 0,
+        p2p_passed: 0,
+        test_secs: None,
+        stripped_test_files: Vec::new(),
+        tips_judged: Vec::new(),
+        selection: None,
+    };
+    if found.patch == landed_patch {
+        cv.outcome = Some(JudgeOutcome::Unresolved);
+        cv.resolved = Some(false);
+        cv.reason = Some("identical to the landed diff, which did not resolve".into());
+    } else if let Some(budget) = time_budget.filter(|b| started.elapsed() + worst > *b) {
+        cv.reason = Some(format!(
+            "not judged: {:.0} s of the {} s oracle ceiling left, one judge can take {} s \
+             (re-judge offline with swe-rejudge)",
+            budget.saturating_sub(started.elapsed()).as_secs_f64(),
+            budget.as_secs(),
+            worst.as_secs()
+        ));
+    } else {
+        let c = judge_instance(
+            inst,
+            entry,
+            &found.patch,
+            cfg,
+            JudgeRunOptions::default(),
+            exec,
+            entry.image_compressed_bytes,
+        );
+        cv.resolved = match c.outcome {
+            JudgeOutcome::Resolved => Some(true),
+            JudgeOutcome::Unresolved => Some(false),
+            JudgeOutcome::InfraError => None,
+        };
+        cv.outcome = Some(c.outcome);
+        cv.reason = c.reason;
+        cv.f2p_passed = c.f2p_passed;
+        cv.p2p_passed = c.p2p_passed;
+        cv.test_secs = c.test_secs;
+        cv.stripped_test_files = c.stripped_test_files;
+    }
+    cv
+}
+
+/// What [`judge_workspace`] judged.
+#[derive(Debug, Clone)]
+pub struct WorkspaceJudgement {
+    pub verdict: JudgeVerdict,
+    /// The landed diff (None when the workspace could not be diffed).
+    pub landed_patch: Option<Vec<u8>>,
+    /// The candidate patch, when one was found.
+    pub candidate_patch: Option<Vec<u8>>,
+}
+
+/// The whole workspace judge: the landed diff ([`workspace_patch`] then
+/// [`judge_instance`]), keyed to its run, then the unlanded candidate
+/// ([`judge_candidate`]). Used by `swe-judge` and `swe-rejudge` alike.
+pub fn judge_workspace(
+    inst: &SweInstance,
+    entry: &SliceEntry,
+    workspace: &Path,
+    cfg: &JudgeConfig,
+    exec: &dyn RemoteExec,
+    time_budget: Option<Duration>,
+) -> WorkspaceJudgement {
+    let started = Instant::now();
+    let patch = match workspace_patch(workspace) {
+        Ok(p) => p,
+        Err(e) => {
+            return WorkspaceJudgement {
+                verdict: JudgeVerdict::infra_error_for_workspace(
+                    &inst.instance_id,
+                    format!("judge error: {e:#}"),
+                    workspace,
+                ),
+                landed_patch: None,
+                candidate_patch: None,
+            }
+        }
+    };
+    let mut v = judge_instance(
+        inst,
+        entry,
+        &patch.bytes,
+        cfg,
+        JudgeRunOptions::default(),
+        exec,
+        entry.image_compressed_bytes,
+    );
+    v.run_dir = workspace_run_dir(workspace);
+    v.seed_commit = Some(patch.seed_commit.clone());
+    let candidate_patch = judge_candidate(
+        &mut v,
+        &patch.bytes,
+        inst,
+        entry,
+        workspace,
+        cfg,
+        exec,
+        started,
+        time_budget,
+    );
+    WorkspaceJudgement {
+        verdict: v,
+        landed_patch: Some(patch.bytes),
+        candidate_patch,
+    }
+}
+
+impl JudgeVerdict {
+    /// The landed truth: `Some(true)` resolved, `Some(false)` graded
+    /// unresolved, `None` the judge could not grade.
+    pub fn landed_resolved(&self) -> Option<bool> {
+        match self.outcome {
+            JudgeOutcome::Resolved => Some(true),
+            JudgeOutcome::Unresolved => Some(false),
+            JudgeOutcome::InfraError => None,
+        }
+    }
+
+    /// The report row's `candidate_resolved`: null when no candidate existed
+    /// (or it could not be graded).
+    pub fn candidate_resolved(&self) -> Option<bool> {
+        self.candidate.as_ref().and_then(|c| c.resolved)
+    }
+
+    /// The report row's `candidate_source` (`<branch>@<short sha>`).
+    pub fn candidate_source(&self) -> Option<String> {
+        self.candidate.as_ref().map(|c| c.source.clone())
+    }
+
+    /// The report row's `candidate_patch_bytes`.
+    pub fn candidate_patch_bytes(&self) -> Option<usize> {
+        self.candidate.as_ref().map(|c| c.patch_bytes)
+    }
+}
+
+/// The verdict `swe-judge` printed (one JSON line on stdout), read back from
+/// the runner's captured oracle log: the last line that parses as one.
+pub fn verdict_from_oracle_log(text: &str) -> Option<JudgeVerdict> {
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .filter(|l| l.starts_with('{'))
+        .find_map(|l| serde_json::from_str::<JudgeVerdict>(l).ok())
 }
 
 // ---------------------------------------------------------------------------
@@ -1562,6 +2701,59 @@ pub struct JudgeVerdict {
     /// judge claims any more) this judge removed from the Docker host first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reaped: Vec<String>,
+    /// Files the judged patch touched that the dataset's eval script resets
+    /// and rewrites with its hidden test patch; their hunks were left out
+    /// (see [`strip_hidden_test_files`]). The same rule for the landed diff
+    /// and an unlanded candidate.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stripped_test_files: Vec<String>,
+    /// The harness's best unlanded goal-branch candidate, when the landed
+    /// diff did not resolve the task and one existed ([`judge_candidate`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<CandidateVerdict>,
+    /// Why no candidate was judged (landed resolved, none found, disabled,
+    /// no oracle time left), when that is the case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_note: Option<String>,
+}
+
+/// The judgement of one unlanded goal-branch candidate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CandidateVerdict {
+    /// `goal/<session id>` (or `worktree:<dir>` for a detached goal worktree).
+    pub branch: String,
+    /// The tip commit judged.
+    pub sha: String,
+    /// `<branch>@<short sha>`, the row's `candidate_source`.
+    pub source: String,
+    /// The tip's committer time (unix seconds).
+    pub committer_time: i64,
+    /// How many goal branches/worktrees were considered.
+    pub considered: usize,
+    /// Its diff against the seed commit, in bytes (before hidden-test-file
+    /// stripping, like `patch_bytes`).
+    pub patch_bytes: usize,
+    /// `None` = not judged (see `reason`).
+    pub outcome: Option<JudgeOutcome>,
+    /// `Some(true)` resolved, `Some(false)` graded not resolved, `None` = no
+    /// grade (not judged, or the judge hit an infrastructure error).
+    pub resolved: Option<bool>,
+    pub reason: Option<String>,
+    pub f2p_passed: usize,
+    pub p2p_passed: usize,
+    pub test_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stripped_test_files: Vec<String>,
+    /// Every tip judged for this task, in the order tried, when the candidate
+    /// judge looked at more than one (this verdict is the first that
+    /// resolved, else the first tried). Added after the first report shape:
+    /// absent in older rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tips_judged: Vec<CandidateTip>,
+    /// How the tips were chosen: the harness's reported candidate, or
+    /// newest-first up to [`MAX_CANDIDATE_TIPS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<String>,
 }
 
 impl JudgeVerdict {
@@ -1586,6 +2778,9 @@ impl JudgeVerdict {
             run_dir: None,
             seed_commit: None,
             reaped: Vec::new(),
+            stripped_test_files: Vec::new(),
+            candidate: None,
+            candidate_note: None,
         }
     }
 
@@ -1613,6 +2808,9 @@ impl JudgeVerdict {
             run_dir: None,
             seed_commit: None,
             reaped: Vec::new(),
+            stripped_test_files: Vec::new(),
+            candidate: None,
+            candidate_note: None,
         }
     }
 
@@ -1682,7 +2880,13 @@ pub const JUDGE_OVERHEAD_SECS: u64 = 300;
 /// How far past the judge's worst case the default oracle ceiling sits.
 pub const ORACLE_TIMEOUT_MARGIN_SECS: u64 = 300;
 
-const COLIMA_TRIM: &str = "colima ssh -- sudo fstrim /mnt/lima-colima >/dev/null 2>&1";
+// `fstrim -a`, not `/mnt/lima-colima`: on a colima whose data disk is `/`
+// that path is not mounted and the trim silently did nothing, so the host
+// never got the removed image's blocks back (b16/b17: the disk floor refused
+// 12–23 pulls at 13 GiB "free"). containerd frees the layers after `rmi`
+// returns, hence trim, settle, trim again.
+const COLIMA_TRIM: &str = "colima ssh -- sudo fstrim -a >/dev/null 2>&1; sleep 10; \
+                           colima ssh -- sudo fstrim -a >/dev/null 2>&1";
 
 /// First line (a shell comment) of each ledger script, so a log or a test
 /// fake can tell the steps apart.
@@ -2019,6 +3223,16 @@ pub fn judge_instance(
         v.patch_applied = Some(false);
         return v.with(JudgeOutcome::Unresolved, "the agent produced no change");
     }
+    let (stripped_patch, stripped) = strip_hidden_test_files(patch, &inst.eval_script);
+    v.stripped_test_files = stripped;
+    let patch: &[u8] = &stripped_patch;
+    if patch.iter().all(u8::is_ascii_whitespace) && !run.run_empty_patch {
+        v.patch_applied = Some(false);
+        return v.with(
+            JudgeOutcome::Unresolved,
+            "the agent changed only files the hidden test patch rewrites",
+        );
+    }
     let Some(parser) = LogParser::from_name(&inst.log_parser) else {
         return v.with(
             JudgeOutcome::InfraError,
@@ -2196,6 +3410,53 @@ pub fn load_verdicts(dir: &Path) -> Vec<JudgeVerdict> {
         .collect()
 }
 
+/// Pick the hidden-test verdict for one kept run directory. Prefer an exact
+/// `run_dir` match, then tier + task + `seed_commit` (the same keying as
+/// [`verdict_marks_run_infra`]), then a sole verdict for the instance id.
+/// Astra review 2026-10-07 lever 1: `swe-replay` must not attach the wrong
+/// verdict when several runs of the same task share a verdict directory.
+pub fn verdict_for_kept_run<'a>(
+    verdicts: &'a [JudgeVerdict],
+    tier: &str,
+    task_id: &str,
+    run_dir_name: &str,
+    seed_commit: Option<&str>,
+) -> Option<&'a JudgeVerdict> {
+    if let Some(v) = verdicts
+        .iter()
+        .find(|v| v.run_dir.as_deref() == Some(run_dir_name))
+    {
+        return Some(v);
+    }
+    if let Some(seed_commit) = seed_commit {
+        let prefix = format!("{tier}-{task_id}-");
+        let keyed: Vec<_> = verdicts
+            .iter()
+            .filter(|v| {
+                v.instance_id == task_id
+                    && v.seed_commit.as_deref() == Some(seed_commit)
+                    && v.run_dir.as_deref().is_some_and(|d| d.starts_with(&prefix))
+            })
+            .collect();
+        if keyed.len() == 1 {
+            return Some(keyed[0]);
+        }
+        if keyed.len() > 1 {
+            if let Some(v) = keyed
+                .iter()
+                .find(|v| v.run_dir.as_deref() == Some(run_dir_name))
+            {
+                return Some(*v);
+            }
+        }
+    }
+    let same_task: Vec<_> = verdicts
+        .iter()
+        .filter(|v| v.instance_id == task_id)
+        .collect();
+    (same_task.len() == 1).then(|| same_task[0])
+}
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
@@ -2217,6 +3478,34 @@ pub struct SummaryRow {
     /// This run's judge, not the agent, failed: the report row says so (see
     /// `report_row_is_judge_error`), or this run's own verdict does.
     pub infra_error: bool,
+    /// L1: the harness's best unlanded candidate resolved (`Some(true)`) or
+    /// not; `None` when none existed or it was not graded. From the row, or
+    /// else from this run's own verdict.
+    pub candidate_resolved: Option<bool>,
+    /// L1: `<branch>@<short sha>` of the candidate judged.
+    pub candidate_source: Option<String>,
+    pub candidate_patch_bytes: Option<usize>,
+    /// L2: the models each role actually called (the row's `role_models`).
+    pub role_models: Option<crate::harness_log::RoleModelsReceipt>,
+    /// L2: ledger models no role of the receipt names.
+    pub unattributed_models: Vec<String>,
+    /// Lane N: the row's `best_of`, `attempts_dispatched` and `selector`
+    /// (null for a report written before the lane).
+    pub best_of: Option<u32>,
+    pub attempts_dispatched: Option<u32>,
+    pub selector: Option<String>,
+}
+
+impl SummaryRow {
+    /// L1: landed and resolved (today's `solved`).
+    pub fn landed_resolved(&self) -> bool {
+        self.solved
+    }
+
+    /// L1: resolved counting an unlanded candidate too.
+    pub fn resolved_including_candidate(&self) -> bool {
+        self.solved || self.candidate_resolved == Some(true)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2232,6 +3521,37 @@ pub struct TierSummary {
     /// difficulty -> (solved, attempted)
     pub by_difficulty: BTreeMap<String, (usize, usize)>,
     pub infra_errors: usize,
+    /// Tasks whose provider refused every call for billing or authentication
+    /// (report result `provider_refused`). They are not in `rows`, so they
+    /// are outside every denominator above; shown in their own column.
+    pub provider_refused: usize,
+    /// L1: landed and resolved (= solved).
+    pub resolved_landed: usize,
+    /// L1: landed-resolved plus unlanded candidates that resolved.
+    pub resolved_including_candidates: usize,
+    /// L1: tasks the model solved on a goal branch the harness did not land.
+    pub lost_candidates: Vec<String>,
+    /// L1: total spend / `resolved_including_candidates`.
+    pub dollars_per_solved_including_candidates: Option<f64>,
+    /// L2: union of every row's role models.
+    pub role_models: Option<crate::harness_log::RoleModelsReceipt>,
+    /// L2: union of every row's unattributed ledger models.
+    pub unattributed_models: Vec<String>,
+    /// Lane N: the largest `best_of` any row reports; `>= 2` makes this a
+    /// pass@N run (N attempts per goal, a selector choosing between them),
+    /// which must never be read as a single-attempt pass@1 result.
+    pub best_of: Option<u32>,
+    /// Lane N: worker attempts dispatched, summed over the rows that report it.
+    pub attempts_dispatched: Option<u32>,
+}
+
+impl TierSummary {
+    /// Lane N: `pass@N` for a best-of run, `None` for a single attempt.
+    pub fn pass_at_label(&self) -> Option<String> {
+        self.best_of
+            .filter(|n| *n >= 2)
+            .map(|n| format!("pass@{n}"))
+    }
 }
 
 fn median(mut xs: Vec<f64>) -> Option<f64> {
@@ -2289,6 +3609,26 @@ fn verdict_marks_run_infra(
     })
 }
 
+/// The candidate this run's own verdict recorded (same keying as
+/// [`verdict_marks_run_infra`]), for a report written before rows carried it.
+fn verdict_candidate_for_run<'a>(
+    verdicts: &'a [JudgeVerdict],
+    tier: &str,
+    task_id: &str,
+    seed_commit: Option<&str>,
+) -> Option<&'a CandidateVerdict> {
+    let seed_commit = seed_commit?;
+    let prefix = format!("{tier}-{task_id}-");
+    verdicts
+        .iter()
+        .filter(|v| {
+            v.instance_id == task_id
+                && v.seed_commit.as_deref() == Some(seed_commit)
+                && v.run_dir.as_deref().is_some_and(|d| d.starts_with(&prefix))
+        })
+        .find_map(|v| v.candidate.as_ref())
+}
+
 /// Summarize a `run --format json` report (only `swe-bench` tasks). `slice`
 /// supplies repo/difficulty; each row's own oracle exit, plus the verdict its
 /// own run wrote in `verdicts`, marks judge infrastructure errors.
@@ -2320,6 +3660,7 @@ pub fn summarize_report(
             .cloned()
             .unwrap_or_default();
         let mut rows = Vec::new();
+        let mut provider_refused = 0usize;
         for t in tasks {
             if t.get("category").and_then(|x| x.as_str()) != Some(SWE_CATEGORY) {
                 continue;
@@ -2337,6 +3678,14 @@ pub fn summarize_report(
             if oracle == "not_run" {
                 continue;
             }
+            // The provider refused the task (no credit, bad key): the agent
+            // was never really tried, so it is counted apart, never as a fail.
+            // Any other result string an old or newer report carries is kept
+            // as a row with that string, as before.
+            if oracle == "provider_refused" {
+                provider_refused += 1;
+                continue;
+            }
             let (repo, difficulty) = slice
                 .and_then(|s| s.instances.get(&task_id))
                 .map(|i| (i.repo.clone(), i.difficulty.clone()))
@@ -2351,6 +3700,29 @@ pub fn summarize_report(
                 .and_then(|x| x.as_f64())
                 .unwrap_or(0.0);
             let judge_secs = t.get("oracle_secs").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let from_verdict = verdict_candidate_for_run(verdicts, &name, &task_id, seed_commit);
+            let candidate_resolved = t
+                .get("candidate_resolved")
+                .and_then(|x| x.as_bool())
+                .or_else(|| from_verdict.and_then(|c| c.resolved));
+            let candidate_source = t
+                .get("candidate_source")
+                .and_then(|x| x.as_str())
+                .map(str::to_string)
+                .or_else(|| from_verdict.map(|c| c.source.clone()));
+            let candidate_patch_bytes = t
+                .get("candidate_patch_bytes")
+                .and_then(|x| x.as_u64())
+                .map(|b| b as usize)
+                .or_else(|| from_verdict.map(|c| c.patch_bytes));
+            let role_models = t
+                .get("role_models")
+                .filter(|x| !x.is_null())
+                .and_then(|x| serde_json::from_value(x.clone()).ok());
+            let unattributed_models = t
+                .get("unattributed_models")
+                .and_then(|x| serde_json::from_value::<Vec<String>>(x.clone()).ok())
+                .unwrap_or_default();
             rows.push(SummaryRow {
                 task_id,
                 repo,
@@ -2362,9 +3734,23 @@ pub fn summarize_report(
                 wall_secs: duration + judge_secs,
                 judge_secs,
                 infra_error,
+                candidate_resolved,
+                candidate_source,
+                candidate_patch_bytes,
+                role_models,
+                unattributed_models,
+                best_of: t.get("best_of").and_then(|x| x.as_u64()).map(|n| n as u32),
+                attempts_dispatched: t
+                    .get("attempts_dispatched")
+                    .and_then(|x| x.as_u64())
+                    .map(|n| n as u32),
+                selector: t
+                    .get("selector")
+                    .and_then(|x| x.as_str())
+                    .map(str::to_string),
             });
         }
-        if rows.is_empty() {
+        if rows.is_empty() && provider_refused == 0 {
             continue;
         }
         // $/solved over every attempted task (failures amortised into the
@@ -2384,16 +3770,54 @@ pub fn summarize_report(
                 e.0 += 1;
             }
         }
+        let including = rows
+            .iter()
+            .filter(|r| r.resolved_including_candidate())
+            .count();
+        let lost_candidates: Vec<String> = rows
+            .iter()
+            .filter(|r| !r.solved && r.candidate_resolved == Some(true))
+            .map(|r| r.task_id.clone())
+            .collect();
+        let mut role_models: Option<crate::harness_log::RoleModelsReceipt> = None;
+        let mut unattributed_models: Vec<String> = Vec::new();
+        for r in &rows {
+            if let Some(rm) = &r.role_models {
+                role_models.get_or_insert_with(Default::default).merge(rm);
+            }
+            for m in &r.unattributed_models {
+                if !unattributed_models.contains(m) {
+                    unattributed_models.push(m.clone());
+                }
+            }
+        }
+        unattributed_models.sort();
+        let best_of = rows.iter().filter_map(|r| r.best_of).max();
+        let attempts_dispatched = rows
+            .iter()
+            .filter_map(|r| r.attempts_dispatched)
+            .reduce(|a, b| a + b);
         out.push(TierSummary {
+            best_of,
+            attempts_dispatched,
             tier: name,
             model,
-            pass_rate: Some(solved as f64 / rows.len() as f64),
+            resolved_landed: solved,
+            resolved_including_candidates: including,
+            lost_candidates,
+            dollars_per_solved_including_candidates: total_cost
+                .filter(|_| including > 0)
+                .map(|c| c / including as f64),
+            role_models,
+            unattributed_models,
+            pass_rate: (!rows.is_empty()).then(|| solved as f64 / rows.len() as f64),
             dollars_per_solved: total_cost.filter(|_| solved > 0).map(|c| c / solved as f64),
             total_cost_usd: total_cost,
             median_model_calls: median(rows.iter().map(|r| r.model_calls as f64).collect()),
             median_wall_secs: median(rows.iter().map(|r| r.wall_secs).collect()),
             by_difficulty,
             infra_errors: rows.iter().filter(|r| r.infra_error).count(),
+            provider_refused,
             rows,
         });
     }
@@ -2407,13 +3831,18 @@ fn money(v: Option<f64>) -> String {
 /// Markdown rendering of [`summarize_report`].
 pub fn render_summary_markdown(summaries: &[TierSummary]) -> String {
     let mut s = String::new();
-    s.push_str("| tier | model | resolved | pass-rate | $/solved | total $ | median calls | median wall s | judge infra errors |\n");
-    s.push_str("|---|---|---|---|---|---|---|---|---|\n");
+    s.push_str(&format!("{}\n\n", crate::report::CANDIDATE_SENTENCE));
+    s.push_str("| tier | model | resolved | pass-rate | $/solved | total $ | median calls | median wall s | judge infra errors | provider refused | resolved incl. candidates | $/solved incl. candidates | lost candidates |\n");
+    s.push_str("|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
     for t in summaries {
         let solved = t.rows.iter().filter(|r| r.solved).count();
         s.push_str(&format!(
-            "| {} | {} | {}/{} | {} | {} | {} | {} | {} | {} |\n",
-            t.tier,
+            "| {} | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {}/{} | {} | {} |\n",
+            // Lane N: a best-of run is labelled in the table itself.
+            match t.pass_at_label() {
+                Some(label) => format!("{} ({label})", t.tier),
+                None => t.tier.clone(),
+            },
             t.model,
             solved,
             t.rows.len(),
@@ -2426,10 +3855,65 @@ pub fn render_summary_markdown(summaries: &[TierSummary]) -> String {
             t.median_wall_secs
                 .map_or("-".to_string(), |x| format!("{x:.0}")),
             t.infra_errors,
+            t.provider_refused,
+            t.resolved_including_candidates,
+            t.rows.len(),
+            money(t.dollars_per_solved_including_candidates),
+            if t.lost_candidates.is_empty() {
+                "none".to_string()
+            } else {
+                t.lost_candidates.join(", ")
+            },
         ));
     }
     for t in summaries {
         s.push_str(&format!("\n### {} ({})\n\n", t.tier, t.model));
+        match &t.role_models {
+            Some(rm) => s.push_str(&format!(
+                "Tier label `{}`; models that actually ran: {}\n\n",
+                t.tier,
+                rm.summary_line()
+            )),
+            None => s.push_str(&format!(
+                "Tier label `{}`; models that actually ran: unknown (no role_models receipt)\n\n",
+                t.tier
+            )),
+        }
+        if let Some(label) = t.pass_at_label() {
+            // Lane N: the label travels with the numbers. N attempts per goal
+            // with a selector is NOT a pass@1 result; $/solved above already
+            // includes every attempt's spend.
+            let selectors: BTreeMap<String, usize> = t
+                .rows
+                .iter()
+                .filter_map(|r| r.selector.clone())
+                .fold(BTreeMap::new(), |mut m, s| {
+                    *m.entry(s).or_default() += 1;
+                    m
+                });
+            let selectors = if selectors.is_empty() {
+                "unknown".to_string()
+            } else {
+                selectors
+                    .iter()
+                    .map(|(s, n)| format!("{s} x{n}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            s.push_str(&format!(
+                "**{label}**: {} independent attempts per goal with a selector between them; \
+                 attempts dispatched: {}; selector per task: {selectors}.\n\n",
+                t.best_of.unwrap_or(2),
+                t.attempts_dispatched
+                    .map_or("unknown".to_string(), |n| n.to_string()),
+            ));
+        }
+        if !t.unattributed_models.is_empty() {
+            s.push_str(&format!(
+                "Unattributed models (in the ledger, named by no role): {}\n\n",
+                t.unattributed_models.join(", ")
+            ));
+        }
         let buckets: Vec<String> = t
             .by_difficulty
             .iter()
@@ -2443,8 +3927,8 @@ pub fn render_summary_markdown(summaries: &[TierSummary]) -> String {
             })
             .collect();
         s.push_str(&format!("By difficulty: {}\n\n", buckets.join("; ")));
-        s.push_str("| task | repo | difficulty | result | $ | model calls | wall s | judge s |\n");
-        s.push_str("|---|---|---|---|---|---|---|---|\n");
+        s.push_str("| task | repo | difficulty | result | $ | model calls | wall s | judge s | unlanded candidate |\n");
+        s.push_str("|---|---|---|---|---|---|---|---|---|\n");
         for r in &t.rows {
             let result = if r.solved {
                 "resolved".to_string()
@@ -2453,8 +3937,14 @@ pub fn render_summary_markdown(summaries: &[TierSummary]) -> String {
             } else {
                 r.oracle.clone()
             };
+            let candidate = match (&r.candidate_source, r.candidate_resolved) {
+                (Some(src), Some(true)) => format!("resolved ({src}; not landed)"),
+                (Some(src), Some(false)) => format!("unresolved ({src})"),
+                (Some(src), None) => format!("not graded ({src})"),
+                (None, _) => "-".to_string(),
+            };
             s.push_str(&format!(
-                "| {} | {} | {} | {} | {} | {} | {:.0} | {:.0} |\n",
+                "| {} | {} | {} | {} | {} | {} | {:.0} | {:.0} | {} |\n",
                 r.task_id,
                 r.repo,
                 r.difficulty,
@@ -2462,7 +3952,8 @@ pub fn render_summary_markdown(summaries: &[TierSummary]) -> String {
                 money(r.cost_usd),
                 r.model_calls,
                 r.wall_secs,
-                r.judge_secs
+                r.judge_secs,
+                candidate
             ));
         }
     }
@@ -2495,6 +3986,23 @@ mod tests {
                 "test_skipped_one (forms_tests.tests.test_forms.FormsTestCase)".to_string(),
             ],
         }
+    }
+
+    #[test]
+    fn e3_env_spec_marker_carries_only_repo_and_version() {
+        let dir = tempfile::tempdir().unwrap();
+        write_env_spec_marker(&inst(), dir.path()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(".permagent-env-spec.json")).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"repo": "django/django", "version": "3.1"})
+        );
+        let mut blank = inst();
+        blank.version = String::new();
+        let other = tempfile::tempdir().unwrap();
+        write_env_spec_marker(&blank, other.path()).unwrap();
+        assert!(!other.path().join(".permagent-env-spec.json").exists());
     }
 
     fn entry() -> SliceEntry {
@@ -2742,6 +4250,7 @@ instances:\n\
                 max_turns: None,
             },
             force: false,
+            jobs: DEFAULT_MATERIALIZE_JOBS,
         };
         let mut judge = JudgeConfig {
             verdict_dir: Some(PathBuf::from("verdicts")),
@@ -3889,7 +5398,106 @@ esac
         assert_eq!(summarize_report(&report, None, &loaded)[0].infra_errors, 1);
     }
 
+    #[test]
+    fn m1_verdict_for_kept_run_keys_on_seed_commit_not_a_stray_instance() {
+        let v_wrong = JudgeVerdict {
+            instance_id: "psf__requests-2931".into(),
+            image: "i".into(),
+            outcome: JudgeOutcome::Unresolved,
+            reason: None,
+            patch_bytes: 0,
+            patch_applied: None,
+            f2p_passed: 0,
+            f2p_total: 1,
+            p2p_passed: 0,
+            p2p_total: 0,
+            f2p_failures: vec![],
+            p2p_failures: vec![],
+            pulled: false,
+            pull_secs: None,
+            test_secs: None,
+            remote_free_gib: None,
+            run_dir: Some("dschat-psf__requests-2931-old-0".into()),
+            seed_commit: Some("seed_old".into()),
+            reaped: vec![],
+            stripped_test_files: vec![],
+            candidate: None,
+            candidate_note: None,
+        };
+        let v_right = JudgeVerdict {
+            instance_id: "psf__requests-2931".into(),
+            image: "i".into(),
+            outcome: JudgeOutcome::Resolved,
+            reason: None,
+            patch_bytes: 100,
+            patch_applied: Some(true),
+            f2p_passed: 1,
+            f2p_total: 1,
+            p2p_passed: 1,
+            p2p_total: 1,
+            f2p_failures: vec![],
+            p2p_failures: vec![],
+            pulled: false,
+            pull_secs: None,
+            test_secs: None,
+            remote_free_gib: None,
+            run_dir: Some("dschat-psf__requests-2931-179000-0".into()),
+            seed_commit: Some("seed_new".into()),
+            reaped: vec![],
+            stripped_test_files: vec![],
+            candidate: None,
+            candidate_note: None,
+        };
+        let verdicts = [v_wrong, v_right];
+        let picked = verdict_for_kept_run(
+            &verdicts,
+            "dschat",
+            "psf__requests-2931",
+            "dschat-psf__requests-2931-179000-0",
+            Some("seed_new"),
+        )
+        .unwrap();
+        assert_eq!(picked.outcome, JudgeOutcome::Resolved);
+    }
+
     // ---- summary ----
+
+    /// W4: `provider_refused` rows get their own count and stay out of every
+    /// denominator; a report with none (an old one) loads as before, and an
+    /// unknown result string is still a row, never a crash.
+    #[test]
+    fn w4_summary_counts_provider_refused_apart_and_old_reports_still_load() {
+        let report = serde_json::json!({"tiers": [{
+        "tier": "cheap", "model": "m",
+        "tasks": [
+            {"task_id": "a", "category": "swe-bench", "solved": true, "oracle": "pass",
+             "cost_usd": 0.1, "ledger_rows": 4, "duration_secs": 10.0, "oracle_secs": 1.0},
+            {"task_id": "b", "category": "swe-bench", "solved": false, "oracle": "provider_refused",
+             "cost_usd": null, "ledger_rows": 0, "duration_secs": 5.0, "oracle_secs": 0.0},
+            {"task_id": "c", "category": "swe-bench", "solved": false, "oracle": "provider_refused",
+             "cost_usd": null, "ledger_rows": 0, "duration_secs": 5.0, "oracle_secs": 0.0},
+            {"task_id": "d", "category": "swe-bench", "solved": false, "oracle": "not_run",
+             "cost_usd": null, "ledger_rows": 0, "duration_secs": 0.0, "oracle_secs": 0.0},
+            {"task_id": "e", "category": "swe-bench", "solved": false, "oracle": "some_future_result",
+             "cost_usd": 0.1, "ledger_rows": 4, "duration_secs": 10.0, "oracle_secs": 1.0}
+        ]}]});
+        let s = summarize_report(&report, None, &[]);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].provider_refused, 2);
+        assert_eq!(s[0].rows.len(), 2, "refused and not-run rows are not rows");
+        assert_eq!(s[0].pass_rate, Some(0.5));
+        let md = render_summary_markdown(&s);
+        assert!(md.contains("provider refused"), "{md}");
+
+        // A tier where every task was refused still appears, with no rate.
+        let all_refused = serde_json::json!({"tiers": [{"tier": "t", "model": "m", "tasks": [
+            {"task_id": "b", "category": "swe-bench", "solved": false, "oracle": "provider_refused",
+             "cost_usd": null, "ledger_rows": 0, "duration_secs": 5.0, "oracle_secs": 0.0}]}]});
+        let s = summarize_report(&all_refused, None, &[]);
+        assert_eq!(s[0].provider_refused, 1);
+        assert_eq!(s[0].pass_rate, None);
+        assert!(render_summary_markdown(&s).contains("0/0"));
+    }
 
     #[test]
     fn summary_computes_dollars_per_solved_calls_and_wall() {
@@ -4032,5 +5640,855 @@ esac
         let marked: Vec<bool> = s[0].rows.iter().map(|r| r.infra_error).collect();
         assert_eq!(marked, vec![true, false, true]);
         assert_eq!(s[0].infra_errors, 2);
+    }
+
+    // ---- L1: unlanded goal-branch candidates (real git, temp dirs) ----
+
+    /// `git -C dir <args>` with a fixed identity and, when given, a fixed
+    /// author/committer date.
+    fn g(dir: &Path, args: &[&str], date: Option<&str>) -> String {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        if let Some(d) = date {
+            cmd.env("GIT_COMMITTER_DATE", d).env("GIT_AUTHOR_DATE", d);
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// A runner-shaped run dir: `<tmp>/<tier>-<task>-1-0/workspace`, seeded.
+    fn seeded_run(tmp: &Path) -> (PathBuf, String) {
+        let ws = tmp.join("cheap-django__django-11880-1-0").join("workspace");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("a.py"), "x = 1\n").unwrap();
+        let seed = crate::runner::seed_git_repo(&ws, "t").unwrap();
+        (ws, seed)
+    }
+
+    /// A goal worktree the way `create_goal_worktree` makes one:
+    /// `<repo>/../.permagent-goal-worktrees/<run id>` on `goal/<run id>`,
+    /// branched from `base`, with one commit writing `files`.
+    fn goal_attempt(
+        ws: &Path,
+        run_id: &str,
+        base: &str,
+        files: &[(&str, &str)],
+        date: &str,
+    ) -> String {
+        let wt = ws
+            .parent()
+            .unwrap()
+            .join(".permagent-goal-worktrees")
+            .join(run_id);
+        let branch = format!("goal/{run_id}");
+        g(
+            ws,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                branch.as_str(),
+                wt.to_str().unwrap(),
+                base,
+            ],
+            None,
+        );
+        for (path, body) in files {
+            let f = wt.join(path);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, body).unwrap();
+        }
+        g(&wt, &["add", "-A"], None);
+        g(&wt, &["commit", "-qm", run_id, "--allow-empty"], Some(date));
+        g(&wt, &["rev-parse", "HEAD"], None)
+    }
+
+    /// An instance whose eval script resets `tests/test_regress.py` and whose
+    /// hidden test patch creates it (the shape of a real eval script).
+    fn inst_with_hidden_new_test() -> SweInstance {
+        let mut i = inst();
+        i.eval_script = format!(
+            "#!/bin/bash\nset -uxo pipefail\ncd /testbed\n\
+             git checkout {base} tests/test_regress.py\n\
+             git apply -v - <<'EOF_1'\n\
+             diff --git a/tests/test_regress.py b/tests/test_regress.py\n\
+             new file mode 100644\n--- /dev/null\n+++ b/tests/test_regress.py\n@@ -0,0 +1 @@\n+hidden\n\
+             EOF_1\n: '>>>>> Start Test Output'\n./runtests.py\n: '>>>>> End Test Output'\n",
+            base = i.base_commit
+        );
+        i
+    }
+
+    /// Three attempts of ONE goal, each from the previous tip, the landed
+    /// diff empty: the latest tip (the fix plus the worker's regression test)
+    /// is the candidate, judged with the same judge; the landed truth (exit
+    /// 1) is unchanged, and the hidden test file the worker also created is
+    /// left out exactly as it would be from a landed diff.
+    #[test]
+    fn an_empty_landed_diff_judges_the_latest_unlanded_goal_attempt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ws, seed) = seeded_run(tmp.path());
+        let t2 = goal_attempt(
+            &ws,
+            "20260929_2",
+            &seed,
+            &[("a.py", "x = 2\n")],
+            "2026-09-29T10:00:00Z",
+        );
+        let t3 = goal_attempt(
+            &ws,
+            "20260929_3",
+            &t2,
+            &[("a.py", "x = 3\n")],
+            "2026-09-29T11:00:00Z",
+        );
+        let t4 = goal_attempt(
+            &ws,
+            "20260929_4",
+            &t3,
+            &[("a.py", "x = 4\n"), ("tests/test_regress.py", "mine\n")],
+            "2026-09-29T12:00:00Z",
+        );
+        let h = host(PLENTY, true, &passing_log());
+        let j = judge_workspace(
+            &inst_with_hidden_new_test(),
+            &entry(),
+            &ws,
+            &JudgeConfig::default(),
+            &h,
+            None,
+        );
+        let v = &j.verdict;
+        assert_eq!(v.outcome, JudgeOutcome::Unresolved, "landed truth kept");
+        assert_eq!(v.outcome.exit_code(), 1);
+        assert_eq!(v.seed_commit.as_deref(), Some(seed.as_str()));
+        let c = v.candidate.as_ref().expect("a candidate was judged");
+        assert_eq!(c.branch, "goal/20260929_4");
+        assert_eq!(c.sha, t4);
+        assert_eq!(c.considered, 3);
+        assert_eq!(c.resolved, Some(true), "{:?}", c.reason);
+        assert!(c.source.starts_with("goal/20260929_4@"));
+        assert_eq!(c.stripped_test_files, vec!["tests/test_regress.py"]);
+        assert_eq!(v.candidate_resolved(), Some(true));
+        let patch = String::from_utf8(j.candidate_patch.unwrap()).unwrap();
+        assert!(patch.contains("+x = 4"));
+        assert_eq!(v.candidate_patch_bytes(), Some(patch.len()));
+        assert_eq!(
+            h.calls
+                .borrow()
+                .iter()
+                .filter(|c| c.contains("docker run"))
+                .count(),
+            1,
+            "only the candidate needed a container"
+        );
+        // Round-trips through the JSON line the runner reads back.
+        let line = serde_json::to_string(v).unwrap();
+        let back = verdict_from_oracle_log(&format!("swe-judge: ...\n{line}\n")).unwrap();
+        assert_eq!(&back, v);
+    }
+
+    #[test]
+    fn a_resolved_landed_diff_never_judges_a_candidate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ws, seed) = seeded_run(tmp.path());
+        goal_attempt(
+            &ws,
+            "g1",
+            &seed,
+            &[("a.py", "x = 9\n")],
+            "2026-09-29T10:00:00Z",
+        );
+        std::fs::write(ws.join("a.py"), "x = 2\n").unwrap();
+        let h = host(PLENTY, true, &passing_log());
+        let j = judge_workspace(&inst(), &entry(), &ws, &JudgeConfig::default(), &h, None);
+        assert_eq!(j.verdict.outcome, JudgeOutcome::Resolved);
+        assert!(j.verdict.candidate.is_none());
+        assert!(j.candidate_patch.is_none());
+        assert!(j
+            .verdict
+            .candidate_note
+            .as_deref()
+            .unwrap()
+            .contains("resolved"));
+        assert_eq!(
+            h.calls
+                .borrow()
+                .iter()
+                .filter(|c| c.contains("docker run"))
+                .count(),
+            1
+        );
+    }
+
+    /// Several goal tips: the newest by committer time whose diff against
+    /// the seed is non-empty and that was not already landed.
+    #[test]
+    fn the_latest_non_empty_unlanded_goal_tip_is_the_candidate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ws, seed) = seeded_run(tmp.path());
+        let older = goal_attempt(
+            &ws,
+            "old",
+            &seed,
+            &[("a.py", "x = 5\n")],
+            "2026-09-29T09:00:00Z",
+        );
+        // Newer, but its tree equals the seed's: an empty diff.
+        goal_attempt(&ws, "empty", &seed, &[], "2026-09-29T10:00:00Z");
+        // Newest, but landed (fast-forwarded into the workspace).
+        goal_attempt(
+            &ws,
+            "landed",
+            &seed,
+            &[("b.py", "b\n")],
+            "2026-09-29T11:00:00Z",
+        );
+        g(&ws, &["merge", "-q", "--ff-only", "goal/landed"], None);
+        let found = select_candidate(&ws, &seed).unwrap().unwrap();
+        assert_eq!(found.tip.branch, "goal/old");
+        assert_eq!(found.tip.sha, older);
+        assert_eq!(found.considered, 3);
+        assert!(String::from_utf8(found.patch).unwrap().contains("+x = 5"));
+        // With --no-candidate-judge nothing is looked up.
+        let mut v = JudgeVerdict::new(&inst(), &entry(), b"");
+        v.outcome = JudgeOutcome::Unresolved;
+        let cfg = JudgeConfig {
+            candidate_judge: false,
+            ..JudgeConfig::default()
+        };
+        let h = host(PLENTY, true, &passing_log());
+        let got = judge_candidate(
+            &mut v,
+            b"",
+            &inst(),
+            &entry(),
+            &ws,
+            &cfg,
+            &h,
+            Instant::now(),
+            None,
+        );
+        assert!(got.is_none() && v.candidate.is_none());
+        assert!(v.candidate_note.unwrap().contains("--no-candidate-judge"));
+        assert!(h.calls.borrow().is_empty());
+    }
+
+    /// The end-of-run summary line names the candidate the harness stands
+    /// behind; the last such line of the log wins.
+    #[test]
+    fn u3_the_reported_candidate_is_read_from_the_summary_line() {
+        let log = "noise\n  a change exists on goal/20260929_2 @ 65d0a24 (1 file, +2 \u{2212}2) \
+                   that was not landed: x\n  a change exists on goal/20260929_3 @ 346c842 \
+                   (1 file, +5 \u{2212}3) that was not landed: y\n";
+        assert_eq!(
+            parse_reported_candidate(log),
+            Some(ReportedCandidate {
+                branch: "goal/20260929_3".into(),
+                short_sha: "346c842".into(),
+            })
+        );
+        assert_eq!(parse_reported_candidate("no summary here\n"), None);
+        assert_eq!(
+            parse_reported_candidate("a change exists on  @ zzz (1 file)\n"),
+            None
+        );
+    }
+
+    /// A tip the run record names is the candidate, even when a newer tip
+    /// exists.
+    #[test]
+    fn u3_the_named_candidate_wins_over_a_newer_tip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ws, seed) = seeded_run(tmp.path());
+        let first = goal_attempt(
+            &ws,
+            "a1",
+            &seed,
+            &[("a.py", "x = 2\n")],
+            "2026-09-29T09:00:00Z",
+        );
+        goal_attempt(
+            &ws,
+            "a2",
+            &seed,
+            &[("a.py", "x = 3\n")],
+            "2026-09-29T10:00:00Z",
+        );
+        let named = ReportedCandidate {
+            branch: "goal/a1".into(),
+            short_sha: short_sha(&first).to_string(),
+        };
+        let (found, considered) =
+            select_candidates(&ws, &seed, Some(&named), MAX_CANDIDATE_TIPS).unwrap();
+        assert_eq!(considered, 2);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].tip.sha, first);
+        // A name that matches no tip falls back to newest first.
+        let unknown = ReportedCandidate {
+            branch: "goal/none".into(),
+            short_sha: "abc1234".into(),
+        };
+        let (found, _) = select_candidates(&ws, &seed, Some(&unknown), MAX_CANDIDATE_TIPS).unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].tip.branch, "goal/a2");
+    }
+
+    /// With no name: distinct tips newest first, at most the cap, and a tip
+    /// whose diff equals one already listed is not judged again.
+    #[test]
+    fn u3_without_a_name_distinct_tips_are_tried_newest_first_up_to_the_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ws, seed) = seeded_run(tmp.path());
+        for (id, body, date) in [
+            ("t1", "x = 2\n", "2026-09-29T08:00:00Z"),
+            ("t2", "x = 3\n", "2026-09-29T09:00:00Z"),
+            ("t3", "x = 4\n", "2026-09-29T10:00:00Z"),
+            ("t4", "x = 5\n", "2026-09-29T11:00:00Z"),
+            // Same diff as t4, newer: listed once.
+            ("t5", "x = 5\n", "2026-09-29T12:00:00Z"),
+        ] {
+            goal_attempt(&ws, id, &seed, &[("a.py", body)], date);
+        }
+        let (found, considered) = select_candidates(&ws, &seed, None, MAX_CANDIDATE_TIPS).unwrap();
+        assert_eq!(considered, 5);
+        let branches: Vec<&str> = found.iter().map(|f| f.tip.branch.as_str()).collect();
+        assert_eq!(branches, vec!["goal/t5", "goal/t3", "goal/t2"]);
+    }
+
+    fn tip_for_test(branch: &str, sha: &str) -> FoundCandidate {
+        FoundCandidate {
+            tip: GoalTip {
+                branch: branch.into(),
+                sha: sha.into(),
+                committer_time: 0,
+            },
+            patch: sha.as_bytes().to_vec(),
+            considered: 3,
+        }
+    }
+
+    fn judged_for_test(found: &FoundCandidate, resolved: Option<bool>) -> CandidateVerdict {
+        CandidateVerdict {
+            branch: found.tip.branch.clone(),
+            sha: found.tip.sha.clone(),
+            source: format!("{}@{}", found.tip.branch, short_sha(&found.tip.sha)),
+            committer_time: 0,
+            considered: found.considered,
+            patch_bytes: found.patch.len(),
+            outcome: resolved.map(|r| {
+                if r {
+                    JudgeOutcome::Resolved
+                } else {
+                    JudgeOutcome::Unresolved
+                }
+            }),
+            resolved,
+            reason: None,
+            f2p_passed: 0,
+            p2p_passed: 0,
+            test_secs: None,
+            stripped_test_files: Vec::new(),
+            tips_judged: Vec::new(),
+            selection: None,
+        }
+    }
+
+    /// The newest tip fails and an older one passes: the task's candidate is
+    /// resolved, names the tip that passed, and keeps every tip's result.
+    #[test]
+    fn u3_the_task_is_resolved_when_any_tip_passes_and_names_which() {
+        let tips = vec![
+            tip_for_test("goal/c", "cccccccccccc1"),
+            tip_for_test("goal/b", "bbbbbbbbbbbb2"),
+            tip_for_test("goal/a", "aaaaaaaaaaaa3"),
+        ];
+        let mut asked: Vec<String> = Vec::new();
+        let judged = judge_tips_until_resolved(&tips, |t| {
+            asked.push(t.tip.branch.clone());
+            judged_for_test(t, Some(t.tip.branch == "goal/b"))
+        });
+        assert_eq!(asked, vec!["goal/c", "goal/b"], "stops at the first pass");
+        let (index, cv) = combine_tip_verdicts(judged, "test").unwrap();
+        assert_eq!(index, 1);
+        assert_eq!(cv.resolved, Some(true));
+        assert!(cv.source.starts_with("goal/b@"));
+        assert_eq!(cv.tips_judged.len(), 2);
+        assert_eq!(cv.tips_judged[0].resolved, Some(false));
+        assert_eq!(cv.selection.as_deref(), Some("test"));
+    }
+
+    /// No tip passes: the candidate is the first tip tried, resolved false.
+    /// A tip that could not be judged for lack of oracle time ends the loop.
+    #[test]
+    fn u3_no_passing_tip_reports_the_first_and_time_out_stops_the_loop() {
+        let tips = vec![
+            tip_for_test("goal/c", "cccccccccccc1"),
+            tip_for_test("goal/b", "bbbbbbbbbbbb2"),
+        ];
+        let judged = judge_tips_until_resolved(&tips, |t| judged_for_test(t, Some(false)));
+        assert_eq!(judged.len(), 2);
+        let (index, cv) = combine_tip_verdicts(judged, "test").unwrap();
+        assert_eq!(index, 0);
+        assert_eq!(cv.resolved, Some(false));
+        let mut asked = 0;
+        let judged = judge_tips_until_resolved(&tips, |t| {
+            asked += 1;
+            judged_for_test(t, None)
+        });
+        assert_eq!((asked, judged.len()), (1, 1), "an unjudged tip stops it");
+        assert!(combine_tip_verdicts(Vec::new(), "x").is_none());
+    }
+
+    /// The report shape stays readable both ways: a row without the new
+    /// fields deserializes, and a row without tips serializes without them.
+    #[test]
+    fn u3_the_candidate_verdict_json_shape_is_backward_compatible() {
+        let found = tip_for_test("goal/a", "aaaaaaaaaaaa3");
+        let cv = judged_for_test(&found, Some(false));
+        let json = serde_json::to_value(&cv).unwrap();
+        assert!(json.get("tips_judged").is_none() && json.get("selection").is_none());
+        let back: CandidateVerdict = serde_json::from_value(json).unwrap();
+        assert_eq!(back, cv);
+    }
+
+    #[test]
+    fn no_goal_branch_means_no_candidate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ws, seed) = seeded_run(tmp.path());
+        assert!(select_candidate(&ws, &seed).unwrap().is_none());
+        let h = host(PLENTY, true, &passing_log());
+        let j = judge_workspace(&inst(), &entry(), &ws, &JudgeConfig::default(), &h, None);
+        assert_eq!(j.verdict.outcome, JudgeOutcome::Unresolved);
+        assert!(j.verdict.candidate.is_none());
+        assert_eq!(j.verdict.candidate_resolved(), None);
+        assert!(j
+            .verdict
+            .candidate_note
+            .as_deref()
+            .unwrap()
+            .contains("no unlanded goal branch"));
+        assert!(
+            h.calls.borrow().is_empty(),
+            "an empty landed diff needs no container"
+        );
+    }
+
+    /// Too little oracle time left: the candidate is recorded but not judged,
+    /// so the runner never kills the judge mid-candidate.
+    #[test]
+    fn a_candidate_is_not_judged_past_the_time_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ws, seed) = seeded_run(tmp.path());
+        goal_attempt(
+            &ws,
+            "g1",
+            &seed,
+            &[("a.py", "x = 2\n")],
+            "2026-09-29T10:00:00Z",
+        );
+        let cfg = JudgeConfig::default();
+        let h = host(PLENTY, true, &passing_log());
+        let j = judge_workspace(
+            &inst(),
+            &entry(),
+            &ws,
+            &cfg,
+            &h,
+            Some(Duration::from_secs(cfg.worst_case_secs())),
+        );
+        let c = j.verdict.candidate.unwrap();
+        assert_eq!(c.resolved, None);
+        assert!(c.reason.unwrap().contains("not judged"));
+        assert!(h.calls.borrow().is_empty());
+        // The default ceiling covers both judges; an old task's does not.
+        assert!(cfg.default_oracle_timeout_secs() > 2 * cfg.worst_case_secs());
+        assert!(cfg.effective_time_budget_secs() < 2 * cfg.worst_case_secs());
+        let joined = cfg.to_args().join(" ");
+        assert!(!joined.contains("--no-candidate-judge"));
+        let off = JudgeConfig {
+            candidate_judge: false,
+            time_budget_secs: Some(9000),
+            ..JudgeConfig::default()
+        };
+        let joined = off.to_args().join(" ");
+        assert!(joined.contains("--no-candidate-judge"));
+        assert!(joined.contains("--time-budget-secs 9000"));
+    }
+
+    #[test]
+    fn hidden_test_files_are_stripped_from_a_judged_patch() {
+        let i = inst_with_hidden_new_test();
+        assert_eq!(
+            hidden_test_paths(&i.eval_script)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            vec!["tests/test_regress.py"]
+        );
+        let patch = b"diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n\
+diff --git a/tests/test_regress.py b/tests/test_regress.py\nnew file mode 100644\n--- /dev/null\n+++ b/tests/test_regress.py\n@@ -0,0 +1 @@\n+mine\n";
+        let (kept, dropped) = strip_hidden_test_files(patch, &i.eval_script);
+        assert_eq!(dropped, vec!["tests/test_regress.py"]);
+        let kept = String::from_utf8(kept).unwrap();
+        assert!(kept.contains("+x = 2"));
+        assert!(!kept.contains("test_regress"));
+        // Nothing hidden: byte for byte unchanged.
+        let (same, none) = strip_hidden_test_files(patch, "echo hi");
+        assert_eq!(same, patch.to_vec());
+        assert!(none.is_empty());
+    }
+
+    // ---- L1: summary math ----
+
+    /// Lane N: a best-of run is labelled pass@N in the table and its section,
+    /// and the label carries the attempts and the selector per task; an older
+    /// report (no best-of fields) is unlabelled.
+    #[test]
+    fn n3_summary_labels_a_best_of_run_as_pass_at_n() {
+        let mut first = graded_row("django__django-11880", true, 0, "s1");
+        first["best_of"] = serde_json::json!(2);
+        first["attempts_dispatched"] = serde_json::json!(2);
+        first["selector"] = serde_json::json!("agreement");
+        let mut second = graded_row("psf__requests-1142", false, 1, "s2");
+        second["best_of"] = serde_json::json!(2);
+        second["attempts_dispatched"] = serde_json::json!(3);
+        second["selector"] = serde_json::json!("none");
+        let report = serde_json::json!({"tiers": [
+            {"tier": "dschat", "model": "m", "tasks": [first, second]},
+            {"tier": "plain", "model": "m", "tasks": [graded_row("a__a-1", true, 0, "s3")]},
+        ]});
+        let summaries = summarize_report(&report, None, &[]);
+        let best = summaries.iter().find(|t| t.tier == "dschat").unwrap();
+        assert_eq!(best.pass_at_label().as_deref(), Some("pass@2"));
+        assert_eq!(best.attempts_dispatched, Some(5));
+        let plain = summaries.iter().find(|t| t.tier == "plain").unwrap();
+        assert_eq!(plain.pass_at_label(), None);
+        let md = render_summary_markdown(&summaries);
+        assert!(md.contains("dschat (pass@2)"), "{md}");
+        assert!(md.contains("**pass@2**"), "{md}");
+        assert!(md.contains("agreement x1"), "{md}");
+        assert!(md.contains("| plain |"), "{md}");
+    }
+
+    #[test]
+    fn summary_reports_landed_and_including_candidates_with_the_lost_tasks() {
+        let mut lost = graded_row("sympy__sympy-13877", false, 1, "s2");
+        lost["candidate_resolved"] = serde_json::json!(true);
+        lost["candidate_source"] = serde_json::json!("goal/20260929_4@abcdef012345");
+        lost["candidate_patch_bytes"] = serde_json::json!(812);
+        lost["role_models"] = serde_json::json!({
+            "coordinator": ["openai/gpt-5.4-mini"], "planner": ["minimax/MiniMax-M2.5"],
+            "worker": ["openai/gpt-5.4-mini"], "reviewer": [], "planner_fallbacks": 1});
+        lost["unattributed_models"] = serde_json::json!(["anthropic/claude-fable-5"]);
+        let mut failed = graded_row("psf__requests-1142", false, 1, "s3");
+        failed["candidate_resolved"] = serde_json::json!(false);
+        // An older row with no candidate fields: its run's own verdict has one.
+        let from_verdict = graded_row("pytest-dev__pytest-5262", false, 1, "s4");
+        let report = serde_json::json!({"tiers": [{"tier": "cheap", "model": "m", "tasks": [
+            graded_row("django__django-11880", true, 0, "s1"), lost, failed, from_verdict]}]});
+        let mut v = JudgeVerdict::new(
+            &{
+                let mut i = inst();
+                i.instance_id = "pytest-dev__pytest-5262".to_string();
+                i
+            },
+            &entry(),
+            b"",
+        );
+        v.outcome = JudgeOutcome::Unresolved;
+        v.run_dir = Some("cheap-pytest-dev__pytest-5262-9-0".to_string());
+        v.seed_commit = Some("s4".to_string());
+        v.candidate = Some(CandidateVerdict {
+            branch: "goal/x".to_string(),
+            sha: "f".repeat(40),
+            source: "goal/x@ffffffffffff".to_string(),
+            committer_time: 0,
+            considered: 1,
+            patch_bytes: 10,
+            outcome: Some(JudgeOutcome::Resolved),
+            resolved: Some(true),
+            reason: None,
+            f2p_passed: 1,
+            p2p_passed: 0,
+            test_secs: None,
+            stripped_test_files: Vec::new(),
+            tips_judged: Vec::new(),
+            selection: None,
+        });
+        let s = summarize_report(&report, None, &[v]);
+        let t = &s[0];
+        assert_eq!(t.resolved_landed, 1);
+        assert_eq!(t.resolved_including_candidates, 3);
+        assert_eq!(
+            t.lost_candidates,
+            vec!["sympy__sympy-13877", "pytest-dev__pytest-5262"]
+        );
+        // $0.40 over 1 landed, and over 3 including candidates.
+        assert!((t.dollars_per_solved.unwrap() - 0.4).abs() < 1e-9);
+        assert!((t.dollars_per_solved_including_candidates.unwrap() - 0.4 / 3.0).abs() < 1e-9);
+        assert_eq!(t.role_models.as_ref().unwrap().planner_fallbacks, 1);
+        assert_eq!(t.unattributed_models, vec!["anthropic/claude-fable-5"]);
+        let md = render_summary_markdown(&s);
+        assert!(md.contains(crate::report::CANDIDATE_SENTENCE));
+        assert!(
+            md.contains("| 3/4 | $0.1333 | sympy__sympy-13877, pytest-dev__pytest-5262 |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("resolved (goal/20260929_4@abcdef012345; not landed)"),
+            "{md}"
+        );
+        assert!(
+            md.contains(
+                "Tier label `cheap`; models that actually ran: coordinator=openai/gpt-5.4-mini"
+            ),
+            "{md}"
+        );
+    }
+
+    // ---- L3: batched blob prefetch (fake git; nothing is fetched) ----
+
+    #[derive(Default)]
+    struct FakeGit {
+        rev_list: Option<(bool, &'static str)>,
+        fetch_ok: bool,
+        calls: std::sync::Mutex<Vec<(Vec<String>, Option<String>)>>,
+    }
+
+    impl GitRunner for FakeGit {
+        fn run(&self, args: &[String], stdin: Option<&[u8]>) -> Result<GitOutput> {
+            self.calls.lock().unwrap().push((
+                args.to_vec(),
+                stdin.map(|b| String::from_utf8_lossy(b).into_owned()),
+            ));
+            let ok = |out: &str| GitOutput {
+                success: true,
+                stdout: out.as_bytes().to_vec(),
+                stderr: String::new(),
+            };
+            Ok(if args.iter().any(|a| a == "rev-list") {
+                match self.rev_list {
+                    Some((true, out)) => ok(out),
+                    _ => GitOutput {
+                        success: false,
+                        stderr: "unknown option --missing".to_string(),
+                        ..Default::default()
+                    },
+                }
+            } else if args.iter().any(|a| a == "fetch") && args.iter().any(|a| a == "--stdin") {
+                if self.fetch_ok {
+                    ok("")
+                } else {
+                    GitOutput {
+                        success: false,
+                        stderr: "server refused".to_string(),
+                        ..Default::default()
+                    }
+                }
+            } else {
+                ok("")
+            })
+        }
+    }
+
+    #[test]
+    fn missing_blobs_are_fetched_in_one_batch() {
+        let fake = FakeGit {
+            rev_list: Some((true, "c0ffee\n?aaa\nbbb a.py\n?ccc\n")),
+            fetch_ok: true,
+            ..Default::default()
+        };
+        let r = prefetch_blobs(&fake, Path::new("/m/django.git"), "c0ffee");
+        assert_eq!(r.path, PrefetchPath::Batched { objects: 2 });
+        let calls = fake.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls[0].0,
+            vec![
+                "--git-dir",
+                "/m/django.git",
+                "rev-list",
+                "--objects",
+                "--missing=print",
+                "c0ffee"
+            ]
+        );
+        assert_eq!(
+            calls[1].0,
+            vec![
+                "--git-dir",
+                "/m/django.git",
+                "-c",
+                "fetch.negotiationAlgorithm=noop",
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "--recurse-submodules=no",
+                "--filter=blob:none",
+                "--stdin",
+                "origin"
+            ]
+        );
+        assert_eq!(calls[1].1.as_deref(), Some("aaa\nccc\n"));
+        assert!(r.describe().contains("prefetched 2 blob(s) in one batch"));
+    }
+
+    #[test]
+    fn a_failed_prefetch_falls_back_to_the_lazy_checkout() {
+        // The batched fetch fails: fallback, reason kept.
+        let fake = FakeGit {
+            rev_list: Some((true, "?aaa\n")),
+            fetch_ok: false,
+            ..Default::default()
+        };
+        let r = prefetch_blobs(&fake, Path::new("/m/x.git"), "c");
+        assert!(
+            matches!(&r.path, PrefetchPath::Fallback { reason } if reason.contains("server refused"))
+        );
+        // An old git without --missing: fallback, no fetch attempted.
+        let old = FakeGit::default();
+        let r = prefetch_blobs(&old, Path::new("/m/x.git"), "c");
+        assert!(matches!(r.path, PrefetchPath::Fallback { .. }));
+        assert_eq!(old.calls.lock().unwrap().len(), 1);
+        // Nothing missing: no fetch.
+        let full = FakeGit {
+            rev_list: Some((true, "c\nbbb a.py\n")),
+            ..Default::default()
+        };
+        assert_eq!(
+            prefetch_blobs(&full, Path::new("/m/x.git"), "c").path,
+            PrefetchPath::NothingMissing
+        );
+        assert_eq!(full.calls.lock().unwrap().len(), 1);
+        // The checkout still runs after a fallback, in order.
+        let tmp = tempfile::tempdir().unwrap();
+        let r =
+            checkout_at_with(&fake, Path::new("/m/x.git"), "c", &tmp.path().join("ws")).unwrap();
+        assert!(matches!(r.path, PrefetchPath::Fallback { .. }));
+        let verbs: Vec<String> = fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .skip(2)
+            .map(|(a, _)| {
+                a.iter()
+                    .find(|w| ["cat-file", "rev-list", "fetch", "checkout"].contains(&w.as_str()))
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(verbs, vec!["cat-file", "rev-list", "fetch", "checkout"]);
+    }
+
+    // ---- L4: atomic, resumable materialization ----
+
+    #[test]
+    fn a_task_is_visible_only_when_complete_and_a_rerun_finishes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut sympy = inst();
+        sympy.instance_id = "sympy__sympy-13877".to_string();
+        sympy.repo = "sympy/sympy".to_string();
+        sympy.base_commit = "1659712001810f5fc563a443949f8e3bb38af4bd".to_string();
+        sympy.log_parser = "parse_log_sympy".to_string();
+        let slice = LoadedSlice::from_parts(
+            SliceManifest::from_yaml(SLICE_YAML).unwrap(),
+            PathBuf::from("/s.yaml"),
+            vec![inst(), sympy],
+        )
+        .unwrap();
+        let entries = slice.manifest.select(true, &[]).unwrap();
+        let tasks = tmp.path().join("tasks");
+        let opts = MaterializeOptions {
+            out_dir: tasks.clone(),
+            repo_cache: tmp.path().join("repos"),
+            judge_bin: PathBuf::from("/bin/permagent-eval"),
+            judge: JudgeConfig {
+                verdict_dir: Some(tmp.path().join("verdicts")),
+                ..JudgeConfig::default()
+            },
+            limits: TaskLimits {
+                harness_timeout_secs: 1800,
+                oracle_timeout_secs: 20000,
+                max_turns: None,
+            },
+            force: false,
+            jobs: DEFAULT_MATERIALIZE_JOBS,
+        };
+        let populated = std::sync::atomic::AtomicUsize::new(0);
+        // Simulates a crash in the middle of sympy's checkout, before its
+        // task.yaml: the workspace is half-written.
+        let crashing = |i: &SweInstance, ws: &Path| -> Result<String> {
+            populated.fetch_add(1, Ordering::Relaxed);
+            std::fs::write(ws.join("setup.py"), "x")?;
+            if i.repo == "sympy/sympy" {
+                bail!("killed mid-checkout");
+            }
+            Ok("ok".to_string())
+        };
+        let err = materialize_with(&slice, &entries, &opts, &crashing).unwrap_err();
+        assert!(format!("{err:#}").contains("killed mid-checkout"));
+        assert!(tasks.join("django__django-11880/task.yaml").is_file());
+        assert!(tasks.join(".sympy__sympy-13877.partial").is_dir());
+        assert!(
+            !tasks.join("sympy__sympy-13877").exists(),
+            "never half-visible"
+        );
+        let loaded = crate::task::load_task_set(&tasks).unwrap();
+        assert_eq!(loaded.len(), 1);
+        let why =
+            crate::task::select_tasks_in_dir(loaded, &["sympy__sympy-13877".to_string()], &tasks)
+                .unwrap_err();
+        assert!(
+            format!("{why:#}").contains("task sympy__sympy-13877 is still being materialized"),
+            "{why:#}"
+        );
+
+        // The rerun removes the stale .partial, finishes sympy, and skips the
+        // complete django task (its task.yaml refreshed, no checkout).
+        populated.store(0, Ordering::Relaxed);
+        let good = |_: &SweInstance, ws: &Path| -> Result<String> {
+            populated.fetch_add(1, Ordering::Relaxed);
+            std::fs::write(ws.join("setup.py"), "x")?;
+            Ok("ok".to_string())
+        };
+        let done = materialize_with(&slice, &entries, &opts, &good).unwrap();
+        assert_eq!(done.len(), 2);
+        assert_eq!(populated.load(Ordering::Relaxed), 1);
+        assert!(tasks.join("sympy__sympy-13877/task.yaml").is_file());
+        assert!(tasks
+            .join("sympy__sympy-13877/workspace/setup.py")
+            .is_file());
+        assert!(!tasks.join(".sympy__sympy-13877.partial").exists());
+        assert_eq!(crate::task::load_task_set(&tasks).unwrap().len(), 2);
+
+        // --force rebuilds both.
+        populated.store(0, Ordering::Relaxed);
+        let forced = MaterializeOptions {
+            force: true,
+            ..opts.clone()
+        };
+        materialize_with(&slice, &entries, &forced, &good).unwrap();
+        assert_eq!(populated.load(Ordering::Relaxed), 2);
+        let yaml = std::fs::read_to_string(tasks.join("django__django-11880/task.yaml")).unwrap();
+        assert!(!yaml.contains("--no-candidate-judge"));
     }
 }

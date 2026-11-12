@@ -283,6 +283,11 @@ pub struct ApiRequestBuilder<'a> {
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl ApiClient {
+    /// Only the base URL host: excludes credentials, query parameters and headers.
+    pub fn endpoint_host(&self) -> Option<String> {
+        url::Url::parse(&self.host).ok()?.host_str().map(str::to_owned)
+    }
+
     pub fn new(host: String, auth: AuthMethod) -> Result<Self> {
         Self::with_timeout(host, auth, Duration::from_secs(600))
     }
@@ -466,13 +471,26 @@ impl<'a> ApiRequestBuilder<'a> {
     }
 
     pub async fn response_post(self, payload: &Value) -> Result<Response> {
+        let requested_model = payload.get("model").and_then(Value::as_str);
         let request = self.send_request(|url, client| client.post(url)).await?;
-        Ok(request.json(payload).send().await?)
+        // Adapter setup and async auth can suspend before transport. Check the
+        // Applied route's first-request generation at the handoff itself;
+        // Ollama metadata probes run outside ACTIVE_PROVIDER_ATTEMPT and do
+        // not consume this one-shot guard.
+        if crate::cost_router::authorized_attempts::has_active_provider_attempt() {
+            crate::cost_router::applied_route_guard::admit_first_request()
+                .map_err(anyhow::Error::new)?;
+        }
+        let response = request.json(payload).send().await?;
+        self.record_attempt_response(&response, requested_model).await?;
+        Ok(response)
     }
 
     pub async fn multipart_post(self, form: reqwest::multipart::Form) -> Result<Response> {
         let request = self.send_request(|url, client| client.post(url)).await?;
-        Ok(request.multipart(form).send().await?)
+        let response = request.multipart(form).send().await?;
+        self.record_attempt_response(&response, None).await?;
+        Ok(response)
     }
 
     pub async fn api_get(self) -> Result<ApiResponse> {
@@ -482,7 +500,29 @@ impl<'a> ApiRequestBuilder<'a> {
 
     pub async fn response_get(self) -> Result<Response> {
         let request = self.send_request(|url, client| client.get(url)).await?;
-        Ok(request.send().await?)
+        let response = request.send().await?;
+        self.record_attempt_response(&response, None).await?;
+        Ok(response)
+    }
+
+    async fn record_attempt_response(
+        &self,
+        response: &Response,
+        requested_model: Option<&str>,
+    ) -> Result<()> {
+        let endpoint_host = response.url().host_str();
+        let request_id = response
+            .headers()
+            .get("x-request-id")
+            .and_then(|value| value.to_str().ok());
+        crate::cost_router::authorized_attempts::record_provider_http_response(
+            endpoint_host,
+            requested_model,
+            response.status().as_u16(),
+            request_id,
+        )
+        .await
+        .map_err(|error| anyhow::anyhow!(error))
     }
 
     async fn send_request<F>(&self, request_builder: F) -> Result<reqwest::RequestBuilder>

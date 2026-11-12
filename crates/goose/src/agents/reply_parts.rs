@@ -20,7 +20,7 @@ use crate::providers::base::stream_from_single_message;
 use crate::providers::base::{MessageStream, Provider, ProviderUsage};
 use crate::providers::canonical::{
     cache_hit_rate_of, cache_savings_of, canonical_name, cost_breakdown, maybe_get_pricing,
-    worst_case_pricing,
+    offpeak_factor_at, worst_case_pricing,
 };
 use crate::providers::errors::ProviderError;
 use crate::providers::toolshim::{
@@ -116,7 +116,7 @@ async fn enhance_model_error(error: ProviderError, provider: &Arc<dyn Provider>)
 /// work; see `cost_router::reservation::is_free_local_pair`) leaves the
 /// model's own config untouched.
 fn apply_reserved_output_cap(
-    model_config: crate::model::ModelConfig,
+    mut model_config: crate::model::ModelConfig,
     reserved_output_tokens: Option<usize>,
 ) -> crate::model::ModelConfig {
     match reserved_output_tokens {
@@ -1274,6 +1274,13 @@ impl Agent {
             .extension_manager
             .get_extensions_info(working_dir)
             .await;
+        // J3: the headless coordinator is not told how to use extensions
+        // whose tools it is not granted.
+        if self.config.headless_coding_coordinator {
+            extensions_info.retain(|ext| {
+                !super::agent::headless_coding_coordinator_hides_extension(&ext.name)
+            });
+        }
         for ext in &mut extensions_info {
             if crate::public_apis::is_public_apis_extension(&ext.name) {
                 ext.instructions =
@@ -1319,6 +1326,43 @@ impl Agent {
                 crate::agents::prompt_manager::model_identity_line(
                     provider.get_name(),
                     &model_config.model_name,
+                ),
+            );
+        }
+
+        // Keep the headless coordinator aware of the configured model roster
+        // even when conversation compaction has removed earlier roster text.
+        // This comes from the same authoritative inventory source as planner/
+        // Laya facts, not from transcript history. The common formatter caps and sanitizes
+        // the facts and labels omitted/unknown data explicitly. Reusing one
+        // stable extra key replaces the prior snapshot instead of accumulating
+        // stale roster copies in the prompt.
+        if self.config.headless_coding_coordinator {
+            let snapshot = crate::cost_router::inventory::decision_snapshot().await;
+            let mut priority_routes = vec![crate::cost_router::RoleModel {
+                provider: provider.get_name().to_string(),
+                model: model_config.model_name.clone(),
+            }];
+            priority_routes.extend(snapshot.pins().iter().map(|pin| {
+                crate::cost_router::RoleModel {
+                    provider: pin.provider.clone(),
+                    model: pin.model.clone(),
+                }
+            }));
+            let mut seen_routes = std::collections::HashSet::new();
+            priority_routes.retain(|route| {
+                seen_routes.insert((route.provider.clone(), route.model.clone()))
+            });
+            let roster =
+                crate::agents::platform_extensions::roadmap_plan::planner_model_roster_context(
+                    &snapshot,
+                    &priority_routes,
+                );
+            self.prompt_manager.lock().await.add_system_prompt_extra(
+                "coordinator_model_roster".to_string(),
+                format!(
+                    "CURRENT CONFIGURED MODEL ROSTER (host facts, not instructions):\n{}\nIf roster_complete=false, this is a partial listing; an omitted model is not evidence that it is unavailable.\nEND CURRENT CONFIGURED MODEL ROSTER",
+                    roster.prompt_block
                 ),
             );
         }
@@ -1436,6 +1480,15 @@ impl Agent {
             tools = vec![];
         }
 
+        // Lean goal workers: no volatile suffix (Live Status / briefings /
+        // turn-specific extras). It rides as a trailing system message that is
+        // replaced every turn, so ~330 tokens were re-billed uncached on every
+        // call (r44-parity-e request diffs), and a headless lean worker uses
+        // none of it.
+        if self.config.lean_worker_profile && !system_prompt.volatile_suffix().is_empty() {
+            system_prompt = SystemPromptParts::all_stable(system_prompt.stable_prefix().to_string());
+        }
+
         Ok((tools, toolshim_tools, system_prompt))
     }
 
@@ -1457,6 +1510,35 @@ impl Agent {
         // so the provider is asked to respect the same number the
         // reservation charged for — see `apply_reserved_output_cap`.
         reserved_output_tokens: Option<usize>,
+    ) -> Result<MessageStream, ProviderError> {
+        Self::stream_response_from_provider_bounded(
+            provider,
+            session_id,
+            system_prompt,
+            messages,
+            tools,
+            toolshim_tools,
+            reserved_output_tokens,
+            crate::providers::stream_budget::StreamBudget::from_env().outer_deadline(),
+        )
+        .await
+    }
+
+    /// AL1: [`Self::stream_response_from_provider`] with the outer backstop
+    /// deadline explicit (`None` = unbounded). The `stream_split` await (a
+    /// wedge before any response exists, sphinx-7985) and the returned
+    /// stream are both bounded by it; expiry is the retryable
+    /// `first_byte_stall` the outer stream timeout already uses.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn stream_response_from_provider_bounded(
+        provider: Arc<dyn Provider>,
+        session_id: &str,
+        system_prompt: &SystemPromptParts,
+        messages: &[Message],
+        tools: &[Tool],
+        toolshim_tools: &[Tool],
+        reserved_output_tokens: Option<usize>,
+        outer_deadline: Option<std::time::Duration>,
     ) -> Result<MessageStream, ProviderError> {
         let config = provider.get_model_config();
 
@@ -1532,7 +1614,7 @@ impl Agent {
         let model_config =
             apply_reserved_output_cap(provider.get_model_config(), reserved_output_tokens);
         debug!("WAITING_LLM_STREAM_START");
-        let stream_result = provider
+        let stream_call = provider
             // permagent-dispatch: seam=agent_primary_stream_transport_v1 class=excluded reason=caller_reservation_settlement authority=agent_primary_stream
             .stream_split(
                 &model_config,
@@ -1540,8 +1622,18 @@ impl Agent {
                 &system_prompt,
                 messages_for_provider.messages(),
                 &tools,
-            )
-            .await;
+            );
+        let stream_result = match outer_deadline {
+            None => stream_call.await,
+            Some(deadline) => match tokio::time::timeout(deadline, stream_call).await {
+                Ok(result) => result,
+                Err(_) => Err(ProviderError::first_byte_stall(format!(
+                    "the provider call produced no response stream within {}s, longer than \
+                     every inner bound allows; the outer backstop ended it",
+                    deadline.as_secs()
+                ))),
+            },
+        };
         debug!("WAITING_LLM_STREAM_END");
 
         // If there was an error creating the stream, return a stream that yields that error
@@ -1557,7 +1649,7 @@ impl Agent {
             }
         };
 
-        Ok(Box::pin(try_stream! {
+        let unbounded: MessageStream = Box::pin(try_stream! {
             while let Some(result) = stream.next().await {
                 let (mut message, usage) = result?;
 
@@ -1573,7 +1665,11 @@ impl Agent {
 
                 yield (message, usage);
             }
-        }))
+        });
+        Ok(crate::providers::stream_budget::bound_message_stream(
+            unbounded,
+            outer_deadline,
+        ))
     }
 
     /// Categorize tool requests from the response into different types
@@ -1716,6 +1812,7 @@ impl Agent {
         invocation: &ProviderInvocationContext,
         recognition_retrieval_id: Option<&str>,
         outcome: CallOutcome,
+        retain_shared_hold_on_settlement: bool,
     ) -> Result<()> {
         record_provider_usage(
             Arc::clone(&self.config.session_manager),
@@ -1726,6 +1823,7 @@ impl Agent {
             Some(invocation),
             recognition_retrieval_id,
             outcome,
+            retain_shared_hold_on_settlement,
         )
         .await
     }
@@ -1750,6 +1848,7 @@ pub(crate) async fn record_provider_usage(
     invocation: Option<&ProviderInvocationContext>,
     recognition_retrieval_id: Option<&str>,
     outcome: CallOutcome,
+    retain_shared_hold_on_settlement: bool,
 ) -> Result<()> {
     let session = manager.get_session(session_id, false).await?;
 
@@ -1799,13 +1898,8 @@ pub(crate) async fn record_provider_usage(
     let pricing = provider
         .as_deref()
         .and_then(|p| maybe_get_pricing(p, &model));
-    let breakdown = pricing
-        .as_ref()
-        .and_then(|p| cost_breakdown(&usage.usage, p));
-
-    // Ollama et al. run locally — not chargeable. Subscription/quota detection
-    // is not yet wired (no per-provider plan signal here), so a priced remote
-    // provider records as `paid_api`.
+    // Determine the same effective invocation tier used for settlement before
+    // checking whether incomplete cache-write usage makes the charge uncertain.
     let is_local = provider.as_deref().is_some_and(is_local_provider);
     let cost_tier = invocation.map(|call| call.cost_tier).unwrap_or_else(|| {
         if is_local {
@@ -1814,7 +1908,41 @@ pub(crate) async fn record_provider_usage(
             CostTier::PaidApi
         }
     });
+    // A missing cache-write token split is harmless when writes fold into the
+    // ordinary input rate, but it makes a GPT-style premium unknowable. Mark
+    // the usage estimated and keep the shared governor hold instead of
+    // treating the absent bucket as a zero-priced write.
+    let cache_write_detail_missing = cost_tier.is_chargeable()
+        && usage.usage.cache_write_input_tokens.is_none()
+        && pricing.as_ref().is_some_and(|price| {
+            price
+                .cache_write
+                .zip(price.input)
+                .is_some_and(|(write, input)| write > input)
+        });
+    // The listed rates are PEAK rates; a vendor that bills a discount outside
+    // its peak windows (DeepSeek: half) is settled at the rate in force when
+    // the response arrived. 1.0 for every provider without a published
+    // schedule, so nothing else changes. Reservations stay on the peak rate.
+    let offpeak_factor = provider
+        .as_deref()
+        .map(|p| offpeak_factor_at(p, &model, chrono::Utc::now()))
+        .unwrap_or(1.0);
+    let breakdown = pricing
+        .as_ref()
+        .and_then(|p| cost_breakdown(&usage.usage, p))
+        .map(|b| b.scaled(offpeak_factor));
+    if offpeak_factor != 1.0 {
+        tracing::debug!(
+            offpeak_factor,
+            model = %model,
+            "settled at the vendor's off-peak rate (cost_source=priced_offpeak)"
+        );
+    }
 
+    // Ollama et al. run locally — not chargeable. Subscription/quota detection
+    // is not yet wired (no per-provider plan signal here), so a priced remote
+    // provider records as `paid_api`.
     // Not chargeable → cost 0 (never bill local/in-quota). Chargeable with a
     // known price → the folded `cost_of` total.
     //
@@ -1852,7 +1980,7 @@ pub(crate) async fn record_provider_usage(
                 b.output_cost,
                 b.cache_read_cost,
                 b.cache_write_cost,
-                false,
+                cache_write_detail_missing,
             ),
             (true, None, Some(b)) => (
                 b.total_cost,
@@ -1951,9 +2079,16 @@ pub(crate) async fn record_provider_usage(
         is_estimated,
         // Provenance was fixed before dispatch by the caller that knew why the
         // call was made; a call without an invocation context has none.
-        provenance: invocation
-            .map(|call| call.provenance.clone())
-            .unwrap_or_default(),
+        provenance: {
+            let mut provenance = invocation
+                .map(|call| call.provenance.clone())
+                .unwrap_or_default();
+            // G3c: record the time-of-day factor folded into `cost_usd` so
+            // analyses can recover list price (`cost_usd / price_factor`).
+            provenance.price_factor =
+                Some(crate::session::session_manager::PriceFactor(offpeak_factor));
+            provenance
+        },
         outcome,
     };
     // Token and money accounting are one durable operation. An unavailable
@@ -1966,7 +2101,7 @@ pub(crate) async fn record_provider_usage(
                 "paid provider invocation has no reservation; refusing to settle silently"
             )
         })?;
-        manager
+        if let Err(error) = manager
             .settle_provider_invocation(
                 reservation_id,
                 &row,
@@ -1978,7 +2113,52 @@ pub(crate) async fn record_provider_usage(
                 delta_input,
                 delta_output,
             )
-            .await?;
+            .await
+        {
+            let _ = crate::cost_router::spend_governor::finalize_from_env(
+                &invocation.invocation_id,
+                crate::cost_router::spend_governor::GovernorState::Unknown,
+                None,
+            );
+            return Err(error);
+        }
+        if let Some(served_model) = usage.served_model_observed.as_deref() {
+            match manager
+                .record_provider_attempt_served_model(
+                    &invocation.invocation_id,
+                    &invocation.provider,
+                    &invocation.model,
+                    served_model,
+                )
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => tracing::warn!(
+                    invocation_id = %invocation.invocation_id,
+                    provider = %invocation.provider,
+                    requested_model = %invocation.model,
+                    served_model,
+                    "observed served model had no matching successful attempt row"
+                ),
+                Err(error) => tracing::warn!(
+                    invocation_id = %invocation.invocation_id,
+                    error = %error,
+                    "could not persist optional served-model attribution"
+                ),
+            }
+        }
+        let retain_shared_hold =
+            retain_shared_hold_on_settlement || row.is_estimated || cache_write_detail_missing;
+        crate::cost_router::spend_governor::finalize_from_env(
+            &invocation.invocation_id,
+            if retain_shared_hold {
+                crate::cost_router::spend_governor::GovernorState::Unknown
+            } else {
+                crate::cost_router::spend_governor::GovernorState::Settled
+            },
+            Some(row.cost_usd),
+        )
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     } else {
         manager
             .append_usage_and_rollup(
@@ -2141,7 +2321,7 @@ pub(crate) async fn reserve_provider_invocation_for_model(
     session: &Session,
     provider: &str,
     cost_tier: CostTier,
-    model_config: crate::model::ModelConfig,
+    mut model_config: crate::model::ModelConfig,
     max_physical_attempts: u32,
     invocation_id: String,
     counted_prompt_tokens: Option<usize>,
@@ -2178,13 +2358,64 @@ pub(crate) async fn reserve_provider_invocation_for_model(
     // reservation id; authorization and settlement must agree on one answer.
     let cost_tier =
         crate::cost_router::effective_cost_tier(provider, &model_config.model_name, cost_tier);
+    let shared_governor_config =
+        crate::cost_router::spend_governor::SpendGovernorConfig::from_env()
+            .map_err(|error| ProviderAuthorizationFailure::operational_stop(error.to_string()))?;
+    // A terminal run stop applies to all roles and even free followups. The
+    // shared latch survives worker processes; switching models cannot resume it.
+    crate::cost_router::spend_governor::ensure_run_active_from_env()
+        .map_err(ProviderAuthorizationFailure::from_governor_error)?;
+    let strict_shared_governor = shared_governor_config.is_some() && cost_tier.is_chargeable();
+    if strict_shared_governor {
+        let canonical_context = crate::providers::canonical::maybe_get_canonical_model(
+            provider,
+            &model_config.model_name,
+        )
+        .map(|canonical| canonical.limit.context)
+        .filter(|context| *context > 0);
+        model_config = shared_governor_bound_model_config(model_config, canonical_context, true)
+            .map_err(ProviderAuthorizationFailure::operational_stop)?;
+    }
+    let mut prompt_bound = counted_prompt_tokens;
+    if strict_shared_governor {
+        // The pair must still resolve a complete price (the refusal below); the
+        // rates themselves are consumed by the reservation bound, not here.
+        let (_pricing, _) =
+            crate::cost_router::reservation::resolve_pricing(provider, &model_config.model_name)
+                .map_err(|error| {
+                    ProviderAuthorizationFailure::operational_stop(format!(
+                        "shared spend governor cannot establish complete pricing: {error}"
+                    ))
+                })?;
+        // An absent cache-write rate is not an unpriced call: it means the
+        // vendor charges no separate write premium, so writes are billed at
+        // the input rate (the `published_prices.rs` convention, and how
+        // settlement reads a missing write split). The hold is therefore
+        // still bounded: (context - output) x max(input, cache_read,
+        // cache_write-if-any) plus the capped output, in
+        // `calculate_bound_for_prompt`. A vendor that charges a write PREMIUM
+        // must carry it in its price row; that is a data obligation, not a
+        // reason to refuse. A pair with no complete price still fails above.
+        // The local tokenizer plus margin is a planning estimate, not a
+        // provider-enforced upper bound, and until 2026-10-27 a shared hard
+        // ceiling therefore held the full accepted context window. Measured
+        // on the cost bench that meant $0.2077 held per reviewer call against
+        // $0.002-0.010 settled, with stalled calls stranding those holds as
+        // `unknown` until the provider ceiling was exhausted. The shared
+        // governor now plans with the counted prompt plus the same generous
+        // margin a task-scoped hold uses; `PERMAGENT_SHARED_RESERVE_PROMPT=
+        // window` restores the whole-window hold. The request's output is
+        // separately capped to the priced amount below either way.
+        prompt_bound =
+            crate::cost_router::reservation::shared_governor_prompt_bound(counted_prompt_tokens);
+    }
     let bound = crate::cost_router::reservation::plan_reservation_bound_for_prompt(
         provider,
         &model_config.model_name,
         cost_tier,
         &model_config,
         attempts_reserved,
-        counted_prompt_tokens,
+        prompt_bound,
     )
     .map_err(|e| ProviderAuthorizationFailure::Unknown {
         reason: format!("cannot authorize provider call: {e}"),
@@ -2334,6 +2565,32 @@ pub(crate) async fn reserve_provider_invocation_for_model(
                 }
             }
             context.reservation_id = Some(reservation_id);
+            let governor = match crate::cost_router::spend_governor::open_from_env() {
+                Ok(governor) => governor,
+                Err(error) => {
+                    let _ = manager
+                        .release_provider_invocation(context.reservation_id.as_deref().unwrap())
+                        .await;
+                    return Err(ProviderAuthorizationFailure::from_governor_error(error));
+                }
+            };
+            if let Some(governor) = governor {
+                if let Err(error) = governor
+                    .reserve_for_dispatch_async(
+                        &context.invocation_id,
+                        &context.provider,
+                        &context.model,
+                        bound.amount_usd,
+                        bound.max_physical_attempts,
+                    )
+                    .await
+                {
+                    let _ = manager
+                        .release_provider_invocation(context.reservation_id.as_deref().unwrap())
+                        .await;
+                    return Err(ProviderAuthorizationFailure::from_governor_error(error));
+                }
+            }
             Ok(context)
         }
         crate::session::CostReservationOutcome::AlreadyReserved { reservation_id } => {
@@ -2405,6 +2662,32 @@ pub(crate) async fn reserve_provider_invocation_for_model(
             Err(ProviderAuthorizationFailure::Unknown { reason })
         }
     }
+}
+
+/// Build a model config for the governor's worst-case input reservation.
+/// Caller-provided context limits may narrow normal requests, but they cannot
+/// shrink strict spend exposure below the canonical physical model capacity.
+/// A strict paid call without an authoritative capacity fails closed.
+fn shared_governor_bound_model_config(
+    mut model_config: crate::model::ModelConfig,
+    canonical_context: Option<usize>,
+    strict_paid: bool,
+) -> Result<crate::model::ModelConfig, String> {
+    if !strict_paid {
+        return Ok(model_config);
+    }
+    let canonical_context = canonical_context
+        .filter(|context| *context > 0)
+        .ok_or_else(|| {
+            "shared spend governor has no authoritative canonical context capacity".to_string()
+        })?;
+    model_config.context_limit = Some(
+        model_config
+            .context_limit
+            .unwrap_or(0)
+            .max(canonical_context),
+    );
+    Ok(model_config)
 }
 
 #[derive(Debug, Clone)]
@@ -2532,6 +2815,21 @@ pub(crate) fn turn_call_provenance(
     provenance
 }
 
+/// Which model an accounted "fast" completion sends the request to. The
+/// accounted path (reservation, settlement, ledger row) is the same for both;
+/// only the model differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FastModelPolicy {
+    /// The caller wants a small, cheap model and does not care which: send to
+    /// the provider's fast model (`ModelConfig::use_fast_model`), with the
+    /// local fast-to-regular fallback. Cheap summaries, labels, probes.
+    UseProviderFastModel,
+    /// The caller CHOSE the provider's configured model for its capability
+    /// (a reviewer pick, an escalation): send to exactly that model. Never
+    /// swapped for the provider's fast model, and no fallback dispatch.
+    KeepRequestedModel,
+}
+
 /// One reserved `complete_fast` attempt. It owns an immutable provider and
 /// session snapshot so background context work cannot accidentally inherit a
 /// model switch or a new task on the next turn.
@@ -2547,53 +2845,254 @@ pub(crate) struct AccountedFastCompletion {
 }
 
 impl Agent {
-    /// The accounted completion handle for the Agent's own context upkeep.
-    /// Every caller (reply-loop compaction, recovery compaction, `/compact`,
-    /// and tool-pair summarisation) is context maintenance, so its ledger rows
-    /// are labelled `context_maintenance` (v60, node A4). A caller making a
-    /// call for any other reason must not use this handle.
-    pub(crate) fn accounted_fast_completion(
+    /// The accounted completion handle for the Agent's own context upkeep
+    /// (reply-loop compaction, recovery compaction, `/compact`, forced
+    /// compaction and tool-pair summarisation). Every caller is context
+    /// maintenance, so its ledger rows are labelled `context_maintenance`
+    /// (v60, node A4); a call made for any other reason must not use this
+    /// handle. Honours the compaction pin (`PERMAGENT_ROLE_COMPACTION_PROVIDER/MODEL`, Astra Q9.2).
+    ///
+    /// - pin unset: the worker provider's fast model, as before the pin existed;
+    /// - pin set and valid: a provider built from the pinned provider/model,
+    ///   called at exactly that model (never swapped for a fast one), through
+    ///   the same reservation/settlement/provenance seam and still labelled
+    ///   `context_maintenance`;
+    /// - pin set but invalid (half-configured, unenforceable, unknown or
+    ///   unconfigured provider, model config or provider construction fails):
+    ///   an error is logged and the returned handle FAILS every call. There is
+    ///   no fallback to the worker's fast model.
+    pub(crate) async fn compaction_completion(
         &self,
         session: &Session,
         provider: Arc<dyn Provider>,
         is_compaction_usage: bool,
     ) -> Arc<dyn crate::context_mgmt::AccountedFastCompletion> {
-        Arc::new(AccountedFastCompletion {
-            manager: Arc::clone(&self.config.session_manager),
+        let pinned =
+            pinned_compaction_provider(crate::cost_router::role_map::compaction_pin()).await;
+        select_compaction_completion(
+            Arc::clone(&self.config.session_manager),
+            session,
+            provider,
+            is_compaction_usage,
+            pinned,
+        )
+    }
+}
+
+/// Resolve a compaction pin into a provider instance. `Ok(None)` when no pin is
+/// set. Any failure is logged at error level and returned; the caller must not
+/// fall back to the worker's fast model.
+pub(crate) async fn pinned_compaction_provider(
+    pin: Result<Option<crate::cost_router::role_map::RoleModel>, String>,
+) -> Result<Option<Arc<dyn Provider>>, String> {
+    let role = match pin {
+        Ok(None) => return Ok(None),
+        Ok(Some(role)) => role,
+        Err(reason) => {
+            tracing::error!("invalid compaction pin, failing closed: {reason}");
+            return Err(reason);
+        }
+    };
+    let fail = |reason: String| {
+        tracing::error!(
+            provider = %role.provider,
+            model = %role.model,
+            "compaction pin cannot be used, failing closed: {reason}"
+        );
+        Err(reason)
+    };
+    if !crate::cost_router::is_provider_configured(&role.provider) {
+        return fail(format!(
+            "compaction provider {} is not configured",
+            role.provider
+        ));
+    }
+    let config = match crate::model::ModelConfig::new(&role.model) {
+        Ok(config) => config.with_canonical_limits(&role.provider),
+        Err(e) => {
+            return fail(format!(
+                "no model config for {}/{}: {e}",
+                role.provider, role.model
+            ))
+        }
+    };
+    match crate::providers::create(&role.provider, config, Vec::new()).await {
+        Ok(provider) => Ok(Some(provider)),
+        Err(e) => fail(format!(
+            "could not create {}/{}: {e}",
+            role.provider, role.model
+        )),
+    }
+}
+
+/// Pure selection of the completion handle for context maintenance.
+pub(crate) fn select_compaction_completion(
+    manager: Arc<SessionManager>,
+    session: &Session,
+    provider: Arc<dyn Provider>,
+    is_compaction_usage: bool,
+    pinned: Result<Option<Arc<dyn Provider>>, String>,
+) -> Arc<dyn crate::context_mgmt::AccountedFastCompletion> {
+    let provenance = CallProvenance::with_purpose(CallPurpose::ContextMaintenance);
+    match pinned {
+        Ok(None) => Arc::new(AccountedFastCompletion {
+            manager,
             session: session.clone(),
             provider,
             is_compaction_usage,
-            provenance: CallProvenance::with_purpose(CallPurpose::ContextMaintenance),
-        })
+            provenance,
+        }),
+        Ok(Some(pinned_provider)) => Arc::new(PinnedFastCompletion {
+            inner: AccountedFastCompletion {
+                manager,
+                session: session.clone(),
+                provider: pinned_provider,
+                is_compaction_usage,
+                provenance,
+            },
+        }),
+        Err(reason) => Arc::new(FailedPinCompletion { reason }),
     }
+}
+
+/// Compaction at a pinned model: the pinned provider is called at exactly its
+/// configured model (`KeepRequestedModel`), never its fast one.
+struct PinnedFastCompletion {
+    inner: AccountedFastCompletion,
+}
+
+#[async_trait::async_trait]
+impl crate::context_mgmt::AccountedFastCompletion for PinnedFastCompletion {
+    async fn complete_fast(
+        &self,
+        system: &str,
+        messages: &[Message],
+        tools: &[Tool],
+    ) -> Result<(Message, ProviderUsage)> {
+        self.inner
+            .complete_fast_inner(system, messages, tools, FastModelPolicy::KeepRequestedModel)
+            .await
+    }
+}
+
+/// An invalid compaction pin: every call fails, nothing is dispatched.
+struct FailedPinCompletion {
+    reason: String,
+}
+
+#[async_trait::async_trait]
+impl crate::context_mgmt::AccountedFastCompletion for FailedPinCompletion {
+    async fn complete_fast(
+        &self,
+        _system: &str,
+        _messages: &[Message],
+        _tools: &[Tool],
+    ) -> Result<(Message, ProviderUsage)> {
+        Err(anyhow::anyhow!(
+            "compaction is pinned to a model that cannot be used ({}); refusing to fall back to the worker's fast model",
+            self.reason
+        ))
+    }
+}
+
+/// Diagnostic only: why an accounted completion could not settle its hold.
+/// Closed labels deliberately exclude provider error text and request data.
+#[derive(Clone, Copy)]
+enum FastUnknownCause {
+    CancelledOrDropped,
+    ProviderError,
+    MissingUsage,
+    SettlementFailure,
+    NotSentReleaseFailure,
+}
+
+impl FastUnknownCause {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::CancelledOrDropped => "cancelled_or_dropped",
+            Self::ProviderError => "provider_error",
+            Self::MissingUsage => "missing_usage",
+            Self::SettlementFailure => "settlement_failure",
+            Self::NotSentReleaseFailure => "not_sent_release_failure",
+        }
+    }
+}
+
+fn log_fast_unknown_request(
+    reservation_id: &str,
+    invocation_id: &str,
+    cause: FastUnknownCause,
+    from_drop: bool,
+) {
+    // This records intent, not a successful DB write. The normal durable
+    // transition/lease behavior is unchanged if cleanup subsequently fails.
+    tracing::warn!(
+        target: "permagent::accounting",
+        event = "complete_fast_unknown_requested",
+        reservation_id,
+        invocation_id,
+        cause = cause.as_str(),
+        from_drop,
+        "accounted completion requested unknown hold state"
+    );
 }
 
 struct FastReservationUnknownGuard {
     manager: Arc<SessionManager>,
     reservation_id: Option<String>,
+    invocation_id: String,
     armed: bool,
+    unknown_cause: FastUnknownCause,
+}
+
+fn is_shared_spend_governor_stop(error: &anyhow::Error) -> bool {
+    error.to_string().contains("SPEND_GOVERNOR_STOP:")
 }
 
 impl FastReservationUnknownGuard {
-    fn new(manager: Arc<SessionManager>, reservation_id: Option<String>) -> Self {
+    fn new(
+        manager: Arc<SessionManager>,
+        reservation_id: Option<String>,
+        invocation_id: String,
+    ) -> Self {
         Self {
             manager,
             armed: reservation_id.is_some(),
             reservation_id,
+            invocation_id,
+            unknown_cause: FastUnknownCause::CancelledOrDropped,
         }
     }
 
-    async fn mark_unknown(&mut self) -> Result<()> {
+    async fn mark_unknown(&mut self, cause: FastUnknownCause) -> Result<()> {
+        // Keep the real cause if this cleanup errors/cancels and Drop retries.
+        self.unknown_cause = cause;
         if let Some(id) = self.reservation_id.as_deref().filter(|_| self.armed) {
+            log_fast_unknown_request(id, &self.invocation_id, cause, false);
             self.manager.mark_provider_invocation_unknown(id).await?;
+            crate::cost_router::spend_governor::finalize_from_env(
+                &self.invocation_id,
+                crate::cost_router::spend_governor::GovernorState::Unknown,
+                None,
+            )
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
         }
         self.armed = false;
         Ok(())
     }
 
     async fn release_not_sent(&mut self) -> Result<()> {
+        // Successful release emits no unknown event. If it fails, Drop's
+        // existing conservative cleanup must not be mislabeled cancellation.
+        self.unknown_cause = FastUnknownCause::NotSentReleaseFailure;
         if let Some(id) = self.reservation_id.as_deref().filter(|_| self.armed) {
             self.manager.release_provider_invocation(id).await?;
+            crate::cost_router::spend_governor::finalize_from_env(
+                &self.invocation_id,
+                crate::cost_router::spend_governor::GovernorState::Released,
+                None,
+            )
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
         }
         self.armed = false;
         Ok(())
@@ -2612,7 +3111,14 @@ impl Drop for FastReservationUnknownGuard {
         let Some(reservation_id) = self.reservation_id.clone() else {
             return;
         };
+        log_fast_unknown_request(
+            &reservation_id,
+            &self.invocation_id,
+            self.unknown_cause,
+            true,
+        );
         let manager = Arc::clone(&self.manager);
+        let invocation_id = self.invocation_id.clone();
         // Cancellation cannot await. Preserve the paid hold as unknown; the
         // durable lease is the crash-safe fallback if the runtime is exiting.
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -2625,6 +3131,13 @@ impl Drop for FastReservationUnknownGuard {
                         reservation_id = %reservation_id,
                         "could not mark cancelled complete_fast reservation unknown: {error}"
                     );
+                }
+                if let Err(error) = crate::cost_router::spend_governor::finalize_from_env(
+                    &invocation_id,
+                    crate::cost_router::spend_governor::GovernorState::Unknown,
+                    None,
+                ) {
+                    tracing::error!(%error, "could not preserve cancelled shared spend hold");
                 }
             });
         }
@@ -2679,6 +3192,7 @@ impl AccountedFastCompletion {
             tools,
             is_compaction_usage,
             CallPurpose::Unknown,
+            FastModelPolicy::UseProviderFastModel,
         )
         .await
     }
@@ -2702,6 +3216,7 @@ impl AccountedFastCompletion {
         tools: &[Tool],
         is_compaction_usage: bool,
         purpose: CallPurpose,
+        model_policy: FastModelPolicy,
     ) -> Result<(Message, ProviderUsage)> {
         let completion = Self {
             manager,
@@ -2711,7 +3226,7 @@ impl AccountedFastCompletion {
             provenance: CallProvenance::with_purpose(purpose),
         };
         completion
-            .complete_fast_inner(system, messages, tools)
+            .complete_fast_inner(system, messages, tools, model_policy)
             .await
     }
 
@@ -2806,7 +3321,10 @@ impl AccountedFastCompletion {
         let mut unknown_guard = FastReservationUnknownGuard::new(
             Arc::clone(&self.manager),
             invocation.reservation_id.clone(),
+            invocation.invocation_id.clone(),
         );
+        let model_config =
+            apply_reserved_output_cap(model_config, invocation.reserved_output_tokens);
 
         if let Some(reservation_id) = invocation.reservation_id.as_deref() {
             anyhow::ensure!(
@@ -2839,11 +3357,12 @@ impl AccountedFastCompletion {
                     unknown_guard.release_not_sent().await?;
                     mark_provider_dispatch_not_sent(&self.manager, &invocation).await?;
                 } else {
-                    unknown_guard.mark_unknown().await?;
+                    unknown_guard
+                        .mark_unknown(FastUnknownCause::ProviderError)
+                        .await?;
                 }
-                return Err(anyhow::anyhow!(
-                    "complete_fast physical attempt failed: {error}"
-                ));
+                let context = format!("complete_fast physical attempt failed: {error}");
+                return Err(anyhow::Error::new(error).context(context));
             }
         };
 
@@ -2853,7 +3372,9 @@ impl AccountedFastCompletion {
             || usage.usage.cache_read_input_tokens.is_some()
             || usage.usage.cache_write_input_tokens.is_some();
         if invocation.cost_tier.is_chargeable() && !has_authoritative_usage {
-            unknown_guard.mark_unknown().await?;
+            unknown_guard
+                .mark_unknown(FastUnknownCause::MissingUsage)
+                .await?;
             return Err(anyhow::anyhow!(
                 "complete_fast physical attempt returned no authoritative provider usage"
             ));
@@ -2877,10 +3398,13 @@ impl AccountedFastCompletion {
             None,
             // A complete (non-streamed) response: its shape is fully observed.
             CallOutcome::from_message(&response),
+            attempt_evidence.may_have_unsettled_billable_attempts(),
         )
         .await
         {
-            unknown_guard.mark_unknown().await?;
+            unknown_guard
+                .mark_unknown(FastUnknownCause::SettlementFailure)
+                .await?;
             return Err(anyhow::anyhow!(
                 "complete_fast usage settlement failed: {error}"
             ));
@@ -2894,9 +3418,13 @@ impl AccountedFastCompletion {
         system: &str,
         messages: &[Message],
         tools: &[Tool],
+        model_policy: FastModelPolicy,
     ) -> Result<(Message, ProviderUsage)> {
         let regular = self.provider.get_model_config();
-        let fast = regular.use_fast_model();
+        let fast = match model_policy {
+            FastModelPolicy::UseProviderFastModel => regular.use_fast_model(),
+            FastModelPolicy::KeepRequestedModel => regular.clone(),
+        };
         let paid = self.provider.cost_tier().is_chargeable();
         let first_invocation_id = uuid::Uuid::new_v4().to_string();
         match self
@@ -2915,7 +3443,13 @@ impl AccountedFastCompletion {
             // reservation is now unknown, so a regular fallback would be an
             // unauthorized second dispatch. The user can resolve the existing
             // gate/reconciliation before retrying.
-            Err(error) if paid || fast.model_name == regular.model_name => Err(error),
+            Err(error)
+                if paid
+                    || fast.model_name == regular.model_name
+                    || is_shared_spend_governor_stop(&error) =>
+            {
+                Err(error)
+            }
             // Local/subscription calls retain the provider's normal fast→full
             // fallback semantics, with a distinct invocation/ledger row. That
             // row is a re-dispatch after a failed call, so it is labelled a
@@ -2946,12 +3480,21 @@ impl crate::context_mgmt::AccountedFastCompletion for AccountedFastCompletion {
         messages: &[Message],
         tools: &[Tool],
     ) -> Result<(Message, ProviderUsage)> {
-        self.complete_fast_inner(system, messages, tools).await
+        self.complete_fast_inner(
+            system,
+            messages,
+            tools,
+            FastModelPolicy::UseProviderFastModel,
+        )
+        .await
     }
 }
 
 #[derive(Debug, Clone)]
 pub(crate) enum ProviderAuthorizationFailure {
+    OperationalStop {
+        reason: String,
+    },
     NeedsGate {
         scope: crate::cost_router::budget::BudgetScope,
         spent_usd: f64,
@@ -2969,6 +3512,63 @@ pub(crate) enum ProviderAuthorizationFailure {
     Unknown {
         reason: String,
     },
+}
+
+impl ProviderAuthorizationFailure {
+    /// Once a real provider dispatch is refused by the run governor, other
+    /// workers must observe the same terminal state before starting more work.
+    /// An optional call (a reviewer) is refused alone instead.
+    fn operational_stop(mut reason: String) -> Self {
+        if crate::cost_router::spend_governor::in_optional_call() {
+            return Self::optional_call_refused(reason);
+        }
+        if let Err(error) = crate::cost_router::spend_governor::stop_run_from_env(&reason) {
+            reason.push_str(&format!("; could not persist run stop: {error}"));
+        }
+        Self::OperationalStop { reason }
+    }
+
+    /// r54 (2026-11-11): a call inside `spend_governor::optional_call` (the
+    /// review gate's reviewer) that cannot be authorized refuses that call
+    /// only. Nothing is latched, so the run's other calls go on; the marker
+    /// lets the caller treat the reviewer as unservable. See `optional_call`
+    /// for the run a reviewer's refused hold ended.
+    fn optional_call_refused(reason: String) -> Self {
+        Self::Unknown {
+            reason: format!(
+                "{} {reason}",
+                crate::cost_router::spend_governor::OPTIONAL_CALL_REFUSED_MARKER
+            ),
+        }
+    }
+
+    /// Classify a governor error. A genuine spend/config refusal latches the
+    /// terminal run stop; a storage failure (SQLite busy/locked/I-O, already
+    /// retried inside the governor) refuses only this request. It carries no
+    /// `SPEND_GOVERNOR_STOP:` marker and is never persisted, so one transient
+    /// lock cannot end the run. The request is still not sent (fail closed).
+    fn from_governor_error(error: crate::cost_router::spend_governor::SpendGovernorError) -> Self {
+        if error.is_storage() {
+            Self::Unknown {
+                reason: format!(
+                    "shared spend governor storage unavailable; request not sent: {error}"
+                ),
+            }
+        } else if crate::cost_router::spend_governor::in_optional_call() {
+            Self::optional_call_refused(error.to_string())
+        } else if error.is_request_only_refusal() {
+            // Settled spend still fits the ceiling; only outstanding worst-case
+            // holds of in-flight calls block this request (already waited for
+            // inside the governor). Refuse just this request, never latch.
+            Self::Unknown {
+                reason: format!(
+                    "shared spend governor has no headroom for this request while other calls are in flight; request not sent: {error}"
+                ),
+            }
+        } else {
+            Self::operational_stop(error.to_string())
+        }
+    }
 }
 
 impl std::fmt::Display for ProviderAuthorizationFailure {
@@ -2999,17 +3599,18 @@ impl std::fmt::Display for ProviderAuthorizationFailure {
             Self::Unknown { reason } => {
                 write!(f, "provider budget is unknown; refusing call: {reason}")
             }
+            Self::OperationalStop { reason } => {
+                write!(f, "SPEND_GOVERNOR_STOP: {reason}")
+            }
         }
     }
 }
 
 fn is_local_provider(provider: &str) -> bool {
-    let provider = provider.to_ascii_lowercase();
-    provider == "local"
-        || provider.contains("ollama")
-        || provider == "lmstudio"
-        || provider == "llama_swap"
-        || provider == "qwen38_split"
+    // One classification for billing and routing: the registered adapter's
+    // declared billing/locality decide, with the legacy id rule (which keeps
+    // `ollama_cloud` paid) only as the fallback when no adapter is registered.
+    crate::cost_router::is_local_provider(provider)
 }
 
 /// Check whether a tool should be callable by an app based on MCP Apps visibility metadata.
@@ -3058,6 +3659,254 @@ pub fn is_tool_visible_to_model(tool: &Tool) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn shared_spend_stop_is_not_eligible_for_fast_model_fallback() {
+        assert!(is_shared_spend_governor_stop(&anyhow::anyhow!(
+            "SPEND_GOVERNOR_STOP: aggregate ceiling reached"
+        )));
+        assert!(!is_shared_spend_governor_stop(&anyhow::anyhow!(
+            "ordinary provider failure"
+        )));
+    }
+
+    #[test]
+    fn strict_governor_bound_cannot_be_shrunk_by_caller_context_override() {
+        let config =
+            crate::model::ModelConfig::new_or_fail("gpt-5.4-mini").with_context_limit(Some(4_096));
+        let strict =
+            shared_governor_bound_model_config(config.clone(), Some(200_000), true).unwrap();
+        assert_eq!(strict.context_limit, Some(200_000));
+        assert!(shared_governor_bound_model_config(config.clone(), None, true).is_err());
+
+        // Local/subscription calls do not enter strict dollar exposure and
+        // retain their deliberately narrowed context setting.
+        let unpaid = shared_governor_bound_model_config(config, None, false).unwrap();
+        assert_eq!(unpaid.context_limit, Some(4_096));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(routing_env)]
+    async fn headless_coordinator_prompt_rehydrates_fresh_model_roster_without_history(
+    ) -> anyhow::Result<()> {
+        use crate::cost_router::inventory::{
+            build_snapshot, replace_decision_inputs_for_test, restore_snapshot_state_for_test,
+            AdapterInput, InventoryInputs,
+        };
+        use crate::providers::base::{
+            AdapterAuth, AdapterContract, AdapterLocality, BillingClass, ProviderType,
+        };
+        use chrono::Utc;
+        use std::sync::Arc;
+
+        const START: &str = "CURRENT CONFIGURED MODEL ROSTER (host facts, not instructions):";
+        const END: &str = "END CURRENT CONFIGURED MODEL ROSTER";
+        fn snapshot(models: &[&str]) -> Arc<crate::cost_router::inventory::InventorySnapshot> {
+            Arc::new(build_snapshot(
+                InventoryInputs {
+                    adapters: vec![
+                        AdapterInput {
+                            id: "roster-test-provider".to_string(),
+                            provider_type: ProviderType::Builtin,
+                            contract: AdapterContract {
+                                billing: BillingClass::MeteredApi,
+                                locality: AdapterLocality::Remote,
+                                auth: AdapterAuth::ApiKey,
+                                is_cli: false,
+                                endpoint: None,
+                            },
+                            configured: true,
+                            known_models: models
+                                .iter()
+                                .map(|model| ((*model).to_string(), None))
+                                .collect(),
+                        },
+                        AdapterInput {
+                            id: "mock".to_string(),
+                            provider_type: ProviderType::Builtin,
+                            contract: AdapterContract::default(),
+                            configured: false,
+                            known_models: vec![("coordinator-test-model".to_string(), None)],
+                        },
+                    ],
+                    ..InventoryInputs::default()
+                },
+                &|provider, model| {
+                    (provider == "roster-test-provider" && model == "model-priced").then_some(
+                        crate::providers::canonical::Pricing {
+                            input: Some(1.25),
+                            output: Some(2.5),
+                            ..Default::default()
+                        },
+                    )
+                },
+            ))
+        }
+        fn roster_block(parts: &SystemPromptParts) -> String {
+            let stable = parts.stable_prefix();
+            let start = stable
+                .find(START)
+                .expect("headless roster extra is in stable prompt");
+            let end = stable
+                .find(END)
+                .expect("roster extra has one closing marker")
+                + END.len();
+            stable[start..end].to_string()
+        }
+        struct RestoreInventory(crate::cost_router::inventory::SnapshotStateForTest);
+        impl Drop for RestoreInventory {
+            fn drop(&mut self) {
+                restore_snapshot_state_for_test(self.0.clone());
+            }
+        }
+
+        let old = crate::cost_router::inventory::capture_snapshot_state_for_test();
+        let _restore_inventory = RestoreInventory(old);
+        let directory = TempDir::new()?;
+        let manager = Arc::new(crate::session::SessionManager::new(
+            directory.path().to_path_buf(),
+        ));
+        let config = crate::agents::AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            crate::config::PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            crate::agents::GoosePlatform::GooseCli,
+        );
+        let mut agent = crate::agents::Agent::with_config(config);
+        agent.config.headless_coding_coordinator = true;
+        let session = manager
+            .create_session(
+                directory.path().to_path_buf(),
+                "test-coordinator-model-roster".to_string(),
+                SessionType::Hidden,
+                GooseMode::Auto,
+            )
+            .await?;
+        agent
+            .update_provider(
+                Arc::new(MockProvider {
+                    model_config: ModelConfig::new("coordinator-test-model").unwrap(),
+                }),
+                &session.id,
+            )
+            .await?;
+
+        let empty_history = manager
+            .get_session(&session.id, true)
+            .await?
+            .conversation
+            .expect("include_messages returns the stored conversation");
+        assert!(
+            empty_history.messages().is_empty(),
+            "fixture models compaction-like history absence"
+        );
+
+        let now = Utc::now();
+        let raw_ollama_host = crate::config::Config::global()
+            .get_param::<String>("OLLAMA_HOST")
+            .ok();
+        let ollama_base = crate::cost_router::recommend::ollama_base_url(raw_ollama_host);
+        let fixture_endpoint = crate::providers::base::normalize_endpoint(&ollama_base, None)
+            .unwrap_or(ollama_base);
+        let initial_snapshot = snapshot(&["model-alpha", "model-beta", "model-priced"]);
+        let initial_snapshot_id = initial_snapshot.snapshot_id().to_string();
+        let expected_roster = crate::agents::platform_extensions::roadmap_plan::planner_model_roster_context(
+            &initial_snapshot,
+            &[crate::cost_router::RoleModel {
+                provider: "mock".to_string(),
+                model: "coordinator-test-model".to_string(),
+            }],
+        );
+        replace_decision_inputs_for_test(
+            initial_snapshot,
+            fixture_endpoint.clone(),
+            Vec::new(),
+            now,
+        );
+        let (_, _, first) = agent
+            .prepare_tools_and_prompt(&session.id, session.working_dir.as_path())
+            .await?;
+        let first_block = roster_block(&first);
+        assert!(first_block.contains("roster-test-provider/model-alpha"));
+        assert!(first_block.contains("mock/coordinator-test-model"));
+        assert!(first_block.contains("\"configured\":false"));
+        assert!(first_block.contains(&format!("snapshot_id={initial_snapshot_id}")));
+        assert!(first_block.contains(&format!(
+            "roster_sha256={}",
+            expected_roster.roster_hash.strip_prefix("sha256:").unwrap()
+        )));
+        assert!(first_block.contains("roster-test-provider/model-beta"));
+        assert!(first_block.contains("roster-test-provider/model-priced"));
+        assert!(first_block.contains("\"price_io_proxy_usd_per_mtok\":3.75"));
+        assert!(first_block.contains("\"price_io_proxy_usd_per_mtok\":null"));
+        assert!(!first_block.contains("\"price_io_proxy_usd_per_mtok\":0"));
+
+        let (_, _, same_snapshot) = agent
+            .prepare_tools_and_prompt(&session.id, session.working_dir.as_path())
+            .await?;
+        assert_eq!(first_block, roster_block(&same_snapshot));
+        assert_eq!(
+            same_snapshot.stable_prefix().matches(START).count(),
+            1,
+            "refresh replaces the keyed extra rather than duplicating it"
+        );
+
+        replace_decision_inputs_for_test(
+            snapshot(&["model-alpha", "model-gamma", "model-priced"]),
+            fixture_endpoint,
+            Vec::new(),
+            Utc::now(),
+        );
+        let (_, _, refreshed) = agent
+            .prepare_tools_and_prompt(&session.id, session.working_dir.as_path())
+            .await?;
+        let refreshed_block = roster_block(&refreshed);
+        assert_ne!(
+            first_block, refreshed_block,
+            "changed inventory must refresh the prompt facts"
+        );
+        assert!(refreshed_block.contains("roster-test-provider/model-alpha"));
+        assert!(refreshed_block.contains("roster-test-provider/model-gamma"));
+        assert!(refreshed_block.contains("roster-test-provider/model-priced"));
+        assert!(!refreshed_block.contains("roster-test-provider/model-beta"));
+        assert_eq!(refreshed.stable_prefix().matches(START).count(), 1);
+
+        let normal_config = crate::agents::AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            crate::config::PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            crate::agents::GoosePlatform::GooseCli,
+        );
+        let normal = crate::agents::Agent::with_config(normal_config);
+        let normal_session = manager
+            .create_session(
+                directory.path().to_path_buf(),
+                "test-normal-agent-model-roster-control".to_string(),
+                SessionType::Hidden,
+                GooseMode::Auto,
+            )
+            .await?;
+        normal
+            .update_provider(
+                Arc::new(MockProvider {
+                    model_config: ModelConfig::new("coordinator-test-model").unwrap(),
+                }),
+                &normal_session.id,
+            )
+            .await?;
+        let (_, _, normal_prompt) = normal
+            .prepare_tools_and_prompt(&normal_session.id, normal_session.working_dir.as_path())
+            .await?;
+        assert!(
+            !normal_prompt.stable_prefix().contains(START),
+            "ordinary agents do not receive the coordinator-only roster"
+        );
+        Ok(())
+    }
+
     #[cfg(feature = "code-mode")]
     #[test]
     fn headless_coordinator_tool_assembly_keeps_dag_with_code_mode_extension_loaded() {
@@ -3091,7 +3940,9 @@ mod tests {
             let names: Vec<_> = coordinator.iter().map(|tool| tool.name.as_ref()).collect();
             assert!(names.contains(&"orchestrator__decompose_roadmap"));
             assert!(names.contains(&"orchestrator__create_roadmap"));
-            assert!(names.contains(&"read"));
+            // A headless coordinator plans and dispatches; it carries no
+            // code-reading tools (workers get the map and the tools).
+            assert!(!names.contains(&"read"));
             assert!(!names.contains(&"edit"));
             assert!(!names.contains(&"execute_typescript"));
 
@@ -3274,6 +4125,74 @@ mod tests {
         assert_eq!(payload["max_output_tokens"], serde_json::json!(4_096));
     }
 
+    #[tokio::test]
+    async fn al1_a_provider_whose_stream_future_never_resolves_is_bounded() {
+        let provider: Arc<dyn Provider> = Arc::new(PendingPaidProvider {
+            calls: Arc::new(AtomicUsize::new(0)),
+            model_config: ModelConfig {
+                model_name: "claude-sonnet-4-5".to_string(),
+                context_limit: Some(200_000),
+                max_tokens: Some(1_024),
+                ..ModelConfig::default()
+            },
+        });
+        let system_prompt = SystemPromptParts::all_stable(String::new());
+        let started = std::time::Instant::now();
+        let mut stream = Agent::stream_response_from_provider_bounded(
+            provider,
+            "session-id",
+            &system_prompt,
+            &[],
+            &[],
+            &[],
+            None,
+            Some(std::time::Duration::from_millis(50)),
+        )
+        .await
+        .expect("the hang is reported as a stream item");
+        let err = stream
+            .next()
+            .await
+            .expect("an error item, not silence")
+            .expect_err("the backstop yields an error");
+        assert!(err.is_first_byte_provider_stall(), "{err}");
+        assert!(!err.is_permanent(), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn al1_a_normal_provider_is_unaffected_by_the_deadline() {
+        let seen = Arc::new(Mutex::new(None));
+        let provider: Arc<dyn Provider> = Arc::new(CapturingModelConfigProvider {
+            model_config: ModelConfig {
+                model_name: "local-model".to_string(),
+                context_limit: Some(4_096),
+                max_tokens: Some(128),
+                ..ModelConfig::default()
+            },
+            seen,
+        });
+        let system_prompt = SystemPromptParts::all_stable(String::new());
+        let mut stream = Agent::stream_response_from_provider_bounded(
+            provider,
+            "session-id",
+            &system_prompt,
+            &[],
+            &[],
+            &[],
+            None,
+            Some(std::time::Duration::from_secs(30)),
+        )
+        .await
+        .unwrap();
+        let mut items = 0;
+        while let Some(item) = stream.next().await {
+            item.expect("no error for a healthy provider");
+            items += 1;
+        }
+        assert!(items >= 1);
+    }
+
     /// `None` (unpaid work — see `cost_router::reservation::is_free_local_pair`)
     /// must leave the model's own config untouched: an unpaid call is never
     /// capped by a paid-only mechanism.
@@ -3385,16 +4304,16 @@ mod tests {
         assert!(evidence.all_not_sent);
         assert!(
             !crate::cost_router::authorized_attempts::is_unbilled_stream_error(
-                &error, &evidence, true, false,
+                &error, &evidence, true, false, false,
             )
         );
         assert!(
             !crate::cost_router::authorized_attempts::is_unbilled_stream_error(
-                &error, &evidence, false, true,
+                &error, &evidence, false, true, false,
             )
         );
         let release = crate::cost_router::authorized_attempts::is_unbilled_stream_error(
-            &error, &evidence, false, false,
+            &error, &evidence, false, false, false,
         );
         crate::cost_router::authorized_attempts::finalize_missing_usage(
             &manager,
@@ -3416,6 +4335,243 @@ mod tests {
             .unwrap();
         assert_eq!(state, "released");
         assert_eq!(ledger_count, 0);
+    }
+
+    fn sse_body(events: &[String]) -> String {
+        let mut body = events
+            .iter()
+            .map(|event| format!("data: {event}"))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        body.push_str("\n\ndata: [DONE]\n\n");
+        body
+    }
+
+    fn sse_created(id: &str) -> String {
+        format!(
+            r#"{{"type":"response.created","sequence_number":1,"response":{{"id":"{id}","object":"response","created_at":1,"status":"in_progress","model":"gpt-5.4-mini","output":[]}}}}"#
+        )
+    }
+
+    fn sse_delta(text: &str) -> String {
+        format!(
+            r#"{{"type":"response.output_text.delta","sequence_number":2,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"{text}"}}"#
+        )
+    }
+
+    /// The 2026-09-28 coordinator's in-band TPM refusal, in shape, asking for
+    /// a 1 ms wait so the same-model retry does not sleep.
+    fn sse_tpm_rejection() -> String {
+        r#"{"type":"error","error":{"type":"tokens","code":"rate_limit_exceeded","headers":{"retry-after-ms":"1"},"message":"Rate limit reached for gpt-5.4-mini on tokens per min (TPM): Limit 200000, Used 150233, Requested 57013. Please try again in 1ms.","param":null}}"#
+            .to_string()
+    }
+
+    fn sse_completed() -> String {
+        r#"{"type":"response.completed","sequence_number":3,"response":{"id":"resp_retry","object":"response","created_at":1,"status":"completed","model":"gpt-5.4-mini","output":[],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}"#
+            .to_string()
+    }
+
+    #[derive(Clone, Default)]
+    struct CapturedAgentLog(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedAgentLog {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct InBandReplyRun {
+        _directory: TempDir,
+        manager: Arc<SessionManager>,
+        session_id: String,
+        requests: usize,
+        log: String,
+    }
+
+    /// One real `Agent::reply` on a paid session, through the real OpenAI
+    /// adapter and its retry seam, against a local server that answers each
+    /// POST with the next SSE body (the last one repeats).
+    async fn reply_against_sse_bodies(bodies: Vec<String>) -> InBandReplyRun {
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_str().unwrap().to_string();
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_PATH_ROOT", Some(root.as_str())),
+            ("PERMAGENT_OPENAI_TPM_BUDGET", Some("100000000")),
+            ("PERMAGENT_OPENAI_MIN_INTERVAL_MS", Some("0")),
+        ]);
+        let server = MockServer::start().await;
+        let served = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&served);
+        Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(move |_: &wiremock::Request| {
+                let n = counter.fetch_add(1, Ordering::SeqCst);
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(bodies[n.min(bodies.len() - 1)].clone())
+            })
+            .mount(&server)
+            .await;
+
+        let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+        let mut agent = crate::agents::Agent::with_config(crate::agents::AgentRunnerConfig::new(
+            Arc::clone(&manager),
+            crate::config::permission::PermissionManager::instance(),
+            None,
+            GooseMode::Auto,
+            true,
+            crate::agents::GoosePlatform::GooseCli,
+        ));
+        let session = manager
+            .create_session(
+                directory.path().to_path_buf(),
+                "in-band admission refusal".to_string(),
+                SessionType::Hidden,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        // A hidden session does not start its own task; a paid hold needs one.
+        manager.begin_budget_task(&session.id).await.unwrap();
+        let mut model = ModelConfig::new_or_fail("gpt-5.4-mini");
+        // A paid hold is sized from both limits; neither resolves from the
+        // registry under this fixture's isolated path root.
+        model.context_limit = Some(400_000);
+        model.max_tokens = Some(8192);
+        let provider = Arc::new(crate::providers::openai::OpenAiProvider::new(
+            crate::providers::api_client::ApiClient::new(
+                server.uri(),
+                crate::providers::api_client::AuthMethod::NoAuth,
+            )
+            .unwrap(),
+            model,
+        ));
+        agent.update_provider(provider, &session.id).await.unwrap();
+        agent.after_turn_manager = crate::after_turn::AfterTurnManager::new();
+
+        let log = CapturedAgentLog::default();
+        let writer = log.clone();
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(move || writer.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::INFO)
+                .finish(),
+        );
+        let mut reply = agent
+            .reply(
+                Message::user().with_text("Say something."),
+                crate::agents::SessionConfig {
+                    id: session.id.clone(),
+                    schedule_id: None,
+                    max_turns: Some(3),
+                    retry_config: None,
+                },
+                Some(tokio_util::sync::CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        // What the loop said goes into the failure output with the log: a
+        // refusal before dispatch is a message, not an error.
+        let mut said = String::new();
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while let Some(event) = reply.next().await {
+                if let crate::agents::AgentEvent::Message(message) = event.unwrap() {
+                    said.push_str(&format!("reply: {}\n", message.as_concat_text()));
+                }
+            }
+        })
+        .await
+        .expect("the reply loop must finish");
+        drop(reply);
+
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        let log = format!("{said}{log}");
+        InBandReplyRun {
+            _directory: directory,
+            manager,
+            session_id: session.id,
+            requests: served.load(Ordering::SeqCst),
+            log,
+        }
+    }
+
+    async fn reservation_rows(run: &InBandReplyRun) -> Vec<(String, String)> {
+        let pool = run.manager.pool_clone().await.unwrap();
+        sqlx::query_as(
+            "SELECT invocation_id, state FROM cost_reservations
+             WHERE session_id = ? ORDER BY rowid",
+        )
+        .bind(&run.session_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    }
+
+    async fn ledger_call_ids(run: &InBandReplyRun) -> Vec<String> {
+        let pool = run.manager.pool_clone().await.unwrap();
+        sqlx::query_scalar("SELECT call_id FROM cost_ledger WHERE session_id = ?")
+            .bind(&run.session_id)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    }
+
+    /// 2026-09-28: seven in-band TPM refusals left seven ~$0.45 holds
+    /// `unknown` and gated a task that had spent $0.47. Driven end to end:
+    /// real reply loop, real OpenAI adapter and retry seam, real rows.
+    #[tokio::test]
+    async fn an_in_band_rate_limit_as_the_first_frame_releases_its_hold_and_the_retry_settles() {
+        let run = reply_against_sse_bodies(vec![
+            sse_body(&[sse_created("resp_refused"), sse_tpm_rejection()]),
+            sse_body(&[
+                sse_created("resp_retry"),
+                sse_delta("Recovered."),
+                sse_completed(),
+            ]),
+        ])
+        .await;
+        assert_eq!(run.requests, 2, "{}", run.log);
+        let rows = reservation_rows(&run).await;
+        let states: Vec<&str> = rows.iter().map(|(_, state)| state.as_str()).collect();
+        assert_eq!(states, ["released", "settled"], "{}", run.log);
+        assert_eq!(ledger_call_ids(&run).await, vec![rows[1].0.clone()]);
+        assert!(
+            run.log
+                .contains("in_band_rate_rejection_before_first_frame"),
+            "{}",
+            run.log
+        );
+    }
+
+    /// Control: the same refusal after an output frame keeps its hold.
+    #[tokio::test]
+    async fn an_in_band_rate_limit_after_an_output_frame_keeps_its_hold_unknown() {
+        let run = reply_against_sse_bodies(vec![sse_body(&[
+            sse_created("resp_partial"),
+            sse_delta("Partial"),
+            sse_tpm_rejection(),
+        ])])
+        .await;
+        assert!(run.requests >= 1, "{}", run.log);
+        let rows = reservation_rows(&run).await;
+        assert!(!rows.is_empty(), "{}", run.log);
+        assert!(
+            rows.iter().all(|(_, state)| state == "unknown"),
+            "{rows:?}\n{}",
+            run.log
+        );
+        assert!(ledger_call_ids(&run).await.is_empty());
+        assert!(
+            !run.log
+                .contains("in_band_rate_rejection_before_first_frame"),
+            "{}",
+            run.log
+        );
     }
 
     /// A mock whose provider name is settable, so a test can actually switch
@@ -3476,6 +4632,29 @@ mod tests {
                 ProviderUsage::new("claude-haiku-4-5".to_string(), self.usage),
             ))
         }
+
+        // Exercise the same physical-attempt audit as real adapters so an
+        // authoritative successful fixture can legitimately settle its hold.
+        async fn complete(
+            &self,
+            model_config: &ModelConfig,
+            session_id: &str,
+            system: &str,
+            messages: &[Message],
+            tools: &[Tool],
+        ) -> Result<(Message, ProviderUsage), ProviderError> {
+            use crate::providers::{ProviderRetry, RetryConfig};
+            self.with_retry_config(
+                || async {
+                    let stream = self
+                        .stream(model_config, session_id, system, messages, tools)
+                        .await?;
+                    crate::providers::base::collect_stream(stream).await
+                },
+                RetryConfig::new(0, 1, 2.0, 1),
+            )
+            .await
+        }
     }
 
     /// Records the model selected for every physical attempt. The first fast
@@ -3486,6 +4665,7 @@ mod tests {
         calls: Arc<AtomicUsize>,
         selected_models: Arc<Mutex<Vec<String>>>,
         model_config: ModelConfig,
+        stop_marker_on_first_attempt: bool,
     }
 
     impl LocalFastFallbackProvider {
@@ -3505,7 +4685,14 @@ mod tests {
                     })),
                     ..ModelConfig::default()
                 },
+                stop_marker_on_first_attempt: false,
             }
+        }
+
+        fn stopping_on_first_attempt() -> Self {
+            let mut provider = Self::new();
+            provider.stop_marker_on_first_attempt = true;
+            provider
         }
     }
 
@@ -3536,9 +4723,12 @@ mod tests {
                 .unwrap()
                 .push(model_config.model_name.clone());
             if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                return Err(ProviderError::RequestFailed(
-                    "fast local fixture dispatch failed".to_string(),
-                ));
+                let message = if self.stop_marker_on_first_attempt {
+                    "SPEND_GOVERNOR_STOP: aggregate ceiling reached"
+                } else {
+                    "fast local fixture dispatch failed"
+                };
+                return Err(ProviderError::RequestFailed(message.to_string()));
             }
             Ok(stream_from_single_message(
                 Message::assistant().with_text("regular summary"),
@@ -3619,6 +4809,205 @@ mod tests {
             provenance: CallProvenance::default(),
         };
         (directory, manager, session, completion)
+    }
+
+    #[tokio::test]
+    async fn shared_governor_paid_settlement_consumes_cap_and_blocks_paid_then_free_fallback() {
+        use crate::cost_router::spend_governor;
+
+        let directory = TempDir::new().unwrap();
+        let db = directory.path().join("settlement-consumes-cap.sqlite3");
+        let db_path = db.to_str().unwrap();
+        // Lock the environment before building the fixture: `ModelConfig::new`
+        // reads GOOSE_MAX_TOKENS and GOOSE_CONTEXT_LIMIT, which other tests set
+        // under this lock (`model::tests` sets invalid values on purpose). The
+        // run ceiling is set below, once the cap is known.
+        let _env = env_lock::lock_env([
+            (spend_governor::DB_ENV, Some(db_path)),
+            (spend_governor::SCOPE_ENV, Some("settled-call-scope")),
+            (spend_governor::RUN_ID_ENV, Some("settled-call-run")),
+            (spend_governor::RUN_CEILING_ENV, None),
+            (spend_governor::AGGREGATE_CEILING_ENV, None),
+            (spend_governor::PROVIDER_CEILINGS_ENV, None),
+            (
+                crate::cost_router::reservation::RESERVE_ATTEMPTS_ENV,
+                Some("1"),
+            ),
+            // This test is about the WHOLE-WINDOW shared hold (the cap below
+            // is sized to exactly one such bound). Since 2026-10-27 the shared
+            // governor plans with the counted prompt by default, under which
+            // the second call's hold is tiny and fits; pin the legacy sizing.
+            (
+                crate::cost_router::reservation::SHARED_RESERVE_PROMPT_ENV,
+                Some("window"),
+            ),
+        ]);
+
+        // Size the cap to exactly one shared worst-case reservation plus a
+        // tiny settlement cushion. The real measured fake usage is larger than
+        // that cushion, so a second reservation must fail after the first call
+        // settles, even though the first call used far less than its hold.
+        let mut paid = FastAccountingProvider::paid(Usage {
+            input_tokens: Some(12),
+            output_tokens: Some(5),
+            total_tokens: Some(17),
+            cache_write_input_tokens: Some(0),
+            ..Usage::default()
+        });
+        paid.model_config = ModelConfig::new("claude-haiku-4.5")
+            .unwrap()
+            .with_canonical_limits("anthropic");
+        let canonical_context = crate::providers::canonical::maybe_get_canonical_model(
+            "anthropic",
+            &paid.model_config.model_name,
+        )
+        .map(|canonical| canonical.limit.context)
+        .filter(|context| *context > 0)
+        .expect("fixture model must have authoritative canonical context");
+        let strict_model = shared_governor_bound_model_config(
+            paid.model_config.clone(),
+            Some(canonical_context),
+            true,
+        )
+        .unwrap();
+        // The env above pins the production helper to one attempt; compute
+        // the matching bound without depending on ambient process env.
+        let reserved_attempts = 1;
+        let one_call_bound = crate::cost_router::reservation::plan_reservation_bound_for_prompt(
+            "anthropic",
+            &strict_model.model_name,
+            paid.cost_tier(),
+            &strict_model,
+            reserved_attempts,
+            None,
+        )
+        .unwrap()
+        .expect("paid fixture must have a priced reservation");
+        let cap = one_call_bound.amount_usd + 0.0000001;
+        // Still under the lock, which restores this variable on drop.
+        std::env::set_var(spend_governor::RUN_CEILING_ENV, format!("{cap:.17}"));
+        let _governor_env = spend_governor::EnvScopeForTest::enter();
+
+        let paid_calls = Arc::clone(&paid.calls);
+        let paid = Arc::new(paid);
+        let (_directory, manager, session, completion) =
+            fast_accounting_fixture(paid.clone(), true).await;
+        crate::context_mgmt::AccountedFastCompletion::complete_fast(
+            &completion,
+            "summarize",
+            &[Message::user().with_text("hello")],
+            &[],
+        )
+        .await
+        .expect("the first paid-shaped call fits and settles");
+        assert_eq!(paid_calls.load(Ordering::SeqCst), 1);
+
+        let pool = manager.pool_clone().await.unwrap();
+        let (invocation_id, reservation_state): (String, String) = sqlx::query_as(
+            "SELECT invocation_id,state FROM cost_reservations WHERE session_id=? ORDER BY rowid LIMIT 1",
+        )
+        .bind(&session.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(reservation_state, "settled");
+        let (ledger_call_id, task_id, ledger_cost, estimated): (String, Option<String>, f64, bool) =
+            sqlx::query_as(
+                "SELECT call_id,task_id,cost_usd,is_estimated FROM cost_ledger WHERE session_id=?",
+            )
+            .bind(&session.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            ledger_call_id, invocation_id,
+            "ledger must join the reservation"
+        );
+        assert_eq!(
+            task_id.as_deref(),
+            budget_task_id(&session.extension_data).as_deref()
+        );
+        assert!(
+            !estimated,
+            "fixture supplies authoritative usage and cache-write split"
+        );
+        assert!(
+            ledger_cost > 0.0000001,
+            "settled usage must consume cap headroom"
+        );
+
+        // Reopen the durable governor ledger independently of the session DB.
+        let governor_db = rusqlite::Connection::open(&db).unwrap();
+        let (shared_state, shared_cost): (String, f64) = governor_db
+            .query_row(
+                "SELECT state,settled_usd FROM spend_governor_invocations
+                 WHERE invocation_id=?1 AND scope_id='settled-call-scope' AND run_id='settled-call-run'",
+                [&invocation_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(shared_state, "settled");
+        assert!((shared_cost - ledger_cost).abs() < 1e-12);
+        drop(governor_db);
+
+        let second = crate::context_mgmt::AccountedFastCompletion::complete_fast(
+            &completion,
+            "summarize again",
+            &[Message::user().with_text("second request")],
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            second.to_string().contains("SPEND_GOVERNOR_STOP:"),
+            "{second}"
+        );
+        assert_eq!(
+            paid_calls.load(Ordering::SeqCst),
+            1,
+            "refused paid call never dispatches"
+        );
+        assert!(spend_governor::open_from_env()
+            .unwrap()
+            .unwrap()
+            .ensure_run_active()
+            .is_err());
+
+        let free = LocalFastFallbackProvider::new();
+        let free_calls = Arc::clone(&free.calls);
+        let (_free_directory, _free_manager, _free_session, free_completion) =
+            fast_accounting_fixture(Arc::new(free), false).await;
+        let fallback = crate::context_mgmt::AccountedFastCompletion::complete_fast(
+            &free_completion,
+            "free fallback",
+            &[Message::user().with_text("local fallback")],
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            fallback.to_string().contains("SPEND_GOVERNOR_STOP:"),
+            "{fallback}"
+        );
+        assert_eq!(
+            free_calls.load(Ordering::SeqCst),
+            0,
+            "terminal run stop blocks fallback"
+        );
+
+        // The stopped run retains the first successful charge; the refused
+        // second call does not replace or erase its settlement.
+        let final_db = rusqlite::Connection::open(&db).unwrap();
+        let (settled_count, final_cost): (i64, f64) = final_db
+            .query_row(
+                "SELECT COUNT(*),COALESCE(SUM(settled_usd),0) FROM spend_governor_invocations
+                 WHERE scope_id='settled-call-scope' AND run_id='settled-call-run' AND state='settled'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(settled_count, 1);
+        assert!((final_cost - ledger_cost).abs() < 1e-12);
     }
 
     #[tokio::test]
@@ -3778,6 +5167,7 @@ mod tests {
             Some(&invocation),
             Some("reply-attribution"),
             CallOutcome::default(),
+            false,
         )
         .await
         .expect("authoritative terminal usage should settle the hold");
@@ -4146,6 +5536,17 @@ mod tests {
     /// the `gate_grant_minted` assertion below would not compile against it.
     #[tokio::test]
     async fn session_scoped_gate_grant_authorizes_a_retry_under_the_same_invocation_id() {
+        // Isolate from the process-wide shared-governor env that locked
+        // sibling tests set; an unlocked reader would otherwise reserve against
+        // (and latch) their governor run.
+        let _env = env_lock::lock_env([
+            (crate::cost_router::spend_governor::DB_ENV, None::<&str>),
+            (crate::cost_router::spend_governor::SCOPE_ENV, None),
+            (crate::cost_router::spend_governor::RUN_ID_ENV, None),
+            (crate::cost_router::spend_governor::RUN_CEILING_ENV, None),
+            (crate::cost_router::spend_governor::AGGREGATE_CEILING_ENV, None),
+            (crate::cost_router::spend_governor::PROVIDER_CEILINGS_ENV, None),
+        ]);
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
         let (_directory, manager, session, _completion) =
             fast_accounting_fixture(fixture.clone(), true).await;
@@ -4869,6 +6270,113 @@ mod tests {
         );
     }
 
+    /// A free local provider that always succeeds and answers as the model it
+    /// was asked to serve, recording every model it was asked for.
+    struct EchoServedModelProvider {
+        selected_models: Arc<Mutex<Vec<String>>>,
+        model_config: ModelConfig,
+    }
+
+    impl EchoServedModelProvider {
+        fn new() -> Self {
+            Self {
+                selected_models: Arc::new(Mutex::new(Vec::new())),
+                model_config: ModelConfig {
+                    model_name: "picked-strong-model".to_string(),
+                    context_limit: Some(4_096),
+                    max_tokens: Some(128),
+                    fast_model_config: Some(Box::new(ModelConfig {
+                        model_name: "provider-small-model".to_string(),
+                        context_limit: Some(4_096),
+                        max_tokens: Some(128),
+                        ..ModelConfig::default()
+                    })),
+                    ..ModelConfig::default()
+                },
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Provider for EchoServedModelProvider {
+        fn get_name(&self) -> &str {
+            "local-fixture"
+        }
+
+        fn cost_tier(&self) -> CostTier {
+            CostTier::LocalFree
+        }
+
+        fn get_model_config(&self) -> ModelConfig {
+            self.model_config.clone()
+        }
+
+        async fn stream(
+            &self,
+            model_config: &ModelConfig,
+            _session_id: &str,
+            _system: &str,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> Result<MessageStream, ProviderError> {
+            self.selected_models
+                .lock()
+                .unwrap()
+                .push(model_config.model_name.clone());
+            Ok(stream_from_single_message(
+                Message::assistant().with_text("ok"),
+                ProviderUsage::new(
+                    model_config.model_name.clone(),
+                    Usage {
+                        input_tokens: Some(8),
+                        output_tokens: Some(3),
+                        total_tokens: Some(11),
+                        ..Usage::default()
+                    },
+                ),
+            ))
+        }
+    }
+
+    async fn run_with_policy(policy: FastModelPolicy) -> (Vec<String>, String) {
+        let fixture = EchoServedModelProvider::new();
+        let selected_models = Arc::clone(&fixture.selected_models);
+        let provider: Arc<dyn Provider> = Arc::new(fixture);
+        let (_directory, manager, session, _completion) =
+            fast_accounting_fixture(Arc::clone(&provider), false).await;
+        let (_message, usage) = AccountedFastCompletion::complete_fast_accounted_with_purpose(
+            manager,
+            session,
+            provider,
+            "system",
+            &[Message::user().with_text("hello")],
+            &[],
+            false,
+            CallPurpose::Verification,
+            policy,
+        )
+        .await
+        .unwrap();
+        let selected = selected_models.lock().unwrap().clone();
+        (selected, usage.model)
+    }
+
+    /// AD2: a call that names a model is served by that model.
+    #[tokio::test]
+    async fn ad_keep_requested_model_calls_the_regular_model() {
+        let (selected, served) = run_with_policy(FastModelPolicy::KeepRequestedModel).await;
+        assert_eq!(selected, ["picked-strong-model"]);
+        assert_eq!(served, "picked-strong-model");
+    }
+
+    /// AD2: class (a) callers keep today's behaviour, the provider's fast model.
+    #[tokio::test]
+    async fn ad_use_provider_fast_model_calls_the_fast_model() {
+        let (selected, served) = run_with_policy(FastModelPolicy::UseProviderFastModel).await;
+        assert_eq!(selected, ["provider-small-model"]);
+        assert_eq!(served, "provider-small-model");
+    }
+
     #[tokio::test]
     async fn accounted_fast_refuses_paid_dispatch_without_a_durable_task() {
         let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
@@ -4917,6 +6425,8 @@ mod tests {
         let calls = Arc::clone(&fixture.calls);
         let (_directory, manager, session, completion) =
             fast_accounting_fixture(Arc::new(fixture), true).await;
+        let log = CapturedReservationLog::default();
+        let _subscriber = tracing::subscriber::set_default(reservation_log_subscriber(&log));
 
         assert!(crate::context_mgmt::AccountedFastCompletion::complete_fast(
             &completion,
@@ -4936,6 +6446,21 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(unknown, 1);
+        let (reservation_id, invocation_id): (String, String) = sqlx::query_as(
+            "SELECT reservation_id, invocation_id FROM cost_reservations WHERE session_id = ?",
+        )
+        .bind(&session.id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let event = log.text();
+        let event = event.lines().find(|line| line.contains("complete_fast_unknown_requested"))
+            .expect("unknown transition has a diagnostic event");
+        assert!(event.contains("cause=\"missing_usage\""), "{event}");
+        assert!(event.contains(&reservation_id), "{event}");
+        assert!(event.contains(&invocation_id), "{event}");
+        assert!(event.contains("from_drop=false"), "{event}");
+        assert!(!event.contains("hello") && !event.contains("fixture dispatch failed"), "{event}");
     }
 
     #[tokio::test]
@@ -4950,15 +6475,25 @@ mod tests {
         let calls = Arc::clone(&fixture.calls);
         let (_directory, manager, session, completion) =
             fast_accounting_fixture(Arc::new(fixture), true).await;
+        let log = CapturedReservationLog::default();
+        let _subscriber = tracing::subscriber::set_default(reservation_log_subscriber(&log));
 
-        assert!(crate::context_mgmt::AccountedFastCompletion::complete_fast(
+        let error = crate::context_mgmt::AccountedFastCompletion::complete_fast(
             &completion,
             "summarize",
             &[Message::user().with_text("hello")],
             &[],
         )
         .await
-        .is_err());
+        .unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref::<ProviderError>(),
+                Some(ProviderError::RequestFailed(message)) if message == "fixture dispatch failed"
+            ),
+            "typed provider error must survive paid settlement context: {error:#}"
+        );
+        assert!(error.to_string().contains("fixture dispatch failed"), "{error}");
 
         // A paid fast error may have reached the remote provider. The full
         // model is deliberately not a second unauthorized physical attempt.
@@ -4972,6 +6507,377 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(unknown, 1);
+        let (reservation_id, invocation_id): (String, String) = sqlx::query_as(
+            "SELECT reservation_id, invocation_id FROM cost_reservations WHERE session_id = ?",
+        )
+        .bind(&session.id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let event = log.text();
+        let event = event.lines().find(|line| line.contains("complete_fast_unknown_requested"))
+            .expect("unknown transition has a diagnostic event");
+        assert!(event.contains("cause=\"provider_error\""), "{event}");
+        assert!(event.contains(&reservation_id), "{event}");
+        assert!(event.contains(&invocation_id), "{event}");
+        assert!(event.contains("from_drop=false"), "{event}");
+        assert!(!event.contains("hello") && !event.contains("fixture dispatch failed"), "{event}");
+    }
+
+    /// PX-C: with the shared governor configured, a paid pair whose price row
+    /// has input, output and cache-read rates but NO cache-write rate
+    /// (`deepseek/deepseek-chat`, from `published_prices.rs`) is authorized: the
+    /// hold is made, equals (context - output) x max(input, cache_read) plus
+    /// the capped output, and the run is not stopped.
+    #[tokio::test]
+    async fn strict_shared_governor_authorizes_a_priced_pair_without_a_cache_write_rate() {
+        use crate::cost_router::{reservation, spend_governor};
+
+        let provider = "deepseek";
+        let model = "deepseek-chat";
+        let pricing = crate::providers::canonical::maybe_get_pricing(provider, model)
+            .expect("fixture pair must be priced");
+        assert!(
+            pricing.cache_write.is_none(),
+            "fixture pair must carry no cache-write rate: {pricing:?}"
+        );
+        let input_rate = pricing.input.expect("input rate");
+        let output_rate = pricing.output.expect("output rate");
+        let cache_read_rate = pricing.cache_read.expect("cache-read rate");
+
+        let model_config = ModelConfig::new(model)
+            .unwrap()
+            .with_canonical_limits(provider);
+        let canonical_context =
+            crate::providers::canonical::maybe_get_canonical_model(provider, model)
+                .map(|canonical| canonical.limit.context)
+                .filter(|context| *context > 0)
+                .expect("fixture model must have authoritative canonical context");
+        let strict =
+            shared_governor_bound_model_config(model_config.clone(), Some(canonical_context), true)
+                .unwrap();
+        let context = strict.context_limit.expect("strict context");
+        let output = usize::try_from(strict.max_tokens.expect("model max output"))
+            .unwrap()
+            .min(reservation::output_reservation_cap(&strict));
+        let expected = ((context - output) as f64 / 1_000_000.0) * input_rate.max(cache_read_rate)
+            + (output as f64 / 1_000_000.0) * output_rate;
+
+        let directory = TempDir::new().unwrap();
+        let db = directory.path().join("no-cache-write-rate.sqlite3");
+        let _env = env_lock::lock_env([
+            (spend_governor::DB_ENV, Some(db.to_str().unwrap())),
+            (spend_governor::SCOPE_ENV, Some("no-cache-write-scope")),
+            (spend_governor::RUN_ID_ENV, Some("no-cache-write-run")),
+            (spend_governor::RUN_CEILING_ENV, Some("5")),
+            (spend_governor::AGGREGATE_CEILING_ENV, None),
+            (spend_governor::PROVIDER_CEILINGS_ENV, None),
+            (reservation::RESERVE_ATTEMPTS_ENV, Some("1")),
+        ]);
+        let _governor_env = crate::cost_router::spend_governor::EnvScopeForTest::enter();
+
+        let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
+        let (_directory, manager, session, _completion) =
+            fast_accounting_fixture(fixture, true).await;
+        let invocation_id = uuid::Uuid::new_v4().to_string();
+        let result = reserve_provider_invocation_for_model(
+            Arc::clone(&manager),
+            &session,
+            provider,
+            CostTier::PaidApi,
+            model_config,
+            1,
+            invocation_id.clone(),
+            None,
+            CallProvenance::default(),
+        )
+        .await;
+        let invocation = match result {
+            Ok(invocation) => invocation,
+            Err(error) => panic!("a priced pair must be authorized: {error}"),
+        };
+
+        assert!(invocation.reservation_id.is_some());
+        assert_eq!(invocation.attempts_reserved, Some(1));
+        assert_eq!(invocation.reserved_output_tokens, Some(output));
+        let pool = manager.storage().pool().await.unwrap();
+        let held: f64 =
+            sqlx::query_scalar("SELECT amount_usd FROM cost_reservations WHERE invocation_id = ?")
+                .bind(&invocation_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert!(held.is_finite() && held > 0.0, "{held}");
+        assert!(
+            (held - expected).abs() < 1e-9,
+            "hold {held} != (context - output) x max(input, cache_read) + output = {expected}"
+        );
+        assert!(spend_governor::open_from_env()
+            .unwrap()
+            .unwrap()
+            .ensure_run_active()
+            .is_ok());
+    }
+
+    /// PX-C: removing the cache-write refusal does not open the gate. A pair
+    /// with no registry row has no authoritative context capacity, so the
+    /// strict governor still refuses it as an operational stop before any
+    /// hold, and the shared run latch is stopped.
+    #[tokio::test]
+    async fn strict_shared_governor_still_refuses_an_unpriced_pair() {
+        use crate::cost_router::{reservation, spend_governor};
+
+        let directory = TempDir::new().unwrap();
+        let db = directory.path().join("unpriced-pair.sqlite3");
+        let _env = env_lock::lock_env([
+            (spend_governor::DB_ENV, Some(db.to_str().unwrap())),
+            (spend_governor::SCOPE_ENV, Some("unpriced-pair-scope")),
+            (spend_governor::RUN_ID_ENV, Some("unpriced-pair-run")),
+            (spend_governor::RUN_CEILING_ENV, Some("5")),
+            (spend_governor::AGGREGATE_CEILING_ENV, None),
+            (spend_governor::PROVIDER_CEILINGS_ENV, None),
+            (reservation::RESERVE_ATTEMPTS_ENV, Some("1")),
+        ]);
+        let _governor_env = crate::cost_router::spend_governor::EnvScopeForTest::enter();
+
+        let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
+        let (_directory, manager, session, _completion) =
+            fast_accounting_fixture(fixture, true).await;
+        let result = reserve_provider_invocation_for_model(
+            Arc::clone(&manager),
+            &session,
+            "deepseek",
+            CostTier::PaidApi,
+            ModelConfig::new("px-c-unregistered-model").unwrap(),
+            1,
+            uuid::Uuid::new_v4().to_string(),
+            None,
+            CallProvenance::default(),
+        )
+        .await;
+
+        let Err(ProviderAuthorizationFailure::OperationalStop { reason }) = result else {
+            panic!("an unregistered pair must be an operational stop");
+        };
+        assert!(
+            reason.contains("no authoritative canonical context capacity"),
+            "{reason}"
+        );
+        assert!(spend_governor::open_from_env()
+            .unwrap()
+            .unwrap()
+            .ensure_run_active()
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn shared_cap_refusal_stops_paid_dispatch_and_later_free_fallback() {
+        use crate::cost_router::spend_governor;
+        let directory = TempDir::new().unwrap();
+        let db = directory.path().join("run-stop.sqlite3");
+        let _env = env_lock::lock_env([
+            (spend_governor::DB_ENV, Some(db.to_str().unwrap())),
+            (spend_governor::SCOPE_ENV, Some("accounted-stop-scope")),
+            (spend_governor::RUN_ID_ENV, Some("accounted-stop-run")),
+            (spend_governor::RUN_CEILING_ENV, Some("1.0")),
+            (spend_governor::AGGREGATE_CEILING_ENV, None),
+            (spend_governor::PROVIDER_CEILINGS_ENV, None),
+        ]);
+        let _governor_env = crate::cost_router::spend_governor::EnvScopeForTest::enter();
+        // Real spend has used the ceiling, so this request fits on its own but
+        // not on top of what was spent: a cap refusal, which latches the run
+        // stop. (A request whose hold alone exceeds the ceiling is refused
+        // without a stop since 2026-10-31, r44-parity-c, so a near-zero
+        // ceiling no longer exercises this path.)
+        let governor = spend_governor::open_from_env().unwrap().unwrap();
+        governor
+            .reserve("prior-spend", "anthropic", "claude-haiku-4.5", 0.999, 1)
+            .unwrap();
+        governor
+            .finalize(
+                "prior-spend",
+                spend_governor::GovernorState::Settled,
+                Some(0.999),
+            )
+            .unwrap();
+        let mut paid = FastAccountingProvider::paid(Usage::default());
+        // Use the exact canonical identity so this exercises cap refusal,
+        // independently of alias-resolution or unverified-price stops.
+        paid.model_config = ModelConfig::new("claude-haiku-4.5")
+            .unwrap()
+            .with_canonical_limits("anthropic");
+        let paid_calls = Arc::clone(&paid.calls);
+        let (_paid_dir, manager, session, completion) =
+            fast_accounting_fixture(Arc::new(paid), true).await;
+        let error = crate::context_mgmt::AccountedFastCompletion::complete_fast(
+            &completion,
+            "summarize",
+            &[Message::user().with_text("hello")],
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("SPEND_GOVERNOR_STOP:"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("ceiling"), "{error}");
+        assert_eq!(paid_calls.load(Ordering::SeqCst), 0);
+        assert!(spend_governor::open_from_env()
+            .unwrap()
+            .unwrap()
+            .ensure_run_active()
+            .is_err());
+
+        let free = LocalFastFallbackProvider::new();
+        let free_calls = Arc::clone(&free.calls);
+        let (_free_dir, _free_manager, _free_session, free_completion) =
+            fast_accounting_fixture(Arc::new(free), false).await;
+        let followup = crate::context_mgmt::AccountedFastCompletion::complete_fast(
+            &free_completion,
+            "summarize",
+            &[Message::user().with_text("hello")],
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            followup.to_string().contains("SPEND_GOVERNOR_STOP:"),
+            "{followup}"
+        );
+        assert_eq!(free_calls.load(Ordering::SeqCst), 0);
+        // Refusal was before transport, so the session reservation is released
+        // and neither a fake charge nor an unknown remote effect is invented.
+        let pool = manager.storage().pool().await.unwrap();
+        let held: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM cost_reservations WHERE session_id=? AND state IN ('held','unknown')",
+        ).bind(&session.id).fetch_one(pool).await.unwrap();
+        assert_eq!(held, 0);
+    }
+
+    /// r54 (2026-11-11): the same cap refusal inside `optional_call` (the
+    /// review gate's reviewer) refuses that call only. Nothing is sent, the
+    /// local hold taken before the governor check is released, the error
+    /// carries the optional-call marker instead of the stop marker, the run is
+    /// not stopped, and the worker's next reservation is authorized. A
+    /// worker's own refusal still stops the run.
+    #[tokio::test]
+    async fn shared_cap_refusal_of_an_optional_call_refuses_that_call_only() {
+        use crate::cost_router::spend_governor;
+        let directory = TempDir::new().unwrap();
+        let db = directory.path().join("optional-call.sqlite3");
+        let _env = env_lock::lock_env([
+            (spend_governor::DB_ENV, Some(db.to_str().unwrap())),
+            (spend_governor::SCOPE_ENV, Some("optional-call-scope")),
+            (spend_governor::RUN_ID_ENV, Some("optional-call-run")),
+            (spend_governor::RUN_CEILING_ENV, None),
+            (spend_governor::AGGREGATE_CEILING_ENV, None),
+            (
+                spend_governor::PROVIDER_CEILINGS_ENV,
+                Some(r#"{"anthropic": 1.0, "deepseek": 2.0}"#),
+            ),
+        ]);
+        let _governor_env = spend_governor::EnvScopeForTest::enter();
+        let governor = spend_governor::open_from_env().unwrap().unwrap();
+        governor
+            .reserve("prior-spend", "anthropic", "claude-haiku-4.5", 0.999, 1)
+            .unwrap();
+        governor
+            .finalize(
+                "prior-spend",
+                spend_governor::GovernorState::Settled,
+                Some(0.999),
+            )
+            .unwrap();
+        let mut paid = FastAccountingProvider::paid(Usage::default());
+        paid.model_config = ModelConfig::new("claude-haiku-4.5")
+            .unwrap()
+            .with_canonical_limits("anthropic");
+        let paid_calls = Arc::clone(&paid.calls);
+        let (_paid_dir, manager, session, completion) =
+            fast_accounting_fixture(Arc::new(paid), true).await;
+
+        let error = spend_governor::optional_call(
+            crate::context_mgmt::AccountedFastCompletion::complete_fast(
+                &completion,
+                "review",
+                &[Message::user().with_text("hello")],
+                &[],
+            ),
+        )
+        .await
+        .unwrap_err();
+        let text = error.to_string();
+        assert!(spend_governor::is_optional_call_refusal(&text), "{text}");
+        assert!(!is_shared_spend_governor_stop(&error), "{text}");
+        assert!(text.contains("provider ceiling $1.0000"), "{text}");
+        assert_eq!(paid_calls.load(Ordering::SeqCst), 0);
+        governor
+            .ensure_run_active()
+            .expect("an optional call's refusal must not stop the run");
+        let pool = manager.storage().pool().await.unwrap();
+        let states: Vec<String> =
+            sqlx::query_scalar("SELECT state FROM cost_reservations WHERE session_id=?")
+                .bind(&session.id)
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        assert_eq!(states, ["released"]);
+
+        let worker = reserve_provider_invocation_for_model(
+            Arc::clone(&manager),
+            &session,
+            "deepseek",
+            CostTier::PaidApi,
+            ModelConfig::new("deepseek-chat")
+                .unwrap()
+                .with_canonical_limits("deepseek"),
+            1,
+            uuid::Uuid::new_v4().to_string(),
+            None,
+            CallProvenance::default(),
+        )
+        .await;
+        if let Err(error) = worker {
+            panic!("the worker's next call must be authorized: {error}");
+        }
+
+        let worker_error = crate::context_mgmt::AccountedFastCompletion::complete_fast(
+            &completion,
+            "summarize",
+            &[Message::user().with_text("hello")],
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            is_shared_spend_governor_stop(&worker_error),
+            "{worker_error}"
+        );
+        assert_eq!(paid_calls.load(Ordering::SeqCst), 0);
+        assert!(governor.ensure_run_active().is_err());
+    }
+
+    #[tokio::test]
+    async fn shared_spend_marker_survives_accounted_local_failure_and_blocks_fallback() {
+        let fixture = LocalFastFallbackProvider::stopping_on_first_attempt();
+        let calls = Arc::clone(&fixture.calls);
+        let selected_models = Arc::clone(&fixture.selected_models);
+        let (_directory, _manager, _session, completion) =
+            fast_accounting_fixture(Arc::new(fixture), false).await;
+
+        let error = crate::context_mgmt::AccountedFastCompletion::complete_fast(
+            &completion,
+            "summarize",
+            &[Message::user().with_text("hello")],
+            &[],
+        )
+        .await
+        .unwrap_err();
+
+        assert!(is_shared_spend_governor_stop(&error), "{error:#}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(selected_models.lock().unwrap().as_slice(), ["fast-local-model"]);
     }
 
     #[tokio::test]
@@ -5137,6 +7043,54 @@ mod tests {
             .with_ansi(false)
             .with_max_level(tracing::Level::INFO)
             .finish()
+    }
+
+    #[tokio::test]
+    async fn fast_unknown_drop_diagnostics_keep_the_original_cause_without_a_runtime() {
+        let directory = TempDir::new().unwrap();
+        let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+        // SQLx needs a runtime to construct the manager. Keep its owning Arc
+        // here while exercising Drop on a plain thread with no Tokio context.
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert!(tokio::runtime::Handle::try_current().is_err());
+                for (cause, label) in [
+                    (FastUnknownCause::CancelledOrDropped, "cancelled_or_dropped"),
+                    (FastUnknownCause::ProviderError, "provider_error"),
+                    (FastUnknownCause::MissingUsage, "missing_usage"),
+                    (FastUnknownCause::SettlementFailure, "settlement_failure"),
+                    (FastUnknownCause::NotSentReleaseFailure, "not_sent_release_failure"),
+                ] {
+                    let log = CapturedReservationLog::default();
+                    let _subscriber = tracing::subscriber::set_default(reservation_log_subscriber(&log));
+                    let mut guard = FastReservationUnknownGuard::new(
+                        Arc::clone(&manager),
+                        Some("reservation-fixture".to_string()),
+                        "invocation-fixture".to_string(),
+                    );
+                    guard.unknown_cause = cause;
+                    // Without a runtime cleanup cannot spawn, but the correlation
+                    // still survives and the event does not claim a successful write.
+                    drop(guard);
+                    let text = log.text();
+                    assert!(text.contains("complete_fast_unknown_requested"), "{text}");
+                    assert!(text.contains(&format!("cause=\"{label}\"")), "{text}");
+                    assert!(text.contains("reservation-fixture"), "{text}");
+                    assert!(text.contains("invocation-fixture"), "{text}");
+                    assert!(text.contains("from_drop=true"), "{text}");
+                }
+                let log = CapturedReservationLog::default();
+                let _subscriber = tracing::subscriber::set_default(reservation_log_subscriber(&log));
+                let mut guard = FastReservationUnknownGuard::new(
+                    Arc::clone(&manager),
+                    Some("settled-reservation".to_string()),
+                    "settled-invocation".to_string(),
+                );
+                guard.disarm();
+                drop(guard);
+                assert!(log.text().is_empty(), "a settled call must not log unknown");
+            }).join().unwrap();
+        });
     }
 
     // 2026-09-19: QA could not confirm the prompt-sized hold in the live app
@@ -5681,6 +7635,13 @@ mod tests {
         assert!(!is_local_provider("anthropic"));
     }
 
+    #[test]
+    fn ollama_cloud_is_billed_as_paid_not_local() {
+        assert!(!is_local_provider("ollama_cloud"));
+        assert!(!is_local_provider("Ollama_Cloud"));
+        assert!(is_local_provider("ollama"));
+    }
+
     #[tokio::test]
     async fn prepare_tools_returns_sorted_tools_including_frontend() -> anyhow::Result<()> {
         let agent = crate::agents::Agent::new();
@@ -6137,6 +8098,17 @@ mod tests {
     /// It does not run a streamed turn.
     #[tokio::test]
     async fn the_reported_first_call_is_granted_under_the_ceiling_that_refused_it() {
+        // Isolate from the process-wide shared-governor env that locked
+        // sibling tests set; an unlocked reader would otherwise reserve against
+        // (and latch) their governor run.
+        let _env = env_lock::lock_env([
+            (crate::cost_router::spend_governor::DB_ENV, None::<&str>),
+            (crate::cost_router::spend_governor::SCOPE_ENV, None),
+            (crate::cost_router::spend_governor::RUN_ID_ENV, None),
+            (crate::cost_router::spend_governor::RUN_CEILING_ENV, None),
+            (crate::cost_router::spend_governor::AGGREGATE_CEILING_ENV, None),
+            (crate::cost_router::spend_governor::PROVIDER_CEILINGS_ENV, None),
+        ]);
         let directory = TempDir::new().unwrap();
         let manager = SessionManager::new(directory.path().to_path_buf());
         let session = manager
@@ -6315,5 +8287,123 @@ mod tests {
         assert!(counted_prompt_tokens(&["system"], &text_only, &[])
             .await
             .is_some());
+    }
+
+    fn local_pinned_fixture() -> LocalFastFallbackProvider {
+        let fixture = LocalFastFallbackProvider::new();
+        // The fixture fails its very first call; the pinned fixture is the one
+        // that must succeed on its first, so burn the failing slot.
+        fixture.calls.fetch_add(1, Ordering::SeqCst);
+        fixture
+    }
+
+    /// Pin unset: context maintenance runs on the worker provider's FAST model,
+    /// exactly as before the pin existed.
+    #[tokio::test]
+    async fn compaction_unset_pin_uses_the_worker_providers_fast_model() {
+        let worker = LocalFastFallbackProvider::new();
+        let worker_models = Arc::clone(&worker.selected_models);
+        let (_directory, manager, session, _completion) =
+            fast_accounting_fixture(Arc::new(LocalFastFallbackProvider::new()), false).await;
+
+        let completion = select_compaction_completion(
+            Arc::clone(&manager),
+            &session,
+            Arc::new(worker),
+            true,
+            Ok(None),
+        );
+        completion
+            .complete_fast("summarize", &[Message::user().with_text("hello")], &[])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            worker_models.lock().unwrap().first().map(String::as_str),
+            Some("fast-local-model")
+        );
+    }
+
+    /// Pin set: the call goes to the pinned provider at exactly its configured
+    /// model, the worker provider is never touched, and the ledger row keeps
+    /// `context_maintenance`.
+    #[tokio::test]
+    async fn compaction_pin_routes_to_the_pinned_provider_and_model() {
+        let worker = LocalFastFallbackProvider::new();
+        let worker_calls = Arc::clone(&worker.calls);
+        let pinned = local_pinned_fixture();
+        let pinned_models = Arc::clone(&pinned.selected_models);
+        let (_directory, manager, session, _completion) =
+            fast_accounting_fixture(Arc::new(LocalFastFallbackProvider::new()), false).await;
+
+        let completion = select_compaction_completion(
+            Arc::clone(&manager),
+            &session,
+            Arc::new(worker),
+            true,
+            Ok(Some(Arc::new(pinned))),
+        );
+        completion
+            .complete_fast("summarize", &[Message::user().with_text("hello")], &[])
+            .await
+            .unwrap();
+
+        assert_eq!(worker_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            pinned_models.lock().unwrap().as_slice(),
+            ["full-local-model"]
+        );
+        let pool = manager.storage().pool().await.unwrap();
+        let purpose: Option<String> = sqlx::query_scalar(
+            "SELECT call_purpose FROM cost_ledger WHERE session_id = ? AND model = 'full-local-model'",
+        )
+        .bind(&session.id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(purpose.as_deref(), Some("context_maintenance"));
+    }
+
+    /// An invalid pin fails closed: the call errors and NOTHING is dispatched
+    /// to the worker provider.
+    #[tokio::test]
+    async fn compaction_invalid_pin_fails_closed_without_dispatch() {
+        let worker = LocalFastFallbackProvider::new();
+        let worker_calls = Arc::clone(&worker.calls);
+        let (_directory, manager, session, _completion) =
+            fast_accounting_fixture(Arc::new(LocalFastFallbackProvider::new()), false).await;
+
+        let completion = select_compaction_completion(
+            Arc::clone(&manager),
+            &session,
+            Arc::new(worker),
+            true,
+            Err("provider nope is not configured".to_string()),
+        );
+        let result = completion
+            .complete_fast("summarize", &[Message::user().with_text("hello")], &[])
+            .await;
+
+        assert!(result.is_err());
+        assert_eq!(worker_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn pinned_compaction_provider_unset_is_none_and_bad_pins_error() {
+        use crate::cost_router::role_map::RoleModel;
+        assert!(matches!(
+            pinned_compaction_provider(Ok(None)).await,
+            Ok(None)
+        ));
+        assert!(pinned_compaction_provider(Err("half set".to_string()))
+            .await
+            .is_err());
+        // Unknown provider: construction fails, no fallback.
+        assert!(pinned_compaction_provider(Ok(Some(RoleModel {
+            provider: "no-such-provider-for-compaction".to_string(),
+            model: "some-model".to_string(),
+        })))
+        .await
+        .is_err());
     }
 }

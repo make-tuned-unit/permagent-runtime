@@ -5,6 +5,7 @@ use super::languages::{lang_for_ext, LangInfo};
 
 // ── Types ──────────────────────────────────────────────────────────────
 
+#[derive(Clone)]
 pub struct FileAnalysis {
     pub path: PathBuf,
     pub language: &'static str,
@@ -15,6 +16,7 @@ pub struct FileAnalysis {
     pub calls: Vec<Call>,
 }
 
+#[derive(Clone)]
 pub struct Symbol {
     pub name: String,
     pub line: usize,
@@ -22,11 +24,13 @@ pub struct Symbol {
     pub detail: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct Import {
     pub module: String,
     pub count: usize,
 }
 
+#[derive(Clone)]
 pub struct Call {
     pub caller: String,
     pub callee: String,

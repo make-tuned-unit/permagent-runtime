@@ -45,6 +45,8 @@
 //! - [`runner`] — the thin orchestration glue that ties the above together
 //!   against real subprocesses (behind traits, so the decision logic is tested
 //!   with mocks).
+//! - [`swe_live`] — the SWE-bench-Live adapter: Live dataset rows turned into
+//!   the same slice/task shape [`swebench`] materializes (X9a).
 //! - [`swebench`] — SWE-bench as a task source: a pinned slice
 //!   (`benchmarks/swe-arm-30.yaml`) materialized into ordinary task
 //!   directories, judged by applying the agent's diff inside the instance's
@@ -56,24 +58,43 @@
 //!   whose prose depends on pre-existing coordinator-visible state is
 //!   actually satisfiable.
 
+// The per-task report row is one large `json!` literal; the default macro
+// recursion limit (128) is too small for it.
+#![recursion_limit = "256"]
+
 pub mod ab;
+pub mod acceptance;
+pub mod balance;
+pub mod checkpoint_branches;
 pub mod cost;
+pub mod critic_replay;
 pub mod dispatch_inventory;
 mod evidence_validity;
 pub mod graduate;
 pub mod harness_log;
 pub mod invocation;
 pub mod iteration;
+pub mod landing;
 pub mod metrics;
+pub mod models;
 pub mod oracle;
 pub mod paired;
 pub mod program;
+pub mod provenance;
 pub mod provider_unavailable;
 pub mod qualification;
+pub mod rejudge;
+pub mod replay;
+pub mod replay_facts;
 pub mod report;
+pub mod run_manifest;
 pub mod runner;
 pub mod seed_state;
 pub mod selection;
+pub mod selector;
+pub mod selector_bench;
+pub mod shuffle;
+pub mod swe_live;
 pub mod swebench;
 pub mod task;
 pub mod tier;
@@ -112,13 +133,19 @@ pub use program::{
     ProgramNodeStatus, ProgramReopen, ProgramReopenError, ProgramTransition,
     ProgramTransitionError,
 };
+pub use provenance::{bin_sha256_best_effort, scan_run_logs, session_provenance};
 pub use qualification::{
     build_run_qualification_record, qualification_input_from_records, qualify, AreaEvidence,
     AreaRating, AreaScore, BinaryProvenance, QualificationInput, QualificationReport,
     QualificationRun, RunQualificationRecord, TaskQualificationEvidence, NINE_AREAS,
 };
+pub use run_manifest::{
+    build_manifest, load_expected_task_ids, manifest_to_json, merge_report_rows,
+    oracle_from_report_row, ManifestStatus, RunManifest,
+};
 pub use seed_state::{HarnessStateSeed, SeedGoal, SeedProject};
 pub use selection::SelectionCheck;
+pub use shuffle::shuffle_tasks;
 pub use task::{Task, TaskSpec};
 pub use tier::Tier;
 pub use tier0::{Tier0Report, Tier0Scenario};

@@ -48,7 +48,27 @@ use tracing::warn;
 /// meant to measure it. Lowered well under that floor; an explicit
 /// `PERMAGENT_HEADLESS_DRAIN_SECS` still overrides this for any run whose
 /// own timeout differs.
-pub(crate) const DEFAULT_HEADLESS_DRAIN_SECS: u64 = 240;
+///
+/// 2026-11-06 (H1, docs/qa/growth-actions-review-2026-11-06.md "Run log",
+/// GL-1 attempt 2; flow-tests-2026-11-06/SUMMARY.md "Real-work findings" 1):
+/// the 240 s floor above protected the eval, but the eval never reads this
+/// default — it ALWAYS sets `PERMAGENT_HEADLESS_DRAIN_SECS` explicitly
+/// (`permagent-eval`'s `headless_drain_secs`, harness_timeout − 60 s), and
+/// that path is unchanged. The only runs that read the default were real
+/// headless runs: a real task on the owner's repo was stopped at 240.7 s,
+/// twice, and reported "no candidate diff"; the same task needed 41 minutes.
+/// Unset now means "as long as a worker can legitimately run": an hour. It
+/// is a ceiling, not a wait — the drain returns as soon as every goal
+/// settles, and a worker ends on its own turn cap and provider stall limits.
+pub(crate) const DEFAULT_HEADLESS_DRAIN_SECS: u64 = 3600;
+
+/// The post-run drain cap for `handle_run_command`: the configured
+/// `PERMAGENT_HEADLESS_DRAIN_SECS` when set (the eval, a runner script, an
+/// operator — `0` still disables the wait), else
+/// [`DEFAULT_HEADLESS_DRAIN_SECS`]. Pure.
+pub(crate) fn resolve_headless_drain_secs(configured: Option<u64>) -> u64 {
+    configured.unwrap_or(DEFAULT_HEADLESS_DRAIN_SECS)
+}
 
 #[derive(Parser)]
 #[command(name = "permagent", author, version, display_name = "", about, long_about = None)]
@@ -61,18 +81,56 @@ pub struct Cli {
 mod worker_session_tests {
     use super::*;
 
-    /// Lane U / U3, the default value itself: pins the exact repair (600 →
-    /// 240) so a future edit cannot silently drift the default back above
-    /// the eval's measured harness_timeout floor.
+    /// 2026-11-06 (H1, growth-actions-review-2026-11-06 GL-1 attempt 2):
+    /// replaces Lane U / U3's "default < 400 s" pin. The eval never reads the
+    /// default (it always sets the variable — pinned below), so the default
+    /// is sized for real headless work: the 41-minute GL-1 task must fit.
     #[test]
-    fn default_headless_drain_secs_is_well_under_the_evals_harness_timeout_floor() {
-        assert_eq!(DEFAULT_HEADLESS_DRAIN_SECS, 240);
+    fn default_headless_drain_secs_fits_real_headless_work() {
+        assert_eq!(DEFAULT_HEADLESS_DRAIN_SECS, 3600);
         const {
             assert!(
-                DEFAULT_HEADLESS_DRAIN_SECS < 400,
-                "the default must stay under the eval's smallest measured harness_timeout (400.1s)"
+                DEFAULT_HEADLESS_DRAIN_SECS >= 41 * 60,
+                "the GL-1 real task took 41 minutes; the unset default must outlast it"
             );
         }
+    }
+
+    /// 2026-11-06 (H1): an explicit value — the eval's (e.g. 840), or `0` —
+    /// is used exactly as configured; only an unset variable gets the
+    /// default.
+    #[test]
+    fn headless_drain_secs_resolution_keeps_an_explicit_value() {
+        assert_eq!(resolve_headless_drain_secs(None), 3600);
+        assert_eq!(resolve_headless_drain_secs(Some(840)), 840);
+        assert_eq!(resolve_headless_drain_secs(Some(240)), 240);
+        assert_eq!(
+            resolve_headless_drain_secs(Some(0)),
+            0,
+            "0 still disables the wait"
+        );
+    }
+
+    /// 2026-11-06 (H1): the eval always passes the variable to its child, so
+    /// the new default can never reach a benchmark run. The in-repo bench
+    /// scripts that drive `permagent run` under an external subprocess
+    /// timeout (an uncatchable SIGKILL) must set it too, or the 3600 s default
+    /// outlasts that timeout and nothing parks or salvages (H1 repair round).
+    #[test]
+    fn the_eval_always_sets_the_headless_drain_variable() {
+        let runner = include_str!("../../permagent-eval/src/runner.rs");
+        assert!(runner.contains("\"PERMAGENT_HEADLESS_DRAIN_SECS\".to_string(),"));
+        let swe = include_str!("../../permagent-eval/src/swe_branch.rs");
+        assert!(swe.contains("\"PERMAGENT_HEADLESS_DRAIN_SECS\","));
+        let sweep = include_str!("../../../scripts/bench/model_defaults_sweep.py");
+        assert!(sweep.contains(
+            "env[\"PERMAGENT_HEADLESS_DRAIN_SECS\"] = str(max(task[\"harness_timeout\"] - 60, 0))"
+        ));
+        let polyglot = include_str!("../../../scripts/bench/polyglot_bench.py");
+        assert!(polyglot.contains(
+            "run_env[\"PERMAGENT_HEADLESS_DRAIN_SECS\"] = str(max(args.timeout - 60, 0))"
+        ));
+        assert!(polyglot.contains("env=run_env"));
     }
 
     #[tokio::test]
@@ -414,6 +472,28 @@ pub struct RunBehavior {
         hide = true
     )]
     pub scheduled_job_id: Option<String>,
+
+    /// G5b measurement only: resume a single-owner trajectory from a sealed
+    /// decision-boundary checkpoint directory
+    #[arg(
+        long = "resume-checkpoint",
+        value_name = "DIR",
+        requires = "branch",
+        conflicts_with_all = ["resume", "interactive"],
+        hide = true,
+        help = "Resume from a sealed checkpoint directory (measurement only; requires --branch)"
+    )]
+    pub resume_checkpoint: Option<PathBuf>,
+
+    /// G5b measurement only: the branch to run from the checkpoint
+    #[arg(
+        long = "branch",
+        value_name = "BRANCH",
+        requires = "resume_checkpoint",
+        hide = true,
+        help = "Branch to run from the checkpoint: stop | continue_same | continue_with:<provider>/<model> | fallback"
+    )]
+    pub branch: Option<String>,
 }
 
 async fn get_or_create_session_id(
@@ -861,6 +941,16 @@ enum ExportCommand {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Astra review 2026-10-07: deterministic bridge; no agent or model is created.
+    #[command(hide = true)]
+    EnvAudit {
+        #[arg(long)]
+        workspace: PathBuf,
+        #[arg(long)]
+        prompt_file: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Manage agent identity (name, tone, traits)
     #[command(about = "Manage agent identity", visible_alias = "a")]
     Agent {
@@ -873,6 +963,13 @@ enum Command {
     Worker {
         #[command(subcommand)]
         command: crate::commands::worker::WorkerCommand,
+    },
+
+    /// Discover new provider models
+    #[command(about = "Discover the latest models from your configured providers")]
+    Models {
+        #[command(subcommand)]
+        command: crate::commands::models::ModelsCommand,
     },
 
     /// Recommend best-fit models per workflow role (objective, no vendor bias)
@@ -1014,7 +1111,13 @@ enum Command {
     Projects,
 
     /// Execute commands from an instruction file
-    #[command(about = "Execute commands from an instruction file or stdin")]
+    #[command(
+        about = "Execute commands from an instruction file or stdin",
+        after_help = "Exit status: 0 success; 1 error (including any goal that failed, was \
+                      parked, or never ran); 2 usage error; 3 a coding-harness run that \
+                      finished with work awaiting your review (auto-land off) and nothing \
+                      failed."
+    )]
     Run {
         #[command(flatten)]
         input_opts: InputOptions,
@@ -1280,10 +1383,70 @@ pub struct InputConfig {
     pub additional_system_prompt: Option<String>,
 }
 
+#[cfg(test)]
+mod e4_env_audit_tests {
+    use super::*;
+
+    #[test]
+    fn e4_hidden_audit_bridge_parses_without_run_or_provider_options() {
+        let cli = Cli::try_parse_from([
+            "permagent",
+            "env-audit",
+            "--workspace",
+            "/tmp/work space",
+            "--prompt-file",
+            "/tmp/prompt",
+            "--out",
+            "/tmp/audit.json",
+        ])
+        .unwrap();
+        assert!(matches!(cli.command, Some(Command::EnvAudit { .. })));
+    }
+}
+
+#[cfg(test)]
+mod g5b_resume_flag_tests {
+    use super::*;
+
+    fn run_behavior(args: &[&str]) -> Result<RunBehavior, clap::Error> {
+        let mut argv = vec!["permagent", "run", "-t", "x"];
+        argv.extend_from_slice(args);
+        match Cli::try_parse_from(argv)?.command {
+            Some(Command::Run { run_behavior, .. }) => Ok(run_behavior),
+            _ => unreachable!("parsed a run command"),
+        }
+    }
+
+    #[test]
+    fn a_plain_run_carries_no_resume_request() {
+        let rb = run_behavior(&[]).unwrap();
+        assert!(rb.resume_checkpoint.is_none() && rb.branch.is_none());
+    }
+
+    #[test]
+    fn resume_checkpoint_and_branch_come_as_a_pair() {
+        let rb = run_behavior(&["--resume-checkpoint", "/tmp/c", "--branch", "stop"]).unwrap();
+        assert_eq!(rb.resume_checkpoint, Some(PathBuf::from("/tmp/c")));
+        assert_eq!(rb.branch.as_deref(), Some("stop"));
+        assert!(run_behavior(&["--resume-checkpoint", "/tmp/c"]).is_err());
+        assert!(run_behavior(&["--branch", "stop"]).is_err());
+        assert!(run_behavior(&[
+            "--resume-checkpoint",
+            "/tmp/c",
+            "--branch",
+            "stop",
+            "--resume"
+        ])
+        .is_err());
+    }
+}
+
 fn get_command_name(command: &Option<Command>) -> &'static str {
     match command {
+        Some(Command::EnvAudit { .. }) => "env-audit",
         Some(Command::Agent { .. }) => "agent",
         Some(Command::Worker { .. }) => "worker",
+        Some(Command::Models { .. }) => "models",
         Some(Command::Packs { .. }) => "packs",
         Some(Command::Configure {}) => "configure",
         Some(Command::Setup { .. }) => "setup",
@@ -1638,6 +1801,17 @@ async fn handle_run_command(
         return Ok(());
     };
 
+    // G5b (measurement only, default absent): validate the checkpoint and the
+    // branch and apply the branch's pins BEFORE any session is built, so a
+    // mismatched resume fails closed before it can dispatch anything.
+    if let Some(dir) = &run_behavior.resume_checkpoint {
+        permagent::agents::platform_extensions::checkpoint::prepare_branch_run(
+            dir,
+            run_behavior.branch.as_deref().unwrap_or_default(),
+        )
+        .map_err(anyhow::Error::msg)?;
+    }
+
     if let Some(Identifier {
         session_id: Some(_),
         ..
@@ -1729,6 +1903,10 @@ async fn handle_run_command(
 
         // Lane R22b-b: `begin_run()` moved above `build_session` — see the
         // comment there. Not called again here.
+        // 2026-11-06 (flow-tests area 3, B6): per-turn cost lines on stderr
+        // while the run is live; the total prints after the goal drain below,
+        // so worker/reviewer spend is in it.
+        let cost_reporter = session.start_headless_cost_reporter().await;
         let mut result = session.headless(contents).await;
 
         // Harness loop, Lane R18f (A17 analysis Class 4): `Rule5HonestFailureGuard`
@@ -1757,18 +1935,37 @@ async fn handle_run_command(
         // lowered well under that floor. `CliSession::drain_dispatched_goals`
         // additionally races the wait against a SIGTERM/SIGINT so a kill
         // during the drain still parks whatever is still running first.
-        let drain_cap_secs: u64 = Config::global()
-            .get_param("PERMAGENT_HEADLESS_DRAIN_SECS")
-            .unwrap_or(DEFAULT_HEADLESS_DRAIN_SECS);
+        // 2026-11-06 (H1): unset now means "as long as a worker can
+        // legitimately run" (`DEFAULT_HEADLESS_DRAIN_SECS`), not 240 s; an
+        // explicit value (the eval's) resolves exactly as before.
+        let drain_cap_secs: u64 = resolve_headless_drain_secs(
+            Config::global()
+                .get_param("PERMAGENT_HEADLESS_DRAIN_SECS")
+                .ok(),
+        );
         let drain_result = session
             .drain_dispatched_goals(std::time::Duration::from_secs(drain_cap_secs))
             .await;
         let goal_result = session.headless_goal_result(run_started_at).await;
         result = final_headless_result(result, drain_result, goal_result);
-        let succeeded = result.is_ok();
+        // A run the provider refused for billing or authentication (no
+        // fallback) is that, not a coordinator failure: it keeps its own
+        // outcome and exit code (`run_outcome::PROVIDER_REFUSED_EXIT_CODE`).
+        result = crate::session::run_outcome::with_provider_refusal(
+            result,
+            permagent::providers::refusal::terminal_refusal(),
+        );
+        // Work handed to a human is not a failed run: the lease and the
+        // completion log say "completed", and `main` exits with the distinct
+        // awaiting-review code (`crate::session::run_outcome`).
+        let succeeded = result.is_ok()
+            || crate::session::run_outcome::awaiting_review_exit_code(&result).is_some();
         if let Err(error) = permagent::session::run_timing::finish_to_sidecar(session.session_id())
         {
             tracing::debug!(%error, "failed to write eval run timing sidecar");
+        }
+        if let Some(reporter) = cost_reporter {
+            reporter.finish().await;
         }
         session.print_harness_receipts();
         session
@@ -1811,6 +2008,39 @@ mod headless_verdict_tests {
         )
         .unwrap_err();
         assert_eq!(error.to_string(), "turn");
+    }
+
+    /// Run 2026-09-29: awaiting review gets its own exit code only when the
+    /// turn and the drain both succeeded — a real failure is never masked.
+    #[test]
+    fn awaiting_review_exit_code_only_when_nothing_else_failed() {
+        use crate::session::run_outcome::{
+            awaiting_review_exit_code, HeadlessAwaitingReview, AWAITING_REVIEW_EXIT_CODE,
+        };
+        let awaiting = || {
+            Err(anyhow::Error::new(HeadlessAwaitingReview {
+                summary: "1 awaiting your review".to_string(),
+            }))
+        };
+        let result = final_headless_result(Ok(()), Ok(()), awaiting());
+        assert_eq!(
+            awaiting_review_exit_code(&result),
+            Some(AWAITING_REVIEW_EXIT_CODE)
+        );
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .starts_with("awaiting review"));
+        for (turn, drain) in [
+            (Err(anyhow::anyhow!("turn")), Ok(())),
+            (Ok(()), Err(anyhow::anyhow!("drain"))),
+        ] {
+            let result = final_headless_result(turn, drain, awaiting());
+            assert_eq!(awaiting_review_exit_code(&result), None);
+        }
+        let failed = final_headless_result(Ok(()), Ok(()), Err(anyhow::anyhow!("goal")));
+        assert_eq!(awaiting_review_exit_code(&failed), None);
+        assert_eq!(awaiting_review_exit_code(&Ok(())), None);
     }
 }
 
@@ -2128,6 +2358,19 @@ pub async fn cli() -> anyhow::Result<()> {
     );
 
     match cli.command {
+        Some(Command::EnvAudit {
+            workspace,
+            prompt_file,
+            out,
+        }) => {
+            let prompt = std::fs::read_to_string(prompt_file)?;
+            let report = permagent::agents::platform_extensions::baseline_tests::audit_environment(
+                &workspace, &prompt,
+            )
+            .await?;
+            std::fs::write(out, serde_json::to_vec_pretty(&report)?)?;
+            Ok(())
+        }
         Some(Command::Completion { shell, bin_name }) => {
             let mut cmd = Cli::command();
             generate(shell, &mut cmd, bin_name, &mut std::io::stdout());
@@ -2138,6 +2381,9 @@ pub async fn cli() -> anyhow::Result<()> {
         }
         Some(Command::Worker { command }) => {
             crate::commands::worker::handle_worker_command(command).await
+        }
+        Some(Command::Models { command }) => {
+            crate::commands::models::handle_models_command(command).await
         }
         Some(Command::Packs { command }) => {
             crate::commands::packs::handle_packs_command(command).await
