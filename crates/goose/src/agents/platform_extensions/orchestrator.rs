@@ -42599,8 +42599,8 @@ where
 
 /// L2 (r53, sympy-13031: a REQUEST_CHANGES finding naming a runnable failing
 /// input was confirmed on a patch the hidden tests pass): run each `REPRO` a
-/// REQUEST_CHANGES reviewer gave for a host-checked finding, once, on the
-/// throwaway checkout `collect` makes (the step 2b runner and sandbox), and
+/// REQUEST_CHANGES or UNCERTAIN reviewer gave for a host-checked finding, once,
+/// on the throwaway checkout `collect` makes (the step 2b runner and sandbox), and
 /// fold each run into its check (`review_gate::apply_finding_repro`): exit 0
 /// refutes the finding, anything else leaves it standing. Time rules as the
 /// evidence round's: what `remaining` leaves after
@@ -42677,9 +42677,42 @@ where
             .iter()
             .filter(|c| c.status == crate::cost_router::review_gate::FindingStatus::RefutedByRepro)
             .count(),
-        "review finding repros: ran the REPRO commands a REQUEST_CHANGES reviewer gave",
+        "review finding repros: ran the REPRO commands the reviewer gave",
     );
     checks
+}
+
+/// Check an UNCERTAIN round's own repros before its findings can earn a
+/// repair. Keep the verdict uncertain; refuting a finding is not approval.
+async fn uncertain_finding_notes<C, CFut>(
+    checks: Vec<crate::cost_router::review_gate::FindingCheck>,
+    repros: &[crate::cost_router::review_gate::FindingRepro],
+    remaining: std::time::Duration,
+    collect: C,
+) -> serde_json::Map<String, serde_json::Value>
+where
+    C: FnOnce(Vec<(String, String)>, std::time::Instant) -> CFut,
+    CFut: std::future::Future<Output = Vec<super::baseline_tests::EvidenceRun>>,
+{
+    use crate::cost_router::review_gate::{FindingCheck, FindingStatus};
+    let checks = with_finding_repros(checks, repros, remaining, collect).await;
+    let supported: Vec<String> = checks
+        .iter()
+        .filter(|check| check.status == FindingStatus::Supported)
+        .map(FindingCheck::worker_line)
+        .collect();
+    let mut notes = serde_json::Map::new();
+    notes.insert(
+        "finding_checks".to_string(),
+        serde_json::json!(checks.iter().map(FindingCheck::to_json).collect::<Vec<_>>()),
+    );
+    if !supported.is_empty() {
+        notes.insert(
+            UNCERTAIN_FINDINGS_KEY.to_string(),
+            serde_json::json!(supported),
+        );
+    }
+    notes
 }
 
 /// The `(what, command)` checks a round's notes carry (`evidence_requests`).
@@ -42994,24 +43027,23 @@ async fn obtain_reviewer_round_inner(
                 gather_finding_tree_facts(ctx.context_dir, ctx.reviewed_head, &grounded).await;
             facts.record_tokens = review_gate::record_tokens(ctx.ebc_sources);
             let checks = review_gate::check_findings(&grounded, ctx.diff, &facts);
-            let supported: Vec<String> = checks
-                .iter()
-                .filter(|c| c.status == review_gate::FindingStatus::Supported)
-                .map(review_gate::FindingCheck::worker_line)
-                .collect();
-            notes.insert(
-                "finding_checks".to_string(),
-                serde_json::json!(checks
-                    .iter()
-                    .map(review_gate::FindingCheck::to_json)
-                    .collect::<Vec<_>>()),
+            notes.extend(
+                uncertain_finding_notes(
+                    checks,
+                    &outcome.finding_repros,
+                    ctx.budget.remaining(),
+                    |requests, deadline| async move {
+                        super::baseline_tests::run_review_evidence(
+                            ctx.context_dir,
+                            ctx.reviewed_head,
+                            &requests,
+                            deadline,
+                        )
+                        .await
+                    },
+                )
+                .await,
             );
-            if !supported.is_empty() {
-                notes.insert(
-                    UNCERTAIN_FINDINGS_KEY.to_string(),
-                    serde_json::json!(supported),
-                );
-            }
         }
     }
     let mut reliability = ReviewerReplyOutcome::Reliable;
@@ -100799,6 +100831,69 @@ mod l2_finding_repro_tests {
         )
         .await;
         (run, asked.into_inner().unwrap())
+    }
+
+    #[tokio::test]
+    async fn l2_uncertain_repro_refutation_cannot_earn_a_repair_round() {
+        use crate::agents::platform_extensions::acceptance_landing::{
+            CandidateAcceptance, WithholdReason, REVIEW_SCORE_UNCERTAIN,
+        };
+        let reply = parse_review(
+            "VERDICT: UNCERTAIN\nCHECKED: the counter path\n\
+             FINDING CORRECTNESS | counter.py:1 | count returns the wrong value | \
+             count() returns 1 instead of 2.\n\
+             REPRO 1 | python -c 'from counter import count; assert count() == 2'\n",
+        );
+        assert_eq!(reply.finding_repros.len(), 1);
+        for (outcome, status, earns_repair) in [
+            ("exit 0", "refuted_by_repro", false),
+            ("exit 1", "supported", true),
+        ] {
+            let checks: Vec<FindingCheck> = reply
+                .grounded_findings()
+                .into_iter()
+                .map(|finding| FindingCheck {
+                    finding,
+                    status: FindingStatus::Supported,
+                    host_evidence: "counter.py:1 exists in the reviewed tree".into(),
+                    repro: None,
+                })
+                .collect();
+            assert_eq!(checks.len(), 1);
+            let notes = uncertain_finding_notes(
+                checks,
+                &reply.finding_repros,
+                ROOMY,
+                |requests, _| async move {
+                    assert_eq!(requests.len(), 1);
+                    vec![evidence_run(outcome, "")]
+                },
+            )
+            .await;
+            assert_eq!(notes["finding_checks"][0]["status"], status);
+            assert_eq!(notes["finding_checks"][0]["repro"]["outcome"], outcome);
+            let findings: Vec<String> = notes
+                .get(UNCERTAIN_FINDINGS_KEY)
+                .map(|value| serde_json::from_value(value.clone()).unwrap())
+                .unwrap_or_default();
+            let acceptance = CandidateAcceptance {
+                score: Some(REVIEW_SCORE_UNCERTAIN),
+                findings_checked: !findings.is_empty(),
+                findings,
+                ..Default::default()
+            };
+            let (failure, _) = single_owner::withheld_failure(
+                &acceptance,
+                WithholdReason::ReviewedBelowBar,
+                &serde_json::json!({"single_owner_attempts": 1}),
+                "review remains uncertain",
+            );
+            assert_eq!(
+                failure == single_owner::Failure::ReviewRequestedChanges,
+                earns_repair,
+                "{outcome}",
+            );
+        }
     }
 
     /// L2, sympy-13031: the reviewer's only finding names a failing input;
