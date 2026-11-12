@@ -1069,6 +1069,7 @@ where
         let mut accumulated_tool_calls: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
         let mut current_tool_id: Option<String> = None;
         let mut final_usage: Option<crate::providers::base::ProviderUsage> = None;
+        let mut incomplete_reason: Option<String> = None;
         let mut observed_served_model: Option<String> = None;
         let mut served_model_conflicted = false;
         let mut message_id: Option<String> = None;
@@ -1242,6 +1243,9 @@ where
                     continue;
                 }
                 EVENT_MESSAGE_DELTA => {
+                    if event.data.pointer("/delta/stop_reason").and_then(Value::as_str) == Some("max_tokens") {
+                        incomplete_reason = Some("max_tokens".to_string());
+                    }
                     let event_model = event.data.get("model").and_then(|v| v.as_str());
                     observe_anthropic_served_model(
                         event_model,
@@ -1366,7 +1370,16 @@ where
             }
         }
 
+        // Keep explicit truncation even if a provider omitted usage. Do not
+        // invent token counts; paid accounting still rejects missing usage.
+        if final_usage.is_none() && incomplete_reason.is_some() {
+            final_usage = Some(crate::providers::base::ProviderUsage::new(
+                observed_served_model.clone().unwrap_or_else(|| "unknown".to_string()),
+                crate::providers::base::Usage::default(),
+            ));
+        }
         if let Some(mut usage) = final_usage {
+            usage.incomplete_reason = incomplete_reason;
             usage.served_model_observed = if served_model_conflicted {
                 None
             } else {
@@ -1958,6 +1971,42 @@ mod tests {
             thinking_type(&cfg("claude-3-7-sonnet-20250219")),
             ThinkingType::Disabled
         );
+    }
+
+    #[tokio::test]
+    async fn anthropic_output_limit_is_preserved_across_sparse_stop_usage() {
+        for (stop, expected) in [
+            ("max_tokens", Some("max_tokens")),
+            ("end_turn", None),
+            ("tool_use", None),
+            ("stop_sequence", None),
+        ] {
+            let events = [
+                json!({"type":"message_start", "message":{"model":"test-model", "usage":{"input_tokens":10, "output_tokens":0}}}),
+                json!({"type":"content_block_delta", "index":0, "delta":{"type":"text_delta", "text":"VERDICT: APPROVE\nCHECKED: the diff"}}),
+                json!({"type":"message_delta", "delta":{"stop_reason":stop}, "usage":{"output_tokens":8192}}),
+                json!({"type":"message_stop", "usage":{"output_tokens":8192}}),
+            ];
+            let lines = events
+                .iter()
+                .map(|event| format!("data: {event}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let parts = collect_stream(&lines).await;
+            let usage = parts.usage.unwrap();
+            assert_eq!(usage.incomplete_reason.as_deref(), expected);
+            assert_eq!(usage.usage.input_tokens, Some(10));
+            assert_eq!(usage.usage.output_tokens, Some(8192));
+            assert!(parts.text.join("").contains("APPROVE"));
+        }
+        let parts = collect_stream(
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\
+             data: {\"type\":\"message_stop\"}",
+        )
+        .await;
+        let usage = parts.usage.unwrap();
+        assert_eq!(usage.incomplete_reason.as_deref(), Some("max_tokens"));
+        assert_eq!(usage.usage.output_tokens, None);
     }
 
     #[derive(Default)]

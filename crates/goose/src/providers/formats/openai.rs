@@ -1018,6 +1018,7 @@ where
         let mut observed_model: Option<String> = None;
         let mut model_observation_conflicted = false;
         let mut final_usage: Option<ProviderUsage> = None;
+        let mut incomplete_reason: Option<String> = None;
 
         'outer: while let Some(response) = stream.next().await {
             let response_str = match response {
@@ -1060,6 +1061,9 @@ where
                     Err(anyhow::Error::from(error))?
                 }
             };
+            if chunk.choices.iter().any(|choice| choice.finish_reason.as_deref() == Some("length")) {
+                incomplete_reason = Some("length".to_string());
+            }
             observe_stream_model(
                 chunk.model.as_deref(),
                 &mut observed_model,
@@ -1136,6 +1140,9 @@ where
                                         Err(anyhow::Error::from(error))?
                                     }
                                 };
+                                if tool_chunk.choices.iter().any(|choice| choice.finish_reason.as_deref() == Some("length")) {
+                                    incomplete_reason = Some("length".to_string());
+                                }
                                 observe_stream_model(
                                     tool_chunk.model.as_deref(),
                                     &mut observed_model,
@@ -1294,7 +1301,14 @@ where
             }
         }
 
+        if final_usage.is_none() && incomplete_reason.is_some() {
+            final_usage = Some(ProviderUsage::new(
+                observed_model.clone().unwrap_or_else(|| "unknown".to_string()),
+                crate::providers::base::Usage::default(),
+            ));
+        }
         if let Some(mut usage) = final_usage {
+            usage.incomplete_reason = incomplete_reason;
             reconcile_stream_usage_model(
                 &mut usage,
                 &observed_model,
@@ -2569,6 +2583,59 @@ data: [DONE]
             None,
             "conflicting model identities must remain unattributed"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn chat_output_limit_survives_a_separate_usage_frame() -> anyhow::Result<()> {
+        for (stop, expected) in [
+            ("length", Some("length")),
+            ("stop", None),
+            ("tool_calls", None),
+        ] {
+            let events = [
+                json!({"model":"test-model", "choices":[{"index":0,"delta":{"role":"assistant","content":"VERDICT: APPROVE"},"finish_reason":null}]}),
+                json!({"model":"test-model", "choices":[{"index":0,"delta":{},"finish_reason":stop}]}),
+                json!({"model":"test-model", "choices":[], "usage":{"prompt_tokens":10,"completion_tokens":8192,"total_tokens":8202}}),
+            ];
+            let lines = events
+                .iter()
+                .map(|event| format!("data: {event}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\ndata: [DONE]\n";
+            let result = run_streaming_test(&lines).await?;
+            let usage = result.usage.unwrap();
+            assert_eq!(usage.incomplete_reason.as_deref(), expected);
+            assert_eq!(usage.usage.output_tokens, Some(8192));
+        }
+        let result = run_streaming_test(
+            "data: {\"model\":\"test-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"APPROVE\"},\"finish_reason\":\"length\"}]}\n\
+             data: [DONE]\n",
+        )
+        .await?;
+        let usage = result.usage.unwrap();
+        assert_eq!(usage.incomplete_reason.as_deref(), Some("length"));
+        assert_eq!(usage.usage.output_tokens, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn chat_output_limit_inside_tool_accumulation_is_preserved() -> anyhow::Result<()> {
+        let events = [
+            json!({"model":"test-model", "choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"check","arguments":"{"}}]},"finish_reason":null}]}),
+            json!({"model":"test-model", "choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":"length"}]}),
+            json!({"model":"test-model", "choices":[], "usage":{"prompt_tokens":10,"completion_tokens":8192,"total_tokens":8202}}),
+        ];
+        let lines = events
+            .iter()
+            .map(|event| format!("data: {event}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\ndata: [DONE]\n";
+        let result = run_streaming_test(&lines).await?;
+        assert_eq!(result.usage.unwrap().incomplete_reason.as_deref(), Some("length"));
+        assert_eq!(result.tool_calls, vec!["check"]);
         Ok(())
     }
 

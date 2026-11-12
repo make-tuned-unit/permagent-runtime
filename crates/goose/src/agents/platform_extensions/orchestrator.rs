@@ -39106,6 +39106,22 @@ fn reviewer_model_config_with_output_cap(
     config
 }
 
+/// A syntactically complete APPROVE can be only the prefix of a response
+/// cut off by the provider. Account for the call, but never parse that prefix
+/// as a verdict. `Other` skips this model in the ladder without retrying the
+/// same output cap or declaring the whole provider unavailable.
+fn complete_reviewer_response(
+    response: crate::conversation::message::Message,
+    usage: &crate::providers::base::ProviderUsage,
+) -> Result<crate::conversation::message::Message, ReviewerCallFailure> {
+    if let Some(reason) = &usage.incomplete_reason {
+        return Err(ReviewerCallFailure::Other(format!(
+            "reviewer response was incomplete ({reason}); partial text is not a review verdict"
+        )));
+    }
+    Ok(response)
+}
+
 /// r53 (2026-11-10): a reviewer call waits for its first byte as long as its
 /// own `timeout`, not the stream layer's default
 /// ([`crate::providers::stream_budget::DEFAULT_FIRST_BYTE_SECS`], 180 s).
@@ -39205,7 +39221,7 @@ async fn call_reviewer_provider(
             // own report — for the review record to name next to the one
             // asked for.
             record_reviewer_served_model(provider_id, model_id, &usage.model);
-            Ok(response)
+            complete_reviewer_response(response, &usage)
         }
         Ok(Err(e)) => Err(reviewer_call_error(provider_id, model_id, &e.to_string())),
         // Lane R68a: our own wrapper cut this call off after `timeout` —
@@ -97139,6 +97155,43 @@ mod r65a_tests {
         let mut low = raw.clone();
         low.max_tokens = Some(1_000);
         assert_eq!(bounded_reviewer_model_config(low).max_tokens, Some(1_000));
+    }
+
+    #[tokio::test]
+    async fn incomplete_reviewer_approval_is_rejected_without_retrying_the_cap() {
+        use crate::providers::base::{ProviderUsage, Usage};
+        let text = "VERDICT: APPROVE\nCHECKED: the diff\nEXPECTED_BEHAVIOUR_CHECKED: it prints 2 — test_prints asserts it";
+        assert!(matches!(
+            review_round_from_response_requiring(text, 20, &[], true),
+            ReviewRound::Approved { .. }
+        ));
+        let usage = ProviderUsage::new("test-reviewer".to_string(), Usage::default());
+        let response = Message::assistant().with_text(text);
+        assert!(complete_reviewer_response(response.clone(), &usage).is_ok());
+        for reason in ["max_tokens", "length", "max_output_tokens", "unknown"] {
+            let usage = usage.clone().with_incomplete_reason(Some(reason.to_string()));
+            let mut calls = 0;
+            let budget = ReviewTimeBudget::new(std::time::Duration::from_secs(300));
+            let result = run_reviewer_call_cycle(
+                std::time::Duration::from_secs(60),
+                &budget,
+                true,
+                |_| {
+                    calls += 1;
+                    std::future::ready(complete_reviewer_response(response.clone(), &usage))
+                },
+            )
+            .await;
+            assert_eq!(calls, 1, "a truncation must not retry the same cap");
+            let ReviewCycleOutcome::Other(detail) = result else {
+                panic!("incomplete text must never become a responded review");
+            };
+            assert!(detail.contains(reason));
+            assert!(matches!(
+                escalation_call_step(ReviewerCallResult::Other(detail)),
+                EscalationCallStep::Skip { provider_wide: false, .. }
+            ));
+        }
     }
 
     #[test]
