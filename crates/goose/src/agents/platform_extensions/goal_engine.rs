@@ -160,17 +160,35 @@ pub(crate) fn worker_task_body(instructions: &str, code_map: &str, lean: bool) -
     }
 }
 
+const WORKER_CONCISE_ENV: &str = "PERMAGENT_WORKER_CONCISE_V1";
+const WORKER_CONCISE_INSTRUCTION: &str = "Keep planning and progress narration concise. State the next action and why it is needed once; do not repeat unchanged plans, task text, or observations. During repair, address the supplied supported findings first and reuse prior evidence when it still applies to the current candidate. Preserve necessary code, tool arguments, diagnostics, and test evidence in full. Investigate any unresolved issue and complete the required checks; brevity is not a reason to skip work or claim success.";
+
 /// Put the actual execution directory before any preserved task paths. The
 /// original contract remains byte-for-byte task data, not a cwd override.
 /// `environment` is [`worker_environment_block`]'s output: it sits between
 /// the scope brief and the task, so before the codebase map the task carries.
-fn scoped_worker_prompt(instructions: &str, worktree: &Path, environment: &str) -> String {
-    format!(
+///
+/// Only goal-worker spawn paths call this constructor, including redispatch.
+/// Keep the existing body intact and opt in only to the exact value `1`.
+/// An external worker may receive an already-treated brief from its parent;
+/// do not repeat that instruction if it renders another worker prompt.
+fn scoped_worker_prompt(
+    instructions: &str,
+    worktree: &Path,
+    environment: &str,
+    concise_override: Option<&str>,
+) -> String {
+    let mut prompt = format!(
         "{}{}\n\n{}",
         worktree_scope_brief(worktree),
         environment,
         instructions
-    )
+    );
+    if concise_override == Some("1") && !prompt.contains(WORKER_CONCISE_INSTRUCTION) {
+        prompt.push_str("\n\n");
+        prompt.push_str(WORKER_CONCISE_INSTRUCTION);
+    }
+    prompt
 }
 
 /// K3: the brief's ENVIRONMENT section for a worktree the host bootstrapped
@@ -1234,6 +1252,7 @@ impl GoalEngine for InternalSubagentEngine {
             &worker_task_body(&task.instructions, &code_map, self.lean_worker_profile),
             &work_dir,
             &worker_environment_brief(&task, &environment, &work_dir).await,
+            std::env::var(WORKER_CONCISE_ENV).ok().as_deref(),
         );
         let recipe = Recipe::builder()
             .version("1.0.0")
@@ -1664,6 +1683,7 @@ impl GoalEngine for ExternalCliEngine {
             &self.build_prompt(&format!("{}{}", task.instructions, code_map)),
             &worktree,
             &worker_environment_brief(&task, &environment, &worktree).await,
+            std::env::var(WORKER_CONCISE_ENV).ok().as_deref(),
         );
         let mut args: Vec<String> = self
             .args
@@ -4761,10 +4781,59 @@ mod tests {
         assert!(!body.contains("Codebase map"));
         assert!(!body.contains("Orient from it"));
         assert!(body.contains("do NOT push"));
-        let scoped = scoped_worker_prompt(&body, Path::new("/w/t"), "\n\nENVIRONMENT: x");
+        let scoped = scoped_worker_prompt(&body, Path::new("/w/t"), "\n\nENVIRONMENT: x", None);
         assert!(scoped.contains("EXECUTION DIRECTORY / WRITABLE ROOT: /w/t"));
         assert!(scoped.contains("ENVIRONMENT: x"));
         assert!(scoped.contains(task));
+    }
+
+    #[test]
+    fn concise_worker_prompt_preserves_initial_and_repair_evidence_for_both_profiles() {
+        let worktree = Path::new("/isolated/worker");
+        let environment = "\n\nENVIRONMENT: python ready; bootstrap.log retained";
+        for task in [
+            "Initial task: preserve UTF-8 evidence λ\n<issue>reproduce the failure</issue>\n",
+            "Repair task: supported finding F1\nREPRO: failing command\nPrior candidate and test evidence remain mandatory.\n",
+        ] {
+            for lean in [false, true] {
+                let body = worker_task_body(task, "\n\nCodebase map: src/example.rs", lean);
+                let original = format!(
+                    "{}{}\n\n{}",
+                    worktree_scope_brief(worktree),
+                    environment,
+                    body
+                );
+                for disabled in [None, Some(""), Some("0"), Some("true"), Some(" 1")] {
+                    assert_eq!(
+                        scoped_worker_prompt(&body, worktree, environment, disabled),
+                        original,
+                        "absent/invalid opt-in must preserve the entire original prompt"
+                    );
+                }
+                let treated = scoped_worker_prompt(&body, worktree, environment, Some("1"));
+                assert_eq!(treated, format!("{original}\n\n{WORKER_CONCISE_INSTRUCTION}"));
+                assert_eq!(treated.matches(WORKER_CONCISE_INSTRUCTION).count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn concise_worker_prompt_does_not_repeat_parent_instruction_on_child_render() {
+        let parent = scoped_worker_prompt(
+            "Complete the task and required checks.",
+            Path::new("/parent/worker"),
+            "\n\nENVIRONMENT: ready",
+            Some("1"),
+        );
+        // A child can append its own map/commit section to a parent's brief.
+        // Do not rewrite that existing content or append a second instruction.
+        let child_body = worker_task_body(&parent, "\n\nChild map", false);
+        let untreated_child =
+            scoped_worker_prompt(&child_body, Path::new("/child/worker"), "", None);
+        let treated_child =
+            scoped_worker_prompt(&child_body, Path::new("/child/worker"), "", Some("1"));
+        assert_eq!(treated_child, untreated_child);
+        assert_eq!(treated_child.matches(WORKER_CONCISE_INSTRUCTION).count(), 1);
     }
 
     #[test]
@@ -4795,7 +4864,7 @@ mod tests {
             timeout: Duration::from_secs(300),
         };
         let environment = worker_environment_block(&report, worktree.path());
-        let prompt = scoped_worker_prompt(original, worktree.path(), &environment);
+        let prompt = scoped_worker_prompt(original, worktree.path(), &environment, None);
         assert!(prompt.starts_with("EXECUTION DIRECTORY / WRITABLE ROOT:"));
         // K3: the ENVIRONMENT section sits between the scope brief and the
         // task (so before the codebase map the task carries at its end).
