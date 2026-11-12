@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 pub(crate) enum TerminalState {
     Succeeded,
     Failed,
-    #[expect(dead_code, reason = "terminal state not yet produced by any caller")]
     Cancelled,
     Lost,
 }

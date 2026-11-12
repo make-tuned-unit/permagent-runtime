@@ -9554,6 +9554,64 @@ async fn finalize_receipt(pool: &sqlx::Pool<sqlx::Sqlite>, card_id: &str, state:
     }
 }
 
+/// Recovery must identify the current native claim before touching its worktree.
+async fn recovery_worker_claim(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card_id: &str,
+    session: Option<&str>,
+) -> Result<Option<String>, String> {
+    let native: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM goal_execution_bindings WHERE goal_id=? AND authority='native'")
+        .bind(card_id).fetch_one(pool).await.map_err(|e| e.to_string())?;
+    if native == 0 { return Ok(None); }
+    let session = session.ok_or("Native recovery requires an exact worker session")?;
+    let claim: Option<String> = sqlx::query_scalar("SELECT a.claim_id FROM goal_attempts a JOIN cards c ON c.id=a.goal_id JOIN board_columns bc ON bc.id=c.column_id WHERE a.goal_id=? AND a.worker_session_id=? AND a.execution_state='started' AND bc.state_binding='in_progress' AND json_extract(c.metadata_json,'$.dispatch_claim_id')=a.claim_id")
+        .bind(card_id).bind(session).fetch_optional(pool).await.map_err(|e| e.to_string())?;
+    claim.map(Some).ok_or_else(|| "Recovery worker no longer owns the native attempt".into())
+}
+
+/// Native receipts are projected only by the exact-claim terminal observation.
+/// Legacy projection is session-qualified and refuses any newly native binding.
+async fn seal_recovery_worker(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card_id: &str,
+    session: Option<&str>,
+    claim: Option<&str>,
+    state: crate::goal_candidates::TerminalState,
+    reason: &str,
+) -> Result<Option<crate::goal_candidates::ExpectedAttempt>, String> {
+    if let Some(claim) = claim {
+        let session = session.ok_or("Native recovery requires an exact worker session")?;
+        match crate::goal_candidates::observe_worker_terminal(
+            pool, card_id, claim, session, state, reason, ReceiptState::Failed,
+        ).await.map_err(|e| e.to_string())? {
+            crate::goal_candidates::TerminalObservation::Sealed(_) => {}
+            _ => return Err("Recovery terminal observation is stale or already sealed".into()),
+        }
+        return crate::goal_candidates::terminal_fence(pool, card_id, claim, session)
+            .await.map(Some).map_err(|e| e.to_string());
+    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|e| e.to_string())?;
+    let native: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM goal_execution_bindings WHERE goal_id=? AND authority='native'")
+        .bind(card_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    if native != 0 { return Err("Legacy recovery cannot stamp a native receipt".into()); }
+    let value: Option<String> = sqlx::query_scalar("SELECT json_extract(metadata_json,'$.execution_receipt') FROM cards WHERE id=?")
+        .bind(card_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    if let Some(value) = value {
+        let mut receipt: ExecutionReceipt = serde_json::from_str(&value).map_err(|e| e.to_string())?;
+        if session.is_some_and(|session| receipt.session_id != session) {
+            return Err("Recovery receipt belongs to a replacement worker".into());
+        }
+        if !receipt.state.is_terminal() {
+            receipt.finalize(ReceiptState::Failed, chrono::Utc::now().to_rfc3339());
+            sqlx::query("UPDATE cards SET metadata_json=json_set(metadata_json,'$.execution_receipt',json(?)) WHERE id=?")
+                .bind(serde_json::to_string(&receipt).map_err(|e| e.to_string())?).bind(card_id)
+                .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(None)
+}
+
 /// The one phrase a write-scope dispatch refusal is recognised by (R56a).
 /// Written into the refusal built in `dispatch_goal_to` and matched by
 /// [`refusal_is_scope_wait`], so the drain's "this is a WAIT, not a terminal
@@ -29185,6 +29243,10 @@ async fn drain_reconcile_lost_worker(
     if goal_completion_in_flight_within(card_id, completion_bound) || goal_worker_is_live(card_id) {
         return false;
     }
+    let claim = match recovery_worker_claim(pool, card_id, Some(session_id)).await {
+        Ok(claim) => claim,
+        Err(_) => return false,
+    };
     dead_since.remove(session_id);
     tracing::warn!(
         target: "permagentd::brain",
@@ -29194,19 +29256,32 @@ async fn drain_reconcile_lost_worker(
         "drain: the goal's current worker has been gone past the grace period with no completion \
          recorded — settling the attempt as lost"
     );
-    Box::pin(checkpoint_lost_worker_attempt(
-        pool,
-        &card,
-        Some(session_id),
-    ))
-    .await;
-    finalize_receipt(pool, card_id, ReceiptState::Failed).await;
-    if let Err(e) = goal_transition::requeue_goal(
+    if claim.is_some() {
+        // Native terminal_reason/receipt are written only by the sealed journal
+        // transaction below, never by a card-only display metadata update.
+        checkpoint_uncommitted_worker_changes(
+            pool, card_id, Some(session_id), WORKER_LOST_ATTEMPT_END,
+        ).await;
+    } else {
+        Box::pin(checkpoint_lost_worker_attempt(pool, &card, Some(session_id))).await;
+    }
+    let expected = match seal_recovery_worker(
+        pool, card_id, Some(session_id), claim.as_deref(),
+        crate::goal_candidates::TerminalState::Lost, WORKER_LOST_ATTEMPT_END,
+    ).await {
+        Ok(expected) => expected,
+        Err(error) => {
+            tracing::warn!(%card_id, %error, "lost worker recovery was not sealed");
+            return false;
+        }
+    };
+    if let Err(e) = goal_transition::requeue_goal_for_attempt(
         pool,
         card_id,
         decisions::ACTOR_SYSTEM,
         current_attempt_count(&card.metadata_json),
         "Worker session ended without a recorded completion (found by the drain)",
+        expected.as_ref(),
     )
     .await
     {
@@ -29386,13 +29461,6 @@ async fn settle_user_cancelled_attempt(
     card_id: &str,
     attempt_session_id: Option<&str>,
 ) -> Result<Option<String>, String> {
-    let checkpoint = checkpoint_uncommitted_worker_changes(
-        pool,
-        card_id,
-        attempt_session_id,
-        CANCELLED_BY_USER_ATTEMPT_END,
-    )
-    .await;
     let card = cards::get_card(pool, card_id)
         .await?
         .ok_or_else(|| format!("goal card '{card_id}' disappeared while settling a cancel"))?;
@@ -29402,14 +29470,21 @@ async fn settle_user_cancelled_attempt(
             .and_then(|v| v.as_str())
             .map(str::to_string)
     });
-    if let Some(session) = session.as_deref() {
-        record_last_attempt_end(pool, card_id, session, CANCELLED_BY_USER_ATTEMPT_END).await;
-    }
-    if let Ok(Some(value)) = cards::get_goal_execution_receipt(pool, card_id).await {
-        if serde_json::from_value::<ExecutionReceipt>(value)
-            .is_ok_and(|receipt| !receipt.state.is_terminal())
-        {
-            finalize_receipt(pool, card_id, ReceiptState::Failed).await;
+    let claim = recovery_worker_claim(pool, card_id, session.as_deref()).await?;
+    let checkpoint = checkpoint_uncommitted_worker_changes(
+        pool,
+        card_id,
+        session.as_deref(),
+        CANCELLED_BY_USER_ATTEMPT_END,
+    )
+    .await;
+    let expected = seal_recovery_worker(
+        pool, card_id, session.as_deref(), claim.as_deref(),
+        crate::goal_candidates::TerminalState::Cancelled, CANCELLED_BY_USER_ATTEMPT_END,
+    ).await?;
+    if claim.is_none() {
+        if let Some(session) = session.as_deref() {
+            record_last_attempt_end(pool, card_id, session, CANCELLED_BY_USER_ATTEMPT_END).await;
         }
     }
     if goal_state_for_card(pool, card_id).await? != GoalState::InProgress {
@@ -29440,7 +29515,7 @@ async fn settle_user_cancelled_attempt(
          this goal's worker was running; {saved}{held_back}",
         goal_transition::TimeoutPark::Shutdown.error_prefix()
     );
-    let decision_id = goal_transition::exhaust_and_park(
+    let decision_id = goal_transition::exhaust_and_park_for_attempt(
         pool,
         card_id,
         &card.title,
@@ -29450,6 +29525,8 @@ async fn settle_user_cancelled_attempt(
             cap_secs: 0,
         },
         Some(&last_error),
+        None,
+        expected.as_ref(),
     )
     .await?;
     tracing::info!(
@@ -33635,11 +33712,11 @@ async fn resolve_attempt_baseline_and_worktree(
 ///      take a sibling from) fell through to the project root;
 ///   4. `evidence_path`'s sibling named after this attempt, when it exists
 ///      (same project, same worktrees dir);
-///   5. only when nothing for this attempt exists on disk: `evidence_path`
-///      as-is, then — for [`AttemptWorktreeUse::Inspect`] only — the
-///      session's `working_dir`, exactly the pre-fix answers.
-///      [`AttemptWorktreeUse::OwnOnly`] never falls back to a `working_dir`
-///      that is not a goal worktree: that is the project's own checkout.
+///   5. only when nothing for this attempt exists on disk: Inspect may use
+///      `evidence_path` as-is, then the session's `working_dir`. OwnOnly may
+///      use evidence only when its basename matches the supplied session (or
+///      no session is known); it never falls back to a replacement attempt or
+///      a working directory that is the project's own checkout.
 pub(crate) fn pick_attempt_worktree(
     purpose: AttemptWorktreeUse,
     evidence_path: Option<&str>,
@@ -33695,7 +33772,9 @@ pub(crate) fn pick_attempt_worktree(
         AttemptWorktreeUse::Inspect => evidence_path
             .map(str::to_string)
             .or_else(|| session_working_dir.map(str::to_string)),
-        AttemptWorktreeUse::OwnOnly => evidence_path.map(str::to_string),
+        AttemptWorktreeUse::OwnOnly => evidence_path
+            .filter(|path| session_id.is_none_or(|id| names_attempt(path, id)))
+            .map(str::to_string),
     }
 }
 
@@ -88091,6 +88170,57 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     /// lost attempt's uncommitted file is checkpointed onto its branch (which
     /// the redispatch continues from), the attempt ends `worker_lost`, and the
     /// goal is resumable.
+    #[test]
+    fn native_recovery_missing_old_worktree_never_falls_back_to_replacement() {
+        assert_eq!(pick_attempt_worktree(AttemptWorktreeUse::OwnOnly,
+            Some("/repo/.permagent-goal-worktrees/replacement"), Some("old-worker"),
+            None, |_| false), None);
+    }
+
+    #[tokio::test]
+    async fn native_recovery_seals_current_and_rejects_stale_lost_or_cancelled_worker() {
+        for state in [crate::goal_candidates::TerminalState::Lost,
+                      crate::goal_candidates::TerminalState::Cancelled] {
+            let pool = test_pool().await;
+            let card = setup_goal_in_state(&pool, "in_progress", 1).await;
+            sqlx::query("INSERT INTO goal_execution_bindings(goal_id,project_id,authority,root_status) VALUES(?,?,'native','absent')")
+                .bind(&card.id).bind(&card.project_id).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO goal_attempts(attempt_id,goal_id,ordinal,claim_id,lifecycle_id,worker_key,worker_session_id,execution_state,baseline_authority) VALUES('recovery-attempt',?,1,'recovery-claim','lifecycle','worker','current-worker','started','native')")
+                .bind(&card.id).execute(&pool).await.unwrap();
+            sqlx::query("UPDATE cards SET metadata_json=json_set(metadata_json,'$.dispatch_claim_id','recovery-claim','$.worker_session_id','current-worker') WHERE id=?")
+                .bind(&card.id).execute(&pool).await.unwrap();
+            let before = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+            assert!(recovery_worker_claim(&pool, &card.id, Some("old-worker")).await.is_err());
+            assert!(seal_recovery_worker(&pool, &card.id, Some("old-worker"), Some("old-claim"), state.clone(), "stale").await.is_err());
+            assert!(settle_user_cancelled_attempt(&pool, &card.id, Some("old-worker")).await.is_err());
+            let mut dead_since = HashMap::from([("old-worker".to_string(),
+                std::time::Instant::now() - std::time::Duration::from_secs(3600))]);
+            assert!(!drain_reconcile_lost_worker(&pool, &card.id, "old-worker",
+                std::time::Duration::ZERO, &mut dead_since).await);
+            let after = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+            assert_eq!(after.column_id, before.column_id);
+            assert_eq!(after.metadata_json, before.metadata_json);
+            let claim = recovery_worker_claim(&pool, &card.id, Some("current-worker")).await.unwrap();
+            sqlx::query("UPDATE cards SET metadata_json=json_set(metadata_json,'$.dispatch_claim_id','replacement-claim','$.worker_session_id','replacement-worker') WHERE id=?")
+                .bind(&card.id).execute(&pool).await.unwrap();
+            let replacement = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+            assert!(seal_recovery_worker(&pool, &card.id, Some("current-worker"), claim.as_deref(), state.clone(), "raced").await.is_err());
+            let unchanged = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+            assert_eq!(unchanged.metadata_json, replacement.metadata_json);
+            assert_eq!(unchanged.column_id, replacement.column_id);
+            sqlx::query("UPDATE cards SET metadata_json=? WHERE id=?")
+                .bind(before.metadata_json.to_string()).bind(&card.id).execute(&pool).await.unwrap();
+            let expected = seal_recovery_worker(&pool, &card.id, Some("current-worker"), claim.as_deref(), state, "current").await.unwrap().unwrap();
+            let receipt = cards::get_goal_execution_receipt(&pool, &card.id).await.unwrap().unwrap();
+            let receipt: ExecutionReceipt = serde_json::from_value(receipt).unwrap();
+            assert_eq!(receipt.session_id, "current-worker");
+            assert_eq!(receipt.state, ReceiptState::Failed);
+            goal_transition::requeue_goal_for_attempt(&pool, &card.id, decisions::ACTOR_SYSTEM, 1,
+                "recovered current worker", Some(&expected)).await.unwrap();
+            assert_eq!(goal_state_for_card(&pool, &card.id).await.unwrap(), GoalState::Ready);
+        }
+    }
+
     #[tokio::test]
     async fn lane_q3_reconcile_checkpoints_a_lost_workers_work() {
         let goal = lane_q_running_goal().await;
