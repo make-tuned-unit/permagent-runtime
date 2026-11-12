@@ -899,36 +899,70 @@ async fn escalation_available(
     redispatch_room(pool, card).await.is_ok()
 }
 
+/// A stable gate label plus the original refusal, for repair cost analysis.
+#[derive(Debug, Clone)]
+pub(super) struct RedispatchRefusal {
+    pub(super) gate: &'static str,
+    pub(super) reason: String,
+}
+
+impl RedispatchRefusal {
+    fn new(gate: &'static str, reason: String) -> Self {
+        Self { gate, reason }
+    }
+}
+
 /// Whether the goal's budgets leave room for one more automatic dispatch.
 pub(super) async fn redispatch_room(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     card: &cards::Card,
 ) -> Result<(), String> {
+    redispatch_room_diagnostic(pool, card)
+        .await
+        .map_err(|refusal| refusal.reason)
+}
+
+/// The same admission decision with its gate preserved, without parsing a
+/// human-readable refusal or changing the order in which guards run.
+pub(super) async fn redispatch_room_diagnostic(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card: &cards::Card,
+) -> Result<(), RedispatchRefusal> {
     let meta = &card.metadata_json;
     let Some(config) = headless_dispatch_policy_config() else {
-        return Err("no headless dispatch policy is installed".to_string());
+        return Err(RedispatchRefusal::new(
+            "headless_policy_missing",
+            "no headless dispatch policy is installed".to_string(),
+        ));
     };
     match goal_transition::check_budget(pool, meta).await {
         Ok(Some(exhausted)) => {
-            return Err(format!(
-                "the goal budget is exhausted: {}",
-                exhausted.describe()
+            return Err(RedispatchRefusal::new(
+                exhausted.gate_label(),
+                format!("the goal budget is exhausted: {}", exhausted.describe()),
             ));
         }
         Ok(None) => {}
-        Err(e) => return Err(format!("the budget could not be read ({e})")),
+        Err(e) => {
+            return Err(RedispatchRefusal::new(
+                "budget_read_failed",
+                format!("the budget could not be read ({e})"),
+            ));
+        }
     }
     if let Some(refusal) = wall_budget_exhausted_refusal(meta) {
-        return Err(format!(
-            "the wall budget refuses another attempt: {}",
-            refusal.reason
+        return Err(RedispatchRefusal::new(
+            "wall_budget_refused",
+            format!("the wall budget refuses another attempt: {}", refusal.reason),
         ));
     }
-    continuation_wall_room(meta, chrono::Utc::now())?;
+    continuation_wall_room(meta, chrono::Utc::now())
+        .map_err(|reason| RedispatchRefusal::new("continuation_wall_room", reason))?;
     headless_dispatch_allowance_with_spare(
         meta,
         &headless_dispatch_budget_for(&config.coordinator_session_id),
     )
+    .map_err(|reason| RedispatchRefusal::new("dispatch_allowance", reason))
 }
 
 /// A checkout that holds `session`'s tip: its own worktree when it still

@@ -767,12 +767,12 @@ pub(super) async fn fail_attempt(
     facts: &[String],
 ) -> Result<(), String> {
     let configured = crate::cost_router::worker_escalation::escalation_worker().is_some();
-    let room = acceptance_wiring::redispatch_room(pool, card).await.is_ok();
-    settle_failure(pool, card, failure, facts, configured, room).await
+    let room = acceptance_wiring::redispatch_room_diagnostic(pool, card).await;
+    settle_failure_with_diagnostic(pool, card, failure, facts, configured, room).await
 }
 
-/// Explicit inputs keep the production transition testable without provider
-/// configuration or paid model calls.
+/// Keep the existing transition tests' boolean admission input.
+#[cfg(test)]
 pub(super) async fn settle_failure(
     pool: &sqlx::Pool<sqlx::Sqlite>,
     card: &cards::Card,
@@ -780,6 +780,45 @@ pub(super) async fn settle_failure(
     facts: &[String],
     configured: bool,
     room: bool,
+) -> Result<(), String> {
+    let room = if room {
+        Ok(())
+    } else {
+        Err(acceptance_wiring::RedispatchRefusal {
+            gate: "test_refusal",
+            reason: "test supplied no redispatch room".to_string(),
+        })
+    };
+    settle_failure_with_diagnostic(pool, card, failure, facts, configured, room).await
+}
+
+/// Record the room check independently from the other repair/escalation
+/// eligibility checks. Passing this check alone does not grant a dispatch.
+fn record_redispatch_room(
+    evidence: &mut serde_json::Value,
+    step: &mut super::super::step_journal::StepRecord,
+    room: &Result<(), acceptance_wiring::RedispatchRefusal>,
+) {
+    let (gate, reason) = match room {
+        Ok(()) => ("allowed", None),
+        Err(refusal) => (refusal.gate, Some(refusal.reason.as_str())),
+    };
+    evidence["redispatch_room"] = serde_json::json!({
+        "allowed": room.is_ok(), "gate": gate, "reason": reason,
+    });
+    step.outcome.reasons.insert("redispatch_gate".into(), gate.into());
+    if let Some(reason) = reason {
+        step.outcome.reasons.insert("redispatch_refusal".into(), reason.into());
+    }
+}
+
+async fn settle_failure_with_diagnostic(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card: &cards::Card,
+    failure: Failure,
+    facts: &[String],
+    configured: bool,
+    room: Result<(), acceptance_wiring::RedispatchRefusal>,
 ) -> Result<(), String> {
     // These are filter facts, never a worker's prose; reviewer findings only
     // for the review repair round (concrete REQUEST_CHANGES findings) and for
@@ -791,34 +830,34 @@ pub(super) async fn settle_failure(
         );
     }
     let summary: String = facts.join("\n").chars().take(2400).collect();
-    let evidence = serde_json::json!({"kind": failure.key(), "summary": summary});
+    let mut evidence = serde_json::json!({"kind": failure.key(), "summary": summary});
     let mut meta = card.metadata_json.clone();
     meta[FAILURE_KEY] = evidence.clone();
     let repair = failure == Failure::ReviewRequestedChanges;
     let available = if repair {
-        repair_available(&card.metadata_json) && room
+        repair_available(&card.metadata_json) && room.is_ok()
     } else {
-        escalation_reason(&meta).is_some() && configured && room
+        escalation_reason(&meta).is_some() && configured && room.is_ok()
     };
+    // G1: retain the admission gate separately from the failure kind so
+    // analysts can distinguish token/wall/attempt/dispatch refusals.
+    let mut step = super::super::step_journal::StepRecord::new(
+        super::super::step_journal::StepType::Escalate,
+        if available {
+            super::super::step_journal::StepOutcome::Triggered
+        } else {
+            super::super::step_journal::StepOutcome::NotTriggered
+        },
+    )
+    .with_goal(&card.id)
+    .with_role("single_owner")
+    .with_detail(failure.key());
+    record_redispatch_room(&mut evidence, &mut step, &room);
     let mut patch = vec![(FAILURE_KEY, evidence.clone())];
     if repair && available {
         patch.push((REVIEW_REPAIR_KEY, serde_json::json!({"round": 1})));
     }
-    // G1: the single-owner pipeline's escalation decision, with the execution
-    // evidence that justified it (`no_candidate_diff` / `failed_execution_checks`).
-    super::super::step_journal::record(
-        super::super::step_journal::StepRecord::new(
-            super::super::step_journal::StepType::Escalate,
-            if available {
-                super::super::step_journal::StepOutcome::Triggered
-            } else {
-                super::super::step_journal::StepOutcome::NotTriggered
-            },
-        )
-        .with_goal(&card.id)
-        .with_role("single_owner")
-        .with_detail(failure.key()),
-    );
+    super::super::step_journal::record(step);
     if available {
         let column = cards::get_column(pool, &card.column_id).await?;
         if column.as_ref().and_then(|c| c.state_binding.as_deref()) == Some("review") {
@@ -868,6 +907,53 @@ pub(super) async fn settle_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redispatch_diagnostic_retains_gate_and_reason_without_changing_outcome() {
+        use crate::agents::platform_extensions::step_journal::{
+            StepOutcome, StepRecord, StepType,
+        };
+        for (gate, reason) in [
+            ("attempt_cap_exhausted", "the goal budget is exhausted: attempt cap exhausted (2/2 attempts)"),
+            ("token_budget_exhausted", "the goal budget is exhausted: token budget exhausted (100/100 tokens)"),
+            ("wallclock_cap_exhausted", "the goal budget is exhausted: wallclock cap exhausted (60s elapsed of 60s)"),
+            ("continuation_wall_room", "30s of wall budget left, but another attempt needs about 120s"),
+            ("dispatch_allowance", "no dispatch would be left to spare after this one"),
+        ] {
+            let room = Err(acceptance_wiring::RedispatchRefusal {
+                gate,
+                reason: reason.to_string(),
+            });
+            let mut evidence = serde_json::json!({
+                "kind": REVIEW_REPAIR_KIND, "summary": "supported finding",
+            });
+            let mut step = StepRecord::new(StepType::Escalate, StepOutcome::NotTriggered)
+                .with_detail(REVIEW_REPAIR_KIND);
+            record_redispatch_room(&mut evidence, &mut step, &room);
+            let serialized = serde_json::to_value(&step).unwrap();
+            assert_eq!(serialized["outcome"]["redispatch_gate"], gate);
+            assert_eq!(serialized["outcome"]["redispatch_refusal"], reason);
+            assert_eq!(serialized["outcome"]["behavior"], "not_triggered");
+            assert_eq!(serialized["outcome"]["behavior_detail"], REVIEW_REPAIR_KIND);
+            assert_eq!(evidence["redispatch_room"]["allowed"], false);
+            assert_eq!(evidence["redispatch_room"]["reason"], reason);
+            assert_eq!(evidence["kind"], REVIEW_REPAIR_KIND);
+            assert_eq!(evidence["summary"], "supported finding");
+        }
+        // Room alone does not decide eligibility: preserve either result
+        // (e.g. a repair already spent stays not triggered despite room).
+        for outcome in [StepOutcome::Triggered, StepOutcome::NotTriggered] {
+            let mut evidence = serde_json::json!({"kind": REVIEW_REPAIR_KIND});
+            let mut step = StepRecord::new(StepType::Escalate, outcome);
+            let before = step.outcome.behavior;
+            record_redispatch_room(&mut evidence, &mut step, &Ok(()));
+            assert_eq!(step.outcome.behavior, before);
+            assert_eq!(evidence["redispatch_room"]["allowed"], true);
+            assert_eq!(evidence["redispatch_room"]["gate"], "allowed");
+            assert!(evidence["redispatch_room"]["reason"].is_null());
+            assert!(!step.outcome.reasons.contains_key("redispatch_refusal"));
+        }
+    }
 
     #[test]
     fn only_the_execution_escalation_needs_the_escalation_worker() {
