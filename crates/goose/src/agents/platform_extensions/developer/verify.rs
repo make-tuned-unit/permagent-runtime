@@ -8957,8 +8957,15 @@ fn observed_python_traceback(output: &str) -> Option<String> {
         } else if in_traceback && FRAME.is_match(line) {
             saw_frame = true;
         } else if in_traceback && saw_frame && TERMINAL.is_match(line) {
-            let terminal: String = line.chars().filter(|c| !c.is_control()).take(200).collect();
-            return Some(format!("Traceback (most recent call last): … {terminal}"));
+            const EXCERPT_MAX_CHARS: usize = 236;
+            const PREFIX: &str = "Traceback (most recent call last): … ";
+            let terminal_budget = EXCERPT_MAX_CHARS.saturating_sub(PREFIX.chars().count());
+            let terminal: String = line
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(terminal_budget)
+                .collect();
+            return Some(format!("{PREFIX}{terminal}"));
         } else if in_traceback && !line.is_empty() && !line.starts_with(' ') {
             // A different unindented output block ends the candidate trace.
             in_traceback = false;
