@@ -1198,6 +1198,11 @@ pub(crate) async fn call_model_with_purpose(
         // provider's fast one.
         FastModelPolicy::KeepRequestedModel,
     );
+    // Critic, pairwise-selection and reproducer calls are optional evidence:
+    // a refused reservation (including a retry) must not stop the worker's run.
+    // Keep the scope around the whole accounted future so refused calls still
+    // release their local holds and return the optional-call refusal marker.
+    let call = crate::cost_router::spend_governor::optional_call(call);
     let (response, usage) =
         tokio::time::timeout(Duration::from_secs(REPRODUCER_CALL_TIMEOUT_SECS), call)
             .await
