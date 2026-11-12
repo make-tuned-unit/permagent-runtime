@@ -42874,31 +42874,10 @@ async fn obtain_reviewer_round_inner(
         provider,
         model,
     );
-    // Precision guard (r54, django-12273): MiniMax approved citing a harness
-    // CHECK that had only written a scratch file (exit 0, no output), and a
-    // wrong fix landed. Only the final rung's approval may rest on a harness
-    // check. Below it, an approval resting only on one is UNCERTAIN, and the
-    // ladder asks the next reviewer; one that also names something traceable
-    // keeps the AM2 rule as before E3.
-    let cited = match cited {
-        review_gate::CitedEvidenceCheck::Passed(n) if !final_rung => {
-            if matches!(round, ReviewRound::Approved { .. })
-                && review_gate::approval_rests_on_failed_checks(
-                    &crate::cost_router::parse_review(&text),
-                    &review_gate::CitedEvidenceCheck::NotPassed(vec![n]),
-                    ctx.diff,
-                    ctx.ebc_sources,
-                )
-                .is_some()
-            {
-                round = ReviewRound::Uncertain {
-                    reason: below_final_rung_check_citation_reason(n),
-                };
-            }
-            review_gate::CitedEvidenceCheck::NoneCited
-        }
-        other => other,
-    };
+    // r55 (pylint-7080): quoting the CHECK command can also look traceable
+    // against the issue. Any harness CHECK citation below the final rung
+    // therefore requires escalation, even alongside another named check.
+    enforce_below_final_rung_check_citation(&mut round, &cited, final_rung);
     if let review_gate::CitedEvidenceCheck::Passed(check) = &cited {
         let outcome = crate::cost_router::parse_review(&text);
         // Precision guard: only the ladder's final rung has its approval
@@ -43850,12 +43829,34 @@ fn check_run_passed_with_output(run: &super::baseline_tests::EvidenceRun) -> boo
     run.outcome.trim() == "exit 0" && !run.output.trim().is_empty()
 }
 
-/// Pure (r54): why an approval below the final rung that rests only on a
-/// harness check is recorded as UNCERTAIN.
+/// Require the final reviewer for any approval citing a harness CHECK,
+/// regardless of whether that CHECK passed or the reply names other evidence.
+fn enforce_below_final_rung_check_citation(
+    round: &mut ReviewRound,
+    cited: &review_gate::CitedEvidenceCheck,
+    final_rung: bool,
+) {
+    if final_rung || !matches!(round, ReviewRound::Approved { .. }) {
+        return;
+    }
+    let check = match cited {
+        review_gate::CitedEvidenceCheck::Passed(n) => Some(*n),
+        review_gate::CitedEvidenceCheck::NotPassed(numbers) => numbers.first().copied(),
+        review_gate::CitedEvidenceCheck::NoneCited => None,
+    };
+    if let Some(check) = check {
+        *round = ReviewRound::Uncertain {
+            reason: below_final_rung_check_citation_reason(check),
+        };
+    }
+}
+
+/// Pure (r54): why an approval below the final rung citing a harness check
+/// is recorded as UNCERTAIN.
 fn below_final_rung_check_citation_reason(check: usize) -> String {
     format!(
         "the reviewer approved citing the harness's CHECK {check} as the check of the issue's \
-         expected behaviour; only the final reviewer's approval may rest on a harness check, so \
+         expected behaviour; only the final reviewer's approval may cite a harness check, so \
          this one is recorded as UNCERTAIN and the next reviewer is asked"
     )
 }
@@ -96034,6 +96035,69 @@ mod r65a_tests {
         let reason = below_final_rung_check_citation_reason(1);
         assert!(reason.contains("CHECK 1"), "{reason}");
         assert!(reason.contains("only the final reviewer"), "{reason}");
+    }
+
+    /// r55 (pylint-7080): a quoted CHECK command that matches the issue (or
+    /// even a real test in the diff) must not bypass the escalation guard.
+    #[test]
+    fn any_harness_check_citation_below_final_rung_requires_escalation() {
+        let diff = "diff --git a/tests/test_x.py b/tests/test_x.py\n+++ b/tests/test_x.py\n\
+                    +    assert_prints_two(run())\n";
+        for evidence in [
+            "`pylint --enable=W0611 module.py` and CHECK 2",
+            "`assert_prints_two(run())` and CHECK 2",
+            "CHECK 2",
+        ] {
+            let reply = format!(
+                "VERDICT: APPROVE\nCHECKED: x\nEXPECTED_BEHAVIOUR_CHECKED: it prints 2 — {evidence}"
+            );
+            let outcome = crate::cost_router::parse_review(&reply);
+            for passing in [vec![], vec![2]] {
+                let cited = review_gate::cited_evidence_check(&reply, &passing);
+                if evidence.starts_with("`assert_prints_two") {
+                    assert_eq!(
+                        review_gate::approval_rests_on_failed_checks(
+                            &outcome,
+                            &cited,
+                            diff,
+                            &[],
+                        ),
+                        None,
+                        "the old traceability exception must not bypass the new guard"
+                    );
+                }
+                let approved = ReviewRound::Approved {
+                    checked: outcome.checked.clone(),
+                };
+                let mut round = approved.clone();
+                enforce_below_final_rung_check_citation(&mut round, &cited, false);
+                assert!(matches!(round, ReviewRound::Uncertain { .. }), "{round:?}");
+                let mut final_round = approved.clone();
+                enforce_below_final_rung_check_citation(&mut final_round, &cited, true);
+                assert_eq!(final_round, approved, "final rung keeps its E3 rules");
+            }
+        }
+        let mut ordinary = ReviewRound::Approved {
+            checked: "assert_prints_two".to_string(),
+        };
+        let original = ordinary.clone();
+        enforce_below_final_rung_check_citation(
+            &mut ordinary,
+            &review_gate::CitedEvidenceCheck::NoneCited,
+            false,
+        );
+        assert_eq!(ordinary, original);
+        let mut rejected = ReviewRound::RequestChanges {
+            reason: "a regression".to_string(),
+            findings: vec![],
+        };
+        let original = rejected.clone();
+        enforce_below_final_rung_check_citation(
+            &mut rejected,
+            &review_gate::CitedEvidenceCheck::Passed(2),
+            false,
+        );
+        assert_eq!(rejected, original);
     }
 
     /// E3's precision guard: only the ladder's final rung may have an approval
