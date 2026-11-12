@@ -6757,45 +6757,52 @@ mod tests {
             .finish()
     }
 
-    #[test]
-    fn fast_unknown_drop_diagnostics_keep_the_original_cause_without_a_runtime() {
+    #[tokio::test]
+    async fn fast_unknown_drop_diagnostics_keep_the_original_cause_without_a_runtime() {
         let directory = TempDir::new().unwrap();
         let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
-        for (cause, label) in [
-            (FastUnknownCause::CancelledOrDropped, "cancelled_or_dropped"),
-            (FastUnknownCause::ProviderError, "provider_error"),
-            (FastUnknownCause::MissingUsage, "missing_usage"),
-            (FastUnknownCause::SettlementFailure, "settlement_failure"),
-            (FastUnknownCause::NotSentReleaseFailure, "not_sent_release_failure"),
-        ] {
-            let log = CapturedReservationLog::default();
-            let _subscriber = tracing::subscriber::set_default(reservation_log_subscriber(&log));
-            let mut guard = FastReservationUnknownGuard::new(
-                Arc::clone(&manager),
-                Some("reservation-fixture".to_string()),
-                "invocation-fixture".to_string(),
-            );
-            guard.unknown_cause = cause;
-            // Without a runtime cleanup cannot spawn, but the correlation
-            // still survives and the event does not claim a successful write.
-            drop(guard);
-            let text = log.text();
-            assert!(text.contains("complete_fast_unknown_requested"), "{text}");
-            assert!(text.contains(&format!("cause=\"{label}\"")), "{text}");
-            assert!(text.contains("reservation-fixture"), "{text}");
-            assert!(text.contains("invocation-fixture"), "{text}");
-            assert!(text.contains("from_drop=true"), "{text}");
-        }
-        let log = CapturedReservationLog::default();
-        let _subscriber = tracing::subscriber::set_default(reservation_log_subscriber(&log));
-        let mut guard = FastReservationUnknownGuard::new(
-            manager,
-            Some("settled-reservation".to_string()),
-            "settled-invocation".to_string(),
-        );
-        guard.disarm();
-        drop(guard);
-        assert!(log.text().is_empty(), "a settled call must not log unknown");
+        // SQLx needs a runtime to construct the manager. Keep its owning Arc
+        // here while exercising Drop on a plain thread with no Tokio context.
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert!(tokio::runtime::Handle::try_current().is_err());
+                for (cause, label) in [
+                    (FastUnknownCause::CancelledOrDropped, "cancelled_or_dropped"),
+                    (FastUnknownCause::ProviderError, "provider_error"),
+                    (FastUnknownCause::MissingUsage, "missing_usage"),
+                    (FastUnknownCause::SettlementFailure, "settlement_failure"),
+                    (FastUnknownCause::NotSentReleaseFailure, "not_sent_release_failure"),
+                ] {
+                    let log = CapturedReservationLog::default();
+                    let _subscriber = tracing::subscriber::set_default(reservation_log_subscriber(&log));
+                    let mut guard = FastReservationUnknownGuard::new(
+                        Arc::clone(&manager),
+                        Some("reservation-fixture".to_string()),
+                        "invocation-fixture".to_string(),
+                    );
+                    guard.unknown_cause = cause;
+                    // Without a runtime cleanup cannot spawn, but the correlation
+                    // still survives and the event does not claim a successful write.
+                    drop(guard);
+                    let text = log.text();
+                    assert!(text.contains("complete_fast_unknown_requested"), "{text}");
+                    assert!(text.contains(&format!("cause=\"{label}\"")), "{text}");
+                    assert!(text.contains("reservation-fixture"), "{text}");
+                    assert!(text.contains("invocation-fixture"), "{text}");
+                    assert!(text.contains("from_drop=true"), "{text}");
+                }
+                let log = CapturedReservationLog::default();
+                let _subscriber = tracing::subscriber::set_default(reservation_log_subscriber(&log));
+                let mut guard = FastReservationUnknownGuard::new(
+                    Arc::clone(&manager),
+                    Some("settled-reservation".to_string()),
+                    "settled-invocation".to_string(),
+                );
+                guard.disarm();
+                drop(guard);
+                assert!(log.text().is_empty(), "a settled call must not log unknown");
+            }).join().unwrap();
+        });
     }
 
     // 2026-09-19: QA could not confirm the prompt-sized hold in the live app
