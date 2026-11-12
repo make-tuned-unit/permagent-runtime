@@ -2719,11 +2719,54 @@ impl crate::context_mgmt::AccountedFastCompletion for FailedPinCompletion {
     }
 }
 
+/// Diagnostic only: why an accounted completion could not settle its hold.
+/// Closed labels deliberately exclude provider error text and request data.
+#[derive(Clone, Copy)]
+enum FastUnknownCause {
+    CancelledOrDropped,
+    ProviderError,
+    MissingUsage,
+    SettlementFailure,
+    NotSentReleaseFailure,
+}
+
+impl FastUnknownCause {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::CancelledOrDropped => "cancelled_or_dropped",
+            Self::ProviderError => "provider_error",
+            Self::MissingUsage => "missing_usage",
+            Self::SettlementFailure => "settlement_failure",
+            Self::NotSentReleaseFailure => "not_sent_release_failure",
+        }
+    }
+}
+
+fn log_fast_unknown_request(
+    reservation_id: &str,
+    invocation_id: &str,
+    cause: FastUnknownCause,
+    from_drop: bool,
+) {
+    // This records intent, not a successful DB write. The normal durable
+    // transition/lease behavior is unchanged if cleanup subsequently fails.
+    tracing::warn!(
+        target: "permagent::accounting",
+        event = "complete_fast_unknown_requested",
+        reservation_id,
+        invocation_id,
+        cause = cause.as_str(),
+        from_drop,
+        "accounted completion requested unknown hold state"
+    );
+}
+
 struct FastReservationUnknownGuard {
     manager: Arc<SessionManager>,
     reservation_id: Option<String>,
     invocation_id: String,
     armed: bool,
+    unknown_cause: FastUnknownCause,
 }
 
 fn is_shared_spend_governor_stop(error: &anyhow::Error) -> bool {
@@ -2741,11 +2784,15 @@ impl FastReservationUnknownGuard {
             armed: reservation_id.is_some(),
             reservation_id,
             invocation_id,
+            unknown_cause: FastUnknownCause::CancelledOrDropped,
         }
     }
 
-    async fn mark_unknown(&mut self) -> Result<()> {
+    async fn mark_unknown(&mut self, cause: FastUnknownCause) -> Result<()> {
+        // Keep the real cause if this cleanup errors/cancels and Drop retries.
+        self.unknown_cause = cause;
         if let Some(id) = self.reservation_id.as_deref().filter(|_| self.armed) {
+            log_fast_unknown_request(id, &self.invocation_id, cause, false);
             self.manager.mark_provider_invocation_unknown(id).await?;
             crate::cost_router::spend_governor::finalize_from_env(
                 &self.invocation_id,
@@ -2759,6 +2806,9 @@ impl FastReservationUnknownGuard {
     }
 
     async fn release_not_sent(&mut self) -> Result<()> {
+        // Successful release emits no unknown event. If it fails, Drop's
+        // existing conservative cleanup must not be mislabeled cancellation.
+        self.unknown_cause = FastUnknownCause::NotSentReleaseFailure;
         if let Some(id) = self.reservation_id.as_deref().filter(|_| self.armed) {
             self.manager.release_provider_invocation(id).await?;
             crate::cost_router::spend_governor::finalize_from_env(
@@ -2785,6 +2835,12 @@ impl Drop for FastReservationUnknownGuard {
         let Some(reservation_id) = self.reservation_id.clone() else {
             return;
         };
+        log_fast_unknown_request(
+            &reservation_id,
+            &self.invocation_id,
+            self.unknown_cause,
+            true,
+        );
         let manager = Arc::clone(&self.manager);
         let invocation_id = self.invocation_id.clone();
         // Cancellation cannot await. Preserve the paid hold as unknown; the
@@ -3015,7 +3071,9 @@ impl AccountedFastCompletion {
                 ) {
                     unknown_guard.release_not_sent().await?;
                 } else {
-                    unknown_guard.mark_unknown().await?;
+                    unknown_guard
+                        .mark_unknown(FastUnknownCause::ProviderError)
+                        .await?;
                 }
                 let context = format!("complete_fast physical attempt failed: {error}");
                 return Err(anyhow::Error::new(error).context(context));
@@ -3028,7 +3086,9 @@ impl AccountedFastCompletion {
             || usage.usage.cache_read_input_tokens.is_some()
             || usage.usage.cache_write_input_tokens.is_some();
         if invocation.cost_tier.is_chargeable() && !has_authoritative_usage {
-            unknown_guard.mark_unknown().await?;
+            unknown_guard
+                .mark_unknown(FastUnknownCause::MissingUsage)
+                .await?;
             return Err(anyhow::anyhow!(
                 "complete_fast physical attempt returned no authoritative provider usage"
             ));
@@ -3056,7 +3116,9 @@ impl AccountedFastCompletion {
         )
         .await
         {
-            unknown_guard.mark_unknown().await?;
+            unknown_guard
+                .mark_unknown(FastUnknownCause::SettlementFailure)
+                .await?;
             return Err(anyhow::anyhow!(
                 "complete_fast usage settlement failed: {error}"
             ));
@@ -6075,6 +6137,8 @@ mod tests {
         let calls = Arc::clone(&fixture.calls);
         let (_directory, manager, session, completion) =
             fast_accounting_fixture(Arc::new(fixture), true).await;
+        let log = CapturedReservationLog::default();
+        let _subscriber = tracing::subscriber::set_default(reservation_log_subscriber(&log));
 
         assert!(crate::context_mgmt::AccountedFastCompletion::complete_fast(
             &completion,
@@ -6094,6 +6158,21 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(unknown, 1);
+        let (reservation_id, invocation_id): (String, String) = sqlx::query_as(
+            "SELECT reservation_id, invocation_id FROM cost_reservations WHERE session_id = ?",
+        )
+        .bind(&session.id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let event = log.text();
+        let event = event.lines().find(|line| line.contains("complete_fast_unknown_requested"))
+            .expect("unknown transition has a diagnostic event");
+        assert!(event.contains("cause=\"missing_usage\""), "{event}");
+        assert!(event.contains(&reservation_id), "{event}");
+        assert!(event.contains(&invocation_id), "{event}");
+        assert!(event.contains("from_drop=false"), "{event}");
+        assert!(!event.contains("hello") && !event.contains("fixture dispatch failed"), "{event}");
     }
 
     #[tokio::test]
@@ -6108,6 +6187,8 @@ mod tests {
         let calls = Arc::clone(&fixture.calls);
         let (_directory, manager, session, completion) =
             fast_accounting_fixture(Arc::new(fixture), true).await;
+        let log = CapturedReservationLog::default();
+        let _subscriber = tracing::subscriber::set_default(reservation_log_subscriber(&log));
 
         let error = crate::context_mgmt::AccountedFastCompletion::complete_fast(
             &completion,
@@ -6138,6 +6219,21 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(unknown, 1);
+        let (reservation_id, invocation_id): (String, String) = sqlx::query_as(
+            "SELECT reservation_id, invocation_id FROM cost_reservations WHERE session_id = ?",
+        )
+        .bind(&session.id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let event = log.text();
+        let event = event.lines().find(|line| line.contains("complete_fast_unknown_requested"))
+            .expect("unknown transition has a diagnostic event");
+        assert!(event.contains("cause=\"provider_error\""), "{event}");
+        assert!(event.contains(&reservation_id), "{event}");
+        assert!(event.contains(&invocation_id), "{event}");
+        assert!(event.contains("from_drop=false"), "{event}");
+        assert!(!event.contains("hello") && !event.contains("fixture dispatch failed"), "{event}");
     }
 
     /// PX-C: with the shared governor configured, a paid pair whose price row
@@ -6659,6 +6755,47 @@ mod tests {
             .with_ansi(false)
             .with_max_level(tracing::Level::INFO)
             .finish()
+    }
+
+    #[test]
+    fn fast_unknown_drop_diagnostics_keep_the_original_cause_without_a_runtime() {
+        let directory = TempDir::new().unwrap();
+        let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+        for (cause, label) in [
+            (FastUnknownCause::CancelledOrDropped, "cancelled_or_dropped"),
+            (FastUnknownCause::ProviderError, "provider_error"),
+            (FastUnknownCause::MissingUsage, "missing_usage"),
+            (FastUnknownCause::SettlementFailure, "settlement_failure"),
+            (FastUnknownCause::NotSentReleaseFailure, "not_sent_release_failure"),
+        ] {
+            let log = CapturedReservationLog::default();
+            let _subscriber = tracing::subscriber::set_default(reservation_log_subscriber(&log));
+            let mut guard = FastReservationUnknownGuard::new(
+                Arc::clone(&manager),
+                Some("reservation-fixture".to_string()),
+                "invocation-fixture".to_string(),
+            );
+            guard.unknown_cause = cause;
+            // Without a runtime cleanup cannot spawn, but the correlation
+            // still survives and the event does not claim a successful write.
+            drop(guard);
+            let text = log.text();
+            assert!(text.contains("complete_fast_unknown_requested"), "{text}");
+            assert!(text.contains(&format!("cause=\"{label}\"")), "{text}");
+            assert!(text.contains("reservation-fixture"), "{text}");
+            assert!(text.contains("invocation-fixture"), "{text}");
+            assert!(text.contains("from_drop=true"), "{text}");
+        }
+        let log = CapturedReservationLog::default();
+        let _subscriber = tracing::subscriber::set_default(reservation_log_subscriber(&log));
+        let mut guard = FastReservationUnknownGuard::new(
+            manager,
+            Some("settled-reservation".to_string()),
+            "settled-invocation".to_string(),
+        );
+        guard.disarm();
+        drop(guard);
+        assert!(log.text().is_empty(), "a settled call must not log unknown");
     }
 
     // 2026-09-19: QA could not confirm the prompt-sized hold in the live app
