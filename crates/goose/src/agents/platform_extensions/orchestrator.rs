@@ -38960,6 +38960,9 @@ fn open_provider_circuit(session_id: Option<&str>, provider: &str, detail: &str)
 enum ReviewerCallFailure {
     Unavailable(String),
     Other(String),
+    /// The provider explicitly cut off the response. Never retry the same
+    /// cap; record a failed round so even the initial reviewer gets the ladder.
+    Incomplete(String),
     /// Lane R68a: OUR OWN client-side `tokio::time::timeout` elapsed with no
     /// response. Deliberately distinct from [`Self::Unavailable`] (a
     /// billing/auth/outage-class error the provider or transport itself
@@ -39108,14 +39111,14 @@ fn reviewer_model_config_with_output_cap(
 
 /// A syntactically complete APPROVE can be only the prefix of a response
 /// cut off by the provider. Account for the call, but never parse that prefix
-/// as a verdict. `Other` skips this model in the ladder without retrying the
-/// same output cap or declaring the whole provider unavailable.
+/// as a verdict. `Incomplete` becomes an errored round, allowing the ladder
+/// even on the initial call without retrying the cap or opening a circuit.
 fn complete_reviewer_response(
     response: crate::conversation::message::Message,
     usage: &crate::providers::base::ProviderUsage,
 ) -> Result<crate::conversation::message::Message, ReviewerCallFailure> {
     if let Some(reason) = &usage.incomplete_reason {
-        return Err(ReviewerCallFailure::Other(format!(
+        return Err(ReviewerCallFailure::Incomplete(format!(
             "reviewer response was incomplete ({reason}); partial text is not a review verdict"
         )));
     }
@@ -39295,8 +39298,8 @@ async fn call_reviewer_provider_checked(
 /// `attempts` says which), or one of the four outcomes a single attempt (or
 /// the total review budget) can end in. [`Errored`](Self::Errored) is the
 /// Lane R68a case: the call timed out (both the initial attempt and the
-/// retry, or the one attempt when no retry was wanted), so nothing was ever
-/// parsed. [`BudgetExhausted`](Self::BudgetExhausted) is
+/// retry, or the one attempt when no retry was wanted), or the provider
+/// explicitly marked its response incomplete, so no verdict was parsed. [`BudgetExhausted`](Self::BudgetExhausted) is
 /// the (also Lane R68a) case where the goal's total review budget
 /// ([`ReviewTimeBudget`]) ran out before this cycle could even make a call
 /// worth attempting — neither reads as an UNCERTAIN verdict downstream.
@@ -39380,6 +39383,13 @@ where
             return ReviewCycleOutcome::Unavailable(reason);
         }
         Err(ReviewerCallFailure::Other(reason)) => return ReviewCycleOutcome::Other(reason),
+        Err(ReviewerCallFailure::Incomplete(reason)) => {
+            return ReviewCycleOutcome::Errored {
+                reason,
+                elapsed_secs: started.elapsed().as_secs(),
+                attempts: 1,
+            };
+        }
         Err(ReviewerCallFailure::TimedOut) if !retry_on_timeout => {
             let elapsed_secs = started.elapsed().as_secs();
             tracing::info!(
@@ -39417,6 +39427,11 @@ where
         },
         Err(ReviewerCallFailure::Unavailable(reason)) => ReviewCycleOutcome::Unavailable(reason),
         Err(ReviewerCallFailure::Other(reason)) => ReviewCycleOutcome::Other(reason),
+        Err(ReviewerCallFailure::Incomplete(reason)) => ReviewCycleOutcome::Errored {
+            reason,
+            elapsed_secs: started.elapsed().as_secs(),
+            attempts: 2,
+        },
         Err(ReviewerCallFailure::TimedOut) => {
             let elapsed_secs = started.elapsed().as_secs();
             ReviewCycleOutcome::Errored {
@@ -97183,14 +97198,38 @@ mod r65a_tests {
             )
             .await;
             assert_eq!(calls, 1, "a truncation must not retry the same cap");
-            let ReviewCycleOutcome::Other(detail) = result else {
-                panic!("incomplete text must never become a responded review");
+            let ReviewCycleOutcome::Errored {
+                reason: detail,
+                elapsed_secs,
+                attempts,
+            } = result else {
+                panic!("incomplete text must become a failed review round");
             };
             assert!(detail.contains(reason));
-            assert!(matches!(
-                escalation_call_step(ReviewerCallResult::Other(detail)),
-                EscalationCallStep::Skip { provider_wide: false, .. }
-            ));
+            assert_eq!(attempts, 1);
+            let failed = ReviewRound::Errored {
+                reason: detail,
+                elapsed_secs,
+            };
+            // `obtain_reviewer_round_inner` maps Errored cycles to a Round,
+            // so the initial call reaches the ladder rather than returning
+            // Unreachable through the generic Other failure branch.
+            let (run, asked) = ladder_with(
+                deepseek(failed.clone()),
+                vec![Some(minimax(approve("complete independent review")))],
+            )
+            .await;
+            assert!(matches!(run.outcome, ReviewerGateOutcome::Approved { .. }));
+            assert_eq!(asked, vec![("errored", "deepseek-flash".to_string())]);
+            assert_eq!(run.reviews[0]["outcome"], "errored");
+
+            let (run, _) = ladder_with(
+                deepseek(uncertain()),
+                vec![Some(minimax(uncertain())), Some(opus(failed)), None],
+            )
+            .await;
+            assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
+            assert_eq!(run.reviews.last().unwrap()["outcome"], "errored");
         }
     }
 
