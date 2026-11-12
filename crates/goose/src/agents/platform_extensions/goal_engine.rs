@@ -4673,8 +4673,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn prompt_token_substitution_replaces_only_the_token() {
+    #[tokio::test]
+    async fn prompt_token_substitution_replaces_only_the_token() {
+        // Even a lazy SQLx pool needs a runtime; keep its storage isolated.
+        let temp = tempfile::tempdir().unwrap();
         let engine = ExternalCliEngine {
             bin: "claude".to_string(),
             args: vec![
@@ -4683,7 +4685,7 @@ mod tests {
                 "--dangerously-skip-permissions".to_string(),
             ],
             persona_override: None,
-            session_manager: Arc::new(SessionManager::instance()),
+            session_manager: Arc::new(SessionManager::new(temp.path().to_path_buf())),
         };
         let prompt = engine.build_prompt("Implement the thing");
         let resolved: Vec<String> = engine
@@ -4706,8 +4708,10 @@ mod tests {
         assert_eq!(resolved[2], "--dangerously-skip-permissions");
     }
 
-    #[test]
-    fn build_prompt_prepends_persona_block() {
+    #[tokio::test]
+    async fn build_prompt_prepends_persona_block() {
+        // Even a lazy SQLx pool needs a runtime; keep its storage isolated.
+        let temp = tempfile::tempdir().unwrap();
         let engine = ExternalCliEngine {
             bin: "claude".to_string(),
             args: vec![],
@@ -4715,7 +4719,7 @@ mod tests {
                 "You are Claude Code.".to_string(),
                 "Claude Code".to_string(),
             )),
-            session_manager: Arc::new(SessionManager::instance()),
+            session_manager: Arc::new(SessionManager::new(temp.path().to_path_buf())),
         };
         let prompt = engine.build_prompt("Do the work");
         // #522: the commit-only brief is appended after the persona + goal.
@@ -5127,13 +5131,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn external_cli_rejects_acp_adapters_instead_of_misreporting_support() {
+    #[tokio::test]
+    async fn external_cli_rejects_acp_adapters_instead_of_misreporting_support() {
+        // Even a lazy SQLx pool needs a runtime; keep its storage isolated.
+        let temp = tempfile::tempdir().unwrap();
         let engine = ExternalCliEngine {
             bin: "claude-agent-acp".to_string(),
             args: vec![PROMPT_TOKEN.to_string()],
             persona_override: None,
-            session_manager: Arc::new(SessionManager::instance()),
+            session_manager: Arc::new(SessionManager::new(temp.path().to_path_buf())),
         };
         let error = engine
             .validate_adapter()
@@ -5958,11 +5964,13 @@ mod tests {
     /// the CLI in the user's project root.
     #[tokio::test]
     async fn external_cli_without_baseline_errors_clearly() {
+        // Even a lazy SQLx pool needs a runtime; keep its storage isolated.
+        let temp = tempfile::tempdir().unwrap();
         let engine = ExternalCliEngine {
             bin: "claude".to_string(),
             args: vec![PROMPT_TOKEN.to_string()],
             persona_override: None,
-            session_manager: Arc::new(SessionManager::instance()),
+            session_manager: Arc::new(SessionManager::new(temp.path().to_path_buf())),
         };
         let task = GoalTask {
             card_title: "t".to_string(),
