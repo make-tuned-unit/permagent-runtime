@@ -97223,12 +97223,29 @@ mod r65a_tests {
             assert_eq!(asked, vec![("errored", "deepseek-flash".to_string())]);
             assert_eq!(run.reviews[0]["outcome"], "errored");
 
-            let (run, _) = ladder_with(
+            let (run, asked) = ladder_scripted(
                 deepseek(uncertain()),
-                vec![Some(minimax(uncertain())), Some(opus(failed)), None],
+                vec![
+                    Ok(minimax(uncertain())),
+                    Ok(opus(failed)),
+                    Err(ESCALATION_NOTHING_ABOVE),
+                ],
+                MAX_REVIEW_ESCALATIONS_PER_GOAL,
+                false,
             )
             .await;
-            assert!(matches!(run.outcome, ReviewerGateOutcome::Refused { .. }));
+            // A final reviewer that emitted no usable verdict is Unreachable,
+            // not a Refused judgement. The existing ladder preserves that
+            // distinction while withholding the change in both cases.
+            let ReviewerGateOutcome::Unreachable { reason: withheld } = &run.outcome else {
+                panic!("expected no obtainable final review, got {:?}", run.outcome);
+            };
+            assert!(withheld.contains("anthropic/claude-opus-5-5"), "{withheld}");
+            assert!(withheld.contains("response was incomplete"), "{withheld}");
+            assert!(withheld.contains("review could not be obtained"), "{withheld}");
+            assert_eq!(asked.len(), 3);
+            assert_eq!(asked.last().unwrap().cause, "errored");
+            assert_eq!(run.reviews.len(), 3);
             assert_eq!(run.reviews.last().unwrap()["outcome"], "errored");
         }
     }
