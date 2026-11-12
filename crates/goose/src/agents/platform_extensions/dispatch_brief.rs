@@ -3353,6 +3353,7 @@ mod tests {
                 }),
                 attribution: FailureAttribution::None,
                 environment_causes: Vec::new(),
+                traceback_excerpt: None,
             }),
             discriminates: None,
         };
@@ -3427,6 +3428,7 @@ mod tests {
                 }),
                 attribution,
                 environment_causes: Vec::new(),
+                traceback_excerpt: None,
             }),
             discriminates: None,
         };

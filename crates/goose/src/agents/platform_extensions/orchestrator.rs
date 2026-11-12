@@ -57908,6 +57908,7 @@ mod tests {
                         FailureAttribution::None
                     },
                     environment_causes: Vec::new(),
+                    traceback_excerpt: None,
                 }),
                 discriminates: None,
             };

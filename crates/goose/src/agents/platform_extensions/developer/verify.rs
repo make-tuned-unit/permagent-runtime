@@ -8666,6 +8666,10 @@ pub struct ShellObservedEvidence {
     /// themes, fixtures), deduplicated.
     #[serde(default)]
     pub environment_causes: Vec<String>,
+    /// A bounded observed traceback, not a verdict: tests may deliberately
+    /// print/catch exceptions and a pipeline may mask an actual failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traceback_excerpt: Option<String>,
 }
 
 impl ShellObservedEvidence {
@@ -8692,6 +8696,12 @@ impl ShellObservedEvidence {
             FailureAttribution::BaselineProof => line.push_str(
                 "; ran with the change taken out to prove the baseline (not a failure of the code)",
             ),
+        }
+        if let Some(excerpt) = &self.traceback_excerpt {
+            line.push_str(&format!(
+                "; output also contains a Python traceback (possibly expected/caught); \
+                 exit status alone is not proof the probe succeeded: {excerpt}"
+            ));
         }
         line
     }
@@ -8922,6 +8932,42 @@ pub fn attribute_failures(
     (FailureAttribution::Undecided, causes)
 }
 
+/// Recognize an actual traceback-shaped output block, not a mention in a
+/// source line or a test name. Keep only a short header/terminal excerpt;
+/// frame paths/source lines need not be repeated in the reviewer prompt.
+/// This is evidence only: a caught or deliberately printed exception is
+/// indistinguishable from a crash here, so no exit status is rewritten.
+fn observed_python_traceback(output: &str) -> Option<String> {
+    static FRAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"^  File ".+", line [0-9]+(?:, in .+)?$"#).unwrap()
+    });
+    static TERMINAL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"^(?:[A-Za-z_][A-Za-z_0-9]*\.)*(?:[A-Za-z_][A-Za-z_0-9]*(?:Error|Exception)|Exception|SystemExit|KeyboardInterrupt|StopIteration)(?::.*)?$",
+        )
+        .unwrap()
+    });
+    let mut in_traceback = false;
+    let mut saw_frame = false;
+    for line in output.lines() {
+        let line = line.trim_end();
+        if line == "Traceback (most recent call last):" {
+            in_traceback = true;
+            saw_frame = false;
+        } else if in_traceback && FRAME.is_match(line) {
+            saw_frame = true;
+        } else if in_traceback && saw_frame && TERMINAL.is_match(line) {
+            let terminal: String = line.chars().filter(|c| !c.is_control()).take(200).collect();
+            return Some(format!("Traceback (most recent call last): … {terminal}"));
+        } else if in_traceback && !line.is_empty() && !line.starts_with(' ') {
+            // A different unindented output block ends the candidate trace.
+            in_traceback = false;
+            saw_frame = false;
+        }
+    }
+    None
+}
+
 /// 2026-09-29 (M3): a `shell` call that ran a recognised test runner (its
 /// command classifies as genuine, [`classify_command`]) recorded as
 /// shell-observed evidence; `None` for any other command.
@@ -8945,6 +8991,7 @@ pub fn observe_shell_run(
         counts,
         attribution,
         environment_causes,
+        traceback_excerpt: observed_python_traceback(output),
     })
 }
 
@@ -17245,6 +17292,66 @@ ERROR tests/test_directive_code.py::test_code_block_dedent - sphinx.errors.Ex...
             "{line}"
         );
         assert!(line.contains("21 passed, 20 errors"), "{line}");
+    }
+
+    #[test]
+    fn shell_observed_masked_traceback_retains_context_without_changing_verdict() {
+        let output = "after config assign: 4 4 0\nTraceback (most recent call last):\n  File \"probe.py\", line 16, in <module>\n    print(config.min_similarity_lines)\nAttributeError: missing min_similarity_lines\n";
+        let evidence = observe_shell_run(
+            "python probe.py 2>&1 | grep -v Warning",
+            Some(0),
+            output,
+            None,
+        )
+        .unwrap();
+        assert_eq!(evidence.exit_code, Some(0));
+        assert_eq!(evidence.attribution, FailureAttribution::None);
+        let line = evidence.render();
+        assert!(line.contains("exit 0"), "{line}");
+        assert!(line.contains("Python traceback (possibly expected/caught)"), "{line}");
+        assert!(line.contains("exit status alone is not proof"), "{line}");
+        assert!(line.contains("AttributeError: missing min_similarity_lines"), "{line}");
+        assert!(!line.contains("File \"probe.py\""), "frame paths are omitted");
+        let failed = observe_shell_run("python probe.py", Some(1), output, None).unwrap();
+        assert_eq!(failed.exit_code, Some(1));
+        assert_eq!(failed.traceback_excerpt, evidence.traceback_excerpt);
+        assert!(failed.render().contains("exit 1"));
+
+        let expected = format!("{output}1 passed in 0.01s\n");
+        let expected = observe_shell_run("python -m pytest", Some(0), &expected, None).unwrap();
+        assert!(expected.render().contains("possibly expected/caught"));
+        assert_eq!(expected.counts.unwrap().passed, 1);
+        assert_eq!(expected.attribution, FailureAttribution::None);
+        assert!(shell_observed_counts_as_progress(&expected), "retain existing progress policy");
+    }
+
+    #[test]
+    fn shell_observed_traceback_excerpt_is_bounded_and_ignores_incidental_text() {
+        for output in [
+            "1 passed in 0.01s\n",
+            "print('Traceback (most recent call last):')\nAttributeError: fixture\n",
+            "test_Traceback passed\nAttributeError: fixture\n",
+            "Traceback (most recent call last):\nno frame follows\nAttributeError: fixture\n",
+            "    Traceback (most recent call last):\n      File \"fixture.py\", line 2\n    AttributeError: quoted fixture\n",
+        ] {
+            let evidence = observe_shell_run("python -m pytest", Some(0), output, None).unwrap();
+            assert_eq!(evidence.traceback_excerpt, None, "{output}");
+            assert!(!evidence.render().contains("Python traceback"));
+        }
+        let long = format!(
+            "Traceback (most recent call last):\n  File \"probe.py\", line 2\noptparse.OptionError: {}\n",
+            "x".repeat(1000),
+        );
+        let excerpt = observed_python_traceback(&long).unwrap();
+        assert!(excerpt.chars().count() <= 236);
+        assert!(excerpt.contains("optparse.OptionError:"));
+        // Older records deserialize unchanged when the new field is absent.
+        let old = serde_json::json!({
+            "kind": SHELL_OBSERVED_KIND, "command": "pytest", "exit_code": 0,
+            "attribution": "none", "environment_causes": []
+        });
+        let restored: ShellObservedEvidence = serde_json::from_value(old).unwrap();
+        assert_eq!(restored.traceback_excerpt, None);
     }
 
     #[test]
