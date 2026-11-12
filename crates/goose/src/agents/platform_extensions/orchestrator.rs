@@ -43833,9 +43833,11 @@ fn check_run_passed_with_output(run: &super::baseline_tests::EvidenceRun) -> boo
 /// regardless of whether that CHECK passed or the reply names other evidence.
 fn enforce_below_final_rung_check_citation(
     round: &mut ReviewRound,
-    cited: &review_gate::CitedEvidenceCheck,
+    cited: &crate::cost_router::review_gate::CitedEvidenceCheck,
     final_rung: bool,
 ) {
+    use crate::cost_router::review_gate;
+
     if final_rung || !matches!(round, ReviewRound::Approved { .. }) {
         return;
     }
@@ -96041,6 +96043,8 @@ mod r65a_tests {
     /// even a real test in the diff) must not bypass the escalation guard.
     #[test]
     fn any_harness_check_citation_below_final_rung_requires_escalation() {
+        use crate::cost_router::review_gate;
+
         let diff = "diff --git a/tests/test_x.py b/tests/test_x.py\n+++ b/tests/test_x.py\n\
                     +    assert_prints_two(run())\n";
         for evidence in [
