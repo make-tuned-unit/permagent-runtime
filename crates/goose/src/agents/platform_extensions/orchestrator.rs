@@ -26252,10 +26252,19 @@ pub(crate) async fn stop_goal_worker_for_checkpoint(
     card_id: &str,
     grace: std::time::Duration,
 ) -> WorkerStop {
+    stop_goal_worker_for_checkpoint_for_attempt(pool, card_id, grace, None).await
+}
+
+async fn stop_goal_worker_for_checkpoint_for_attempt(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    card_id: &str,
+    grace: std::time::Duration,
+    expected_attempt: Option<&crate::goal_candidates::ExpectedAttempt>,
+) -> WorkerStop {
     if goal_completion_in_flight(card_id) {
         return WorkerStop::CompletionAlreadyInFlight;
     }
-    let Some(kill) = take_goal_worker(card_id) else {
+    let Some(kill) = take_goal_worker_for_completion(card_id, expected_attempt) else {
         return WorkerStop::NoWorker;
     };
     let unstoppable = matches!(kill, goal_engine::GoalKill::None);
@@ -26499,7 +26508,7 @@ async fn handle_goal_timeout_for_attempt_stopping_worker(
     // tracker takes over after the stop has had its teardown checkpoint taken
     // by the tracker, which owns the goal from there — parking it here too
     // would race that handler.
-    match stop_goal_worker_for_checkpoint(pool, card_id, stop_grace).await {
+    match stop_goal_worker_for_checkpoint_for_attempt(pool, card_id, stop_grace, expected_attempt).await {
         WorkerStop::HandedToTracker | WorkerStop::Settled => {
             tracing::info!(
                 target: "permagentd::brain",
@@ -87671,6 +87680,47 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         );
         let status = r20b_git(dir.path(), &["status", "--porcelain"]);
         assert!(!status.contains("late-edit.txt"), "{status}");
+    }
+
+    /// A timeout from an ended native attempt must not stop its replacement.
+    /// Mint the opaque fence through the real DB reader, then exercise the
+    /// same stop route used by the native timeout handler.
+    #[tokio::test]
+    async fn g4_native_timeout_stop_preserves_replacement_worker() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1).connect("sqlite::memory:").await.unwrap();
+        for statement in [
+            "CREATE TABLE goal_attempts(attempt_id TEXT, goal_id TEXT, claim_id TEXT, worker_session_id TEXT, execution_state TEXT)",
+            "CREATE TABLE goal_candidate_observations(attempt_id TEXT)",
+            "CREATE TABLE cards(id TEXT, column_id TEXT)",
+            "CREATE TABLE board_columns(id TEXT, state_binding TEXT)",
+            "INSERT INTO board_columns VALUES('active','in_progress')",
+            "INSERT INTO goal_candidate_observations VALUES('ended-attempt')",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+        let card_id = format!("g4-native-replacement-{}", uuid::Uuid::new_v4());
+        sqlx::query("INSERT INTO cards VALUES(?,'active')")
+            .bind(&card_id).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO goal_attempts VALUES('ended-attempt',?,'old-claim','old-worker','failed')")
+            .bind(&card_id).execute(&pool).await.unwrap();
+        let old = crate::goal_candidates::terminal_fence(&pool, &card_id, "old-claim", "old-worker")
+            .await.unwrap();
+        let replacement = CancellationToken::new();
+        register_goal_worker(&card_id, "replacement-worker",
+            goal_engine::GoalKill::Cancel(replacement.clone()), None);
+        let stop = stop_goal_worker_for_checkpoint_for_attempt(
+            &pool, &card_id, std::time::Duration::ZERO, Some(&old),
+        ).await;
+        let still_registered = goal_worker_is_live(&card_id);
+        let was_cancelled = replacement.is_cancelled();
+        // Always clean up the global registry before asserting the result.
+        if let Some(kill) = take_goal_worker_for_session(&card_id, "replacement-worker") {
+            kill.kill();
+        }
+        assert_eq!(stop, WorkerStop::NoWorker);
+        assert!(still_registered, "stale timeout must not consume the replacement handle");
+        assert!(!was_cancelled, "stale timeout must not signal the replacement worker");
     }
 
     #[tokio::test]
