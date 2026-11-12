@@ -6936,11 +6936,11 @@ impl Agent {
                             .unwrap_or(crate::context_mgmt::DEFAULT_COMPACTION_THRESHOLD),
                     );
                     if obs::rewrite_due(&pre_view, state, keep_turns, forced) {
-                        let tool_pair_accounting = self.accounted_fast_completion(
+                        let tool_pair_accounting = self.compaction_completion(
                             &session,
                             Arc::clone(&tool_pair_provider),
                             false,
-                        );
+                        ).await;
                         let summaries = maybe_summarize_tool_pairs_accounted(
                             tool_pair_provider,
                             session_config.id.clone(),
@@ -8216,6 +8216,7 @@ mod tests {
                 .reserve_for_dispatch(invocation_id, "anthropic", "claude-haiku-4-5", 0.5, 1)
                 .unwrap();
             let invocation = ProviderInvocationContext {
+                worker_binding: None,
                 invocation_id: invocation_id.to_string(),
                 provider: "anthropic".to_string(),
                 model: "claude-haiku-4-5".to_string(),

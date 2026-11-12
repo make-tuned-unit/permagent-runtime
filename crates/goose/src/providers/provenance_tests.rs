@@ -567,6 +567,7 @@ async fn minimax_anthropic_response_joins_served_identity_to_settled_attempt() {
         attempts_reserved: Some(1),
         reserved_output_tokens: Some(128),
         provenance: CallProvenance::default(),
+        worker_binding: None,
     };
     let (result, evidence) = crate::cost_router::authorized_attempts::with_reservation_attempts_evidence(
         std::sync::Arc::clone(&manager),

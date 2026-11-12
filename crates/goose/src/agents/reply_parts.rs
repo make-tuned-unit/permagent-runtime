@@ -5171,6 +5171,7 @@ mod tests {
             Some(&invocation),
             None,
             CallOutcome::default(),
+            false,
         )
         .await
         .unwrap();

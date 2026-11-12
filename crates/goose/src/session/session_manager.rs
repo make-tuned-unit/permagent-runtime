@@ -8044,6 +8044,7 @@ mod tests {
                 parent_session_id: None,
                 task_id: None,
                 goal_id: None,
+                goal_attempt_id: None,
                 subagent_id: None,
                 provider: Some("deepseek".to_string()),
                 model: Some("deepseek-chat".to_string()),

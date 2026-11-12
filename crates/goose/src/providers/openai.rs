@@ -1186,6 +1186,7 @@ mod tests {
             attempts_reserved: Some(2),
             reserved_output_tokens: Some(128),
             provenance: crate::session::session_manager::CallProvenance::default(),
+            worker_binding: None,
         };
         let (result, evidence) =
             crate::cost_router::authorized_attempts::with_reservation_attempts_evidence(

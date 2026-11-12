@@ -807,7 +807,7 @@ impl AfterTurn for PrematureDoneGuard {
                 }
                 match non_discriminating_finish(&scan_finish_evidence(ctx.messages)) {
                     NonDiscriminatingFinish::Hold { inject } => {
-                        AfterTurnAction::Continue { inject }
+                        AfterTurnAction::Continue { inject, note: None }
                     }
                     NonDiscriminatingFinish::HoldsSpent => {
                         tracing::info!(
@@ -9295,7 +9295,7 @@ mod tests {
             consecutive_free_text_coordinator_turns(&messages),
             0,
         ) {
-            AfterTurnAction::Continue { inject } => assert_eq!(inject, RULE5_INJECT_TEXT),
+            AfterTurnAction::Continue { inject, .. } => assert_eq!(inject, RULE5_INJECT_TEXT),
             other => panic!("expected the first-strike nudge, got {other:?}"),
         }
 

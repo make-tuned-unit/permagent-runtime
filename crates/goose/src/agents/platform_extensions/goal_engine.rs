@@ -8311,6 +8311,7 @@ mod tests {
                         return Err("local fixture command failed".into());
                     }
                     Ok(DispatchedWork {
+                        served_model: None,
                         run_id: "nonrepo-worker".into(),
                         process_id: None,
                         join: tokio::spawn(async { GoalOutcome::Success(None) }),

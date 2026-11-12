@@ -1017,7 +1017,7 @@ pub(crate) async fn park_goal_if_live(
     actor: &str,
     reason: &str,
 ) -> Result<bool, GuardError> {
-    park_goal_with_meta_filtered(pool, card_id, actor, reason, &[], None).await
+    park_goal_with_meta_filtered(pool, card_id, actor, reason, &[], None, None).await
 }
 
 /// Undo only the Complete transition made by this very approval when its
@@ -1232,9 +1232,9 @@ async fn park_goal_with_meta_filtered_tx(
     // completion path has already committed the terminal success. Parking is
     // restrictive only for a live goal; Complete and Cancelled are terminal
     // decisions and must never be rewritten to Failed by stale work.
-    let binding = state_binding_of_column_tx(&mut tx, &goal.column_id).await?;
+    let binding = state_binding_of_column_tx(tx, &goal.column_id).await?;
     if matches!(binding.as_deref(), Some("complete" | "cancelled")) {
-        return Ok(false);
+        return Ok(None);
     }
 
     if let Some(budget) = exhausted_budget {

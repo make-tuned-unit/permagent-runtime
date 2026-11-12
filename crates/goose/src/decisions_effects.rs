@@ -2336,7 +2336,7 @@ pub(crate) async fn apply_native_review_approval(
     drop(guard);
     // These display receipts never supply future automatic landing authority.
     if let Ok(Some(card)) = crate::cards::get_card(pool, goal).await {
-        persist_landing_outcome(pool, goal, &card, &outcome, None).await;
+        persist_landing_outcome(pool, goal, &card, &outcome, None, Some(&request.head_commit)).await;
     }
     // Existing registered-program handoff follows the actual committed land.
     let warning = match crate::agents::platform_extensions::program_bridge::handoff_registered_goal(

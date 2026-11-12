@@ -23134,6 +23134,7 @@ async fn auto_land_headless_goal(
             auto_land_allowed,
             calling_session_id,
             AutoLandReview::ChangesRequested {
+                binding: None,
                 reason: write_scope_violation_reason(&violations),
                 findings: vec![write_scope_violation_finding(
                     &super::write_scope::declared_write_scope(&card.metadata_json)
@@ -23209,6 +23210,7 @@ async fn settle_verified_goal_review(
             return;
         }
         AutoLandReview::ChangesRequested {
+            binding,
             reason,
             findings,
             cause,
@@ -23298,6 +23300,7 @@ async fn settle_verified_goal_review(
                     .await;
                 return;
             }
+            binding
         }
         AutoLandReview::Refused { reason, kind } => {
             // 2026-09-29 (b0 forensics, H2): a reviewer's plain rejection is
@@ -23589,6 +23592,7 @@ enum AutoLandReview {
     /// Lane R66a: the review requested changes with concrete findings, which
     /// a headless run may send back to the worker once.
     ChangesRequested {
+        binding: Option<crate::goal_candidates::NativeReviewBinding>,
         reason: String,
         findings: Vec<String>,
         /// Lane R71a: what refused. Kept on the variant so the send-back's
@@ -24062,7 +24066,7 @@ async fn independent_review_before_auto_land(
                         &GoalReviewKind::Verified { verification },
                         calling_session_id,
                         GoalReviewTarget {
-                            reviewed_head: tip.as_ref().map(|t| t.sha.as_str()),
+                            reviewed_head: pinned_review_head.as_deref(),
                             auto_lands_on_approval: auto_land_allowed,
                             weak_evidence_note: weak_evidence_note.as_deref(),
                             ebc_second_opinion_note: ebc_second_opinion_note.as_deref(),
@@ -24072,6 +24076,8 @@ async fn independent_review_before_auto_land(
                     let review_seconds_consumed = review_started.elapsed().as_secs();
                     // S1b/S1c/S1d: a discriminating check decides in both
                     // directions (`apply_discrimination_rules`).
+                    let approved_binding = matches!(run.outcome, ReviewerGateOutcome::Approved { .. })
+                        .then(|| run.native_binding.clone()).flatten();
                     let mut run = run;
                     let discrimination = apply_discrimination_rules(
                         pool,
@@ -24151,6 +24157,7 @@ async fn independent_review_before_auto_land(
                                     }
                                 } else {
                                     AutoLandReview::ChangesRequested {
+                                        binding: approved_binding,
                                         reason,
                                         findings,
                                         cause: send_back_cause,
@@ -24234,6 +24241,7 @@ fn auto_land_review_head_failure(reason: &str) -> (AutoLandReview, serde_json::V
     (
         AutoLandReview::Refused {
             reason: reason.to_string(),
+            kind: AutoLandRefusalKind::Unmeasured,
         },
         serde_json::json!({
             "required": true,
@@ -73384,6 +73392,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
 
     fn r66a_changes_requested() -> AutoLandReview {
         AutoLandReview::ChangesRequested {
+            binding: None,
             reason: format!(
                 "an independent review is required (review complexity is moderate) and did not \
                  approve: the independent reviewer requested changes: {R66A_HELP_FINDING}"
@@ -73735,6 +73744,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             true,
             Some("coord-session-1"),
             AutoLandReview::ChangesRequested {
+                binding: None,
                 reason: format!("the independent reviewer requested changes: {still_broken}"),
                 findings: vec![still_broken.to_string()],
                 cause: SendBackCause::ReviewFindings,
@@ -91095,7 +91105,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             None,
         )
         .await;
-        match outcome {
+        match outcome.outcome {
             ReviewerGateOutcome::DiffTooLarge { reason } => {
                 panic!("the lockfile must not make the salvage diff too large: {reason}")
             }
