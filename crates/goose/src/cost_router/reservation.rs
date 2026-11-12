@@ -17,7 +17,9 @@
 //! case, never onto a guess.
 
 use crate::model::ModelConfig;
-use crate::providers::canonical::published_prices::cache_write_reservation_factor;
+use crate::providers::canonical::published_prices::{
+    cache_write_reservation_factor, published_pricing_upper_bound,
+};
 use crate::providers::canonical::{Pricing, maybe_get_pricing, worst_case_pricing};
 use crate::session::CostTier;
 use thiserror::Error;
@@ -28,6 +30,9 @@ pub enum PricingProvenance {
     /// A complete rate was found for the requested provider/model pair in the
     /// live canonical registry (`providers::canonical`).
     CanonicalExact,
+    /// Pair-specific published maximum across prompt tiers and cache TTLs;
+    /// conservative authorization pricing, not an exact invoice rate.
+    PublishedUpperBound,
     /// R2(b) (harness loop, Lane D1): the canonical registry has no row at
     /// all for this pair, but `cost_router::knowledge`'s curated, cited
     /// published-price table does. Still a real, pair-specific rate — never
@@ -57,6 +62,7 @@ pub enum PricingProvenance {
 pub fn describe_pricing_source(provenance: PricingProvenance) -> &'static str {
     match provenance {
         PricingProvenance::CanonicalExact => "canonical_exact",
+        PricingProvenance::PublishedUpperBound => "published_upper_bound",
         PricingProvenance::KnowledgeTable => "knowledge_table",
         PricingProvenance::WorstCase => "worst_case",
     }
@@ -483,6 +489,9 @@ pub(crate) fn resolve_pricing(
     provider: &str,
     model: &str,
 ) -> Result<(Pricing, PricingProvenance), ReservationBoundError> {
+    if let Some(pricing) = published_pricing_upper_bound(provider, model) {
+        return Ok((pricing, PricingProvenance::PublishedUpperBound));
+    }
     if let Some(pricing) = maybe_get_pricing(provider, model) {
         return Ok((pricing, PricingProvenance::CanonicalExact));
     }
@@ -737,6 +746,36 @@ mod tests {
         )
         .unwrap();
         assert!(ok.is_some());
+    }
+
+    #[test]
+    fn haiku_reservation_uses_published_envelope_without_lowering_unknown_fallback() {
+        let cfg = config(Some(128_000), Some(32_768));
+        for model in ["claude-haiku-5-5", "claude-haiku-5.5"] {
+            for counted in [Some(44_288), Some(100_000), Some(100_001), None] {
+                let bound = plan_reservation_bound_for_prompt(
+                    "anthropic",
+                    model,
+                    CostTier::PaidApi,
+                    &cfg,
+                    2,
+                    counted,
+                )
+                .unwrap()
+                .unwrap();
+                assert_eq!(bound.pricing_provenance, PricingProvenance::PublishedUpperBound);
+                let expected = 2.0 * (bound.input_tokens as f64 + bound.output_tokens as f64 * 2.5)
+                    / 1_000_000.0;
+                assert!((bound.amount_usd - expected).abs() < 1e-12);
+                assert_eq!(bound.max_physical_attempts, 2);
+            }
+        }
+        let (_, provenance) = resolve_pricing("anthropic", "unknown-haiku-model").unwrap();
+        assert_eq!(provenance, PricingProvenance::WorstCase);
+        assert_eq!(
+            describe_pricing_source(PricingProvenance::PublishedUpperBound),
+            "published_upper_bound"
+        );
     }
 
     #[test]

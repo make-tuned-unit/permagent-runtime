@@ -18,6 +18,7 @@ use crate::cost_router::cache::SystemPromptParts;
 #[cfg(test)]
 use crate::providers::base::stream_from_single_message;
 use crate::providers::base::{MessageStream, Provider, ProviderUsage};
+use crate::providers::canonical::published_prices::published_pricing_upper_bound;
 use crate::providers::canonical::{
     cache_hit_rate_of, cache_savings_of, canonical_name, cost_breakdown, maybe_get_pricing,
     offpeak_factor_at, worst_case_pricing,
@@ -1947,7 +1948,8 @@ pub(crate) async fn record_provider_usage(
     // known price → the folded `cost_of` total.
     //
     // Chargeable but UNPRICED → billed at the worst case we know of for that
-    // provider, still flagged `is_estimated`. It used to record $0.00, and
+    // provider, or a tighter published model envelope, still flagged
+    // `is_estimated`. It used to record $0.00, and
     // because nothing downstream read the flag, the budget ceilings summed
     // 211 real calls as zero and could never fire (2026-08-24 health review).
     // An unknown price now fails CLOSED: an unmeasurable call can only make
@@ -1956,7 +1958,9 @@ pub(crate) async fn record_provider_usage(
     let estimated_breakdown = if cost_tier.is_chargeable() && breakdown.is_none() {
         provider
             .as_deref()
-            .and_then(worst_case_pricing)
+            .and_then(|p| {
+                published_pricing_upper_bound(p, &model).or_else(|| worst_case_pricing(p))
+            })
             .and_then(|p| cost_breakdown(&usage.usage, &p))
     } else {
         None
@@ -1966,8 +1970,13 @@ pub(crate) async fn record_provider_usage(
             model = %model,
             provider = provider.as_deref().unwrap_or("unknown"),
             estimated_cost_usd = est.total_cost,
-            "no published price for this model — billing it at the provider's most \
-             expensive known rate so the spend cap still applies"
+            pricing_source = if provider.as_deref().and_then(|p| published_pricing_upper_bound(p, &model)).is_some() {
+                "published_upper_bound"
+            } else {
+                "worst_case"
+            },
+            "no exact price for this model — recording a conservative published model \
+             envelope or provider maximum so the spend cap still applies"
         );
     }
 
@@ -5116,6 +5125,67 @@ mod tests {
         ));
         // Authorization happens before the stream transport is ever called.
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn haiku_upper_bound_settlement_remains_estimated_and_accounts_for_cache_writes() {
+        let fixture = Arc::new(FastAccountingProvider::paid(Usage::default()));
+        let (_directory, manager, session, _completion) =
+            fast_accounting_fixture(fixture.clone(), true).await;
+        let config = ModelConfig {
+            model_name: "claude-haiku-5-5".to_string(),
+            context_limit: Some(128_000),
+            max_tokens: Some(4096),
+            ..ModelConfig::default()
+        };
+        let invocation = reserve_provider_invocation_for_model(
+            Arc::clone(&manager),
+            &session,
+            "anthropic",
+            CostTier::PaidApi,
+            config,
+            2,
+            uuid::Uuid::new_v4().to_string(),
+            None,
+            CallProvenance::default(),
+        )
+        .await
+        .expect("published envelope should authorize within the existing fixture budget");
+        let usage = ProviderUsage::new(
+            "claude-haiku-5-5".to_string(),
+            Usage {
+                input_tokens: Some(100_001),
+                output_tokens: Some(1000),
+                total_tokens: Some(101_001),
+                cache_write_input_tokens: Some(100_000),
+                ..Usage::default()
+            },
+        )
+        .with_invocation_id(invocation.invocation_id.clone());
+        record_provider_usage(
+            Arc::clone(&manager),
+            &session.id,
+            None,
+            &usage,
+            false,
+            Some(&invocation),
+            None,
+            CallOutcome::default(),
+        )
+        .await
+        .unwrap();
+        let pool = manager.storage().pool().await.unwrap();
+        let (estimated, cost, cache_write): (bool, f64, f64) = sqlx::query_as(
+            "SELECT is_estimated, cost_usd, cache_write_cost FROM cost_ledger WHERE call_id = ?",
+        )
+        .bind(&invocation.invocation_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(estimated, "upper-envelope pricing must never masquerade as exact billing");
+        assert!((cache_write - 0.1).abs() < 1e-12);
+        assert!((cost - 0.1025005).abs() < 1e-12);
+        assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

@@ -337,6 +337,33 @@ const DEEPSEEK_FLASH_OFFPEAK_IN_REGISTRY: Pricing = Pricing {
     cache_write: None,
 };
 
+/// Conservative published envelope, not an exact billing rate. Never insert
+/// this into `maybe_get_pricing`: callers must retain estimated provenance.
+///
+/// Anthropic Haiku 5.5, verified 2026-11-12:
+/// <https://platform.claude.com/docs/en/models/haiku-5-5/overview>
+/// <https://platform.claude.com/docs/en/about-claude/pricing>
+/// Prompts over 100,000 tokens cost $0.50 input / $2.50 output per MTok;
+/// 5-minute writes cost $0.625, 1-hour writes $1, reads $0.05. The shorter
+/// prompt tier is cheaper in every category. Local token estimates cannot
+/// establish the billed tier, and aggregate cache-write usage does not carry
+/// TTL, so always use the upper tier and 1-hour write rate for this envelope.
+/// Match only the direct Anthropic provider and official API / internal
+/// canonical spellings; do not infer an unrelated endpoint's price by name.
+pub fn published_pricing_upper_bound(provider: &str, model: &str) -> Option<Pricing> {
+    if provider != "anthropic"
+        || !matches!(model, "claude-haiku-5-5" | "claude-haiku-5.5")
+    {
+        return None;
+    }
+    Some(Pricing {
+        input: Some(0.50),
+        output: Some(2.50),
+        cache_read: Some(0.05),
+        cache_write: Some(1.0),
+    })
+}
+
 /// A correction for this canonical `provider`/`model`, if one is recorded.
 pub fn corrected_pricing(provider: &str, model: &str) -> Option<Pricing> {
     CORRECTIONS
@@ -560,6 +587,39 @@ mod tests {
 
     fn registry() -> &'static super::super::CanonicalModelRegistry {
         super::super::CanonicalModelRegistry::bundled().unwrap()
+    }
+
+    #[test]
+    fn haiku_upper_bound_covers_prompt_threshold_and_both_cache_ttls() {
+        let upper = published_pricing_upper_bound("anthropic", "claude-haiku-5-5").unwrap();
+        for prompt_tokens in [100_000, 100_001] {
+            let (input, output, read, short_write, long_write) = if prompt_tokens <= 100_000 {
+                (0.10, 0.50, 0.01, 0.125, 0.20)
+            } else {
+                (0.50, 2.50, 0.05, 0.625, 1.0)
+            };
+            for write in [short_write, long_write] {
+                assert!(upper.input.unwrap() >= input);
+                assert!(upper.output.unwrap() >= output);
+                assert!(upper.cache_read.unwrap() >= read);
+                assert!(upper.cache_write.unwrap() >= write);
+            }
+        }
+        assert_eq!(upper.cache_write, Some(1.0));
+        assert!(published_pricing("anthropic", "claude-haiku-5.5").is_none());
+    }
+
+    #[test]
+    fn haiku_upper_bound_requires_exact_provider_and_supported_identity() {
+        for model in ["claude-haiku-5-5", "claude-haiku-5.5"] {
+            assert!(published_pricing_upper_bound("anthropic", model).is_some());
+            for provider in ["openai", "custom_anthropic", "bedrock", ""] {
+                assert!(published_pricing_upper_bound(provider, model).is_none());
+            }
+        }
+        for model in ["claude-haiku-4-5", "claude-haiku-5-5-unknown", "unknown"] {
+            assert!(published_pricing_upper_bound("anthropic", model).is_none());
+        }
     }
 
     /// Every correction is written against a specific registry value. When a
