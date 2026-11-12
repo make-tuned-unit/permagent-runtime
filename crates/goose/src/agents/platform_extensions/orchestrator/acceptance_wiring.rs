@@ -3199,6 +3199,9 @@ pub(super) async fn settle_by_filter(
             auto_land_allowed,
             calling_session_id,
             AutoLandReview::ChangesRequested {
+                // A write-scope violation is a host refusal, not a prior
+                // reviewer approval whose native authority can be reused.
+                binding: None,
                 reason: write_scope_violation_reason(&violations),
                 findings: vec![write_scope_violation_finding(
                     &super::super::write_scope::declared_write_scope(&card.metadata_json)
