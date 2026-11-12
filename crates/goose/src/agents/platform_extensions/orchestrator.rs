@@ -39068,6 +39068,44 @@ fn bounded_reviewer_model_config(
     config
 }
 
+/// Opt-in, exact-target reviewer output cap, e.g.
+/// `anthropic/claude-opus-5-5=8192`. This never changes worker/reproducer
+/// settings or raises the reviewer's existing bound. One target per run
+/// makes an experimental cap explicit rather than silently capping a ladder.
+const REVIEWER_OUTPUT_CAP_KEY: &str = "PERMAGENT_REVIEWER_OUTPUT_CAP";
+
+/// Pure: apply a valid exact provider/model override after the usual bounds.
+/// Missing, malformed, nonpositive, overflowing or nonmatching values retain
+/// the established reviewer configuration.
+fn reviewer_model_config_with_output_cap(
+    config: crate::model::ModelConfig,
+    provider: &str,
+    model: &str,
+    configured: Option<&str>,
+) -> crate::model::ModelConfig {
+    let mut config = bounded_reviewer_model_config(config);
+    let Some((target, tokens)) = configured.and_then(|value| value.trim().split_once('=')) else {
+        return config;
+    };
+    let Some((target_provider, target_model)) = target.trim().split_once('/') else {
+        return config;
+    };
+    if target_provider != provider || target_model != model {
+        return config;
+    }
+    let tokens = tokens.trim();
+    if tokens.is_empty() || !tokens.bytes().all(|b| b.is_ascii_digit()) {
+        return config;
+    }
+    let Ok(cap) = tokens.parse::<i32>() else {
+        return config;
+    };
+    if cap > 0 {
+        config.max_tokens = config.max_tokens.map(|current| current.min(cap));
+    }
+    config
+}
+
 /// r53 (2026-11-10): a reviewer call waits for its first byte as long as its
 /// own `timeout`, not the stream layer's default
 /// ([`crate::providers::stream_budget::DEFAULT_FIRST_BYTE_SECS`], 180 s).
@@ -39099,8 +39137,16 @@ async fn call_reviewer_provider(
     prompt: &str,
     timeout: std::time::Duration,
 ) -> Result<crate::conversation::message::Message, ReviewerCallFailure> {
+    let output_cap = std::env::var(REVIEWER_OUTPUT_CAP_KEY).ok();
     let model_config = crate::model::ModelConfig::new(model_id)
-        .map(|c| bounded_reviewer_model_config(c.with_canonical_limits(provider_id)))
+        .map(|c| {
+            reviewer_model_config_with_output_cap(
+                c.with_canonical_limits(provider_id),
+                provider_id,
+                model_id,
+                output_cap.as_deref(),
+            )
+        })
         .map_err(|e| {
             ReviewerCallFailure::Other(format!(
                 "could not build a model config for the reviewer {provider_id}/{model_id}: {e}"
@@ -97061,6 +97107,73 @@ mod r65a_tests {
         let mut low = raw.clone();
         low.max_tokens = Some(1_000);
         assert_eq!(bounded_reviewer_model_config(low).max_tokens, Some(1_000));
+    }
+
+    #[test]
+    fn reviewer_output_cap_is_opt_in_exact_target_and_only_lowers_limits() {
+        let mut raw = crate::model::ModelConfig::new("claude-opus-5-5").unwrap();
+        raw.context_limit = Some(200_000);
+        raw.max_tokens = Some(32_768);
+        raw.reasoning = Some(true);
+        let apply = |value| {
+            reviewer_model_config_with_output_cap(
+                raw.clone(),
+                "anthropic",
+                "claude-opus-5-5",
+                value,
+            )
+        };
+        let original = bounded_reviewer_model_config(raw.clone()).max_tokens;
+        assert_eq!(original, Some(32_768));
+        for value in [
+            None,
+            Some(""),
+            Some("8192"),
+            Some("anthropic/claude-opus-5-5"),
+            Some("anthropic/claude-opus-5-5="),
+            Some("anthropic/claude-opus-5-5=0"),
+            Some("anthropic/claude-opus-5-5=-1"),
+            Some("anthropic/claude-opus-5-5=+8192"),
+            Some("anthropic/claude-opus-5-5=8.192"),
+            Some("anthropic/claude-opus-5-5=2147483648"),
+            Some("anthropic/claude-opus-5-5=8192,other/model=4096"),
+            Some("anthropic/claude-opus-5-5=8192=4096"),
+            Some("anthropic/claude-opus-5-5-other=8192"),
+            Some("other/claude-opus-5-5=8192"),
+            Some("anthropic/claude-opus-5-5=65536"),
+        ] {
+            assert_eq!(apply(value).max_tokens, original, "{value:?}");
+        }
+        let capped = apply(Some(" anthropic/claude-opus-5-5 = 8192 "));
+        assert_eq!(capped.max_tokens, Some(8192));
+        assert_eq!(capped.context_limit, raw.context_limit);
+        assert_eq!(capped.reasoning, raw.reasoning);
+        let hold = crate::cost_router::plan_reservation_bound(
+            "anthropic",
+            "claude-opus-5-5",
+            crate::session::CostTier::PaidApi,
+            &capped,
+            1,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(hold.output_tokens, 8192);
+
+        let minimax = reviewer_model_config_with_output_cap(
+            raw.clone(),
+            "minimax",
+            "MiniMax-M3.1-Flash",
+            Some("anthropic/claude-opus-5-5=8192"),
+        );
+        assert_eq!(minimax.max_tokens, original);
+        raw.max_tokens = Some(1024);
+        let lower = reviewer_model_config_with_output_cap(
+            raw,
+            "anthropic",
+            "claude-opus-5-5",
+            Some("anthropic/claude-opus-5-5=8192"),
+        );
+        assert_eq!(lower.max_tokens, Some(1024));
     }
 
     #[test]
