@@ -121,6 +121,11 @@ const TOOL_USE_TYPE: &str = "tool_use";
 const TOOL_RESULT_TYPE: &str = "tool_result";
 const THINKING_TYPE: &str = "thinking";
 const REDACTED_THINKING_TYPE: &str = "redacted_thinking";
+/// Private local request policy, set only by the opt-in reviewer constructor.
+/// Read directly from ModelConfig (no global config fallback), never copied
+/// into the wire payload. System/tool cache markers are not affected.
+pub(crate) const REVIEWER_SYSTEM_CACHE_ONLY_PARAM: &str = "_permagent_reviewer_system_cache_only";
+
 const CACHE_CONTROL_FIELD: &str = "cache_control";
 const ID_FIELD: &str = "id";
 const NAME_FIELD: &str = "name";
@@ -923,6 +928,27 @@ pub fn create_request_split(
     ttl: CacheTtl,
 ) -> Result<Value> {
     let mut anthropic_messages = format_messages(messages);
+    if model_config
+        .request_params
+        .as_ref()
+        .and_then(|params| params.get(REVIEWER_SYSTEM_CACHE_ONLY_PARAM))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        // Reviewer evidence is one-shot data: preserve its exact blocks and
+        // order, but do not pay to write a cache entry for each changing tail.
+        for message in &mut anthropic_messages {
+            if message.get(ROLE_FIELD).and_then(Value::as_str) == Some(USER_ROLE) {
+                if let Some(blocks) = message.get_mut(CONTENT_FIELD).and_then(Value::as_array_mut) {
+                    for block in blocks {
+                        if let Some(block) = block.as_object_mut() {
+                            block.remove(CACHE_CONTROL_FIELD);
+                        }
+                    }
+                }
+            }
+        }
+    }
     let tool_specs = format_tools(tools);
 
     if anthropic_messages.is_empty() {
@@ -2543,6 +2569,59 @@ mod tests {
             !tail.contains("Project rules"),
             "read-only content leaked into the volatile message tail"
         );
+    }
+
+    #[test]
+    fn reviewer_system_cache_only_preserves_payload_except_user_cache_markers() {
+        let _env = no_thinking_env();
+        let config = cfg("claude-opus-5-5");
+        let system = SystemPromptParts::all_stable("independent reviewer rules".to_string());
+        let messages = [
+            Message::user()
+                .with_text("BEGIN_TASK_SPEC\noriginal task\nEND_TASK_SPEC")
+                .with_text("BEGIN_DIFF\nunchanged evidence bytes\nEND_DIFF")
+                .with_tool_request(
+                    "nested-user-data",
+                    Ok(CallToolRequestParams::new("fixture").with_arguments(object!({
+                        "cache_control": {"type": "nested user evidence"}
+                    }))),
+                ),
+            Message::assistant().with_tool_request(
+                "call-1",
+                Ok(CallToolRequestParams::new("check").with_arguments(object!({
+                    "cache_control": {"type": "evidence, not cache metadata"}
+                }))),
+            ),
+            Message::user().with_text("BEGIN_REQUESTED_EVIDENCE\nCHECK 1 exit 0\nEND_REQUESTED_EVIDENCE"),
+        ];
+        let tools = cache_guard_tools();
+        let build = |config: &ModelConfig| {
+            create_request_split(config, &system, &messages, &tools, &[], CacheTtl::FiveMinute)
+                .unwrap()
+        };
+        let normal = build(&config);
+        assert!(normal["messages"][0]["content"][2]["cache_control"].is_object());
+        assert!(normal["messages"][2]["content"][0]["cache_control"].is_object());
+        let mut capped = config.clone();
+        capped.request_params.get_or_insert_with(Default::default).insert(
+            REVIEWER_SYSTEM_CACHE_ONLY_PARAM.to_string(), json!(true),
+        );
+        let actual = build(&capped);
+        let mut expected = normal.clone();
+        expected["messages"][0]["content"][2].as_object_mut().unwrap().remove("cache_control");
+        expected["messages"][2]["content"][0].as_object_mut().unwrap().remove("cache_control");
+        assert_eq!(actual, expected, "all text, roles, tool input and order must be identical");
+        assert_eq!(actual["system"], normal["system"]);
+        assert!(actual["system"][0]["cache_control"].is_object());
+        assert_eq!(actual["tools"], normal["tools"]);
+        assert!(!actual.to_string().contains(REVIEWER_SYSTEM_CACHE_ONLY_PARAM));
+        assert_eq!(build(&config), normal, "ordinary worker requests retain their markers");
+        for disabled in [json!(false), json!("true"), json!(null)] {
+            capped.request_params.as_mut().unwrap().insert(
+                REVIEWER_SYSTEM_CACHE_ONLY_PARAM.to_string(), disabled,
+            );
+            assert_eq!(build(&capped), normal, "only a local boolean true enables this policy");
+        }
     }
 
     #[test]

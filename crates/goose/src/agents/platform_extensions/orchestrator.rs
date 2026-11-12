@@ -39109,6 +39109,32 @@ fn reviewer_model_config_with_output_cap(
     config
 }
 
+/// Opt-in reviewer cache placement experiment, e.g.
+/// `anthropic/claude-opus-5-5=system_only`. No TTL or prompt changes.
+const REVIEWER_CACHE_POLICY_KEY: &str = "PERMAGENT_REVIEWER_CACHE_POLICY";
+
+fn reviewer_model_config_with_cache_policy(
+    mut config: crate::model::ModelConfig,
+    provider: &str,
+    model: &str,
+    configured: Option<&str>,
+) -> crate::model::ModelConfig {
+    let Some((target, policy)) = configured.and_then(|value| value.trim().split_once('=')) else {
+        return config;
+    };
+    if provider != "anthropic"
+        || target.trim() != format!("{provider}/{model}")
+        || policy.trim() != "system_only"
+    {
+        return config;
+    }
+    config.request_params.get_or_insert_with(Default::default).insert(
+        crate::providers::formats::anthropic::REVIEWER_SYSTEM_CACHE_ONLY_PARAM.to_string(),
+        serde_json::json!(true),
+    );
+    config
+}
+
 /// A syntactically complete APPROVE can be only the prefix of a response
 /// cut off by the provider. Account for the call, but never parse that prefix
 /// as a verdict. `Incomplete` becomes an errored round, allowing the ladder
@@ -39157,6 +39183,7 @@ async fn call_reviewer_provider(
     timeout: std::time::Duration,
 ) -> Result<crate::conversation::message::Message, ReviewerCallFailure> {
     let output_cap = std::env::var(REVIEWER_OUTPUT_CAP_KEY).ok();
+    let cache_policy = std::env::var(REVIEWER_CACHE_POLICY_KEY).ok();
     let model_config = crate::model::ModelConfig::new(model_id)
         .map(|c| {
             reviewer_model_config_with_output_cap(
@@ -39171,6 +39198,12 @@ async fn call_reviewer_provider(
                 "could not build a model config for the reviewer {provider_id}/{model_id}: {e}"
             ))
         })?;
+    let model_config = reviewer_model_config_with_cache_policy(
+        model_config,
+        provider_id,
+        model_id,
+        cache_policy.as_deref(),
+    );
     let provider = providers::create(provider_id, model_config, Vec::new())
         .await
         .map_err(|e| {
@@ -97248,6 +97281,39 @@ mod r65a_tests {
             assert_eq!(run.reviews.len(), 3);
             assert_eq!(run.reviews.last().unwrap()["outcome"], "errored");
         }
+    }
+
+    #[test]
+    fn reviewer_cache_policy_is_default_off_and_exact_anthropic_target_only() {
+        use crate::providers::formats::anthropic::REVIEWER_SYSTEM_CACHE_ONLY_PARAM;
+        let mut raw = crate::model::ModelConfig::new("claude-opus-5-5").unwrap();
+        raw.request_params = Some(std::collections::HashMap::from([
+            ("cache_ttl".to_string(), serde_json::json!("5m")),
+            ("effort".to_string(), serde_json::json!("high")),
+        ]));
+        let before = serde_json::to_value(&raw).unwrap();
+        for (provider, model, policy) in [
+            ("anthropic", "claude-opus-5-5", None),
+            ("anthropic", "claude-opus-5-5", Some("system_only")),
+            ("anthropic", "claude-opus-5-5", Some("anthropic/claude-opus-5-5=all")),
+            ("anthropic", "claude-opus-5-5", Some("anthropic/claude-opus-5-5=system_only,other/model=system_only")),
+            ("anthropic", "claude-opus-5-5-other", Some("anthropic/claude-opus-5-5=system_only")),
+            ("minimax", "MiniMax-M3.1-Flash", Some("minimax/MiniMax-M3.1-Flash=system_only")),
+            ("custom_anthropic", "claude-opus-5-5", Some("custom_anthropic/claude-opus-5-5=system_only")),
+        ] {
+            let actual = reviewer_model_config_with_cache_policy(raw.clone(), provider, model, policy);
+            assert_eq!(serde_json::to_value(actual).unwrap(), before, "{provider}/{model} {policy:?}");
+        }
+        let configured = reviewer_model_config_with_cache_policy(
+            raw.clone(),
+            "anthropic",
+            "claude-opus-5-5",
+            Some(" anthropic/claude-opus-5-5 = system_only "),
+        );
+        let mut expected = before.clone();
+        expected["request_params"][REVIEWER_SYSTEM_CACHE_ONLY_PARAM] = serde_json::json!(true);
+        assert_eq!(serde_json::to_value(configured).unwrap(), expected);
+        assert_eq!(serde_json::to_value(raw).unwrap(), before, "worker config is untouched");
     }
 
     #[test]
