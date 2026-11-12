@@ -44,6 +44,7 @@ pub struct ProviderEntry {
     pub(crate) cleanup: Option<ProviderCleanup>,
     provider_type: ProviderType,
     supports_inventory_refresh: bool,
+    direct_deepseek_thinking_defaults: bool,
 }
 
 impl ProviderEntry {
@@ -97,7 +98,20 @@ impl ProviderEntry {
             }
         }
 
-        model
+        // DeepSeek's documented Flash aliases default to thinking at the
+        // direct API. A missing catalog row must not reduce them to the
+        // nonthinking 4096-token fallback. This flag is endpoint-qualified at
+        // registration; a model name or custom provider id alone is not proof.
+        // https://api-docs.deepseek.com/quick_start/pricing/
+        // https://api-docs.deepseek.com/api/create-chat-completion/
+        if self.direct_deepseek_thinking_defaults
+            && model.reasoning.is_none()
+            && matches!(model.model_name.as_str(),
+                "deepseek-flash" | "deepseek-v4-flash" | "deepseek-v4-flash-vision-exp")
+        {
+            model.reasoning = Some(true);
+        }
+        model.with_explicit_output_default()
     }
 
     pub async fn create_with_default_model(
@@ -270,6 +284,7 @@ impl ProviderRegistry {
                     ProviderType::Builtin
                 },
                 supports_inventory_refresh: F::supports_inventory_refresh(),
+                direct_deepseek_thinking_defaults: false,
             },
         );
     }
@@ -438,6 +453,15 @@ impl ProviderRegistry {
                 cleanup: None,
                 provider_type,
                 supports_inventory_refresh,
+                // Only literal first-party OpenAI-format endpoints qualify.
+                // Unresolved environment URLs and lookalike hosts do not.
+                direct_deepseek_thinking_defaults: matches!(
+                    config.engine, crate::config::declarative_providers::ProviderEngine::OpenAI
+                ) && matches!(config.base_url.as_str(),
+                    "https://api.deepseek.com" | "https://api.deepseek.com/"
+                    | "https://api.deepseek.com/v1" | "https://api.deepseek.com/v1/"
+                    | "https://api.deepseek.com/chat/completions"
+                    | "https://api.deepseek.com/v1/chat/completions"),
             },
         );
     }
@@ -499,6 +523,100 @@ mod tests {
             "requires_auth": requires_auth,
         }))
         .expect("declarative provider fixture")
+    }
+
+    fn output_cap_entry(endpoint: &str) -> ProviderEntry {
+        let mut config = declarative_config("custom_deepseek", false);
+        config.base_url = endpoint.to_string();
+        let mut registry = ProviderRegistry::new();
+        register_declarative_provider(&mut registry, config, ProviderType::Custom);
+        registry.entries.remove("custom_deepseek").unwrap()
+    }
+
+    fn restored_flash_config() -> ModelConfig {
+        // The production session's persisted shape before factory enrichment.
+        serde_json::from_value(serde_json::json!({
+            "model_name": "deepseek-v4-flash", "context_limit": 128000,
+            "max_tokens": null, "temperature": null,
+            "toolshim": false, "toolshim_model": null
+        })).unwrap()
+    }
+
+    #[test]
+    fn henry_output_cap_restored_flash_matches_reservation_and_wire() {
+        use crate::cost_router::reservation::plan_reservation_bound_for_prompt;
+        use crate::providers::formats::openai::create_request;
+        use crate::providers::utils::ImageFormat;
+        use crate::session::CostTier;
+
+        let entry = output_cap_entry("https://api.deepseek.com");
+        for explicit in [None, Some(1024)] {
+            let mut raw = restored_flash_config();
+            raw.max_tokens = explicit;
+            let config = entry.normalize_model_config(raw);
+            assert_eq!(config.reasoning, Some(true));
+            assert_eq!(config.context_limit, Some(128000));
+            assert_eq!(config.max_tokens, Some(explicit.unwrap_or(32768)));
+            let bound = plan_reservation_bound_for_prompt(
+                "custom_deepseek", &config.model_name, CostTier::PaidApi,
+                &config, 2, Some(44288),
+            ).unwrap().unwrap();
+            let payload = create_request(
+                &config, "fixture", &[], &[], &ImageFormat::OpenAi, true,
+            ).unwrap();
+            assert_eq!(payload["max_tokens"].as_u64(), Some(bound.output_tokens as u64));
+            assert!(bound.amount_usd.is_finite() && bound.amount_usd > 0.0);
+        }
+    }
+
+    #[test]
+    fn henry_output_cap_thinking_default_requires_exact_endpoint_and_alias() {
+        for endpoint in ["https://example.invalid", "https://api.deepseek.com.evil.invalid",
+                         "http://api.deepseek.com", "${DEEPSEEK_HOST}"] {
+            let config = output_cap_entry(endpoint).normalize_model_config(restored_flash_config());
+            assert_eq!(config.reasoning, None, "{endpoint}");
+            assert_eq!(config.max_tokens, Some(4096), "{endpoint}");
+        }
+        let entry = output_cap_entry("https://api.deepseek.com/v1");
+        let mut raw = restored_flash_config();
+        raw.model_name = "deepseek-v4-flash-other".to_string();
+        assert_eq!(entry.normalize_model_config(raw).max_tokens, Some(4096));
+        let mut raw = restored_flash_config();
+        raw.reasoning = Some(false);
+        let normalized = entry.normalize_model_config(raw);
+        assert_eq!(normalized.reasoning, Some(false));
+        assert_eq!(normalized.max_tokens, Some(4096));
+    }
+
+    #[test]
+    fn henry_output_cap_preserves_reasoning_context_and_invalid_explicit_values() {
+        use crate::cost_router::reservation::plan_reservation_bound_for_prompt;
+        use crate::session::CostTier;
+        let entry = output_cap_entry("https://example.invalid");
+        let mut raw = restored_flash_config();
+        raw.reasoning = Some(true);
+        assert_eq!(entry.normalize_model_config(raw.clone()).max_tokens, Some(32768));
+        raw.context_limit = Some(8192);
+        let normalized = entry.normalize_model_config(raw);
+        assert_eq!(normalized.context_limit, Some(8192));
+        assert_eq!(normalized.max_tokens, Some(8192));
+        for cap in [0, -1, 128001] {
+            let mut raw = restored_flash_config();
+            raw.max_tokens = Some(cap);
+            let normalized = entry.normalize_model_config(raw);
+            assert_eq!(normalized.max_tokens, Some(cap));
+            assert!(plan_reservation_bound_for_prompt(
+                "custom_deepseek", &normalized.model_name, CostTier::PaidApi,
+                &normalized, 2, Some(10),
+            ).is_err());
+        }
+        // The accounting entry point itself must still fail closed if a
+        // caller bypasses factory normalization.
+        let raw = restored_flash_config();
+        assert!(plan_reservation_bound_for_prompt(
+            "custom_deepseek", &raw.model_name, CostTier::PaidApi,
+            &raw, 2, Some(10),
+        ).is_err());
     }
 
     fn api_key_of(registry: &ProviderRegistry, name: &str) -> Option<ConfigKey> {
@@ -655,6 +773,7 @@ mod tests {
             cleanup: None,
             provider_type: ProviderType::Builtin,
             supports_inventory_refresh: false,
+            direct_deepseek_thinking_defaults: false,
         }
     }
 

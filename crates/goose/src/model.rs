@@ -351,6 +351,20 @@ impl ModelConfig {
         }
     }
 
+    /// Materialize the request default before authorization. A paid hold and
+    /// its eventual request must see the same finite output limit. Explicit
+    /// limits (including invalid ones) retain their existing validation path.
+    pub(crate) fn with_explicit_output_default(mut self) -> Self {
+        if self.max_tokens.is_none() {
+            let default = self.max_output_tokens();
+            let cap = self.context_limit.map_or(default, |context| {
+                default.min(i32::try_from(context).unwrap_or(i32::MAX))
+            });
+            self.max_tokens = Some(cap);
+        }
+        self
+    }
+
     pub fn get_config_param<T: for<'de> serde::Deserialize<'de>>(
         &self,
         request_key: &str,
