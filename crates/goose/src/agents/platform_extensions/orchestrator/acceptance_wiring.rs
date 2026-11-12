@@ -4225,17 +4225,11 @@ mod tests {
         let scored = score_candidate(&pool, &card, &current, &acceptance, false, None).await;
         assert_eq!(
             scored.score, None,
-            "the missing worker session should refuse the review"
+            "the missing native original binding must refuse the review before provider selection"
         );
-        assert!(
-            scored.findings.iter().any(|finding| {
-                finding.contains(
-                    "worker session could not be read to pick an independent reviewer"
-                )
-            }),
-            "must reach the production worker-session lookup and stop before provider discovery: {:?}",
-            scored.findings
-        );
+        assert_eq!(scored.findings, vec!["No native original goal binding".to_string()],
+            "native lineage admission must fail before reviewer provider discovery");
+        assert!(scored.native_binding.is_none(), "refused review cannot mint landing authority");
 
         let updated = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
         let decisions = updated.metadata_json["candidate_log"][0]["decisions"]

@@ -103,7 +103,7 @@ pub fn thinking_type(model_config: &ModelConfig) -> ThinkingType {
     }
 
     if is_haiku_5_5(&model_config.model_name) {
-        // Omitting `thinking` is valid and cheapest; thinking is opt-in here.
+        // Thinking is opt-in here; send explicit disabled because API omission enables it.
         ThinkingType::Disabled
     } else if is_adaptive_model {
         ThinkingType::Adaptive
@@ -1650,7 +1650,7 @@ mod tests {
     }
 
     #[test]
-    fn haiku_55_defaults_to_adaptive_medium_and_omits_sampling() -> Result<()> {
+    fn haiku_55_defaults_to_disabled_and_omits_sampling() -> Result<()> {
         let _guard = env_lock::lock_env([
             ("CLAUDE_THINKING_TYPE", None::<&str>),
             ("CLAUDE_THINKING_EFFORT", None::<&str>),
@@ -1669,8 +1669,8 @@ mod tests {
             &[Message::user().with_text("Hello")],
             &[],
         )?;
-        assert_eq!(payload["thinking"], json!({"type":"adaptive"}));
-        assert_eq!(payload["output_config"]["effort"], "medium");
+        assert_eq!(payload["thinking"], json!({"type":"disabled"}));
+        assert!(payload.get("output_config").is_none());
         assert_eq!(payload["max_tokens"], 4096);
         for field in ["temperature", "top_p", "top_k"] {
             assert!(payload.get(field).is_none(), "must omit {field}");
@@ -1855,9 +1855,9 @@ mod tests {
         Ok(())
     }
 
-    /// With nothing configured, Haiku 5.5 sends no `thinking` block at all.
+    /// Default opt-out must be explicit; omission enables thinking at the API.
     #[test]
-    fn haiku_5_5_omits_thinking_by_default() -> Result<()> {
+    fn haiku_5_5_explicitly_disables_thinking_by_default() -> Result<()> {
         let _guard = env_lock::lock_env([
             ("CLAUDE_THINKING_TYPE", None::<&str>),
             ("CLAUDE_THINKING_ENABLED", None::<&str>),
@@ -1868,7 +1868,7 @@ mod tests {
             &[Message::user().with_text("Hello")],
             &[],
         )?;
-        assert!(payload.get("thinking").is_none());
+        assert_eq!(payload["thinking"], json!({"type":"disabled"}));
         assert!(payload.get("output_config").is_none());
         assert!(is_haiku_5_5("claude-haiku-5.5"));
         assert!(!is_haiku_5_5("claude-haiku-4-5"));

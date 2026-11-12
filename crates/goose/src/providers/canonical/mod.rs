@@ -251,6 +251,11 @@ fn worst_of(pricings: impl Iterator<Item = Pricing>) -> Option<Pricing> {
 /// on 2026-08-24. Falls back to the hand-maintained published table keyed by the
 /// canonical provider inferred from the model name.
 pub fn maybe_get_pricing(provider: &str, model: &str) -> Option<Pricing> {
+    // Tier and cache TTL are not represented by this flat-rate API. Even a
+    // refreshed catalog's low tier must not masquerade as exact settlement.
+    if published_prices::published_pricing_upper_bound(provider, model).is_some() {
+        return None;
+    }
     let canonical_pricing = maybe_get_canonical_model(provider, model).map(|m| m.cost);
     resolve_pricing_with_fallback(
         provider,

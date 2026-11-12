@@ -191,34 +191,6 @@ pub const PUBLISHED: &[Published] = &[
         output: 131_072,
         reasoning: true,
     },
-    // Anthropic `claude-haiku-5-5`, https://platform.claude.com/docs/en/about-claude/pricing
-    // (verified 2026-10-21). The registry has no row for it. Looked up under the
-    // normalised spelling (`strip_version_suffix` turns `-5-5` into `-5.5`).
-    // The page bills prompts up to 100K at $0.10 in / $0.50 out / $0.01 cache
-    // read / $0.125 cache write (5m), and prompts ABOVE 100K at $0.50 / $2.50 /
-    // $0.05 / $0.625 (cache reads and writes count toward the threshold).
-    // `Pricing` has no tiers, so only the <=100K rate is recorded: a prompt over
-    // 100K is under-estimated by 5x. Callers that can exceed 100K must reserve at
-    // the long-prompt rate themselves. Context is CAPPED at 100,000 (coordinator
-    // ruling 2026-10-21): the API window is 1M, but above 100K the price is 5x; the cap
-    // makes the harness compact first, so the ledger and reservations stay truthful.
-    // Output limit ASSUMED (haiku-4.5's
-    // 64,000): the roster research could not confirm the window and says it is
-    // not the full 1M.
-    Published {
-        provider: "anthropic",
-        model: "claude-haiku-5.5",
-        read_on: "2026-10-21",
-        pricing: Pricing {
-            input: Some(0.10),
-            output: Some(0.50),
-            cache_read: Some(0.01),
-            cache_write: Some(0.125),
-        },
-        context: 100_000,
-        output: 64_000,
-        reasoning: true,
-    },
     // MiniMax `MiniMax-M3.1-Flash`, https://platform.minimax.io/docs/guides/pricing-paygo
     // (verified 2026-10-21): $0.15 in, $0.60 out, $0.015 cache read, no cache
     // write listed. The registry has `MiniMax-M3` (correct: $0.30 / $1.20 /
@@ -1006,8 +978,6 @@ mod tests {
     #[test]
     fn roster_20261021_models_resolve_with_the_published_rates() {
         for (provider, model, input, output, cache_read) in [
-            ("anthropic", "claude-haiku-5-5", 0.10, 0.50, 0.01),
-            ("anthropic", "claude-haiku-5.5", 0.10, 0.50, 0.01),
             ("minimax", "MiniMax-M3.1-Flash", 0.15, 0.60, 0.015),
             ("minimax", "MiniMax-M3", 0.30, 1.20, 0.06),
             ("zai", "glm-5.3-flashx", 0.37, 1.25, 0.075),
@@ -1023,8 +993,10 @@ mod tests {
                 "{provider}/{model}"
             );
         }
-        let haiku = super::super::maybe_get_pricing("anthropic", "claude-haiku-5-5").unwrap();
-        assert_eq!(haiku.cache_write, Some(0.125));
+        for model in ["claude-haiku-5-5", "claude-haiku-5.5"] {
+            assert!(super::super::maybe_get_pricing("anthropic", model).is_none());
+            assert!(published_pricing_upper_bound("anthropic", model).is_some());
+        }
         // Both new rows carry limits, so a paid call on them can be reserved.
         for (provider, model) in [
             ("anthropic", "claude-haiku-5-5"),

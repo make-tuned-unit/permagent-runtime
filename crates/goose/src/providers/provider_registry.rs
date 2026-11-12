@@ -85,7 +85,13 @@ impl ProviderEntry {
     }
 
     fn normalize_model_config(&self, mut model: ModelConfig) -> ModelConfig {
+        let requested_output = model.max_tokens;
         model = model.with_canonical_limits(&self.metadata.name);
+        let catalog_output = model.max_tokens;
+        // Catalog output is a vendor capacity, not this application's default
+        // spend authorization. Keep explicit choices; materialize our finite
+        // reasoning/nonthinking default for restored configs without a cap.
+        model.max_tokens = requested_output;
 
         if model.context_limit.is_none() {
             if let Some(info) = self
@@ -111,7 +117,13 @@ impl ProviderEntry {
         {
             model.reasoning = Some(true);
         }
-        model.with_explicit_output_default()
+        let mut model = model.with_explicit_output_default();
+        if requested_output.is_none() {
+            if let Some(limit) = catalog_output.filter(|limit| *limit > 0) {
+                model.max_tokens = model.max_tokens.map(|cap| cap.min(limit));
+            }
+        }
+        model
     }
 
     pub async fn create_with_default_model(
@@ -566,6 +578,11 @@ mod tests {
             ).unwrap();
             assert_eq!(payload["max_tokens"].as_u64(), Some(bound.output_tokens as u64));
             assert!(bound.amount_usd.is_finite() && bound.amount_usd > 0.0);
+            if explicit.is_none() {
+                assert_eq!(bound.input_tokens, 70_528);
+                assert_eq!(bound.output_tokens, 32_768);
+                assert!((bound.amount_usd - 0.12096).abs() < 1e-10);
+            }
         }
     }
 
@@ -573,11 +590,23 @@ mod tests {
     fn henry_output_cap_thinking_default_requires_exact_endpoint_and_alias() {
         for endpoint in ["https://example.invalid", "https://api.deepseek.com.evil.invalid",
                          "http://api.deepseek.com", "${DEEPSEEK_HOST}"] {
-            let config = output_cap_entry(endpoint).normalize_model_config(restored_flash_config());
-            assert_eq!(config.reasoning, None, "{endpoint}");
-            assert_eq!(config.max_tokens, Some(4096), "{endpoint}");
+            let entry = output_cap_entry(endpoint);
+            assert!(!entry.direct_deepseek_thinking_defaults, "{endpoint}");
+            let config = entry.normalize_model_config(restored_flash_config());
+            // The known catalog row independently establishes reasoning.
+            assert_eq!(config.reasoning, Some(true), "{endpoint}");
+            assert_eq!(config.max_tokens, Some(32768), "{endpoint}");
+            // Remove catalog identity to exercise only the endpoint fallback.
+            let mut entry = output_cap_entry(endpoint);
+            entry.metadata.name = "uncatalogued_fixture".into();
+            let mut unknown = restored_flash_config();
+            unknown.model_name = "uncatalogued_fixture_model".into();
+            let unknown = entry.normalize_model_config(unknown);
+            assert_eq!(unknown.reasoning, None);
+            assert_eq!(unknown.max_tokens, Some(4096));
         }
         let entry = output_cap_entry("https://api.deepseek.com/v1");
+        assert!(entry.direct_deepseek_thinking_defaults);
         let mut raw = restored_flash_config();
         raw.model_name = "deepseek-v4-flash-other".to_string();
         assert_eq!(entry.normalize_model_config(raw).max_tokens, Some(4096));
@@ -600,6 +629,11 @@ mod tests {
         let normalized = entry.normalize_model_config(raw);
         assert_eq!(normalized.context_limit, Some(8192));
         assert_eq!(normalized.max_tokens, Some(8192));
+        let mut smaller_catalog = restored_flash_config();
+        smaller_catalog.model_name = "deepseek-chat".into();
+        let normalized = entry.normalize_model_config(smaller_catalog);
+        assert!(normalized.max_tokens.unwrap() <= 8192,
+            "application default must still respect a smaller catalog capacity");
         for cap in [0, -1, 128001] {
             let mut raw = restored_flash_config();
             raw.max_tokens = Some(cap);
