@@ -127,11 +127,39 @@ describe('copy control on an agent message', () => {
 });
 
 describe('live answer pacing', () => {
-  it('does not flash a large first delta when the bubble mounted for reasoning first', async () => {
+  it('paces the first delta after Thinking even when Finish follows immediately', async () => {
+    vi.useFakeTimers();
     commandState._streamingMessageId = 'm1';
     await render(msg({ content: '', thinking: 'Working…' }));
-    await render(msg({ content: 'a'.repeat(300), thinking: 'Working…' }));
-    expect(container.querySelector('[data-testid="rendered-content"]')?.textContent).toBe('');
+    const body = 'a'.repeat(300);
+    await render(msg({ content: body, thinking: 'Working…' }));
+    const content = () => container.querySelector('[data-testid="rendered-content"]')?.textContent ?? '';
+    expect(content()).toBe('');
+
+    // Finish can race the first paint of the live delta. Reconciliation turns
+    // the same row into authoritative, non-streaming content with zero chars
+    // already shown; that transition must start (not cancel) the pacing timer.
+    commandState._streamingMessageId = null;
+    await render(msg({ content: body, paceInitialVisibleChars: 0 }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(content().length).toBe(40);
+    expect(content().length).toBeLessThan(body.length);
+    expect(container.textContent).toContain('Show all');
+  });
+
+  it('paces a final-only reply that arrives after an empty streaming placeholder', async () => {
+    vi.useFakeTimers();
+    commandState._streamingMessageId = 'm1';
+    await render(msg({ content: '', thinking: 'Working…' }));
+    commandState._streamingMessageId = null;
+    const body = 'final reply with no text delta. '.repeat(12);
+    await render(msg({ content: body, paceInitialVisibleChars: 0 }));
+    const content = () => container.querySelector('[data-testid="rendered-content"]')?.textContent ?? '';
+
+    expect(content()).toBe('');
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(content().length).toBe(40);
+    expect(content().length).toBeLessThan(body.length);
   });
 
   it('renders ordinary historical assistant and user messages in full without pacing controls', async () => {

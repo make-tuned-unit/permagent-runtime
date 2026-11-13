@@ -46,7 +46,10 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
   // it. If the row survives Finish, keep revealing at the same rate until its
   // complete server text is visible. Ordinary history always renders in full.
   useEffect(() => {
-    if ((!isLiveStream || !points.length) || bypassRef.current) return;
+    const shouldPace = points.length > 0 && (
+      isLiveStream || (hasPaceHint && initialVisible < points.length)
+    );
+    if (!shouldPace || bypassRef.current) return;
     if (!pacedRef.current) {
       pacedRef.current = true;
       setPaced(true);
@@ -54,7 +57,7 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
       revealedRef.current = initialVisible;
       lastTickAtRef.current = Date.now();
     }
-  }, [isLiveStream, points.length, initialVisible]);
+  }, [isLiveStream, points.length, initialVisible, hasPaceHint]);
 
   // Stop is an explicit request to end the paced presentation as well as the
   // provider turn. The store marks the current row fully visible before its
