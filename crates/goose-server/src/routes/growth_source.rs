@@ -862,7 +862,7 @@ async fn git_output_bytes(root: &Path, args: &[&str], max_bytes: usize) -> Optio
         .kill_on_drop(true);
     let mut child = command.spawn().ok()?;
     let result = tokio::time::timeout(GIT_TIMEOUT, async {
-        let mut stdout = child.stdout.take()?;
+        let stdout = child.stdout.take()?;
         let mut bytes = Vec::new();
         stdout
             .take(max_bytes.saturating_add(1) as u64)
