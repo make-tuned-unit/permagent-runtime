@@ -980,7 +980,7 @@ mod tests {
             top_events: vec![("download_click".into(), 11), ("buy_click".into(), 5)],
             ..Default::default()
         };
-        let context = EvidenceContext::from_summary_and_source(&summary, &source);
+        let evidence_context = EvidenceContext::from_summary_and_source(&summary, &source);
         let reply = serde_json::json!({"actions":[{
             "claimKind":"event_contract_review",
             "factIds":["source-event:browser-download", "analytics.event.0"],
@@ -988,7 +988,7 @@ mod tests {
             "routeId":null,"route":null,"event":null,"journey":null,
             "outcomeMetric":null,"targetMetric":null,"targetDir":null
         }]});
-        let (actions, rejected) = admit_reply(&reply.to_string(), &context);
+        let (actions, rejected) = admit_reply(&reply.to_string(), &evidence_context);
         assert_eq!(rejected, 0);
         assert_eq!(actions.len(), 1);
         assert_eq!(actions[0].action_mode, ACTION_MODE_REVIEW_ONLY);
