@@ -431,6 +431,11 @@ describe('pause, resume, and live transcript preview', () => {
     expect(r.h.liveTranscript).not.toContain(GAP_MARKER);
     expect(readDrafts()[0].recordingId).toBe(originalDraft.recordingId);
 
+    await run(() => r.h.start(PROJECT_B));
+    expect(r.h.state).toBe('stop-unconfirmed');
+    expect(r.h.target).toEqual(PROJECT_A);
+    expect(readDrafts()[0].recordingId).toBe(originalDraft.recordingId);
+
     expect(await run(() => r.h.resume())).toBe(false);
     expect(r.h.state).toBe('stop-unconfirmed');
     expect(r.h.error).toContain('shutdown is unconfirmed');
@@ -438,7 +443,8 @@ describe('pause, resume, and live transcript preview', () => {
     expect(await run(() => r.h.stop())).toBeNull();
     expect(r.h.error).toContain('capture shutdown failed');
     expect(r.h.hasUnsavedTranscript).toBe(true);
-    expect(await run(() => r.h.retrySave())).toEqual({ projectId: PROJECT_A.projectId, noteId: 'note-1' });
+    expect(await run(() => r.h.retrySave())).toBeNull();
+    expect(await run(() => r.h.stop())).toEqual({ projectId: PROJECT_A.projectId, noteId: 'note-1' });
     expect(sentRecordingId()).toBe(originalDraft.recordingId);
     expect(noteBody()).toContain('captured before failure');
     expect(noteBody()).toContain('The exact note survives.');

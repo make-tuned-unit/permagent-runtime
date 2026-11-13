@@ -525,6 +525,8 @@ export function useMeetingDictation() {
   const resumingRef = useRef(false);
   const nativeStopPromiseRef = useRef<Promise<{ receipt: Awaited<ReturnType<typeof stopSystemAudioCapture>> | null; error: string | null }> | null>(null);
   const nativeStopUnresolvedRef = useRef(false);
+  const stopRequestedRef = useRef(false);
+  const stopFailureGapRecordedRef = useRef(false);
 
   const teardownAudio = useCallback(() => {
     captureAcceptingRef.current = false;
@@ -742,7 +744,9 @@ export function useMeetingDictation() {
   const stopSystemAudio = useCallback(async (takeTail: boolean = true) => {
     const intake = farIntakeRef.current;
     const unlisteners = unlistenRef.current;
+    const recordingId = recordingIdRef.current;
     const hadCapture = intake !== null || unlisteners.length > 0 || nativeStopUnresolvedRef.current;
+    let shutdownConfirmed = true;
     let failure: string | null = null;
     farIntakeRef.current = null;
     // Retire only this stop's listeners. A newer start may register its own
@@ -751,18 +755,25 @@ export function useMeetingDictation() {
     if ('__TAURI_INTERNALS__' in window) {
       try {
         const { receipt, error } = await stopNativeCapture();
-        if (error) failure = error;
+        if (error) { failure = error; shutdownConfirmed = false; }
         // Let the flushed chunk's event dispatch before the listeners go.
         await new Promise(resolve => setTimeout(resolve, 0));
         if (takeTail && intake && receipt?.unreadPaths) receipt.unreadPaths.forEach(intake);
-        if (takeTail && hadCapture && receipt?.error) failure = receipt.error;
+        if (takeTail && hadCapture && receipt?.error) { failure = receipt.error; shutdownConfirmed = false; }
       } catch (e) {
-        if (takeTail && hadCapture) failure ||= (e as Error)?.message || String(e);
+        if (takeTail && hadCapture) { failure ||= (e as Error)?.message || String(e); shutdownConfirmed = false; }
         // Legacy rejecting natives may still have queued a final chunk event.
         await new Promise(resolve => setTimeout(resolve, 0));
       }
     }
-    unlisteners.forEach(fn => { try { fn(); } catch { /* already gone */ } });
+    if (!shutdownConfirmed && takeTail && recordingIdRef.current === recordingId) {
+      // Keep intake alive while shutdown is uncertain so late native chunks
+      // remain recoverable and a retry can collect the final tail.
+      farIntakeRef.current = intake;
+      unlistenRef.current = unlisteners;
+    } else {
+      unlisteners.forEach(fn => { try { fn(); } catch { /* already gone */ } });
+    }
     return failure;
   }, [stopNativeCapture]);
 
@@ -802,7 +813,10 @@ export function useMeetingDictation() {
       recordingIdRef.current += 1;
       setTarget(null);
       setActiveSources(null);
-      setError(`${message} ${recoverable
+      const shutdownMessage = stopError
+        ? `System audio shutdown is unconfirmed (${stopError}); a new meeting is blocked until shutdown is confirmed. `
+        : '';
+      setError(`${shutdownMessage}${message} ${recoverable
         ? 'The recording draft is kept — save it from the recovered-recording card. It may contain transcript segments, your notes, or capture-gap details.'
         : 'Nothing had been captured yet, so there is nothing to save.'}`);
       setState('error');
@@ -823,7 +837,7 @@ export function useMeetingDictation() {
       // change and stops it rather than leaving it running.
       recordingIdRef.current += 1;
       lifecycleGenerationRef.current += 1;
-      if (unlistenRef.current.length > 0) void stopSystemAudio(false);
+      if (unlistenRef.current.length > 0 || nativeStopUnresolvedRef.current) void stopSystemAudio(false);
     };
   }, [teardownAudio, stopSystemAudio]);
 
@@ -870,7 +884,7 @@ export function useMeetingDictation() {
   }, [stashDraft]);
 
   const start = useCallback(async (nextTarget: MeetingTarget) => {
-    if (state === 'recording' || state === 'pausing' || state === 'paused' || state === 'resuming' || state === 'finishing'
+    if (state === 'recording' || state === 'pausing' || state === 'paused' || state === 'stop-unconfirmed' || state === 'resuming' || state === 'finishing'
       || startingRef.current || savingRef.current || stoppingRef.current || resumingRef.current) return;
     if (unsavedRef.current) {
       setError('This meeting still has an unsaved transcript. Retry the save, download its transcript, or explicitly discard it before starting another recording.');
@@ -900,12 +914,25 @@ export function useMeetingDictation() {
       return;
     }
     startingRef.current = true;
+    if (nativeStopUnresolvedRef.current) {
+      const stopError = await stopSystemAudio();
+      if (stopError || nativeStopUnresolvedRef.current) {
+        const reason = stopError || 'the native helper still has not confirmed shutdown';
+        setError(`A new meeting cannot start until system audio shutdown is confirmed: ${reason}.`);
+        stateRef.current = 'error';
+        setState('error');
+        startingRef.current = false;
+        return;
+      }
+    }
     draftKeptRef.current = false;
     setError(null);
     setFailedChunks(0);
     setElapsedSeconds(0);
     pausedAtRef.current = null;
     pausedMillisecondsRef.current = 0;
+    stopRequestedRef.current = false;
+    stopFailureGapRecordedRef.current = false;
     setPendingTranscriptions(0);
     setTranscriptRevision(0);
     partsRef.current = [];
@@ -1151,14 +1178,14 @@ export function useMeetingDictation() {
         const farError = await stopFar;
         if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
           || stateRef.current !== 'pausing') return false;
-        if (farError) setSystemAudioError(`System audio capture stopped with an error while pausing: ${farError}`);
+        if (farError) setSystemAudioError(`Could not confirm system audio shutdown while pausing: ${farError}`);
         await queueRef.current;
         if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
           || stateRef.current !== 'pausing') return false;
         await farQueueRef.current;
         if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
           || stateRef.current !== 'pausing') return false;
-        farCaptureGenerationRef.current += 1;
+        if (!nativeStopUnresolvedRef.current) farCaptureGenerationRef.current += 1;
         stashDraft();
         setTranscriptRevision(n => n + 1);
         const nextState = nativeStopUnresolvedRef.current ? 'stop-unconfirmed' : 'paused';
@@ -1168,7 +1195,7 @@ export function useMeetingDictation() {
       } catch (e) {
         if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
           || stateRef.current !== 'pausing') return false;
-        farCaptureGenerationRef.current += 1;
+        if (!nativeStopUnresolvedRef.current) farCaptureGenerationRef.current += 1;
         setError(`Couldn't finish pausing the recording: ${(e as Error).message || 'capture stop failed'}. Your current transcript and notes remain available.`);
         const nextState = nativeStopUnresolvedRef.current ? 'stop-unconfirmed' : 'paused';
         stateRef.current = nextState;
@@ -1186,7 +1213,7 @@ export function useMeetingDictation() {
    *  durable recording identity and draft. */
   const resume = useCallback(async (): Promise<boolean> => {
     if ((stateRef.current !== 'paused' && stateRef.current !== 'stop-unconfirmed') || !targetRef.current || resumingRef.current
-      || stoppingRef.current || savingRef.current || pausePromiseRef.current) return false;
+      || stoppingRef.current || savingRef.current || pausePromiseRef.current || stopRequestedRef.current) return false;
     const needsStopConfirmation = stateRef.current === 'stop-unconfirmed';
     resumingRef.current = true;
     startingRef.current = true;
@@ -1281,14 +1308,16 @@ export function useMeetingDictation() {
           if (recordingIdRef.current === recordingId && lifecycleGenerationRef.current === lifecycleGeneration) {
             flushChunk();
             teardownAudio();
+            if (resumeCaptureStarted) pausedAtRef.current = Date.now();
+            if (pausedAtRef.current !== null) {
+              setElapsedSeconds(Math.floor((pausedAtRef.current - startedAtRef.current.getTime() - pausedMillisecondsRef.current) / 1000));
+            }
             await queueRef.current;
           }
           if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
             || !resumingRef.current) return false;
           setSystemAudioError(farError);
           setError(`Couldn't resume system audio capture: ${farError}`);
-          pausedAtRef.current = Date.now();
-          setElapsedSeconds(Math.floor((pausedAtRef.current - startedAtRef.current.getTime() - pausedMillisecondsRef.current) / 1000));
           const nextState = nativeStopUnresolvedRef.current ? 'stop-unconfirmed' : 'paused';
           stateRef.current = nextState;
           setState(nextState);
@@ -1310,6 +1339,10 @@ export function useMeetingDictation() {
       if (recordingIdRef.current === recordingId && lifecycleGenerationRef.current === lifecycleGeneration) {
         flushChunk();
         teardownAudio();
+        if (resumeCaptureStarted) pausedAtRef.current = Date.now();
+        if (pausedAtRef.current !== null) {
+          setElapsedSeconds(Math.floor((pausedAtRef.current - startedAtRef.current.getTime() - pausedMillisecondsRef.current) / 1000));
+        }
         await queueRef.current;
       } else teardownAudio();
       if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration) return false;
@@ -1440,6 +1473,7 @@ export function useMeetingDictation() {
       // response comes back as the same note, not a second one.
       const created = await api.createProjectNote(projectId, { title, body, kind: 'meeting', recordingId });
       unsavedRef.current = null;
+      stopRequestedRef.current = false;
       setDraftPersistenceError(null);
       clearDraft(startedAtRef.current.toISOString());
       // Saved and cleared — a late chunk must not resurrect the draft.
@@ -1487,11 +1521,12 @@ export function useMeetingDictation() {
       || resumingRef.current || pausePromiseRef.current) return null;
     const recordingId = recordingIdRef.current;
     const lifecycleGeneration = ++lifecycleGenerationRef.current;
+    stopRequestedRef.current = true;
     stoppingRef.current = true;
     try {
       setState('finishing');
       stateRef.current = 'finishing';
-      if (currentState === 'recording' || currentState === 'resuming') flushChunk(); // paused tail was already flushed
+      if (currentState === 'recording') flushChunk(); // paused tail was already flushed
       teardownAudio();
 
       // A second idempotent stop is intentional when finishing from paused:
@@ -1503,15 +1538,24 @@ export function useMeetingDictation() {
       if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration) return null;
       await farQueueRef.current;   // far-side chunks likewise
       if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration) return null;
-      farCaptureGenerationRef.current += 1;
       if (farStopError) {
-        farStashRef.current.parts.push(GAP_MARKER);
-        setFailedChunks(n => n + 1);
+        if (!stopFailureGapRecordedRef.current) {
+          farStashRef.current.parts.push(GAP_MARKER);
+          setFailedChunks(n => n + 1);
+          stopFailureGapRecordedRef.current = true;
+        }
         setSystemAudioError(farStopError);
       }
+      if (!farStopError) farCaptureGenerationRef.current += 1;
       const transcript = composeTranscriptBody(partsRef.current, liveFarParts());
       const composed = meetingNoteBody(transcript, userNotesRef.current);
       if (!composed) {
+        if (farStopError) {
+          setError(`System audio shutdown is unconfirmed: ${farStopError}. No note was saved; retry Stop & save or discard the recording.`);
+          stateRef.current = 'stop-unconfirmed';
+          setState('stop-unconfirmed');
+          return null;
+        }
         // Nothing heard and nothing typed — honest outcome, no empty note.
         clearDraft(startedAtRef.current.toISOString());
         targetRef.current = null;
@@ -1528,8 +1572,9 @@ export function useMeetingDictation() {
       stashDraft({ title, body: composed });
       unsavedRef.current = { title, body: composed, recordingId };
       if (farStopError) {
-        setError(`Recording stopped, but final system audio may be incomplete (${farStopError}). Your captured transcript and notes are kept. Retry save will save this partial transcript with a gap marker.`);
-        setState('error');
+        setError(`System audio shutdown is unconfirmed (${farStopError}). Your captured transcript and notes are kept; retry Stop & save or discard the recording.`);
+        stateRef.current = 'stop-unconfirmed';
+        setState('stop-unconfirmed');
         return null;
       }
       return await attemptSave(target, title, composed, recordingId);
@@ -1541,7 +1586,7 @@ export function useMeetingDictation() {
   /** Re-attempt the note save after a failure (transcript was retained). */
   const retrySave = useCallback(async (): Promise<SavedNoteRef | null> => {
     const unsaved = unsavedRef.current;
-    if (!unsaved || !target || savingRef.current) return null;
+    if (!unsaved || !target || savingRef.current || (stopRequestedRef.current && nativeStopUnresolvedRef.current)) return null;
     setError(null);
     setState('finishing');
     // The SAME recording id as the failed attempt — never a fresh one: if the
@@ -1552,6 +1597,7 @@ export function useMeetingDictation() {
   /** Discard the recording (and any unsaved transcript) without saving. */
   const discard = useCallback(() => {
     lifecycleGenerationRef.current += 1;
+    stopRequestedRef.current = false;
     teardownAudio();
     // The far-side helper is a SEPARATE process and does not stop with the
     // mic: without this it kept recording the call after the user discarded,
@@ -1626,6 +1672,7 @@ export function useMeetingDictation() {
     target,
     /** True when a failed save left a transcript to retry. */
     hasUnsavedTranscript: unsavedRef.current !== null,
+    stopRequested: stopRequestedRef.current,
     unsavedRecovery: unsavedRef.current,
     start,
     pause,

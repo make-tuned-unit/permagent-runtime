@@ -146,7 +146,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   // that asks for glass rather than being inherited from whoever mounted first.
   const floatingGlass = useGlass('glass');
   const {
-    state, error, elapsedSeconds, failedChunks, target, hasUnsavedTranscript, unsavedRecovery, dictationReadiness,
+    state, error, elapsedSeconds, failedChunks, target, hasUnsavedTranscript, unsavedRecovery, stopRequested, dictationReadiness,
     start, pause, resume, stop, retrySave, discard,
     systemAudio, setSystemAudio, systemAudioError, systemAudioAvailable,
     recordMic, setRecordMic, systemAudioApp, setSystemAudioApp, listSystemAudioApps, activeSources,
@@ -1141,11 +1141,13 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             )}
             {(state === 'paused' || state === 'stop-unconfirmed') && (
               <>
-                <Button colors={colors} onClick={() => { void resume(); }} flashSuccess={false} style={btnVars('primary')}>
-                  {state === 'stop-unconfirmed' ? 'Confirm shutdown & resume' : 'Resume recording'}
-                </Button>
+                {!stopRequested && (
+                  <Button colors={colors} onClick={() => { void resume(); }} flashSuccess={false} style={btnVars('primary')}>
+                    {state === 'stop-unconfirmed' ? 'Confirm shutdown & resume' : 'Resume recording'}
+                  </Button>
+                )}
                 <Button colors={colors} onClick={handleStop} flashSuccess={false} style={btnVars('quiet')}>
-                  Stop &amp; save
+                  {stopRequested ? 'Retry stop & save' : 'Stop & save'}
                 </Button>
                 <Button
                   colors={colors}
