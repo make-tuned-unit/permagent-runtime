@@ -20,7 +20,7 @@ vi.mock('../../lib/store', () => {
     (selector: (v: typeof state) => unknown) => selector(state),
     { getState: () => state },
   );
-  return { useCommandCenter };
+  return { useCommandCenter, recordStreamVisibleContent: vi.fn() };
 });
 vi.mock('./MessageRenderer', () => ({ MessageRenderer: ({ message }: { message: { content: string } }) => <div data-testid="rendered-content">{message.content}</div> }));
 vi.mock('../awareness/CitationMarker', () => ({ CitationMarker: () => null }));
