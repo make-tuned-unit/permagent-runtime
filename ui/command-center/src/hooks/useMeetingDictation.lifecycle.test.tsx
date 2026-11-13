@@ -125,6 +125,8 @@ function emit(event: string, payload: unknown) {
  *  the bytes we return from `read_audio_chunk`; mic chunks are queued. */
 let micTexts: Array<string | Error> = [];
 const farTexts = new Map<string, string>();
+let micTranscriptionGate: Promise<void> | null = null;
+let onMicTranscriptionStarted: (() => void) | null = null;
 
 /** jsdom's Blob has no `.text()`. */
 function blobText(blob: Blob): Promise<string> {
@@ -146,6 +148,7 @@ beforeEach(() => {
   handlers = {}; invokeLog = []; flushOnStop = []; failStartSystemAudio = false; startSystemAudioGate = null; startSystemAudioEntered = null; stopReturns = []; helperAvailable = true;
   runningApps = [{ bundleId: 'ai.permagent.record-practice-20261007', name: 'Record Practice' }];
   micTexts = []; farTexts.clear();
+  micTranscriptionGate = null; onMicTranscriptionStarted = null;
 
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
   (globalThis as Record<string, unknown>).AudioContext = FakeAudioContext;
@@ -190,6 +193,8 @@ beforeEach(() => {
   transcribeAudio.mockImplementation(async (blob: Blob) => {
     const text = await blobText(blob);
     if (text.startsWith('far:')) return { text: farTexts.get(text.slice(4)) ?? '' };
+    onMicTranscriptionStarted?.();
+    if (micTranscriptionGate) await micTranscriptionGate;
     const next = micTexts.shift();
     if (next instanceof Error) throw next;
     return { text: next ?? '' };
@@ -236,6 +241,36 @@ const farReads = () => invoke.mock.calls.filter(c => c[0] === 'read_audio_chunk'
 // ── Tests ───────────────────────────────────────────────────────────────────
 
 describe('pause, resume, and live transcript preview', () => {
+  it('releases both capture sources before waiting for a slow transcription tail', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A));
+    invokeLog = [];
+    micTexts = ['slow tail'];
+    speak(2);
+
+    let signalStarted!: () => void;
+    const started = new Promise<void>(resolve => { signalStarted = resolve; });
+    let releaseTail!: () => void;
+    micTranscriptionGate = new Promise<void>(resolve => { releaseTail = resolve; });
+    onMicTranscriptionStarted = signalStarted;
+    let pausePromise!: Promise<boolean>;
+    await act(async () => {
+      pausePromise = r.h.pause();
+      await started;
+    });
+
+    expect(r.h.state).toBe('pausing');
+    expect(tracks[0].stopped).toBe(true);
+    expect(invokeLog).toContain('stop_system_audio');
+    expect(r.h.liveTranscript).toBe('');
+
+    releaseTail();
+    expect(await run(() => pausePromise)).toBe(true);
+    expect(r.h.state).toBe('paused');
+    expect(r.h.liveTranscript).toContain('slow tail');
+  });
+
   it('stops microphone capture before draining the tail, resumes the same recording, and freezes paused time', async () => {
     const r = mount();
     await run(() => r.h.start(PROJECT_A));
