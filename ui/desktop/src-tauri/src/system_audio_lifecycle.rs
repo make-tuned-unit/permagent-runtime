@@ -10,7 +10,7 @@ pub fn stop_and_drain(
     child: &mut Child,
     readers: &mut Vec<JoinHandle<()>>,
     request_stop: impl FnOnce(u32),
-) -> Result<(), String> {
+) -> Result<StopResult, String> {
     // A helper may already have failed before Stop. Preserve its status;
     // never signal an already-reaped PID (which may have been reused).
     let mut status = child.try_wait().map_err(|e| e.to_string())?;
@@ -24,9 +24,10 @@ pub fn stop_and_drain(
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
     }
-    if status.is_none() {
+    let forced_stop = status.is_none();
+    if forced_stop {
         child.kill().map_err(|e| e.to_string())?;
-        child.wait().map_err(|e| e.to_string())?;
+        status = Some(child.wait().map_err(|e| e.to_string())?);
     }
     // EOF follows process exit. Return only after the final stdout path was registered/emitted.
     let mut reader_failed = false;
@@ -34,30 +35,50 @@ pub fn stop_and_drain(
         // A failed stderr reader must not prevent joining final stdout.
         reader_failed |= reader.join().is_err();
     }
-    if reader_failed {
-        return Err("capture output reader panicked; final audio may be incomplete".into());
-    }
-    match status {
-        Some(status) if status.success() => Ok(()),
-        Some(status) => Err(format!(
-            "capture helper exited unsuccessfully ({status}); final audio may be incomplete"
-        )),
-        None => Err("capture helper timed out; final audio may be incomplete".into()),
-    }
+    let shutdown_confirmed = status.is_some();
+    let error = if reader_failed {
+        Some("capture output reader panicked; final audio may be incomplete".into())
+    } else if forced_stop {
+        Some("capture helper timed out and was stopped; final audio may be incomplete".into())
+    } else {
+        match status {
+            Some(status) if status.success() => None,
+            Some(status) => Some(format!(
+                "capture helper exited unsuccessfully ({status}); final audio may be incomplete"
+            )),
+            None => Some("capture helper shutdown could not be confirmed".into()),
+        }
+    };
+    Ok(StopResult {
+        shutdown_confirmed,
+        tail_complete: error.is_none(),
+        error,
+    })
+}
+
+pub struct StopResult {
+    pub shutdown_confirmed: bool,
+    pub tail_complete: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Default)]
 pub struct StopReceipt {
     pub unread_paths: Vec<String>,
+    pub shutdown_confirmed: bool,
+    pub tail_complete: bool,
     pub error: Option<String>,
 }
 
 pub fn receipt_after_stop(
-    stopped: Result<(), String>,
+    stopped: Result<StopResult, String>,
     directory: &Path,
     chunks: &Mutex<BTreeSet<PathBuf>>,
 ) -> Result<StopReceipt, String> {
-    let error = stopped.err();
+    let (shutdown_confirmed, tail_complete, error) = match stopped {
+        Ok(result) => (result.shutdown_confirmed, result.tail_complete, result.error),
+        Err(error) => (false, false, Some(error)),
+    };
     let chunks = chunks.lock().map_err(|e| e.to_string())?;
     let unread_paths = chunks
         .iter()
@@ -66,6 +87,8 @@ pub fn receipt_after_stop(
         .collect();
     Ok(StopReceipt {
         unread_paths,
+        shutdown_confirmed,
+        tail_complete,
         error,
     })
 }
@@ -92,10 +115,12 @@ mod tests {
     #[test]
     fn successful_exit_is_not_signaled_again() {
         let mut child = exited(0);
-        stop_and_drain(&mut child, &mut Vec::new(), |_| {
+        let stopped = stop_and_drain(&mut child, &mut Vec::new(), |_| {
             panic!("already exited PID signaled")
         })
         .unwrap();
+        assert!(stopped.shutdown_confirmed);
+        assert!(stopped.tail_complete);
     }
 
     #[test]
@@ -121,6 +146,8 @@ mod tests {
         let stopped = stop_and_drain(&mut child, &mut readers, |_| panic!("failed PID signaled"));
         let receipt = receipt_after_stop(stopped, directory, &chunks).unwrap();
         assert!(readers.is_empty());
+        assert!(receipt.shutdown_confirmed);
+        assert!(!receipt.tail_complete);
         assert!(receipt.error.unwrap().contains("exited unsuccessfully"));
         assert_eq!(
             receipt.unread_paths,
@@ -169,8 +196,10 @@ mod tests {
                 observed.store(true, Ordering::SeqCst);
             }),
         ];
-        let error = stop_and_drain(&mut child, &mut readers, |_| unreachable!()).unwrap_err();
-        assert!(error.contains("reader panicked"));
+        let stopped = stop_and_drain(&mut child, &mut readers, |_| unreachable!()).unwrap();
+        assert!(stopped.shutdown_confirmed);
+        assert!(!stopped.tail_complete);
+        assert!(stopped.error.unwrap().contains("reader panicked"));
         assert!(drained.load(Ordering::SeqCst));
         assert!(readers.is_empty());
     }
@@ -183,8 +212,10 @@ mod tests {
             .spawn()
             .unwrap();
         let _keep_input_open = child.stdin.take().unwrap();
-        let error = stop_and_drain(&mut child, &mut Vec::new(), |_| {}).unwrap_err();
-        assert!(error.contains("timed out"));
+        let stopped = stop_and_drain(&mut child, &mut Vec::new(), |_| {}).unwrap();
+        assert!(stopped.shutdown_confirmed);
+        assert!(!stopped.tail_complete);
+        assert!(stopped.error.unwrap().contains("timed out"));
         assert!(child.try_wait().unwrap().is_some());
     }
 }

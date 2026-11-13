@@ -105,25 +105,56 @@ export function normalizeStopResult(raw: unknown): string[] | null {
   return raw.filter((p): p is string => typeof p === 'string' && p.trim().length > 0);
 }
 
-export interface SystemAudioStopReceipt { unreadPaths: string[] | null; error: string | null }
+export interface SystemAudioStopReceipt {
+  unreadPaths: string[] | null;
+  shutdownConfirmed: boolean;
+  tailComplete: boolean;
+  error: string | null;
+}
 
 /** Accept current receipts and older path-array/unit protocols. */
 export function normalizeStopReceipt(raw: unknown): SystemAudioStopReceipt {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    const receipt = raw as { unreadPaths?: unknown; error?: unknown };
+    const receipt = raw as { unreadPaths?: unknown; shutdownConfirmed?: unknown; tailComplete?: unknown; error?: unknown };
     const paths = normalizeStopResult(receipt.unreadPaths);
     const validError = receipt.error === null || typeof receipt.error === 'string';
-    return { unreadPaths: paths, error: paths !== null && validError
-      ? (receipt.error as string | null)
-      : 'The capture helper returned an invalid stop receipt; final audio may be incomplete' };
+    const validStatus = (receipt.shutdownConfirmed === undefined || typeof receipt.shutdownConfirmed === 'boolean')
+      && (receipt.tailComplete === undefined || typeof receipt.tailComplete === 'boolean');
+    const shutdownConfirmed = receipt.shutdownConfirmed === undefined
+      ? validError && receipt.error == null
+      : receipt.shutdownConfirmed === true;
+    const tailComplete = receipt.tailComplete === undefined
+      ? shutdownConfirmed && validError && receipt.error == null
+      : receipt.tailComplete === true;
+    const consistent = (!tailComplete || shutdownConfirmed)
+      && !(tailComplete && receipt.error != null);
+    const valid = paths !== null && validError && validStatus && consistent;
+    const rawError = receipt.error as string | null;
+    const providedError = typeof rawError === 'string' && rawError.trim() ? rawError : null;
+    const error = !valid
+      ? 'The capture helper returned an invalid stop receipt; final audio may be incomplete'
+      : providedError ?? (!shutdownConfirmed
+          ? 'The capture helper shutdown is unconfirmed'
+          : !tailComplete ? 'Final capture audio may be incomplete' : null);
+    return {
+      unreadPaths: paths,
+      shutdownConfirmed: valid && shutdownConfirmed,
+      tailComplete: valid && tailComplete,
+      error,
+    };
   }
-  return { unreadPaths: normalizeStopResult(raw), error: raw == null || Array.isArray(raw)
-    ? null : 'The capture helper returned an invalid stop receipt; final audio may be incomplete' };
+  const valid = raw == null || Array.isArray(raw);
+  return {
+    unreadPaths: normalizeStopResult(raw),
+    shutdownConfirmed: valid,
+    tailComplete: valid,
+    error: valid ? null : 'The capture helper returned an invalid stop receipt; final audio may be incomplete',
+  };
 }
 
 /** Preserve unread tails even when native reports an unsuccessful final flush. */
 export async function stopSystemAudioCapture(): Promise<SystemAudioStopReceipt> {
-  if (!inDesktopApp()) return { unreadPaths: null, error: null };
+  if (!inDesktopApp()) return { unreadPaths: null, shutdownConfirmed: true, tailComplete: true, error: null };
   return normalizeStopReceipt(await invoke<unknown>('stop_system_audio'));
 }
 

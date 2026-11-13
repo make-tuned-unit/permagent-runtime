@@ -47,16 +47,37 @@ describe('normalizeStopResult', () => {
 describe('normalizeStopReceipt', () => {
   it('preserves a completed tail alongside a failed final flush', () => {
     expect(normalizeStopReceipt({unreadPaths: ['/t/sysaudio_0001.wav'], error: 'exit 7'}))
-      .toEqual({unreadPaths: ['/t/sysaudio_0001.wav'], error: 'exit 7'});
+      .toEqual({unreadPaths: ['/t/sysaudio_0001.wav'], shutdownConfirmed: false, tailComplete: false, error: 'exit 7'});
+  });
+  it('keeps confirmed shutdown separate from an incomplete final tail', () => {
+    expect(normalizeStopReceipt({
+      unreadPaths: ['/t/sysaudio_0001.wav'], shutdownConfirmed: true, tailComplete: false, error: 'helper exited 2',
+    })).toEqual({
+      unreadPaths: ['/t/sysaudio_0001.wav'], shutdownConfirmed: true, tailComplete: false, error: 'helper exited 2',
+    });
+  });
+  it('turns status-only failure receipts into actionable errors', () => {
+    const unconfirmed = normalizeStopReceipt({ unreadPaths: [], shutdownConfirmed: false, tailComplete: false, error: null });
+    expect(unconfirmed.shutdownConfirmed).toBe(false);
+    expect(unconfirmed.error).toContain('unconfirmed');
+    const incomplete = normalizeStopReceipt({ unreadPaths: [], shutdownConfirmed: true, tailComplete: false, error: null });
+    expect(incomplete.shutdownConfirmed).toBe(true);
+    expect(incomplete.error).toContain('incomplete');
+    expect(normalizeStopReceipt({ unreadPaths: [], shutdownConfirmed: false, tailComplete: false, error: '' }).error)
+      .toContain('unconfirmed');
+    expect(normalizeStopReceipt({ unreadPaths: [], shutdownConfirmed: false, tailComplete: false, error: '  ' }).error)
+      .toContain('unconfirmed');
+    expect(normalizeStopReceipt({ unreadPaths: [], shutdownConfirmed: true, tailComplete: true, error: 'contradiction' }).error)
+      .toContain('invalid stop receipt');
   });
   it('accepts legacy arrays and unit while distinguishing no unread paths from unknown', () => {
-    expect(normalizeStopReceipt([])).toEqual({unreadPaths: [], error: null});
-    expect(normalizeStopReceipt(['/t/a.wav'])).toEqual({unreadPaths: ['/t/a.wav'], error: null});
-    expect(normalizeStopReceipt(null)).toEqual({unreadPaths: null, error: null});
-    expect(normalizeStopReceipt(undefined)).toEqual({unreadPaths: null, error: null});
+    expect(normalizeStopReceipt([])).toEqual({unreadPaths: [], shutdownConfirmed: true, tailComplete: true, error: null});
+    expect(normalizeStopReceipt(['/t/a.wav'])).toEqual({unreadPaths: ['/t/a.wav'], shutdownConfirmed: true, tailComplete: true, error: null});
+    expect(normalizeStopReceipt(null)).toEqual({unreadPaths: null, shutdownConfirmed: true, tailComplete: true, error: null});
+    expect(normalizeStopReceipt(undefined)).toEqual({unreadPaths: null, shutdownConfirmed: true, tailComplete: true, error: null});
   });
   it('never treats a malformed receipt as a clean successful stop', () => {
-    for (const raw of [{}, {unreadPaths: [], error: 7}, {unreadPaths: null, error: null}, 7]) {
+    for (const raw of [{}, {unreadPaths: [], error: 7}, {unreadPaths: [], error: null, tailComplete: 7}, {unreadPaths: null, error: null}, 7]) {
       expect(normalizeStopReceipt(raw).error).toContain('invalid stop receipt');
     }
   });

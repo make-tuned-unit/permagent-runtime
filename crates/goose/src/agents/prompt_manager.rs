@@ -518,6 +518,15 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
                 volatile_parts.extend(extra_parts);
             }
         }
+        // Dynamic briefings and activity facts can otherwise outvote the
+        // concise default above them, especially in a fresh desktop chat.
+        // Keep this short instruction after every per-turn note so those
+        // notes stay background context instead of replacing the user's task.
+        if self.declared_extensions.is_none() {
+            volatile_parts.push(VolatilePart::fixed(
+                "Answer the user's request first; verify saved fields with their authoritative tool, not chat recall. For broad help, stay brief. Live notes are background unless relevant.",
+            ));
+        }
         let max_bytes = self.volatile_max_bytes.unwrap_or_else(|| {
             Config::global()
                 .get_param::<usize>(VOLATILE_CONTEXT_MAX_BYTES_KEY)
@@ -1020,6 +1029,15 @@ mod tests {
         assert!(turn1.volatile_suffix().contains("branch delete proposed"));
         assert!(turn1.volatile_suffix().contains("2 job(s) scheduled"));
         assert!(turn2.volatile_suffix().contains("9 job(s) scheduled"));
+        assert!(turn1.volatile_suffix().trim_end().ends_with("Live notes are background unless relevant."));
+        assert!(turn1.volatile_suffix().find("branch delete proposed").unwrap()
+            < turn1.volatile_suffix().find("Answer the user's request first;").unwrap());
+        let assembled = format!("{}{}", turn1.stable_prefix(), turn1.volatile_suffix());
+        assert!(assembled.contains("get_person"), "assembled desktop prompt keeps the saved-field reader");
+        assert!(assembled.contains("read exact saved fields with search_people and get_person"), "the saved-field tools remain authoritative");
+        assert!(assembled.contains("branch delete proposed"), "the ambient briefing is present as background");
+        assert!(assembled.find("branch delete proposed").unwrap()
+            < assembled.find("Answer the user's request first;").unwrap());
         assert!(turn2
             .volatile_suffix()
             .contains("unavailable (not signed in)"));
@@ -2066,6 +2084,8 @@ mod tests {
         };
 
         let full = render(Some(usize::MAX));
+        let reply_focus = "Answer the user's request first; verify saved fields with their authoritative tool, not chat recall. For broad help, stay brief. Live notes are background unless relevant.";
+        assert!(full.trim_end().ends_with(reply_focus));
         assert!(!full.contains("(status truncated)"));
         assert!(
             full.len() > DEFAULT_VOLATILE_CONTEXT_MAX_BYTES,
@@ -2090,6 +2110,7 @@ mod tests {
             default.len()
         );
         assert!(default.trim_end().ends_with("(status truncated)"));
+        assert!(default.contains(reply_focus), "protected reply guidance survives the default budget");
 
         for budget in (300..full.len()).rev().step_by(20) {
             let out = render(Some(budget));
@@ -2126,6 +2147,7 @@ mod tests {
                 "- Librarian — engine pending",
                 "TERMINAL_LAST_COMMAND: cargo test",
                 "ACTIVITY: current=true",
+                reply_focus,
             ] {
                 assert!(out.contains(kept), "budget {budget}: {kept:?} was cut");
             }

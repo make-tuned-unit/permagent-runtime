@@ -346,6 +346,24 @@ export function micStartError(e: unknown): string {
   return `Couldn't start the microphone${detail ? ` (${detail})` : ''}`;
 }
 
+/** Resolve WebKit's ambiguous Invalid constraint only when device enumeration
+ *  independently confirms that no microphone input exists. */
+export async function micStartErrorWithDeviceCheck(e: unknown): Promise<string> {
+  const name = (e as { name?: string } | null)?.name;
+  const detail = (e as Error | null)?.message ?? '';
+  if (name === 'OverconstrainedError' || /invalid constraint/i.test(detail)) {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      if (Array.isArray(devices) && !devices.some(device => device.kind === 'audioinput')) {
+        return 'No microphone input device is available';
+      }
+    } catch {
+      // Enumeration can be unavailable or denied; keep the original error.
+    }
+  }
+  return micStartError(e);
+}
+
 /** Preserve the setup/provider reason while making the missing segment explicit. */
 function transcriptionError(e: unknown, source: string): string {
   const detail = (e as Error | null)?.message || 'the transcription request failed';
@@ -595,7 +613,7 @@ export function useMeetingDictation() {
     const operation = (async () => {
       try {
         const receipt = await stopSystemAudioCapture();
-        nativeStopUnresolvedRef.current = Boolean(receipt.error);
+        nativeStopUnresolvedRef.current = !receipt.shutdownConfirmed;
         return { receipt, error: null };
       } catch (e) {
         nativeStopUnresolvedRef.current = true;
@@ -679,9 +697,10 @@ export function useMeetingDictation() {
       // whose chunks were cut on someone else's clock. Stop it first. Its
       // returned paths belong to that orphaned capture and are not taken.
       const priorStop = await stopNativeCapture();
-      if (priorStop.error || priorStop.receipt?.error) {
+      if (priorStop.error || nativeStopUnresolvedRef.current) {
         return `System audio could not be confirmed stopped: ${priorStop.error || priorStop.receipt?.error}.`;
       }
+      if (priorStop.receipt?.error) setSystemAudioError(priorStop.receipt.error);
 
       const off = await listenSystemAudio(intake, payload => {
         // "permission" is the user's to resolve and must say so plainly;
@@ -759,7 +778,10 @@ export function useMeetingDictation() {
         // Let the flushed chunk's event dispatch before the listeners go.
         await new Promise(resolve => setTimeout(resolve, 0));
         if (takeTail && intake && receipt?.unreadPaths) receipt.unreadPaths.forEach(intake);
-        if (takeTail && hadCapture && receipt?.error) { failure = receipt.error; shutdownConfirmed = false; }
+        if (takeTail && hadCapture && receipt?.error) {
+          failure = receipt.error;
+          shutdownConfirmed = receipt.shutdownConfirmed;
+        }
       } catch (e) {
         if (takeTail && hadCapture) { failure ||= (e as Error)?.message || String(e); shutdownConfirmed = false; }
         // Legacy rejecting natives may still have queued a final chunk event.
@@ -813,7 +835,7 @@ export function useMeetingDictation() {
       recordingIdRef.current += 1;
       setTarget(null);
       setActiveSources(null);
-      const shutdownMessage = stopError
+      const shutdownMessage = stopError && nativeStopUnresolvedRef.current
         ? `System audio shutdown is unconfirmed (${stopError}); a new meeting is blocked until shutdown is confirmed. `
         : '';
       setError(`${shutdownMessage}${message} ${recoverable
@@ -923,7 +945,7 @@ export function useMeetingDictation() {
         startingRef.current = false;
         return;
       }
-      if (stopError || nativeStopUnresolvedRef.current) {
+      if (nativeStopUnresolvedRef.current) {
         const reason = stopError || 'the native helper still has not confirmed shutdown';
         setError(`A new meeting cannot start until system audio shutdown is confirmed: ${reason}.`);
         stateRef.current = 'error';
@@ -931,6 +953,7 @@ export function useMeetingDictation() {
         startingRef.current = false;
         return;
       }
+      if (stopError) setSystemAudioError(stopError);
     }
     draftKeptRef.current = false;
     setError(null);
@@ -1112,8 +1135,16 @@ export function useMeetingDictation() {
       settleCanceledStart();
       // Retire the identity so nothing late can file itself under it.
       recordingIdRef.current += 1;
+      const failedStartIdentity = recordingIdRef.current;
+      const failedStartGeneration = lifecycleGenerationRef.current;
       setTarget(null);
-      setError(micStartError(e));
+      const message = await micStartErrorWithDeviceCheck(e);
+      if (!mountedRef.current || recordingIdRef.current !== failedStartIdentity
+        || lifecycleGenerationRef.current !== failedStartGeneration) {
+        startingRef.current = false;
+        return;
+      }
+      setError(message);
       setState('error');
       startingRef.current = false;
       return;
@@ -1198,7 +1229,7 @@ export function useMeetingDictation() {
         const nextState = nativeStopUnresolvedRef.current ? 'stop-unconfirmed' : 'paused';
         stateRef.current = nextState;
         setState(nextState);
-        return farError === null;
+        return !nativeStopUnresolvedRef.current;
       } catch (e) {
         if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
           || stateRef.current !== 'pausing') return false;
@@ -1249,7 +1280,7 @@ export function useMeetingDictation() {
         await farQueueRef.current;
         if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
           || !resumingRef.current) return false;
-        if (stopError || nativeStopUnresolvedRef.current) {
+        if (nativeStopUnresolvedRef.current) {
           const message = stopError || 'The native capture helper has not confirmed shutdown.';
           setSystemAudioError(`System audio capture is still unconfirmed: ${message}`);
           setError(`Couldn't resume while system audio shutdown is unconfirmed: ${message}`);
@@ -1257,6 +1288,7 @@ export function useMeetingDictation() {
           setState('stop-unconfirmed');
           return false;
         }
+        if (stopError) setSystemAudioError(stopError);
         stateRef.current = 'paused';
         setState('paused');
       }
@@ -1554,11 +1586,11 @@ export function useMeetingDictation() {
         }
         setSystemAudioError(farStopError);
       }
-      if (!farStopError) farCaptureGenerationRef.current += 1;
+      if (!nativeStopUnresolvedRef.current) farCaptureGenerationRef.current += 1;
       const transcript = composeTranscriptBody(partsRef.current, liveFarParts());
       const composed = meetingNoteBody(transcript, userNotesRef.current);
       if (!composed) {
-        if (farStopError) {
+        if (farStopError && nativeStopUnresolvedRef.current) {
           setError(`System audio shutdown is unconfirmed: ${farStopError}. No note was saved; retry Stop & save or discard the recording.`);
           stateRef.current = 'stop-unconfirmed';
           setState('stop-unconfirmed');
@@ -1579,7 +1611,7 @@ export function useMeetingDictation() {
       // the same note.
       stashDraft({ title, body: composed });
       unsavedRef.current = { title, body: composed, recordingId: noteRecordingId };
-      if (farStopError) {
+      if (farStopError && nativeStopUnresolvedRef.current) {
         setError(`System audio shutdown is unconfirmed (${farStopError}). Your captured transcript and notes are kept; retry Stop & save or discard the recording.`);
         stateRef.current = 'stop-unconfirmed';
         setState('stop-unconfirmed');

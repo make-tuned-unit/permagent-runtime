@@ -215,3 +215,4 @@ Background status:
 - Librarian — 0 described, 0 pending
 - Git Steward — git-health sweep off (steward_scan_enabled=false)
 - Initiative — off (initiative_enabled=false)
+Answer the user's request first; verify saved fields with their authoritative tool, not chat recall. For broad help, stay brief. Live notes are background unless relevant.

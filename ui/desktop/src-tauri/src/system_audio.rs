@@ -157,7 +157,7 @@ struct CaptureProcess {
 }
 
 impl CaptureProcess {
-    fn stop(&mut self) -> Result<(), String> {
+    fn stop(&mut self) -> Result<lifecycle::StopResult, String> {
         lifecycle::stop_and_drain(&mut self.child, &mut self.readers, |pid| {
             #[cfg(unix)]
             unsafe {
@@ -384,10 +384,12 @@ pub async fn start_system_audio(
 
 /// Even a failed final flush may have produced a valid unread tail. Keep paths
 /// and failure together so the renderer can preserve it without claiming success.
-#[derive(Default, serde::Serialize)]
+#[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemAudioStopReceipt {
     unread_paths: Vec<String>,
+    shutdown_confirmed: bool,
+    tail_complete: bool,
     error: Option<String>,
 }
 
@@ -399,8 +401,28 @@ fn stop_capture_with_receipt(
     let receipt = lifecycle::receipt_after_stop(stopped, &capture.directory, chunks)?;
     Ok(SystemAudioStopReceipt {
         unread_paths: receipt.unread_paths,
+        shutdown_confirmed: receipt.shutdown_confirmed,
+        tail_complete: receipt.tail_complete,
         error: receipt.error,
     })
+}
+
+fn retain_capture_until_shutdown(
+    slot: &mut Option<CaptureProcess>,
+    capture: CaptureProcess,
+    result: Result<SystemAudioStopReceipt, String>,
+) -> Result<SystemAudioStopReceipt, String> {
+    match result {
+        Ok(receipt) if receipt.shutdown_confirmed => Ok(receipt),
+        Ok(receipt) => {
+            *slot = Some(capture);
+            Ok(receipt)
+        }
+        Err(error) => {
+            *slot = Some(capture);
+            Err(error)
+        }
+    }
 }
 
 /// Flush/join before resolving. Clients deduplicate unread paths against events.
@@ -409,9 +431,17 @@ pub async fn stop_system_audio(app: AppHandle) -> Result<SystemAudioStopReceipt,
     let state = app.state::<SystemAudioState>();
     let mut guard = state.capture.lock().map_err(|e| e.to_string())?;
     let Some(mut capture) = guard.take() else {
-        return Ok(SystemAudioStopReceipt::default());
+        return Ok(SystemAudioStopReceipt {
+            unread_paths: Vec::new(),
+            shutdown_confirmed: true,
+            tail_complete: true,
+            error: None,
+        });
     };
-    stop_capture_with_receipt(&mut capture, &state.chunks)
+    let result = stop_capture_with_receipt(&mut capture, &state.chunks);
+    // Keep the owned child when shutdown cannot be established. Dropping it
+    // here would silently erase the only owner while it might still record.
+    retain_capture_until_shutdown(&mut guard, capture, result)
 }
 
 #[tauri::command]
@@ -465,6 +495,40 @@ pub fn read_audio_chunk(app: AppHandle, path: String) -> Result<Vec<u8>, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn unconfirmed_stop_keeps_the_process_owner_for_a_retry() {
+        let directory = create_capture_directory(
+            std::env::temp_dir()
+                .join(format!("permagent-audiocap-{}", uuid::Uuid::new_v4()))
+                .to_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let capture = CaptureProcess {
+            child: std::process::Command::new("/bin/sh")
+                .args(["-c", "exec sleep 30"])
+                .spawn()
+                .unwrap(),
+            readers: Vec::new(),
+            directory,
+        };
+        let mut slot = None;
+        let receipt = SystemAudioStopReceipt {
+            unread_paths: Vec::new(),
+            shutdown_confirmed: false,
+            tail_complete: false,
+            error: Some("synthetic unconfirmed stop".into()),
+        };
+        let returned = retain_capture_until_shutdown(&mut slot, capture, Ok(receipt)).unwrap();
+        assert!(!returned.shutdown_confirmed);
+        assert!(slot.is_some(), "the only process owner must survive an uncertain stop");
+
+        let mut retry = slot.take().unwrap();
+        let stopped = retry.stop().unwrap();
+        assert!(stopped.shutdown_confirmed);
+    }
 
     #[test]
     fn application_scope_is_explicit_and_cannot_include_parent() {

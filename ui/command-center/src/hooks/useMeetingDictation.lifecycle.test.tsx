@@ -49,6 +49,7 @@ import {
   NO_SPEECH_MARKER,
   TRIAGE_POLL_DELAYS_MS,
   draftKey,
+  micStartErrorWithDeviceCheck,
   readDrafts,
   useMeetingDictation,
 } from './useMeetingDictation';
@@ -115,7 +116,7 @@ let startSystemAudioEntered: (() => void) | null = null;
 /** What `stop_system_audio` RETURNS: the newer native lists unread chunk
  *  paths; `undefined` models an older native that returns nothing. Consumed
  *  by the next stop. */
-let stopReturns: Array<string[] | undefined | {unreadPaths: string[]; error: string | null}> = [];
+let stopReturns: Array<string[] | undefined | {unreadPaths: string[]; error: string | null; shutdownConfirmed?: boolean; tailComplete?: boolean}> = [];
 let failStopSystemAudioCount = 0;
 let stopSystemAudioGate: Promise<void> | null = null;
 let onStopSystemAudioStarted: (() => void) | null = null;
@@ -168,6 +169,7 @@ beforeEach(() => {
         tracks.push(t);
         return { getTracks: () => [t] };
       }),
+      enumerateDevices: vi.fn(async () => [{ kind: 'audioinput' }]),
     },
   });
 
@@ -263,6 +265,15 @@ const sentRecordingId = (call = 0) => createProjectNote.mock.calls[call][1].reco
 const farReads = () => invoke.mock.calls.filter(c => c[0] === 'read_audio_chunk').map(c => c[1].path as string);
 
 // ── Tests ───────────────────────────────────────────────────────────────────
+
+describe('microphone preflight error wording', () => {
+  it('calls a missing input device only when enumeration confirms no audio input', async () => {
+    const invalidConstraint = Object.assign(new Error('Invalid constraint'), { name: 'OverconstrainedError' });
+    expect(await micStartErrorWithDeviceCheck(invalidConstraint)).toBe("Couldn't start the microphone (Invalid constraint)");
+    vi.mocked(navigator.mediaDevices.enumerateDevices).mockResolvedValueOnce([] as MediaDeviceInfo[]);
+    expect(await micStartErrorWithDeviceCheck(invalidConstraint)).toBe('No microphone input device is available');
+  });
+});
 
 describe('pause, resume, and live transcript preview', () => {
   it('releases both capture sources before waiting for a slow transcription tail', async () => {
@@ -1651,6 +1662,27 @@ describe('retired recording and final capture errors', () => {
     expect(sentRecordingId()).toBe(draft.recordingId);
     expect(noteBody()).toBe(draft.body);
     expect(createProjectNote.mock.calls[0][0]).toBe(PROJECT_A.projectId);
+    r.unmount();
+  });
+
+  it('saves a confirmed-reaped helper failure with an explicit gap instead of blocking the next meeting', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A));
+    const tail = '/tmp/reaped-error-tail.wav';
+    farTexts.set(tail, 'The recorded portion is available.');
+    stopReturns = [{
+      unreadPaths: [tail], shutdownConfirmed: true, tailComplete: false,
+      error: 'capture helper exited unsuccessfully (exit status: 2)',
+    }];
+    expect(await run(() => r.h.stop())).toEqual({ projectId: PROJECT_A.projectId, noteId: 'note-1' });
+    expect(r.h.state).toBe('saved');
+    expect(createProjectNote).toHaveBeenCalledTimes(1);
+    expect(noteBody()).toContain('The recorded portion is available.');
+    expect(noteBody()).toContain(GAP_MARKER);
+    expect(await run(() => r.h.start(PROJECT_B))).toBeUndefined();
+    expect(r.h.state).toBe('recording');
+    act(() => r.h.discard());
     r.unmount();
   });
 
