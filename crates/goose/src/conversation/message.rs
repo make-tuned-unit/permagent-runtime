@@ -632,6 +632,14 @@ pub struct MessageMetadata {
     pub user_visible: bool,
     /// Whether the message should be included in the agent's context window
     pub agent_visible: bool,
+    /// Marks the submitted user message that starts an interactive reply.
+    /// Internal user-role nudges are unmarked and must not reset turn-scoped guards.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub user_turn_start: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl Default for MessageMetadata {
@@ -639,6 +647,7 @@ impl Default for MessageMetadata {
         MessageMetadata {
             user_visible: true,
             agent_visible: true,
+            user_turn_start: false,
         }
     }
 }
@@ -649,6 +658,7 @@ impl MessageMetadata {
         MessageMetadata {
             user_visible: false,
             agent_visible: true,
+            user_turn_start: false,
         }
     }
 
@@ -657,6 +667,7 @@ impl MessageMetadata {
         MessageMetadata {
             user_visible: true,
             agent_visible: false,
+            user_turn_start: false,
         }
     }
 
@@ -665,6 +676,7 @@ impl MessageMetadata {
         MessageMetadata {
             user_visible: false,
             agent_visible: false,
+            user_turn_start: false,
         }
     }
 
@@ -1008,6 +1020,13 @@ impl Message {
     pub fn with_visibility(mut self, user_visible: bool, agent_visible: bool) -> Self {
         self.metadata.user_visible = user_visible;
         self.metadata.agent_visible = agent_visible;
+        self
+    }
+
+    /// Mark this submitted user message as the beginning of an interactive
+    /// reply. Agent-generated user-role continuation nudges remain unmarked.
+    pub fn with_user_turn_start(mut self) -> Self {
+        self.metadata.user_turn_start = true;
         self
     }
 
@@ -1355,6 +1374,23 @@ mod tests {
     fn test_message_with_text() {
         let message = Message::user().with_text("Hello");
         assert_eq!(message.as_concat_text(), "Hello");
+    }
+
+    #[test]
+    fn user_turn_marker_is_backward_compatible_and_omitted_when_false() {
+        let old_metadata: MessageMetadata = serde_json::from_value(serde_json::json!({
+            "userVisible": true,
+            "agentVisible": true
+        }))
+        .unwrap();
+        assert!(!old_metadata.user_turn_start);
+        assert!(serde_json::to_value(old_metadata)
+            .unwrap()
+            .get("userTurnStart")
+            .is_none());
+
+        let marked = Message::user().with_text("new turn").with_user_turn_start();
+        assert!(marked.metadata.user_turn_start);
     }
 
     #[test]

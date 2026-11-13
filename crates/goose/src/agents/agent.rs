@@ -3625,7 +3625,18 @@ impl Agent {
             .get_session(&session_config.id, false)
             .await?
             .session_type;
-        if starts_new_budget_task(session_type, &message_text) {
+        let starts_new_turn = starts_new_budget_task(session_type, &message_text);
+        // The conversation contains agent-generated messages with user role
+        // (nudges and continuations) as well as real user input. Persist an
+        // explicit boundary marker only for the same ordinary interactive
+        // turn that opens a new budget task; scheduled/headless continuations
+        // and history commands do not manufacture user-turn boundaries.
+        let user_message = if starts_new_turn {
+            user_message.with_user_turn_start()
+        } else {
+            user_message
+        };
+        if starts_new_turn {
             session_manager
                 .begin_budget_task_with_contract(&session_config.id, &user_message)
                 .await?;

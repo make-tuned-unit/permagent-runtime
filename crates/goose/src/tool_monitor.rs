@@ -104,8 +104,8 @@ pub const S6_VERIFY_NUDGE_AT: usize = 2;
 /// model-escalation trigger fire on the same evidence.
 pub const S6_VERIFY_ESCALATE_AT: usize = 3;
 
-/// Rolling per-session window bound — only the most recent N completed tool
-/// calls are considered.
+/// Current-user-turn window bound — only the most recent N completed tool calls
+/// in the active turn are considered.
 pub const WINDOW_MAX: usize = 16;
 
 /// Self-knowledge: the runaway-loop guard, surfaced in the `permagent_self`
@@ -765,6 +765,14 @@ fn response_text(result: &rmcp::model::CallToolResult) -> Option<&str> {
 /// emit events in response order (chronological) and keep only the last
 /// [`WINDOW_MAX`].
 pub fn reconstruct_window(messages: &[Message]) -> Vec<ToolEvent> {
+    // `messages` is the full conversation at inspection time. Use the explicit
+    // reply-start marker: internal user-role nudges must not reset loop counts,
+    // while a later actual user follow-up must.
+    let start = messages
+        .iter()
+        .rposition(|msg| msg.metadata.user_turn_start)
+        .unwrap_or(0);
+    let messages = &messages[start..];
     // id → (name, args) for requests seen so far.
     let mut pending: HashMap<String, (String, Value)> = HashMap::new();
     let mut events: Vec<ToolEvent> = Vec::new();
@@ -1318,7 +1326,7 @@ fn escalation_resolved(
 
 // ── ToolInspector wrapper ───────────────────────────────────────────────────
 
-/// The runaway-loop monitor. Reconstructs the per-session window from the
+/// The runaway-loop monitor. Reconstructs the current-turn window from the
 /// conversation, applies the pure policy, blocks looping calls (L1) and, on an
 /// L3 verdict, escalates through the Decision Inbox (best-effort, deduplicated).
 pub struct ProgressMonitor {
@@ -3264,6 +3272,104 @@ diff --git a/tests/a.rs b/tests/a.rs
         assert_eq!(win.len(), 1);
         assert_eq!(win[0].name, "read_file");
         assert!(!win[0].is_error);
+    }
+
+    #[test]
+    fn repeated_tool_calls_reset_at_new_user_turn_but_not_within_turn() {
+        use rmcp::model::{CallToolResult, Content};
+
+        let args = json!({"project": "sample"});
+        let mut messages = vec![Message::user()
+            .with_text("Read the project notes")
+            .with_user_turn_start()];
+        for id in ["old-1", "old-2"] {
+            let call = CallToolRequestParams::new("project_resolve")
+                .with_arguments(args.as_object().unwrap().clone());
+            messages.push(Message::assistant().with_tool_request(id, Ok(call)));
+            messages.push(Message::user().with_tool_response(
+                id,
+                Ok(CallToolResult::success(vec![Content::text("resolved")])),
+            ));
+            if id == "old-1" {
+                messages.push(Message::user().with_text("agent-generated continuation nudge"));
+            }
+        }
+        let same_turn_window = reconstruct_window(&messages);
+        assert_eq!(same_turn_window.len(), 2);
+        assert_eq!(
+            assess_tool_call(&same_turn_window, "project_resolve", &args),
+            LoopAction::Escalate(Signal::RepeatedCall),
+            "an injected user-role nudge must not reset the guard"
+        );
+
+        // A completed assistant answer and explicit follow-up begin a new
+        // attempt. The first identical lookup is allowed in that turn.
+        messages.push(Message::assistant().with_text("I found the project."));
+        messages.push(
+            Message::user()
+                .with_text("Please read its notes now.")
+                .with_user_turn_start(),
+        );
+        let window = reconstruct_window(&messages);
+        assert!(window.is_empty());
+        assert_eq!(
+            assess_tool_call(&window, "project_resolve", &args),
+            LoopAction::Pass,
+            "the first call in a new user turn is allowed"
+        );
+
+        let call = CallToolRequestParams::new("project_resolve")
+            .with_arguments(args.as_object().unwrap().clone());
+        messages.push(Message::assistant().with_tool_request("new-1", Ok(call)));
+        messages.push(Message::user().with_tool_response(
+            "new-1",
+            Ok(CallToolResult::success(vec![Content::text("resolved")])),
+        ));
+        let window = reconstruct_window(&messages);
+        assert_eq!(window.len(), 1);
+        assert_eq!(
+            assess_tool_call(&window, "project_resolve", &args),
+            LoopAction::Nudge(Signal::RepeatedCall),
+            "the second identical call in the new turn still nudges"
+        );
+
+        messages.push(Message::user().with_text("agent-generated tool-loop nudge"));
+        let window_after_nudge = reconstruct_window(&messages);
+        assert_eq!(window_after_nudge.len(), 1);
+        assert_eq!(
+            assess_tool_call(&window_after_nudge, "project_resolve", &args),
+            LoopAction::Nudge(Signal::RepeatedCall),
+            "an injected user-role nudge must not reset the guard"
+        );
+
+        let call = CallToolRequestParams::new("project_resolve")
+            .with_arguments(args.as_object().unwrap().clone());
+        messages.push(Message::assistant().with_tool_request("new-2", Ok(call)));
+        messages.push(Message::user().with_tool_response(
+            "new-2",
+            Ok(CallToolResult::success(vec![Content::text("resolved")])),
+        ));
+        let window = reconstruct_window(&messages);
+        assert_eq!(window.len(), 2);
+        assert!(matches!(
+            assess_tool_call(&window, "project_resolve", &args),
+            LoopAction::Escalate(Signal::RepeatedCall)
+        ));
+
+        // Legacy conversations without explicit markers retain their bounded
+        // history behavior until a newly marked interactive turn is appended.
+        let legacy = [
+            Message::assistant().with_tool_request(
+                "legacy-1",
+                Ok(CallToolRequestParams::new("project_resolve")
+                    .with_arguments(args.as_object().unwrap().clone())),
+            ),
+            Message::user().with_tool_response(
+                "legacy-1",
+                Ok(CallToolResult::success(vec![Content::text("resolved")])),
+            ),
+        ];
+        assert_eq!(reconstruct_window(&legacy).len(), 1);
     }
 
     #[test]

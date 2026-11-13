@@ -7084,6 +7084,7 @@ mod tests {
                 metadata: crate::conversation::message::MessageMetadata {
                     user_visible: false,
                     agent_visible: true,
+                    user_turn_start: false,
                 },
             },
         )
