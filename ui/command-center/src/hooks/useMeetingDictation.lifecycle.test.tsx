@@ -420,7 +420,7 @@ describe('pause, resume, and live transcript preview', () => {
     expect(r.h.state).toBe('recording');
     expect(r.h.systemAudioError).toBeNull();
     expect(invokeLog.filter(cmd => cmd === 'stop_system_audio')).toHaveLength(stopCount);
-    await run(() => r.h.discard());
+    act(() => r.h.discard());
   });
 
   it('keeps mic audio captured during a failed system-audio resume', async () => {
@@ -483,7 +483,7 @@ describe('pause, resume, and live transcript preview', () => {
     await settle();
     expect(r.h.liveTranscript).toBe('**You (microphone):** completed local chunk');
     expect(r.h.pendingTranscriptions).toBe(0);
-    await run(() => r.h.discard());
+    act(() => r.h.discard());
   });
 });
 

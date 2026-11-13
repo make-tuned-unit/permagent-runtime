@@ -1556,6 +1556,8 @@ export function useMeetingDictation() {
       if (!farStopError) farCaptureGenerationRef.current += 1;
       const transcript = composeTranscriptBody(partsRef.current, liveFarParts());
       const composed = meetingNoteBody(transcript, userNotesRef.current);
+      const targetForSave = targetRef.current;
+      if (!targetForSave) return null;
       if (!composed) {
         if (farStopError) {
           setError(`System audio shutdown is unconfirmed: ${farStopError}. No note was saved; retry Stop & save or discard the recording.`);
@@ -1584,7 +1586,7 @@ export function useMeetingDictation() {
         setState('stop-unconfirmed');
         return null;
       }
-      return await attemptSave(target, title, composed, noteRecordingId);
+      return await attemptSave(targetForSave, title, composed, noteRecordingId);
     } finally {
       stoppingRef.current = false;
     }
