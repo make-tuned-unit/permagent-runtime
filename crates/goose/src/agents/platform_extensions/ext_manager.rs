@@ -331,22 +331,20 @@ impl ExtensionManagerClient {
         arguments: Option<JsonObject>,
     ) -> Result<Vec<Content>, ExtensionManagerToolError> {
         use crate::agents::tool_tiering as tiering;
-        if !tiering::is_active(session_id) {
-            return Ok(vec![Content::text(tiering::NOT_TIERED_MESSAGE)]);
-        }
         let params: FindToolsParams = match arguments {
             Some(arguments) => serde_json::from_value(serde_json::Value::Object(arguments))?,
             None => FindToolsParams {
                 query: String::new(),
             },
         };
-        let (all, plan) = self.tier_catalog(session_id).await?;
+        let (all, mut plan) = self.tier_catalog(session_id).await?;
+        if !tiering::is_active(session_id) {
+            plan.allowlist = vec![tiering::ALL_TOOLS_PATTERN.to_string()];
+        }
         let text = if params.query.trim().is_empty() {
             tiering::render_overview(&tiering::find_deferred(&all, &plan, "", usize::MAX))
         } else {
-            let matches =
-                tiering::find_deferred(&all, &plan, &params.query, tiering::MAX_FIND_RESULTS);
-            tiering::render_find_result(&matches, &params.query)
+            tiering::render_discovery_result(&all, &plan, &params.query)
         };
         Ok(vec![Content::text(text)])
     }
@@ -357,20 +355,20 @@ impl ExtensionManagerClient {
         arguments: Option<JsonObject>,
     ) -> Result<Vec<Content>, ExtensionManagerToolError> {
         use crate::agents::tool_tiering as tiering;
-        if !tiering::is_active(session_id) {
-            return Ok(vec![Content::text(tiering::NOT_TIERED_MESSAGE)]);
-        }
         let arguments = arguments.ok_or(ExtensionManagerToolError::MissingParameter {
             param_name: "names".to_string(),
         })?;
         let params: EnableToolsParams =
             serde_json::from_value(serde_json::Value::Object(arguments))?;
-        let (all, plan) = self.tier_catalog(session_id).await?;
-        let (enabled, unknown, truncated) = tiering::resolve_enable(&all, &plan, &params.names);
-        tiering::enable_for_session(session_id, enabled.iter().cloned());
-        Ok(vec![Content::text(tiering::render_enable_result(
-            &enabled, &unknown, truncated,
-        ))])
+        let (all, mut plan) = self.tier_catalog(session_id).await?;
+        if !tiering::is_active(session_id) {
+            plan.allowlist = vec![tiering::ALL_TOOLS_PATTERN.to_string()];
+        }
+        let result = tiering::resolve_enable(&all, &plan, &params.names);
+        if tiering::is_active(session_id) {
+            tiering::enable_for_session(session_id, result.enabled.iter().cloned());
+        }
+        Ok(vec![Content::text(tiering::render_enable_result(&result, &all))])
     }
 
     async fn handle_list_resources(
@@ -496,9 +494,9 @@ impl ExtensionManagerClient {
             )),
             Tool::new(
                 FIND_TOOLS_TOOL_NAME.to_string(),
-                "Find a tool that is not in your tool list yet. Your tool list is a core set; \
+                "Find a loaded tool by keyword, including tools already available. Your tool list may be a core set; \
                  many more tools exist. Give keywords for what you need and get back matching \
-                 tool names with a one-line description. Then call enable_tools with the exact name."
+                 tool names with a one-line description. Then call extensionmanager__enable_tools with the exact canonical name."
                     .to_string(),
                 Arc::new(
                     serde_json::to_value(schema_for!(FindToolsParams))
@@ -516,7 +514,7 @@ impl ExtensionManagerClient {
             )),
             Tool::new(
                 ENABLE_TOOLS_TOOL_NAME.to_string(),
-                "Add tools found with find_tools to your tool list for the rest of this session. \
+                "Add tools found with extensionmanager__find_tools to your tool list for the rest of this session. \
                  Pass exact tool names (or `extension__*` for one extension). Their schemas appear \
                  in your tool list from your next step on."
                     .to_string(),
@@ -1230,6 +1228,17 @@ async fn handle_search_memory_layered(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_descriptions_use_callable_manager_names() {
+        let tools = ExtensionManagerClient::all_possible_tools();
+        let find = tools.iter().find(|tool| tool.name.as_ref() == FIND_TOOLS_TOOL_NAME).unwrap();
+        let enable = tools.iter().find(|tool| tool.name.as_ref() == ENABLE_TOOLS_TOOL_NAME).unwrap();
+        assert!(find.description.as_deref().unwrap().contains("extensionmanager__enable_tools"));
+        assert!(find.description.as_deref().unwrap().contains("already available"));
+        assert!(enable.description.as_deref().unwrap().contains("extensionmanager__find_tools"));
+        assert!(enable.input_schema.contains_key("properties"));
+    }
 
     fn synthetic_hit() -> spectral::ingest::MemoryHit {
         serde_json::from_value(serde_json::json!({

@@ -55,7 +55,7 @@ pub const TIERING_PROMPT_KEY: &str = "text_chat_tool_tiering";
 pub const TIERING_PROMPT: &str = "\
 # Your tool list
 Your tool list is a core set, not everything: more tools exist. When a task needs \
-a tool you do not see, call find_tools with keywords, then enable_tools with the \
+a tool you do not see, call extensionmanager__find_tools with keywords, then extensionmanager__enable_tools with the \
 exact name; its schema is in your tool list from your next step on, for the rest \
 of the session.";
 
@@ -448,12 +448,12 @@ pub fn render_find_result(matches: &[&Tool], query: &str) -> String {
     if matches.is_empty() {
         return format!(
             "No deferred tool matches '{}'. Everything already shown to you is in your tool list; \
-             if you need a whole extension that is switched off, use search_available_extensions.",
+             if you need a whole extension that is switched off, use extensionmanager__search_available_extensions.",
             query.trim()
         );
     }
     let mut out = String::from(
-        "Deferred tools (not in your tool list yet). To use one, call enable_tools with its \
+        "Deferred tools (not in your tool list yet). To use one, call extensionmanager__enable_tools with its \
          exact name; its schema is in your tool list from your next step on.\n",
     );
     for t in matches {
@@ -478,8 +478,8 @@ pub fn render_overview(deferred: &[&Tool]) -> String {
         return "Nothing is deferred: every tool is already in your tool list.".to_string();
     }
     let mut out = String::from(
-        "Deferred tools by extension (call find_tools with keywords or an extension name to list \
-         them, then enable_tools):\n",
+        "Deferred tools by extension (call extensionmanager__find_tools with keywords or an extension name to list \
+         them, then extensionmanager__enable_tools):\n",
     );
     for (owner, n) in by_owner {
         out.push_str(&format!("- {owner}: {n}\n"));
@@ -487,59 +487,109 @@ pub fn render_overview(deferred: &[&Tool]) -> String {
     out
 }
 
-/// Resolves requested names or patterns to deferred tools. Returns
-/// `(enabled_names, unknown_requests, truncated)`.
-pub fn resolve_enable(
-    all: &[Tool],
-    plan: &TierPlan,
-    requested: &[String],
-) -> (Vec<String>, Vec<String>, bool) {
-    let mut found: BTreeSet<String> = BTreeSet::new();
-    let mut unknown = Vec::new();
+/// A discovery request never dispatches a tool or changes its permissions.
+#[derive(Debug, Default)]
+pub struct EnableResolution {
+    pub enabled: Vec<String>,
+    pub available: Vec<String>,
+    pub unknown: Vec<String>,
+    pub suggestions: Vec<String>,
+    pub truncated: bool,
+}
+
+pub fn resolve_enable(all: &[Tool], plan: &TierPlan, requested: &[String]) -> EnableResolution {
+    let mut found = BTreeSet::new();
+    let mut available = BTreeSet::new();
+    let mut suggestions = BTreeSet::new();
+    let mut result = EnableResolution::default();
     for req in requested {
         let req = req.trim();
         if req.is_empty() || req == ALL_TOOLS_PATTERN {
+            result.unknown.push(req.to_string());
             continue;
         }
-        let hits: Vec<&Tool> = all
-            .iter()
-            .filter(|t| pattern_matches(req, &t.name))
-            .collect();
+        let hits: Vec<&Tool> = all.iter().filter(|t| pattern_matches(req, &t.name)).collect();
         if hits.is_empty() {
-            unknown.push(req.to_string());
+            result.unknown.push(req.to_string());
+            // Recovery advice only. Never resolve an alias into a dispatch or
+            // enablement, even if the suffix currently has only one owner.
+            if !req.contains("__") && !req.contains('*') {
+                for tool in all.iter().filter(|t| t.name.rsplit_once("__").is_some_and(|(_, name)| name == req)) {
+                    suggestions.insert(tool.name.to_string());
+                }
+            }
         }
-        for t in hits {
-            if !plan.is_visible(t) {
-                found.insert(t.name.to_string());
+        for tool in hits {
+            if plan.is_visible(tool) {
+                available.insert(tool.name.to_string());
+            } else {
+                found.insert(tool.name.to_string());
             }
         }
     }
-    let truncated = found.len() > MAX_ENABLE_PER_CALL;
-    let names = found.into_iter().take(MAX_ENABLE_PER_CALL).collect();
-    (names, unknown, truncated)
+    result.truncated = found.len() > MAX_ENABLE_PER_CALL || available.len() > MAX_ENABLE_PER_CALL
+        || suggestions.len() > MAX_ENABLE_PER_CALL;
+    result.enabled = found.into_iter().take(MAX_ENABLE_PER_CALL).collect();
+    result.available = available.into_iter().take(MAX_ENABLE_PER_CALL).collect();
+    result.suggestions = suggestions.into_iter().take(MAX_ENABLE_PER_CALL).collect();
+    result
 }
 
-/// The text `enable_tools` returns.
-pub fn render_enable_result(enabled: &[String], unknown: &[String], truncated: bool) -> String {
+/// Bound serialized contracts without truncating or inventing any schema.
+pub const MAX_DISCOVERY_SCHEMA_BYTES: usize = 32_768;
+
+pub fn render_enable_result(result: &EnableResolution, all: &[Tool]) -> String {
     let mut out = String::new();
-    if enabled.is_empty() {
-        out.push_str("No tool was enabled (they are either already in your tool list or unknown).");
+    if result.enabled.is_empty() {
+        out.push_str("No additional tool was enabled.");
     } else {
-        out.push_str(&format!(
-            "Enabled for this session: {}. Their schemas are in your tool list from your next step.",
-            enabled.join(", ")
-        ));
+        out.push_str(&format!("Enabled for this session: {}. Their schemas are in your tool list from your next step.", result.enabled.join(", ")));
     }
-    if truncated {
-        out.push_str(&format!(
-            " Only the first {MAX_ENABLE_PER_CALL} matches were enabled; ask for a narrower name."
-        ));
+    if !result.available.is_empty() {
+        out.push_str(&format!(" Already available: {}. Call the exact canonical name directly; no further enablement is needed.", result.available.join(", ")));
     }
-    if !unknown.is_empty() {
-        out.push_str(&format!(
-            " Unknown: {}. Use find_tools to look up the exact name.",
-            unknown.join(", ")
-        ));
+    if !result.unknown.is_empty() {
+        out.push_str(&format!(" Unknown: {}. Use extensionmanager__find_tools to look up the exact name.", result.unknown.join(", ")));
+    }
+    if !result.suggestions.is_empty() {
+        out.push_str(&format!(" Canonical suggestions (not enabled by this request): {}. Use an exact name with extensionmanager__enable_tools; do not guess a bare alias.", result.suggestions.join(", ")));
+    }
+    if result.truncated {
+        out.push_str(&format!(" Results limited to {MAX_ENABLE_PER_CALL} per category; ask for a narrower exact name."));
+    }
+    let mut bytes = 0;
+    for name in result.enabled.iter().chain(result.available.iter()) {
+        if let Some(tool) = all.iter().find(|tool| tool.name.as_ref() == name.as_str()) {
+            let contract = serde_json::json!({"name": tool.name, "input_schema": tool.input_schema});
+            if let Ok(contract) = serde_json::to_string(&contract) {
+                if bytes + contract.len() <= MAX_DISCOVERY_SCHEMA_BYTES {
+                    bytes += contract.len();
+                    out.push_str("\nTool contract: ");
+                    out.push_str(&contract);
+                } else {
+                    out.push_str("\nSchema display limit reached; use the exact tool's schema in your next tool list. No schema was truncated.");
+                    break;
+                }
+            }
+        }
+    }
+    out.push_str("\nDiscovery does not execute tools or grant permission to act.");
+    out
+}
+
+/// Search both visible and deferred tools so enabling cannot make a match disappear.
+pub fn render_discovery_result(all: &[Tool], plan: &TierPlan, query: &str) -> String {
+    let terms = query_terms(query);
+    let mut matches: Vec<_> = all.iter().map(|tool| (score(tool, &terms), tool))
+        .filter(|(score, _)| terms.is_empty() || *score > 0).collect();
+    matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    let mut out = String::from("Use exact canonical names. Deferred tools require extensionmanager__enable_tools; already available tools can be called directly with their current schema.\n");
+    if matches.is_empty() {
+        out.push_str("No matching loaded tool. Use extensionmanager__search_available_extensions for an unloaded extension.");
+    }
+    for (_, tool) in matches.into_iter().take(MAX_FIND_RESULTS) {
+        let status = if plan.is_visible(tool) { "already available" } else { "deferred" };
+        out.push_str(&format!("- {} [{}]: {}\n", tool.name, status, one_liner(tool.description.as_deref().unwrap_or(""))));
     }
     out
 }
@@ -708,8 +758,8 @@ mod tests {
         // Before enabling, the request does not carry the schema.
         assert!(!names(&p.filter(catalog.clone())).contains(&"finance__stock_quote".to_string()));
 
-        let (enabled, unknown, truncated) =
-            resolve_enable(&catalog, &p, &["finance__stock_quote".to_string()]);
+        let result = resolve_enable(&catalog, &p, &["finance__stock_quote".to_string()]);
+        let EnableResolution { enabled, unknown, truncated, .. } = result;
         assert_eq!(enabled, vec!["finance__stock_quote".to_string()]);
         assert!(unknown.is_empty() && !truncated);
         enable_for_session(session, enabled);
@@ -722,6 +772,79 @@ mod tests {
         let other = plan();
         assert!(!names(&other.filter(catalog)).contains(&"finance__stock_quote".to_string()));
         clear_session(session);
+    }
+
+    #[test]
+    fn discovery_reenable_reports_available_with_exact_schema_and_stays_findable() {
+        let catalog = vec![tool("people__propose_enrichment", "Propose enrichment.", 10)];
+        let mut p = plan();
+        let first = resolve_enable(&catalog, &p, &["people__propose_enrichment".into()]);
+        assert_eq!(first.enabled, vec!["people__propose_enrichment"]);
+        assert!(first.available.is_empty());
+        p.enabled.extend(first.enabled);
+        let second = resolve_enable(&catalog, &p, &["people__propose_enrichment".into()]);
+        assert!(second.enabled.is_empty());
+        assert!(second.unknown.is_empty());
+        assert_eq!(second.available, vec!["people__propose_enrichment"]);
+        let text = render_enable_result(&second, &catalog);
+        assert!(text.contains("Already available: people__propose_enrichment"));
+        assert!(!text.contains("or unknown"));
+        let contract: serde_json::Value = serde_json::from_str(text.lines()
+            .find_map(|line| line.strip_prefix("Tool contract: ")).unwrap()).unwrap();
+        assert_eq!(contract["name"], "people__propose_enrichment");
+        assert_eq!(contract["input_schema"], serde_json::to_value(&catalog[0].input_schema).unwrap());
+        assert!(render_discovery_result(&catalog, &p, "propose enrichment")
+            .contains("people__propose_enrichment [already available]"));
+    }
+
+    #[test]
+    fn discovery_bare_aliases_suggest_all_owners_without_enabling_or_dispatching() {
+        let catalog = vec![tool("first__search", "Search.", 1), tool("second__search", "Search.", 1)];
+        let p = plan();
+        let result = resolve_enable(&catalog, &p, &["search".into(), "missing".into()]);
+        assert!(result.enabled.is_empty());
+        assert!(result.available.is_empty());
+        assert_eq!(result.unknown, vec!["search", "missing"]);
+        assert_eq!(result.suggestions, vec!["first__search", "second__search"]);
+        let text = render_enable_result(&result, &catalog);
+        assert!(text.contains("not enabled by this request"));
+        assert!(text.contains("extensionmanager__enable_tools"));
+        assert!(!text.contains("Tool contract:"));
+        let unique = resolve_enable(&catalog[..1], &p, &["search".into()]);
+        assert!(unique.enabled.is_empty(), "a unique suffix is still not dispatch authority");
+        assert_eq!(unique.suggestions, vec!["first__search"]);
+    }
+
+    #[test]
+    fn discovery_whole_catalog_and_mixed_requests_distinguish_unknown() {
+        let catalog = vec![tool("first__search", "Search.", 1), tool("second__write", "Write.", 1)];
+        let mut p = plan();
+        p.enabled.insert("first__search".into());
+        let requested = vec!["first__search".into(), "second__write".into(), "missing".into()];
+        let mixed = resolve_enable(&catalog, &p, &requested);
+        assert_eq!(mixed.available, vec!["first__search"]);
+        assert_eq!(mixed.enabled, vec!["second__write"]);
+        assert_eq!(mixed.unknown, vec!["missing"]);
+        p.allowlist = vec![ALL_TOOLS_PATTERN.into()];
+        let full = resolve_enable(&catalog, &p, &requested);
+        assert!(full.enabled.is_empty());
+        assert_eq!(full.available, vec!["first__search", "second__write"]);
+        assert_eq!(full.unknown, vec!["missing"]);
+    }
+
+    #[test]
+    fn discovery_contract_budget_never_returns_partial_schema() {
+        let catalog = vec![tool("huge__schema", "Large.", MAX_DISCOVERY_SCHEMA_BYTES + 1)];
+        let result = resolve_enable(&catalog, &plan(), &["huge__schema".into()]);
+        let text = render_enable_result(&result, &catalog);
+        assert_eq!(result.enabled, vec!["huge__schema"]);
+        assert!(text.contains("Schema display limit reached"));
+        assert!(!text.contains("Tool contract:"));
+        assert!(text.len() < MAX_DISCOVERY_SCHEMA_BYTES);
+        let many: Vec<_> = (0..MAX_ENABLE_PER_CALL + 2).map(|i| tool(&format!("many__{i}"), "Tool.", 1)).collect();
+        let bounded = resolve_enable(&many, &plan(), &["many__*".into()]);
+        assert!(bounded.truncated);
+        assert_eq!(bounded.enabled.len(), MAX_ENABLE_PER_CALL);
     }
 
     #[test]
@@ -744,14 +867,14 @@ mod tests {
             tool("finance__stock_quote", "Quote.", 10),
             tool("finance__stock_history", "History.", 10),
         ];
-        let (enabled, unknown, _) = resolve_enable(
+        let result = resolve_enable(
             &catalog,
             &plan(),
             &["finance__*".to_string(), "no_such_tool".to_string()],
         );
-        assert_eq!(enabled.len(), 2);
-        assert_eq!(unknown, vec!["no_such_tool".to_string()]);
-        assert!(render_enable_result(&enabled, &unknown, false).contains("Unknown: no_such_tool"));
+        assert_eq!(result.enabled.len(), 2);
+        assert_eq!(result.unknown, vec!["no_such_tool".to_string()]);
+        assert!(render_enable_result(&result, &catalog).contains("Unknown: no_such_tool"));
     }
 
     #[test]
