@@ -132,7 +132,9 @@ fn valid_measurement_proposal(item: &Value, context: &EvidenceContext) -> bool {
         "targetMetric",
         "targetDir",
     ];
-    if object.keys().any(|key| !ALLOWED_KEYS.contains(&key.as_str()))
+    if object
+        .keys()
+        .any(|key| !ALLOWED_KEYS.contains(&key.as_str()))
         || object.get("claimKind").and_then(Value::as_str) != Some("measurement_proposal")
         || object.get("operation").and_then(Value::as_str) != Some("verify_event_semantics")
         || !is_explicit_null(object.get("route"))
@@ -159,8 +161,8 @@ fn valid_measurement_proposal(item: &Value, context: &EvidenceContext) -> bool {
         let Some(fact) = context.facts.get(id) else {
             return false;
         };
-        has_supporting_fact |= matches!(fact.kind, FactKind::EventAggregate)
-            || id == "analytics.events.none";
+        has_supporting_fact |=
+            matches!(fact.kind, FactKind::EventAggregate) || id == "analytics.events.none";
     }
     has_supporting_fact
 }
@@ -279,7 +281,9 @@ mod tests {
         let mut session_goal = proposal();
         session_goal["actions"][0]["targetMetric"] = Value::String("sessions".into());
         assert!(admit_reply(&unknown.to_string(), &context()).0.is_empty());
-        assert!(admit_reply(&session_goal.to_string(), &context()).0.is_empty());
+        assert!(admit_reply(&session_goal.to_string(), &context())
+            .0
+            .is_empty());
     }
 
     #[test]

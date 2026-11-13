@@ -21,8 +21,8 @@
 
 use crate::routes::analytics_attribution as attribution;
 use crate::routes::analytics_verify::Check;
-use crate::routes::growth_verify;
 use crate::routes::growth_evidence::{self, EvidenceContext};
+use crate::routes::growth_verify;
 use crate::state::AppState;
 use axum::{
     extract::{Path, Query, State},
@@ -1173,7 +1173,9 @@ async fn render_board(
             recommendation: row.recommendation.clone(),
             steps: prose.map(|p| p.steps.clone()).unwrap_or_default(),
             artifact_kind: if admitted {
-                row.artifact_kind.clone().unwrap_or_else(|| "none".to_string())
+                row.artifact_kind
+                    .clone()
+                    .unwrap_or_else(|| "none".to_string())
             } else {
                 "none".to_string()
             },
@@ -3726,14 +3728,10 @@ mod tests {
         }
 
         fn prose_for(project_id: &str, action: &GrowthAction) -> CachedProse {
-                cache_action_prose(
-                    action,
-                    growth_store::fingerprint(
-                        project_id,
-                        &action.title,
-                        &action.recommendation,
-                    ),
-                )
+            cache_action_prose(
+                action,
+                growth_store::fingerprint(project_id, &action.title, &action.recommendation),
+            )
         }
 
         #[tokio::test]
@@ -3787,11 +3785,7 @@ mod tests {
             let cache = ActionsCache {
                 prose: vec![cache_action_prose(
                     action,
-                    growth_store::fingerprint(
-                        &project.id,
-                        &action.title,
-                        &action.recommendation,
-                    ),
+                    growth_store::fingerprint(&project.id, &action.title, &action.recommendation),
                 )],
                 ..Default::default()
             };
