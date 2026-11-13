@@ -65,7 +65,9 @@ const PROJECT_B = { projectId: 'proj-b', projectName: 'Synthetic B' };
 class FakeTrack { stopped = false; stop() { this.stopped = true; } }
 
 let tracks: FakeTrack[] = [];
-let proc: { onaudioprocess: ((e: unknown) => void) | null; connect: () => void; disconnect: () => void } | null = null;
+type FakeProcessor = { onaudioprocess: ((e: unknown) => void) | null; connect: () => void; disconnect: () => void };
+let proc: FakeProcessor | null = null;
+let processors: FakeProcessor[] = [];
 let contexts: FakeAudioContext[] = [];
 let failAudioContext = false;
 let contextInitiallySuspended = false;
@@ -83,6 +85,7 @@ class FakeAudioContext {
   createMediaStreamSource() { return { connect: () => {} }; }
   createScriptProcessor() {
     proc = { onaudioprocess: null, connect: () => {}, disconnect: () => {} };
+    processors.push(proc);
     return proc;
   }
   async resume() { await resumeAudioContext(); this.state = 'running'; }
@@ -112,6 +115,8 @@ let startSystemAudioEntered: (() => void) | null = null;
  *  by the next stop. */
 let stopReturns: Array<string[] | undefined | {unreadPaths: string[]; error: string | null}> = [];
 let failStopSystemAudioCount = 0;
+let stopSystemAudioGate: Promise<void> | null = null;
+let onStopSystemAudioStarted: (() => void) | null = null;
 /** `system_audio_available`. */
 let helperAvailable = true;
 /** `list_system_audio_apps`; 'missing' models a native without the command. */
@@ -142,9 +147,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   readiness.status = 'ready'; readiness.message = 'Local model found';
   localStorage.clear();
-  tracks = []; proc = null; contexts = []; failAudioContext = false;
+  tracks = []; proc = null; processors = []; contexts = []; failAudioContext = false;
   contextInitiallySuspended = false; resumeAudioContext = vi.fn(async () => {});
-  failGetUserMediaCount = 0; failStopSystemAudioCount = 0;
+  failGetUserMediaCount = 0; failStopSystemAudioCount = 0; stopSystemAudioGate = null; onStopSystemAudioStarted = null;
   handlers = {}; invokeLog = []; flushOnStop = []; failStartSystemAudio = false; startSystemAudioGate = null; startSystemAudioEntered = null; stopReturns = []; helperAvailable = true;
   runningApps = [{ bundleId: 'ai.permagent.record-practice-20261007', name: 'Record Practice' }];
   micTexts = []; farTexts.clear();
@@ -181,6 +186,8 @@ beforeEach(() => {
       await new Promise<void>(resolve => { startSystemAudioGate = resolve; });
     }
     if (cmd === 'stop_system_audio') {
+      onStopSystemAudioStarted?.();
+      if (stopSystemAudioGate) await stopSystemAudioGate;
       if (failStopSystemAudioCount > 0) { failStopSystemAudioCount -= 1; throw new Error('capture shutdown failed'); }
       flushOnStop.splice(0).forEach(p => emit('system_audio_chunk', p));
       return stopReturns.shift();
@@ -275,6 +282,7 @@ describe('pause, resume, and live transcript preview', () => {
     const r = mount();
     await run(() => r.h.start(PROJECT_A));
     const originalDraft = readDrafts()[0];
+    const firstSegmentProcessor = proc!;
     micTexts = ['before pause', 'after resume'];
     await act(async () => {
       r.h.setUserNotes('Keep this punctuation: yes, really!');
@@ -312,6 +320,10 @@ describe('pause, resume, and live transcript preview', () => {
     expect(r.h.state).toBe('recording');
     expect(readDrafts()[0].recordingId).toBe(originalDraft.recordingId);
     expect(tracks).toHaveLength(2);
+    const callsBeforeOldSegment = transcribeAudio.mock.calls.length;
+    firstSegmentProcessor.onaudioprocess!({ inputBuffer: { getChannelData: () => new Float32Array(RATE * 45) } });
+    await settle();
+    expect(transcribeAudio).toHaveBeenCalledTimes(callsBeforeOldSegment);
     speak(2);
     await run(() => r.h.stop());
     expect(createProjectNote).toHaveBeenCalledTimes(1);
@@ -321,7 +333,55 @@ describe('pause, resume, and live transcript preview', () => {
     expect(noteBody()).not.toContain(GAP_MARKER);
   });
 
-  it('keeps failed capture shutdown and failed resume recoverable, then saves while paused', async () => {
+  it('does not let a pending pause restore paused state after discard', async () => {
+    const r = mount();
+    await run(() => r.h.start(PROJECT_A));
+    micTexts = ['tail that must not resurrect'];
+    speak(2);
+    let signalStarted!: () => void;
+    const started = new Promise<void>(resolve => { signalStarted = resolve; });
+    let releaseTail!: () => void;
+    micTranscriptionGate = new Promise<void>(resolve => { releaseTail = resolve; });
+    onMicTranscriptionStarted = signalStarted;
+
+    let pausePromise!: Promise<boolean>;
+    await act(async () => {
+      pausePromise = r.h.pause();
+      await started;
+    });
+    act(() => r.h.discard());
+    releaseTail();
+    expect(await run(() => pausePromise)).toBe(false);
+    expect(r.h.state).toBe('idle');
+    expect(readDrafts()).toHaveLength(0);
+    expect(r.h.liveTranscript).toBe('');
+  });
+
+  it('shares one native shutdown when discard races an in-flight pause', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A));
+    let releaseStop!: () => void;
+    stopSystemAudioGate = new Promise<void>(resolve => { releaseStop = resolve; });
+    const stopEntered = new Promise<void>(resolve => {
+      onStopSystemAudioStarted = resolve;
+    });
+    let pausePromise!: Promise<boolean>;
+    await act(async () => {
+      pausePromise = r.h.pause();
+      await stopEntered;
+    });
+    act(() => r.h.discard());
+    expect(invokeLog.filter(cmd => cmd === 'stop_system_audio')).toHaveLength(1);
+    releaseStop!();
+    expect(await run(() => pausePromise)).toBe(false);
+    await settle();
+    expect(r.h.state).toBe('idle');
+    expect(readDrafts()).toHaveLength(0);
+    expect(invokeLog.filter(cmd => cmd === 'stop_system_audio')).toHaveLength(1);
+  });
+
+  it('refuses resume and exposes a second failed native stop while paused', async () => {
     const r = mount();
     act(() => r.h.setSystemAudio(true));
     await run(() => r.h.start(PROJECT_A));
@@ -330,7 +390,7 @@ describe('pause, resume, and live transcript preview', () => {
     await settle();
     micTexts = ['captured before failure'];
     speak(2);
-    failStopSystemAudioCount = 1;
+    failStopSystemAudioCount = 3;
 
     expect(await run(() => r.h.pause())).toBe(false);
     expect(r.h.state).toBe('paused');
@@ -339,11 +399,14 @@ describe('pause, resume, and live transcript preview', () => {
     expect(r.h.liveTranscript).not.toContain(GAP_MARKER);
     expect(readDrafts()[0].recordingId).toBe(originalDraft.recordingId);
 
-    failGetUserMediaCount = 1;
     expect(await run(() => r.h.resume())).toBe(false);
     expect(r.h.state).toBe('paused');
+    expect(r.h.error).toContain('could not be confirmed stopped');
     expect(readDrafts()[0].userNotes).toBe('The exact note survives.');
-    expect(await run(() => r.h.stop())).toEqual({ projectId: PROJECT_A.projectId, noteId: 'note-1' });
+    expect(await run(() => r.h.stop())).toBeNull();
+    expect(r.h.error).toContain('capture shutdown failed');
+    expect(r.h.hasUnsavedTranscript).toBe(true);
+    expect(await run(() => r.h.retrySave())).toEqual({ projectId: PROJECT_A.projectId, noteId: 'note-1' });
     expect(sentRecordingId()).toBe(originalDraft.recordingId);
     expect(noteBody()).toContain('captured before failure');
     expect(noteBody()).toContain('The exact note survives.');

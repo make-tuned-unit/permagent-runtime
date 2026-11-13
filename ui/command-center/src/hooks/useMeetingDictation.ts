@@ -45,6 +45,7 @@ export type MeetingDictationState =
   | 'recording'
   | 'pausing'
   | 'paused'
+  | 'resuming'
   | 'finishing' // stopped; flushing + transcribing the tail, then saving
   | 'error';
 
@@ -438,6 +439,8 @@ export function useMeetingDictation() {
   const stateRef = useRef<MeetingDictationState>('idle');
   stateRef.current = state;
   const captureAcceptingRef = useRef(false);
+  const micCaptureGenerationRef = useRef(0);
+  const lifecycleGenerationRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [pendingTranscriptions, setPendingTranscriptions] = useState(0);
@@ -519,9 +522,12 @@ export function useMeetingDictation() {
   const stoppingRef = useRef(false);
   const savingRef = useRef(false);
   const resumingRef = useRef(false);
+  const nativeStopPromiseRef = useRef<Promise<{ receipt: Awaited<ReturnType<typeof stopSystemAudioCapture>> | null; error: string | null }> | null>(null);
+  const nativeStopUnresolvedRef = useRef(false);
 
   const teardownAudio = useCallback(() => {
     captureAcceptingRef.current = false;
+    micCaptureGenerationRef.current += 1;
     try { procRef.current?.disconnect(); } catch { /* already gone */ }
     streamRef.current?.getTracks().forEach(t => t.stop());
     const ctx = ctxRef.current;
@@ -581,6 +587,24 @@ export function useMeetingDictation() {
   /** Each capture segment has a generation even though pause/resume share one
    *  durable recording id. Late helper events from a stopped segment are ignored. */
   const farCaptureGenerationRef = useRef(0);
+  const stopNativeCapture = useCallback(() => {
+    if (nativeStopPromiseRef.current) return nativeStopPromiseRef.current;
+    const operation = (async () => {
+      try {
+        const receipt = await stopSystemAudioCapture();
+        nativeStopUnresolvedRef.current = Boolean(receipt.error);
+        return { receipt, error: null };
+      } catch (e) {
+        nativeStopUnresolvedRef.current = true;
+        return { receipt: null, error: (e as Error)?.message || String(e) };
+      }
+    })();
+    nativeStopPromiseRef.current = operation;
+    void operation.finally(() => {
+      if (nativeStopPromiseRef.current === operation) nativeStopPromiseRef.current = null;
+    });
+    return operation;
+  }, []);
   /** Ends a system-audio-only recording whose helper failed after Start.
    *  Assigned below, once the stop machinery it needs exists. */
   const systemOnlyFailRef = useRef<((recordingId: number, message: string) => Promise<void>) | null>(null);
@@ -651,7 +675,10 @@ export function useMeetingDictation() {
       // without starting anything — this recording would inherit a capture
       // whose chunks were cut on someone else's clock. Stop it first. Its
       // returned paths belong to that orphaned capture and are not taken.
-      try { await stopSystemAudioCapture(); } catch { /* nothing was running */ }
+      const priorStop = await stopNativeCapture();
+      if (priorStop.error || priorStop.receipt?.error) {
+        return `System audio could not be confirmed stopped: ${priorStop.error || priorStop.receipt?.error}.`;
+      }
 
       const off = await listenSystemAudio(intake, payload => {
         if (recordingIdRef.current !== recordingId) return;
@@ -681,6 +708,7 @@ export function useMeetingDictation() {
       farIntakeRef.current = intake;
 
       const outDir = `/tmp/permagent-audiocap-${Date.now()}`;
+      nativeStopUnresolvedRef.current = true;
       await startSystemAudioCapture(outDir, MEETING_CHUNK_SECONDS, opts.appBundleId);
       return null;
     } catch (e) {
@@ -693,7 +721,7 @@ export function useMeetingDictation() {
       if (opts.micLive) setSystemAudioError(message);
       return message;
     }
-  }, [stashDraft]);
+  }, [stashDraft, stopNativeCapture]);
 
   /** Stop far-side capture, keeping the listeners alive across the stop.
    *
@@ -713,7 +741,7 @@ export function useMeetingDictation() {
   const stopSystemAudio = useCallback(async (takeTail: boolean = true) => {
     const intake = farIntakeRef.current;
     const unlisteners = unlistenRef.current;
-    const hadCapture = intake !== null || unlisteners.length > 0;
+    const hadCapture = intake !== null || unlisteners.length > 0 || nativeStopUnresolvedRef.current;
     let failure: string | null = null;
     farIntakeRef.current = null;
     // Retire only this stop's listeners. A newer start may register its own
@@ -721,20 +749,21 @@ export function useMeetingDictation() {
     unlistenRef.current = [];
     if ('__TAURI_INTERNALS__' in window) {
       try {
-        const receipt = await stopSystemAudioCapture();
+        const { receipt, error } = await stopNativeCapture();
+        if (error) failure = error;
         // Let the flushed chunk's event dispatch before the listeners go.
         await new Promise(resolve => setTimeout(resolve, 0));
         if (takeTail && intake && receipt.unreadPaths) receipt.unreadPaths.forEach(intake);
-        if (takeTail && hadCapture) failure = receipt.error;
+        if (takeTail && hadCapture && receipt?.error) failure = receipt.error;
       } catch (e) {
-        if (takeTail && hadCapture) failure = (e as Error)?.message || String(e);
+        if (takeTail && hadCapture) failure ||= (e as Error)?.message || String(e);
         // Legacy rejecting natives may still have queued a final chunk event.
         await new Promise(resolve => setTimeout(resolve, 0));
       }
     }
     unlisteners.forEach(fn => { try { fn(); } catch { /* already gone */ } });
     return failure;
-  }, []);
+  }, [stopNativeCapture]);
 
   /**
    * The helper failed mid-recording and it was the only source. Stop
@@ -746,6 +775,7 @@ export function useMeetingDictation() {
   systemOnlyFailRef.current = async (recordingId: number, message: string) => {
     // Already ended (or ending) — the stop path owns it.
     if (recordingIdRef.current !== recordingId || stoppingRef.current) return;
+    lifecycleGenerationRef.current += 1;
     stoppingRef.current = true;
     try {
       setState('finishing');
@@ -791,6 +821,7 @@ export function useMeetingDictation() {
       // Retired unconditionally: a start still awaiting the helper sees the
       // change and stops it rather than leaving it running.
       recordingIdRef.current += 1;
+      lifecycleGenerationRef.current += 1;
       if (unlistenRef.current.length > 0) void stopSystemAudio(false);
     };
   }, [teardownAudio, stopSystemAudio]);
@@ -838,7 +869,7 @@ export function useMeetingDictation() {
   }, [stashDraft]);
 
   const start = useCallback(async (nextTarget: MeetingTarget) => {
-    if (state === 'recording' || state === 'pausing' || state === 'paused' || state === 'finishing'
+    if (state === 'recording' || state === 'pausing' || state === 'paused' || state === 'resuming' || state === 'finishing'
       || startingRef.current || savingRef.current || stoppingRef.current || resumingRef.current) return;
     if (unsavedRef.current) {
       setError('This meeting still has an unsaved transcript. Retry the save, download its transcript, or explicitly discard it before starting another recording.');
@@ -1030,8 +1061,10 @@ export function useMeetingDictation() {
       bufferRef.current = [];
       bufferedRef.current = 0;
       captureAcceptingRef.current = true;
+      const micGeneration = ++micCaptureGenerationRef.current;
       proc.onaudioprocess = (e: AudioProcessingEvent) => {
-        if (recordingIdRef.current !== recordingId || !captureAcceptingRef.current) return;
+        if (recordingIdRef.current !== recordingId || !captureAcceptingRef.current
+          || micCaptureGenerationRef.current !== micGeneration) return;
         const data = new Float32Array(e.inputBuffer.getChannelData(0));
         bufferRef.current.push(data);
         bufferedRef.current += data.length;
@@ -1101,6 +1134,8 @@ export function useMeetingDictation() {
     if (stateRef.current !== 'recording' || !targetRef.current || startingRef.current
       || stoppingRef.current || resumingRef.current) return Promise.resolve(false);
     const pauseStartedAt = Date.now();
+    const recordingId = recordingIdRef.current;
+    const lifecycleGeneration = ++lifecycleGenerationRef.current;
     pausedAtRef.current = pauseStartedAt;
     setElapsedSeconds(Math.floor((pauseStartedAt - startedAtRef.current.getTime() - pausedMillisecondsRef.current) / 1000));
     stateRef.current = 'pausing';
@@ -1113,9 +1148,15 @@ export function useMeetingDictation() {
     const operation = (async () => {
       try {
         const farError = await stopFar;
+        if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
+          || stateRef.current !== 'pausing') return false;
         if (farError) setSystemAudioError(`System audio capture stopped with an error while pausing: ${farError}`);
         await queueRef.current;
+        if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
+          || stateRef.current !== 'pausing') return false;
         await farQueueRef.current;
+        if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
+          || stateRef.current !== 'pausing') return false;
         farCaptureGenerationRef.current += 1;
         stashDraft();
         setTranscriptRevision(n => n + 1);
@@ -1123,6 +1164,8 @@ export function useMeetingDictation() {
         setState('paused');
         return farError === null;
       } catch (e) {
+        if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
+          || stateRef.current !== 'pausing') return false;
         farCaptureGenerationRef.current += 1;
         setError(`Couldn't finish pausing the recording: ${(e as Error).message || 'capture stop failed'}. Your current transcript and notes remain available.`);
         stateRef.current = 'paused';
@@ -1143,7 +1186,19 @@ export function useMeetingDictation() {
       || stoppingRef.current || savingRef.current || pausePromiseRef.current) return false;
     resumingRef.current = true;
     startingRef.current = true;
+    const lifecycleGeneration = ++lifecycleGenerationRef.current;
+    let resumeCaptureStarted = false;
+    const countResumedTime = () => {
+      if (resumeCaptureStarted) return;
+      resumeCaptureStarted = true;
+      if (pausedAtRef.current !== null) {
+        pausedMillisecondsRef.current += Date.now() - pausedAtRef.current;
+        pausedAtRef.current = null;
+      }
+    };
     setError(null);
+    stateRef.current = 'resuming';
+    setState('resuming');
     const recordingId = recordingIdRef.current;
     const sources = activeSources;
     const micWanted = sources?.mic ?? recordMic;
@@ -1151,7 +1206,7 @@ export function useMeetingDictation() {
     try {
       if (micWanted) {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        if (recordingIdRef.current !== recordingId || !resumingRef.current) {
+        if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration || !resumingRef.current) {
           stream.getTracks().forEach(track => track.stop());
           return false;
         }
@@ -1171,11 +1226,14 @@ export function useMeetingDictation() {
         const source = ctx.createMediaStreamSource(stream);
         const proc = ctx.createScriptProcessor(4096, 1, 1);
         procRef.current = proc;
-        // The capture is live even while the far-side helper is starting.
-        stateRef.current = 'recording';
+        // Keep lifecycle actions gated as `resuming` until all selected
+        // sources have either started or failed. The mic itself is already
+        // accepting audio, and elapsed time begins at this exact point.
         captureAcceptingRef.current = true;
+        const micGeneration = ++micCaptureGenerationRef.current;
         proc.onaudioprocess = (e: AudioProcessingEvent) => {
-          if (recordingIdRef.current !== recordingId || !captureAcceptingRef.current) return;
+          if (recordingIdRef.current !== recordingId || !captureAcceptingRef.current
+            || micCaptureGenerationRef.current !== micGeneration) return;
           const data = new Float32Array(e.inputBuffer.getChannelData(0));
           bufferRef.current.push(data);
           bufferedRef.current += data.length;
@@ -1183,6 +1241,7 @@ export function useMeetingDictation() {
         };
         source.connect(proc);
         proc.connect(ctx.destination);
+        countResumedTime();
       }
       if (sources?.system) {
         const farError = await startSystemAudio(recordingId, {
@@ -1191,20 +1250,26 @@ export function useMeetingDictation() {
           resume: true,
         });
         farErrorOnResume = farError;
-        if (farError && !micWanted) {
+        if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
+          || !resumingRef.current) {
+          await stopSystemAudio(false);
+          return false;
+        }
+        if (farError) {
           teardownAudio();
           setSystemAudioError(farError);
           setError(`Couldn't resume system audio capture: ${farError}`);
+          pausedAtRef.current = Date.now();
+          setElapsedSeconds(Math.floor((pausedAtRef.current - startedAtRef.current.getTime() - pausedMillisecondsRef.current) / 1000));
+          stateRef.current = 'paused';
+          setState('paused');
           return false;
         }
-        if (farError) setSystemAudioError(farError);
+        if (!farError) countResumedTime();
       }
-      if (recordingIdRef.current !== recordingId) return false;
+      if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
+        || !resumingRef.current) return false;
       if (farErrorOnResume === null) setSystemAudioError(null);
-      if (pausedAtRef.current !== null) {
-        pausedMillisecondsRef.current += Date.now() - pausedAtRef.current;
-        pausedAtRef.current = null;
-      }
       stateRef.current = 'recording';
       setState('recording');
       timerRef.current = setInterval(() => {
@@ -1214,6 +1279,7 @@ export function useMeetingDictation() {
       return true;
     } catch (e) {
       teardownAudio();
+      if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration) return false;
       setError(`Couldn't resume recording: ${(e as Error).message || 'capture could not restart'}. Your earlier transcript and notes are still saved as a draft.`);
       stateRef.current = 'paused';
       setState('paused');
@@ -1222,7 +1288,7 @@ export function useMeetingDictation() {
       startingRef.current = false;
       resumingRef.current = false;
     }
-  }, [activeSources, recordMic, flushChunk, startSystemAudio, stashDraft, teardownAudio]);
+  }, [activeSources, recordMic, flushChunk, startSystemAudio, stashDraft, teardownAudio, stopSystemAudio]);
 
   // ── Triage of the last saved meeting ──────────────────────────────────────
   // Saving the note and the Orchestrator triaging it are separate events: the
@@ -1382,21 +1448,27 @@ export function useMeetingDictation() {
   /** Stop recording, transcribe the tail, and save the note. Resolves to the
    *  saved note's identity so callers can deep-link to it, or null. */
   const stop = useCallback(async (): Promise<SavedNoteRef | null> => {
-    if ((state !== 'recording' && state !== 'paused') || !target || stoppingRef.current
+    const currentState = stateRef.current;
+    if ((currentState !== 'recording' && currentState !== 'paused') || !targetRef.current || stoppingRef.current
       || resumingRef.current || pausePromiseRef.current) return null;
+    const recordingId = recordingIdRef.current;
+    const lifecycleGeneration = ++lifecycleGenerationRef.current;
     stoppingRef.current = true;
     try {
       setState('finishing');
       stateRef.current = 'finishing';
-      if (state === 'recording') flushChunk(); // paused tail was already flushed
+      if (currentState === 'recording') flushChunk(); // paused tail was already flushed
       teardownAudio();
 
       // A second idempotent stop is intentional when finishing from paused:
       // it proves the native helper is no longer capturing after a prior
       // pause-stop reported an error.
       const farStopError = await stopSystemAudio();
+      if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration) return null;
       await queueRef.current;      // mic chunks transcribed (or gap-marked)
+      if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration) return null;
       await farQueueRef.current;   // far-side chunks likewise
+      if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration) return null;
       farCaptureGenerationRef.current += 1;
       if (farStopError) {
         farStashRef.current.parts.push(GAP_MARKER);
@@ -1445,6 +1517,7 @@ export function useMeetingDictation() {
 
   /** Discard the recording (and any unsaved transcript) without saving. */
   const discard = useCallback(() => {
+    lifecycleGenerationRef.current += 1;
     teardownAudio();
     // The far-side helper is a SEPARATE process and does not stop with the
     // mic: without this it kept recording the call after the user discarded,
