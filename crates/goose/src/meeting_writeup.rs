@@ -17,7 +17,7 @@ use crate::session::session_manager::CallPurpose;
 use crate::session::{budget_task_id, Session, SessionManager, SessionType};
 use std::sync::Arc;
 
-const MAX_MEETING_WRITEUP_OUTPUT_TOKENS: i32 = 2_048;
+pub(crate) const MAX_MEETING_WRITEUP_OUTPUT_TOKENS: i32 = 2_048;
 
 /// How the summary was produced — surfaced in the note body and markdown export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
