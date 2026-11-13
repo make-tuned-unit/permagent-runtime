@@ -360,7 +360,7 @@ pub struct GrowthAction {
 }
 
 fn default_action_mode() -> String {
-    "implementation".into()
+    "unknown".into()
 }
 
 /// The whole panel, assembled from the durable `growth_actions` rows.
@@ -3229,7 +3229,7 @@ mod tests {
         );
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].evidence_status, "unverified");
-        assert_eq!(parsed[0].action_mode, "implementation");
+        assert_eq!(parsed[0].action_mode, "unknown");
     }
 
     #[test]
@@ -4146,7 +4146,7 @@ mod tests {
             // coding-agent prompt.
             assert!(stale.evidence.starts_with("Unverified legacy action"));
             assert_eq!(stale.evidence_status, "unverified");
-            assert_eq!(stale.action_mode, "implementation");
+            assert_eq!(stale.action_mode, "unknown");
             assert_eq!(stale.artifact_kind, "none");
             assert!(stale.artifact.is_none());
         }

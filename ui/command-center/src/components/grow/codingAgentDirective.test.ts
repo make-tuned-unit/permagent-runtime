@@ -18,6 +18,7 @@ describe('codingAgentDirective', () => {
       ...base,
       action: {
         evidenceStatus: 'verified',
+        actionMode: 'implementation',
         title: 'Publish a comparison post for grocery delivery',
         recommendation: 'Add a post that can rank for the query',
         evidence: '12 of 40 pageviews land on /blog',
@@ -53,6 +54,7 @@ describe('codingAgentDirective', () => {
       ...base,
       action: {
         evidenceStatus: 'verified',
+        actionMode: 'implementation',
         title: 'Add FAQPage schema to /deals',
         recommendation: 'Put JSON-LD on the deals route',
         artifactKind: 'prompt',
@@ -70,6 +72,7 @@ describe('codingAgentDirective', () => {
       projectName: 'GrocerySaver',
       action: {
         evidenceStatus: 'verified',
+        actionMode: 'implementation',
         title: 'Decide whether to kill the deals funnel',
         recommendation: 'This is a human call, but record the decision in the repo if you make it.',
         artifactKind: 'none',
@@ -82,7 +85,7 @@ describe('codingAgentDirective', () => {
 });
 
 describe('codingAgentDirective project slug', () => {
-  const action = { evidenceStatus: 'verified', title: 'Fix the funnel', recommendation: 'Do it.' };
+  const action = { evidenceStatus: 'verified', actionMode: 'implementation', title: 'Fix the funnel', recommendation: 'Do it.' };
   it('names the Permagent project slug so project tools get it, not the path', () => {
     const text = codingAgentDirective({ projectName: 'Acme', projectRoot: '/repo', projectSlug: 'evntally', action });
     expect(text).toContain('Permagent project: evntally');
@@ -94,6 +97,24 @@ describe('codingAgentDirective project slug', () => {
 });
 
 describe('codingAgentDirective evidence admission', () => {
+  it.each([
+    ['missing', undefined],
+    ['unknown', 'publish_anyway'],
+  ])('does not create an implementation directive for a %s mode', (_label, actionMode) => {
+    const text = codingAgentDirective({
+      ...base,
+      action: {
+        evidenceStatus: 'verified',
+        actionMode,
+        title: 'Reduce checkout abandonment',
+        recommendation: 'Send download clicks to checkout.',
+      },
+    });
+    expect(text).toContain('no recognized execution mode');
+    expect(text).not.toContain('Implement the growth action');
+    expect(text).not.toContain('Send download clicks to checkout');
+  });
+
   it('keeps review-only evidence prompts explicitly read-only', () => {
     const text = codingAgentDirective({
       projectName: 'Acme',

@@ -58,6 +58,7 @@ function action(over: Record<string, unknown> = {}, identity: Identity | null = 
   return {
     title: 'Expand the grocery-stores post',
     evidenceStatus: 'verified',
+    actionMode: 'implementation',
     evidence: '8 of 37 pageviews land on it',
     recommendation: 'Expand and structure it',
     steps: [],
@@ -904,6 +905,22 @@ describe('the coding-agent prompt', () => {
     await act(async () => { button('Measurement (1)').click(); });
     expect(container.textContent).toContain('Review evidence');
     expect(container.textContent).toContain('does not recommend a code edit');
+    expect(container.textContent).not.toContain('Prompt for your coding agent');
+    expect(maybeButton('Send')).toBeUndefined();
+    expect(maybeButton('Copy')).toBeUndefined();
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['unknown', 'publish_anyway'],
+  ])('fails closed when a verified card has %s action mode', async (_label, actionMode) => {
+    routeTo(payload({
+      actions: [action({ actionMode })],
+    }));
+    await render(<GrowActions project={{ ...project, rootPath: '/tmp/project' }} colors={colors} />);
+
+    await act(async () => { button('AEO (1)').click(); });
+    expect(container.textContent).toContain('no recognized execution mode');
     expect(container.textContent).not.toContain('Prompt for your coding agent');
     expect(maybeButton('Send')).toBeUndefined();
     expect(maybeButton('Copy')).toBeUndefined();

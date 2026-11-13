@@ -356,7 +356,7 @@ export function ActionCard({
           <div style={{ marginTop: space.xs }}>Check the cited source and analytics facts before planning a change. This card does not recommend a code edit.</div>
         </div>
       )}
-      {lane === 'actions' && action.evidenceStatus === 'verified' && action.actionMode !== 'review_only' && (
+      {lane === 'actions' && action.evidenceStatus === 'verified' && action.actionMode === 'implementation' && (
         <div style={{ marginTop: space.lg }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: space.md, marginBottom: space.xs, flexWrap: 'wrap' }}>
             <span style={growLabel(colors)}>
@@ -412,6 +412,11 @@ export function ActionCard({
       {lane === 'actions' && action.evidenceStatus !== 'verified' && (
         <div role="status" style={{ marginTop: space.lg, color: colors.textDim, fontSize: textSize.caption }}>
           This legacy suggestion is unverified. Review its source and repository before acting; Grow has disabled its coding prompt.
+        </div>
+      )}
+      {lane === 'actions' && action.evidenceStatus === 'verified' && action.actionMode !== 'implementation' && action.actionMode !== 'review_only' && (
+        <div role="status" style={{ marginTop: space.lg, color: colors.textDim, fontSize: textSize.caption }}>
+          This action has no recognized execution mode. Review its cited evidence before taking action; Grow has disabled its coding prompt.
         </div>
       )}
 

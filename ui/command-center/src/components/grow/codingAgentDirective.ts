@@ -62,6 +62,13 @@ export function codingAgentDirective(args: {
       'Return a short read-only summary of what the cited evidence supports and what remains unknown.',
     ].join('\n') + '\n';
   }
+  if (action.actionMode !== 'implementation') {
+    return [
+      `Grow action for "${projectName}" has no recognized execution mode.`,
+      'Review its cited evidence and current project source before choosing an action.',
+      'This card cannot be launched as an implementation task.',
+    ].join('\n') + '\n';
+  }
   const id = action.identity?.id?.trim() || null;
   const metric =
     action.identity?.targetMetric ?? action.targetMetric ?? null;
