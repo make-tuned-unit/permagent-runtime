@@ -77,6 +77,26 @@ pub struct SourceEventFact {
     pub base_commit: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceCopyFact {
+    pub id: String,
+    pub route_id: String,
+    pub route: String,
+    pub source_path: String,
+    pub line: u32,
+    pub href: String,
+    pub current_text: String,
+    pub event_id: String,
+    pub event_name: String,
+    pub journey: String,
+    pub stage: String,
+    pub source_kind: String,
+    pub source_sha256: String,
+    pub contract_path: String,
+    pub contract_sha256: String,
+    pub base_commit: String,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct EventContractFile {
@@ -103,12 +123,32 @@ struct EmitterReference {
     line: u32,
 }
 
+#[derive(Debug, Clone)]
+struct StaticCtaCandidate {
+    route_id: String,
+    route: String,
+    source_path: String,
+    line: u32,
+    href: String,
+    current_text: String,
+    event_name: String,
+    source_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedStaticCta {
+    href: String,
+    event_name: String,
+    text: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SourceEvidenceContext {
     pub registered_root: Option<String>,
     pub base_commit: Option<String>,
     pub routes: Vec<SourceRouteFact>,
     pub events: Vec<SourceEventFact>,
+    pub copies: Vec<SourceCopyFact>,
     /// Explicitly empty on failure; the reason is rendered, never guessed.
     pub unavailable_reason: Option<String>,
 }
@@ -171,6 +211,28 @@ impl SourceEvidenceContext {
                 ));
             }
         }
+        if self.copies.is_empty() {
+            out.push_str("- no unambiguous static CTA copy targets with a matching owner event contract were found\n");
+        } else {
+            for copy in &self.copies {
+                out.push_str(&format!(
+                    "- `{}`: static CTA text `{}` at `{}:{}` links to `{}` and calls event `{}`; owner-configured journey `{}` stage `{}` source `{}`; working-tree SHA256 `{}`, event contract `{}` SHA256 `{}`, Git HEAD base `{}`. A text-only variant must preserve the href and event.\n",
+                    copy.id,
+                    copy.current_text,
+                    copy.source_path,
+                    copy.line,
+                    copy.href,
+                    copy.event_name,
+                    copy.journey,
+                    copy.stage,
+                    copy.source_kind,
+                    copy.source_sha256,
+                    copy.contract_path,
+                    copy.contract_sha256,
+                    copy.base_commit,
+                ));
+            }
+        }
         out
     }
 
@@ -182,6 +244,7 @@ impl SourceEvidenceContext {
             && self.registered_root == fresh.registered_root
             && self.routes == fresh.routes
             && self.events == fresh.events
+            && self.copies == fresh.copies
             && self.unavailable_reason == fresh.unavailable_reason
     }
 }
@@ -277,6 +340,7 @@ async fn collect_source_evidence_supported(project: &Project) -> SourceEvidenceC
     }
 
     let mut routes = Vec::new();
+    let mut cta_candidates = Vec::new();
     let mut total_bytes = 0u64;
     let mut source_cache: HashMap<String, (Vec<u8>, String)> = HashMap::new();
     for (source_path, framework, route, surface) in candidates {
@@ -293,9 +357,36 @@ async fn collect_source_evidence_supported(project: &Project) -> SourceEvidenceC
                 "supported route source bytes exceed their total limit",
             );
         }
+        let route_id = format!("source-route:{source_path}");
+        if surface == RouteSurface::Page {
+            if let Ok(text) = std::str::from_utf8(&bytes) {
+                let anchor_count = count_anchor_openers(text);
+                let ambiguous_link = text.contains("<Link") || text.contains("href={") || text.contains("href = {");
+                let parsed: Vec<_> = text
+                    .lines()
+                    .enumerate()
+                    .filter_map(|(index, line)| {
+                        parse_static_cta_line(line).map(|cta| (index + 1, cta))
+                    })
+                    .collect();
+                if anchor_count == 1 && parsed.len() == 1 && !ambiguous_link {
+                    let (line, cta) = parsed.into_iter().next().expect("one parsed CTA");
+                    cta_candidates.push(StaticCtaCandidate {
+                        route_id: route_id.clone(),
+                        route: route.clone(),
+                        source_path: source_path.clone(),
+                        line: line as u32,
+                        href: cta.href,
+                        current_text: cta.text,
+                        event_name: cta.event_name,
+                        source_sha256: digest.clone(),
+                    });
+                }
+            }
+        }
         source_cache.insert(source_path.clone(), (bytes, digest.clone()));
         routes.push(SourceRouteFact {
-            id: format!("source-route:{source_path}"),
+            id: route_id,
             route,
             source_path,
             source_sha256: digest,
@@ -397,13 +488,70 @@ async fn collect_source_evidence_supported(project: &Project) -> SourceEvidenceC
     }
     events.sort_by(|a, b| a.id.cmp(&b.id));
 
+    let mut copies = Vec::new();
+    for candidate in cta_candidates {
+        let mut matching_events = events.iter().filter(|event| {
+            event.name == candidate.event_name
+                && matches!(event.journey.as_str(), "free_download" | "paid_checkout")
+        });
+        let Some(event) = matching_events.next() else {
+            continue;
+        };
+        if matching_events.next().is_some()
+            || event.route != candidate.route
+            || event.emitter_path != candidate.source_path
+            || event.emitter_line != candidate.line
+            || event.source_kind != "browser"
+            || event.stage != "click"
+            || event.emitter_sha256 != candidate.source_sha256
+        {
+            continue;
+        }
+        copies.push(SourceCopyFact {
+            id: format!("source-copy:{}:{}", candidate.source_path, candidate.line),
+            route_id: candidate.route_id,
+            route: candidate.route,
+            source_path: candidate.source_path,
+            line: candidate.line,
+            href: candidate.href,
+            current_text: candidate.current_text,
+            event_id: format!("source-event:{}", event.id),
+            event_name: event.name.clone(),
+            journey: event.journey.clone(),
+            stage: event.stage.clone(),
+            source_kind: event.source_kind.clone(),
+            source_sha256: candidate.source_sha256,
+            contract_path: event.contract_path.clone(),
+            contract_sha256: event.contract_sha256.clone(),
+            base_commit: event.base_commit.clone(),
+        });
+    }
+    copies.sort_by(|a, b| (&a.route, &a.source_path, a.line).cmp(&(&b.route, &b.source_path, b.line)));
+
     SourceEvidenceContext {
         registered_root: Some(canonical_root.to_string_lossy().into_owned()),
         base_commit: Some(commit),
         routes,
         events,
+        copies,
         unavailable_reason: None,
     }
+}
+
+fn count_anchor_openers(text: &str) -> usize {
+    // This is a conservative lexical screen, not a JSX parser: marker-like
+    // text in comments or string/template literals can over-count and suppress
+    // a candidate. Admission still requires exactly one whole-line static
+    // anchor accepted by `parse_static_cta_line`, so this screen can reject
+    // useful files but cannot make a dynamic one actionable.
+    text.match_indices("<a")
+        .filter(|(index, _)| {
+            text[*index + 2..]
+                .chars()
+                .next()
+                .is_some_and(|next| next.is_ascii_whitespace() || matches!(next, '>' | '/'))
+        })
+        .count()
 }
 
 fn valid_contract(contract: &EventContractInput) -> bool {
@@ -444,6 +592,9 @@ fn valid_contract(contract: &EventContractInput) -> bool {
 /// The tracked project contract supplies journey and channel meaning; this
 /// verifies only the exact, limited call syntax at its cited source line.
 fn is_supported_emitter_call(line: &str, event_name: &str) -> bool {
+    if parse_static_cta_line(line).is_some_and(|cta| cta.event_name == event_name) {
+        return true;
+    }
     let trimmed = line.trim();
     if trimmed.is_empty()
         || trimmed.starts_with("//")
@@ -490,6 +641,46 @@ fn is_supported_emitter_call(line: &str, event_name: &str) -> bool {
         }
     }
     false
+}
+
+/// Recognize only a single-line literal anchor whose click handler directly
+/// calls the supported analytics emitter. The copy operation later changes
+/// only this literal child text; the exact href and event bytes are bound in
+/// the resulting source fact.
+fn parse_static_cta_line(line: &str) -> Option<ParsedStaticCta> {
+    let mut rest = line.trim();
+    rest = rest.strip_prefix("<a href=\"")?;
+    let (href, tail) = rest.split_once('"')?;
+    if href.len() > 2048
+        || !(href.starts_with('/') && !href.starts_with("//") || href.starts_with("https://"))
+        || href.chars().any(|c| c.is_control() || c == '\\' || matches!(c, '{' | '}'))
+    {
+        return None;
+    }
+    rest = tail.strip_prefix(" onClick={() => trackEvent(\"")?;
+    let (event_name, tail) = rest.split_once("\")}>")?;
+    if event_name.is_empty()
+        || !event_name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "-_.".contains(character))
+    {
+        return None;
+    }
+    let text = tail.strip_suffix("</a>")?;
+    if text.trim() != text
+        || text.is_empty()
+        || text.len() > 128
+        || text.chars().any(|character| {
+            character.is_control() || matches!(character, '<' | '>' | '{' | '}')
+        })
+    {
+        return None;
+    }
+    Some(ParsedStaticCta {
+        href: href.to_string(),
+        event_name: event_name.to_string(),
+        text: text.to_string(),
+    })
 }
 
 fn route_from_source_path(
@@ -878,6 +1069,23 @@ mod tests {
     }
 
     #[test]
+    fn cta_parser_accepts_only_one_literal_single_line_anchor() {
+        let supported = r#"<a href="/api/download" onClick={() => trackEvent("download_click")}>Download guide</a>"#;
+        let parsed = parse_static_cta_line(supported).unwrap();
+        assert_eq!(parsed.href, "/api/download");
+        assert_eq!(parsed.event_name, "download_click");
+        assert_eq!(parsed.text, "Download guide");
+        assert_eq!(count_anchor_openers(supported), 1);
+        assert_eq!(count_anchor_openers("<a\thref=\"/other\">x</a>"), 1);
+        assert!(parse_static_cta_line("<a\thref=\"/other\">x</a>").is_none());
+        assert_eq!(count_anchor_openers("<a href=\"/ok\">ok</a>\n<a\n href=\"/multiline\">bad</a>"), 2);
+        assert!(parse_static_cta_line("{/* <a href=\"/fake\">fake</a> */}").is_none());
+        assert!(parse_static_cta_line("<a href={destination} onClick={handler}>x</a>").is_none());
+        assert_eq!(count_anchor_openers(&format!("{supported}\n{{/* <a href=\"/fake\">fake</a> */}}")), 2);
+        assert_eq!(count_anchor_openers(&format!("{supported}\nconst sample = `<a href=\"/fake\">fake</a>`;")), 2);
+    }
+
+    #[test]
     fn dynamic_private_group_intercept_and_unsupported_files_are_not_routes() {
         for path in [
             "app/[slug]/page.tsx",
@@ -970,7 +1178,7 @@ mod tests {
         std::fs::create_dir_all(root.join(".permagent")).unwrap();
         std::fs::write(
             root.join("app/to/candi/page.tsx"),
-            "trackEvent(\"download_click\");\ntrackEvent(\"buy_click\");\n",
+            "<a href=\"/api/download\" onClick={() => trackEvent(\"download_click\")}>Download guide</a>\ntrackEvent(\"buy_click\");\n",
         )
         .unwrap();
         std::fs::write(root.join("app/api/download/route.ts"), "trackEvent(\"download\");\n")
@@ -1017,6 +1225,12 @@ mod tests {
         assert!(evidence.routes.iter().any(|route| route.route == "/to/candi"));
         assert!(!evidence.routes.iter().any(|route| route.route.contains("untracked")));
         assert_eq!(evidence.events.len(), 4);
+        assert_eq!(evidence.copies.len(), 1);
+        assert_eq!(evidence.copies[0].route, "/to/candi");
+        assert_eq!(evidence.copies[0].journey, "free_download");
+        assert_eq!(evidence.copies[0].event_name, "download_click");
+        assert_eq!(evidence.copies[0].href, "/api/download");
+        assert_eq!(evidence.copies[0].current_text, "Download guide");
         assert!(!evidence.events.iter().any(|event| event.id == "mislinked-completion"));
         let browser_download = evidence
             .events

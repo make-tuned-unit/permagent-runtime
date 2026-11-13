@@ -599,7 +599,7 @@ pub fn render_summary(project_name: &str, s: &AnalyticsSummary) -> String {
 }
 
 const SYSTEM: &str = "You are a strict Grow evidence selector. The user-facing output is assembled by the server from typed facts; your prose and artifacts are never admitted.\n\n\
-    Select a server-authored review prerequisite, or return an empty list. A page-route review needs its source-route ID and matching aggregate path-pageview fact. An API-endpoint review uses its source-route ID only; pageviews do not measure endpoint requests. An owner-configured event-contract review needs exactly one source-event ID and the matching aggregate event-name fact. Source files do not establish deployment or HTTP success; owner-configured event labels are not independently verified semantics. Reviews do not edit code or make outcome claims. Never infer visitor linkage, funnel loss, checkout outcomes, or a metric target.\n\n\
+    Select one server-authored review prerequisite or one bounded copy hypothesis, or return an empty list. A page-route review needs its source-route ID and matching aggregate path-pageview fact. An API-endpoint review uses its source-route ID only; pageviews do not measure endpoint requests. An owner-configured event-contract review needs exactly one source-event ID and the matching aggregate event-name fact. Source files do not establish deployment or HTTP success; owner-configured event labels are not independently verified semantics. Reviews do not edit code or make outcome claims. Never infer visitor linkage, funnel loss, checkout outcomes, or a metric target.\n\n\
     Reply ONLY with JSON. Choose at most one of these exact claimKind/operation pairs; copy IDs from the evidence block. Return an empty actions array if no example is supported:\n\
     Generic event-semantics review (use aggregate event IDs, or the explicit no-events fact when there are none):\n\
     {\"actions\":[{\"claimKind\":\"measurement_proposal\",\"factIds\":[\"analytics.event.0\"],\"operation\":\"verify_event_semantics\",\"routeId\":null,\"route\":null,\"event\":null,\"journey\":null,\"outcomeMetric\":null,\"targetMetric\":null,\"targetDir\":null}]}\n\
@@ -608,7 +608,9 @@ const SYSTEM: &str = "You are a strict Grow evidence selector. The user-facing o
     API-endpoint review (cite only the endpoint route ID):\n\
     {\"actions\":[{\"claimKind\":\"route_measurement_review\",\"factIds\":[\"source-route:app/api/checkout/route.ts\"],\"operation\":\"review_source_declared_route\",\"routeId\":\"source-route:app/api/checkout/route.ts\",\"route\":null,\"event\":null,\"journey\":null,\"outcomeMetric\":null,\"targetMetric\":null,\"targetDir\":null}]}\n\
     Owner-configured event review (include one source-event ID and its exact matching aggregate event ID):\n\
-    {\"actions\":[{\"claimKind\":\"event_contract_review\",\"factIds\":[\"source-event:browser-download\",\"analytics.event.0\"],\"operation\":\"review_source_event_contract\",\"routeId\":null,\"route\":null,\"event\":null,\"journey\":null,\"outcomeMetric\":null,\"targetMetric\":null,\"targetDir\":null}]}";
+    {\"actions\":[{\"claimKind\":\"event_contract_review\",\"factIds\":[\"source-event:browser-download\",\"analytics.event.0\"],\"operation\":\"review_source_event_contract\",\"routeId\":null,\"route\":null,\"event\":null,\"journey\":null,\"outcomeMetric\":null,\"targetMetric\":null,\"targetDir\":null}]}\n\
+    Copy hypothesis: only if one exact source-copy fact and its matching aggregate event fact are present. Propose one short plain-text CTA label (max 64 characters). The server preserves the existing href and event; do not claim uplift, cohort linkage, checkout completion, or a target metric.\n\
+    {\"actions\":[{\"claimKind\":\"copy_hypothesis\",\"factIds\":[\"source-copy:app/page.tsx:12\",\"analytics.event.0\"],\"operation\":\"replace_static_cta_text_hypothesis\",\"replacementText\":\"Get the free guide\",\"routeId\":null,\"route\":null,\"event\":null,\"journey\":null,\"outcomeMetric\":null,\"targetMetric\":null,\"targetDir\":null}]}";
 
 /// Longest action title kept, in characters. Titles are headlines, but the
 /// model writes full sentences often enough ("…to capture answer-engine traffic
@@ -780,7 +782,9 @@ pub fn split_targeted(
     let mut kept = Vec::new();
     let mut dropped = Vec::new();
     for action in actions {
-        if growth_evidence::is_measurement_prerequisite(&action) {
+        if growth_evidence::is_measurement_prerequisite(&action)
+            || growth_evidence::is_copy_hypothesis(&action)
+        {
             kept.push(action);
             continue;
         }
@@ -1167,8 +1171,10 @@ async fn render_board(
         // prose has since been pruned. It sorts last within its bucket rather
         // than being hidden.
         let rank = found.map(|(_, rank)| rank).unwrap_or(usize::MAX);
-        let admitted = prose.and_then(|p| p.admission_receipt.as_deref())
-            == Some(growth_evidence::ADMISSION_RECEIPT);
+        let receipt = prose.and_then(|p| p.admission_receipt.as_deref());
+        let admitted = receipt == Some(growth_evidence::ADMISSION_RECEIPT)
+            || receipt == Some(growth_evidence::COPY_HYPOTHESIS_RECEIPT);
+        let copy_hypothesis = receipt == Some(growth_evidence::COPY_HYPOTHESIS_RECEIPT);
         let evidence = match prose {
             Some(p) if admitted => p.evidence.clone(),
             Some(p) if !p.evidence.is_empty() => format!(
@@ -1183,7 +1189,9 @@ async fn render_board(
             } else {
                 "unverified".to_string()
             },
-            action_mode: if admitted {
+            action_mode: if copy_hypothesis {
+                growth_evidence::ACTION_MODE_IMPLEMENTATION.to_string()
+            } else if admitted {
                 growth_evidence::ACTION_MODE_REVIEW_ONLY.to_string()
             } else {
                 default_action_mode()
@@ -1331,7 +1339,11 @@ async fn generate(
         .map_err(|e| format!("The model call failed: {e}"))?;
     let source_is_current = brief.source_evidence.is_current(project).await;
     let context = if source_is_current {
-        EvidenceContext::from_summary_and_source(brief.summary, brief.source_evidence)
+        EvidenceContext::from_summary_source_for_project(
+            brief.summary,
+            brief.source_evidence,
+            Some(&project.id),
+        )
     } else {
         EvidenceContext::from_summary(brief.summary)
     };
@@ -1469,8 +1481,13 @@ fn cache_action_prose(action: &GrowthAction, fingerprint: String) -> CachedProse
     CachedProse {
         fingerprint,
         evidence: action.evidence.clone(),
-        admission_receipt: growth_evidence::is_measurement_prerequisite(action)
-            .then(|| growth_evidence::ADMISSION_RECEIPT.to_string()),
+        admission_receipt: if growth_evidence::is_measurement_prerequisite(action) {
+            Some(growth_evidence::ADMISSION_RECEIPT.to_string())
+        } else if growth_evidence::is_copy_hypothesis(action) {
+            Some(growth_evidence::COPY_HYPOTHESIS_RECEIPT.to_string())
+        } else {
+            None
+        },
         steps: action.steps.clone(),
         impact: action.impact.clone(),
         confidence: action.confidence.clone(),
@@ -1908,9 +1925,9 @@ async fn review(pool: &Pool<Sqlite>, project: &Project) {
     if let Some(source_evidence) = source_snapshot.as_ref() {
         let has_source_bound_actions = actions
             .iter()
-            .any(growth_evidence::is_source_bound_review);
+            .any(growth_evidence::is_source_bound_action);
         if has_source_bound_actions && !source_evidence.is_current(project).await {
-            let removed = growth_evidence::drop_stale_source_reviews(&mut actions, false);
+            let removed = growth_evidence::drop_stale_source_actions(&mut actions, false);
             if removed > 0 {
                 reason = Some(
                     "Source evidence changed during this review. Recheck the current route and event declarations before acting on source-based suggestions.".into(),
@@ -3008,6 +3025,68 @@ async fn complete_from_harness(
     }))
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CopyHandoffResponse {
+    artifact: growth_evidence::CopyTextChangeOwned,
+}
+
+/// Revalidate an admitted text-only hypothesis against the stored action and
+/// current registered repository immediately before the UI offers it to a
+/// coding agent. The client supplies no manifest fields.
+async fn copy_handoff_check(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, action_id)): Path<(String, String)>,
+) -> Result<Json<CopyHandoffResponse>, StatusCode> {
+    let pool = state.session_manager().pool_clone().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let project = projects::get_project_by_id_or_slug(&pool, &project_id)
+        .await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::NOT_FOUND)?;
+    let row = growth_store::get(&pool, &project.id, &action_id)
+        .await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::NOT_FOUND)?;
+    if row.status != "suggested"
+        || row.category.as_deref() != Some("ux")
+        || row.artifact_kind.as_deref() != Some("source_text_change")
+        || row.recommendation != growth_evidence::COPY_HYPOTHESIS_RECOMMENDATION
+        || row.target_metric.is_some() || row.target_dir.is_some()
+        || !cached(&project).prose.iter().any(|entry| {
+            entry.fingerprint == row.fingerprint
+                && entry.admission_receipt.as_deref() == Some(growth_evidence::COPY_HYPOTHESIS_RECEIPT)
+        })
+    { return Err(StatusCode::CONFLICT); }
+    let raw = row.artifact.as_deref().ok_or(StatusCode::CONFLICT)?;
+    let payload: growth_evidence::CopyTextChangeOwned = serde_json::from_str(raw).map_err(|_| StatusCode::CONFLICT)?;
+    let fresh = growth_source::collect_source_evidence(&project).await;
+    if !copy_payload_matches_source(&payload, &project.id, &fresh) {
+        return Err(StatusCode::CONFLICT);
+    }
+    Ok(Json(CopyHandoffResponse { artifact: payload }))
+}
+
+fn copy_payload_matches_source(
+    payload: &growth_evidence::CopyTextChangeOwned,
+    project_id: &str,
+    fresh: &SourceEvidenceContext,
+) -> bool {
+    if !growth_evidence::valid_copy_text_change(payload) || payload.project_id != project_id { return false; }
+    fresh.registered_root.as_deref() == Some(payload.repository_root.as_str())
+        && fresh.base_commit.as_deref() == Some(payload.base_commit.as_str())
+        && fresh.copies.iter().any(|copy| {
+            copy.route == payload.route
+                && copy.source_path == payload.source_path
+                && copy.line == payload.source_line
+                && copy.journey == payload.journey
+                && copy.stage == payload.stage
+                && copy.source_kind == payload.source_kind
+                && copy.source_sha256 == payload.expected_source_sha256
+                && copy.current_text == payload.expected_text
+                && copy.href == payload.preserve_href
+                && copy.event_name == payload.preserve_event
+                && copy.contract_path == payload.expected_contract_path
+                && copy.contract_sha256 == payload.expected_contract_sha256
+        })
+}
+
+
 pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route(
@@ -3021,6 +3100,10 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route(
             "/api/projects/{project_id}/growth-actions/{action_id}/status",
             post(set_action_status),
+        )
+        .route(
+            "/api/projects/{project_id}/growth-actions/{action_id}/handoff-check",
+            axum::routing::get(copy_handoff_check),
         )
         .route(
             "/api/projects/{project_id}/growth-actions/{action_id}/verify",
@@ -3042,6 +3125,41 @@ pub fn routes(state: Arc<AppState>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_handoff_requires_exact_project_and_source_snapshot() {
+        let fact = growth_source::SourceCopyFact {
+            id: "source-copy:app/page.tsx:4".into(), route_id: "source-route:app/page.tsx".into(),
+            route: "/".into(), source_path: "app/page.tsx".into(), line: 4,
+            href: "/download".into(), current_text: "Download".into(),
+            event_id: "source-event:download".into(), event_name: "download_click".into(),
+            journey: "free_download".into(), stage: "click".into(), source_kind: "browser".into(),
+            source_sha256: "a".repeat(64), contract_path: ".permagent/growth-evidence.json".into(),
+            contract_sha256: "b".repeat(64), base_commit: "c".repeat(40),
+        };
+        let fresh = SourceEvidenceContext {
+            registered_root: Some("/repo".into()), base_commit: Some("c".repeat(40)),
+            copies: vec![fact], ..Default::default()
+        };
+        let payload = growth_evidence::CopyTextChangeOwned {
+            schema_version: 1, operation: "replace_cta_text_only".into(), project_id: "p1".into(),
+            repository_root: "/repo".into(), base_commit: "c".repeat(40), route: "/".into(),
+            journey: "free_download".into(), stage: "click".into(), source_kind: "browser".into(),
+            source_path: "app/page.tsx".into(), source_line: 4, expected_source_sha256: "a".repeat(64),
+            expected_text: "Download".into(), replacement_text: "Get the file".into(),
+            preserve_href: "/download".into(), preserve_event: "download_click".into(),
+            expected_contract_path: ".permagent/growth-evidence.json".into(),
+            expected_contract_sha256: "b".repeat(64), hypothesis: true,
+        };
+        assert!(copy_payload_matches_source(&payload, "p1", &fresh));
+        assert!(!copy_payload_matches_source(&payload, "other-project", &fresh));
+        let mut changed = payload.clone();
+        changed.expected_source_sha256 = "d".repeat(64);
+        assert!(!copy_payload_matches_source(&changed, "p1", &fresh));
+        let mut changed_route = payload.clone();
+        changed_route.preserve_href = "/checkout".into();
+        assert!(!copy_payload_matches_source(&changed_route, "p1", &fresh));
+    }
 
     fn busy() -> AnalyticsSummary {
         AnalyticsSummary {

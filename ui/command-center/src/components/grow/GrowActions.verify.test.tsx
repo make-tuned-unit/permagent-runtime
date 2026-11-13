@@ -96,9 +96,12 @@ function actionsPayload(identity: Partial<Identity> | null) {
  * without a test catching it: every existing test here only ever needed one
  * GET's worth of board.
  */
-function routeTo(actions: unknown, verify?: unknown, reopen?: unknown) {
+function routeTo(actions: unknown, verify?: unknown, reopen?: unknown, handoff?: unknown) {
   const queue = Array.isArray(actions) ? [...actions] : null;
   apiFetch.mockImplementation((url: string) => {
+    if (url.includes('/handoff-check')) {
+      return handoff instanceof Error ? Promise.reject(handoff) : Promise.resolve(handoff ?? {});
+    }
     if (url.includes('/verify')) {
       return verify instanceof Error ? Promise.reject(verify) : Promise.resolve(verify);
     }
@@ -112,6 +115,33 @@ function routeTo(actions: unknown, verify?: unknown, reopen?: unknown) {
     return Promise.resolve({});
   });
 }
+
+it('revalidates a source-bound CTA hypothesis before copying its coding directive', async () => {
+  const payload = actionsPayload({}).actions[0] as Record<string, any>;
+  Object.assign(payload, {
+    actionMode: 'implementation', artifactKind: 'source_text_change',
+    artifact: '{"replacementText":"Get the guide"}',
+    identity: { id: 'copy-1', status: 'suggested', targetMetric: null, targetDir: null,
+      verifiedBy: null, verifiedAt: null, outcomes: [] },
+  });
+  const handoff = { artifact: {
+    projectId: 'p1', repositoryRoot: '/repo', baseCommit: 'abc', route: '/to/candi',
+    journey: 'free_download', stage: 'click', sourceKind: 'browser',
+    sourcePath: 'app/to/candi/page.tsx', sourceLine: 12, expectedSourceSha256: 'sha256',
+    expectedText: 'Download guide', replacementText: 'Get the guide', preserveHref: '/api/download',
+    preserveEvent: 'download_click', expectedContractPath: '.permagent/growth-evidence.json', expectedContractSha256: 'contract-sha',
+  } };
+  routeTo({ ...actionsPayload({}), actions: [payload] }, undefined, undefined, handoff);
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  await render(<GrowActions project={project} colors={colors} />);
+  await act(async () => { button('Copy').click(); });
+  const check = apiFetch.mock.calls.find(([url]: [string]) => url.includes('/handoff-check'));
+  expect(check).toBeTruthy();
+  expect(writeText).toHaveBeenCalledOnce();
+  expect(writeText.mock.calls[0][0]).toContain('exactly sha256');
+  expect(writeText.mock.calls[0][0]).toContain('"preserveEvent": "download_click"');
+});
 
 /**
  * The board payload from a SECOND (or later) GET, after `onChanged`
