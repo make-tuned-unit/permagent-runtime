@@ -99,6 +99,10 @@ struct MeetingTriageSessionState {
     note_id: String,
     orchestrator_name: String,
     idempotent_recording: bool,
+    #[serde(default)]
+    triage_id: Option<String>,
+    #[serde(default)]
+    budget_task_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -153,6 +157,11 @@ pub fn body_hash(body: &str) -> String {
 
 pub fn triage_session_name(project_id: &str, recording_id: &str) -> String {
     format!("{ORCHESTRATOR_TRIAGE_SESSION_PREFIX}:{project_id}:{recording_id}")
+}
+
+fn triage_budget_task_id(project_id: &str, recording_id: &str, triage_id: &str) -> String {
+    let identity = format!("meeting-triage-budget-v1\0{project_id}\0{recording_id}\0{triage_id}");
+    format!("meeting-triage:{}", hex::encode(Sha256::digest(identity.as_bytes())))
 }
 
 /// Deterministic triage + note ids for idempotent client recording ids.
@@ -438,6 +447,8 @@ pub async fn get_triage_session_view(
                 .clone()
                 .unwrap_or_else(|| load_orchestrator_persona().display_name()),
             idempotent_recording: row.idempotent_recording,
+            triage_id: Some(row.id.clone()),
+            budget_task_id: crate::session::budget_task_id(&session.extension_data),
         },
     );
     let message_count = session.message_count;
@@ -673,44 +684,95 @@ fn privacy_route_label(plan: &MeetingWriteupPlan) -> Option<String> {
 }
 
 async fn ensure_triage_session(
+    manager: Arc<crate::session::SessionManager>,
     project_id: &str,
     recording_id: &str,
     note_id: &str,
+    triage_id: &str,
+    expected_session_id: Option<&str>,
     project_name: &str,
     idempotent_recording: bool,
 ) -> Result<(Arc<crate::session::SessionManager>, crate::session::Session), String> {
     use crate::agents::reply_parts::AccountedFastCompletion;
     use crate::session::SessionType;
 
+    let budget_task_id = triage_budget_task_id(project_id, recording_id, triage_id);
     let persona = load_orchestrator_persona();
     let orchestrator_name = persona.display_name();
-    let manager = Arc::new(crate::session::SessionManager::instance());
     let name = triage_session_name(project_id, recording_id);
-    if let Some(session) = manager
+    let session = if let Some(expected_id) = expected_session_id {
+        let session = manager
+            .get_session(expected_id, false)
+            .await
+            .map_err(|e| format!("saved triage session is unavailable: {e}"))?;
+        if session.session_type != SessionType::Hidden || session.name != name {
+            return Err("saved triage session does not match this recording".to_string());
+        }
+        session
+    } else if let Some(session) = manager
         .list_sessions_by_types(&[SessionType::Hidden])
         .await
         .map_err(|e| e.to_string())?
         .into_iter()
         .find(|s| s.name == name)
     {
-        return Ok((manager, session));
-    }
-    let session = AccountedFastCompletion::ensure_background_session(manager.clone(), &name)
-        .await
-        .map_err(|e| e.to_string())?;
+        session
+    } else {
+        AccountedFastCompletion::ensure_background_session(manager.clone(), &name)
+            .await
+            .map_err(|e| e.to_string())?
+    };
 
+    if crate::session::budget_task_id(&session.extension_data)
+        .is_some_and(|existing| existing != budget_task_id)
+    {
+        return Err("triage session is bound to a different durable task".to_string());
+    }
+    let state_value = session
+        .extension_data
+        .get_extension_state(MEETING_TRIAGE_EXTENSION, "v1");
+    let existing_state = MeetingTriageSessionState::from_extension_data(&session.extension_data);
+    if state_value.is_some() && existing_state.is_none() {
+        return Err("triage session contains malformed recording identity".to_string());
+    }
+    if let Some(existing) = existing_state.as_ref() {
+        if existing.project_id != project_id
+            || existing.recording_id != recording_id
+            || existing.note_id != note_id
+            || existing.idempotent_recording != idempotent_recording
+            || existing.triage_id.as_deref().is_some_and(|id| id != triage_id)
+            || existing
+                .budget_task_id
+                .as_deref()
+                .is_some_and(|id| id != budget_task_id)
+        {
+            return Err("triage session identity conflicts with the saved recording".to_string());
+        }
+    }
+
+    let effective_orchestrator_name = existing_state
+        .as_ref()
+        .map(|state| state.orchestrator_name.clone())
+        .unwrap_or_else(|| orchestrator_name.clone());
     let state = MeetingTriageSessionState {
         project_id: project_id.to_string(),
         recording_id: recording_id.to_string(),
         note_id: note_id.to_string(),
-        orchestrator_name: orchestrator_name.clone(),
+        orchestrator_name: effective_orchestrator_name.clone(),
         idempotent_recording,
+        triage_id: Some(triage_id.to_string()),
+        budget_task_id: Some(budget_task_id.clone()),
     };
     let mut extension_data = session.extension_data.clone();
     extension_data.set_extension_state(
         MEETING_TRIAGE_EXTENSION,
         "v1",
         serde_json::to_value(&state).map_err(|e| e.to_string())?,
+    );
+    extension_data.set_extension_state(
+        crate::session::BUDGET_TASK_EXTENSION_NAME,
+        crate::session::BUDGET_TASK_EXTENSION_VERSION,
+        serde_json::Value::String(budget_task_id.clone()),
     );
     manager
         .update(&session.id)
@@ -719,17 +781,40 @@ async fn ensure_triage_session(
         .await
         .map_err(|e| e.to_string())?;
 
-    let context = format!(
-        "You are {orchestrator_name}, the Orchestrator for this Permagent instance.\n\n\
-         {}\n\n\
-         Meeting triage for project `{project_name}` (recording `{recording_id}`, note `{note_id}`). \
-         Tool-free catalogue pass — extract commitments only; do not execute tasks.",
-        persona.system_prompt_block()
-    );
-    manager
-        .add_message(&session.id, &Message::user().with_text(context))
+    let session = manager
+        .get_session(&session.id, false)
         .await
         .map_err(|e| e.to_string())?;
+    let persisted_state = MeetingTriageSessionState::from_extension_data(&session.extension_data);
+    if session.session_type != SessionType::Hidden
+        || session.name != name
+        || crate::session::budget_task_id(&session.extension_data).as_deref()
+            != Some(budget_task_id.as_str())
+        || persisted_state.as_ref().is_none_or(|state| {
+            state.project_id != project_id
+                || state.recording_id != recording_id
+                || state.note_id != note_id
+                || state.idempotent_recording != idempotent_recording
+                || state.triage_id.as_deref() != Some(triage_id)
+                || state.budget_task_id.as_deref() != Some(budget_task_id.as_str())
+        })
+    {
+        return Err("triage task identity was not durably bound to its session".to_string());
+    }
+
+    if session.message_count == 0 {
+        let context = format!(
+            "You are {effective_orchestrator_name}, the Orchestrator for this Permagent instance.\n\n\
+             {}\n\n\
+             Meeting triage for project `{project_name}` (recording `{recording_id}`, note `{note_id}`). \
+             Tool-free catalogue pass — extract commitments only; do not execute tasks.",
+            persona.system_prompt_block()
+        );
+        manager
+            .add_message(&session.id, &Message::user().with_text(context))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     let session = manager
         .get_session(&session.id, false)
         .await
@@ -1257,9 +1342,12 @@ async fn process_triage_with_plan(
 
     if let Some(parsed) = validated_cached_result(pool, &row).await? {
         let (manager, session) = ensure_triage_session(
+            Arc::new(crate::session::SessionManager::instance()),
             &project.id,
             &row.recording_id,
             &row.note_id,
+            &row.id,
+            row.session_id.as_deref(),
             &project.name,
             row.idempotent_recording,
         )
@@ -1313,9 +1401,12 @@ async fn process_triage_with_plan(
     }
 
     let (manager, session) = ensure_triage_session(
+        Arc::new(crate::session::SessionManager::instance()),
         &project.id,
         &row.recording_id,
         &row.note_id,
+        &row.id,
+        row.session_id.as_deref(),
         &project.name,
         row.idempotent_recording,
     )
@@ -1342,9 +1433,17 @@ async fn process_triage_with_plan(
         context_limit,
     );
 
-    let session_name = triage_session_name(&project.id, &row.recording_id);
+    let expected_budget_task_id = triage_budget_task_id(&project.id, &row.recording_id, &row.id);
     let text =
-        match meeting_writeup::run_writeup_plan_with_session(&plan, &prompt, &session_name).await {
+        match meeting_writeup::run_writeup_plan_with_session(
+            &plan,
+            &prompt,
+            &manager,
+            &session,
+            &expected_budget_task_id,
+        )
+        .await
+        {
             Ok(text) => text,
             Err(e) => {
                 let config = crate::config::Config::global();
@@ -1377,8 +1476,14 @@ async fn process_triage_with_plan(
                     return Ok(());
                 };
                 plan = fallback;
-                match meeting_writeup::run_writeup_plan_with_session(&plan, &prompt, &session_name)
-                    .await
+                match meeting_writeup::run_writeup_plan_with_session(
+                    &plan,
+                    &prompt,
+                    &manager,
+                    &session,
+                    &expected_budget_task_id,
+                )
+                .await
                 {
                     Ok(text) => text,
                     Err(e) => {
@@ -1507,7 +1612,68 @@ pub fn spawn_periodic_drain(pool: Pool<Sqlite>, brain: Option<crate::brain_handl
 mod tests {
     use super::*;
     use crate::projects::{CreateProject, PERSONAL_PROJECT_ID};
+    use crate::providers::base::{stream_from_single_message, MessageStream, Provider, ProviderUsage, Usage};
+    use crate::providers::errors::ProviderError;
     use crate::session::spectral_schema::init_spectral_db;
+    use crate::session::SessionManager;
+    use async_trait::async_trait;
+    use rmcp::model::Tool;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Clone)]
+    struct MeetingPaidProvider {
+        calls: Arc<AtomicUsize>,
+        selected: Arc<std::sync::Mutex<Vec<(String, Option<i32>)>>>,
+        model_config: crate::model::ModelConfig,
+    }
+
+    impl MeetingPaidProvider {
+        fn new(calls: Arc<AtomicUsize>, model_config: crate::model::ModelConfig) -> Self {
+            Self {
+                calls,
+                selected: Arc::new(std::sync::Mutex::new(Vec::new())),
+                model_config,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Provider for MeetingPaidProvider {
+        fn get_name(&self) -> &str {
+            "anthropic"
+        }
+
+        fn get_model_config(&self) -> crate::model::ModelConfig {
+            self.model_config.clone()
+        }
+
+        async fn stream(
+            &self,
+            model_config: &crate::model::ModelConfig,
+            _session_id: &str,
+            _system: &str,
+            _messages: &[Message],
+            _tools: &[Tool],
+        ) -> Result<MessageStream, ProviderError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.selected.lock().unwrap().push((
+                model_config.model_name.clone(),
+                model_config.max_tokens,
+            ));
+            Ok(stream_from_single_message(
+                Message::assistant().with_text("summary"),
+                ProviderUsage::new(
+                    model_config.model_name.clone(),
+                    Usage {
+                        input_tokens: Some(24),
+                        output_tokens: Some(8),
+                        total_tokens: Some(32),
+                        ..Usage::default()
+                    },
+                ),
+            ))
+        }
+    }
 
     async fn test_pool() -> Pool<Sqlite> {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
@@ -1638,6 +1804,228 @@ mod tests {
         assert_eq!(t1, t2);
         assert_eq!(n1, n2);
         assert_ne!(t1, n1);
+    }
+
+    #[test]
+    fn triage_budget_task_identity_is_stable_and_scoped_to_the_saved_work_unit() {
+        let task = triage_budget_task_id("project", "recording", "triage-row");
+        assert_eq!(
+            task,
+            triage_budget_task_id("project", "recording", "triage-row")
+        );
+        assert_ne!(task, triage_budget_task_id("project", "other", "triage-row"));
+        assert_ne!(task, triage_budget_task_id("project", "recording", "other-row"));
+    }
+
+    #[tokio::test]
+    async fn paid_writeup_keeps_one_durable_task_across_retry_and_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_string_lossy().into_owned();
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_PATH_ROOT", Some(root.as_str())),
+            ("PERMAGENT_BUDGET_TASK_SOFT_USD", Some("10")),
+            ("PERMAGENT_BUDGET_TASK_GATE_USD", Some("20")),
+            ("PERMAGENT_BUDGET_TASK_HARD_USD", Some("30")),
+            ("PERMAGENT_BUDGET_SESSION_SOFT_USD", Some("30")),
+            ("PERMAGENT_BUDGET_SESSION_GATE_USD", Some("40")),
+            ("PERMAGENT_BUDGET_SESSION_HARD_USD", Some("50")),
+        ]);
+        let project_id = "meeting-budget-project";
+        let recording_id = "meeting-budget-recording";
+        let triage_id = "meeting-budget-triage";
+        let expected_task = triage_budget_task_id(project_id, recording_id, triage_id);
+        let session_id;
+        let first_message_count;
+
+        {
+            let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+            let (_, session) = ensure_triage_session(
+                Arc::clone(&manager),
+                project_id,
+                recording_id,
+                "meeting-budget-note",
+                triage_id,
+                None,
+                "Budget fixture",
+                true,
+            )
+            .await
+            .unwrap();
+            session_id = session.id.clone();
+            first_message_count = session.message_count;
+            let mut legacy_extension = session.extension_data.clone();
+            legacy_extension.extension_states.remove(&format!(
+                "{}.{}",
+                crate::session::BUDGET_TASK_EXTENSION_NAME,
+                crate::session::BUDGET_TASK_EXTENSION_VERSION
+            ));
+            manager
+                .update(&session.id)
+                .extension_data(legacy_extension)
+                .apply()
+                .await
+                .unwrap();
+            let blocked_calls = Arc::new(AtomicUsize::new(0));
+            let blocked = crate::meeting_writeup::complete_accounted_writeup(
+                Arc::clone(&manager),
+                &session,
+                &expected_task,
+                Arc::new(MeetingPaidProvider::new(
+                    Arc::clone(&blocked_calls),
+                    crate::model::ModelConfig::new("claude-haiku-4-5")
+                        .unwrap()
+                        .with_canonical_limits("anthropic")
+                        .with_max_tokens(Some(128)),
+                )),
+                "This attempt must stop before provider dispatch.",
+            )
+            .await;
+            assert!(blocked
+                .unwrap_err()
+                .contains("task identity changed before write-up dispatch"));
+            assert_eq!(blocked_calls.load(Ordering::SeqCst), 0);
+            let (_, session) = ensure_triage_session(
+                Arc::clone(&manager),
+                project_id,
+                recording_id,
+                "meeting-budget-note",
+                triage_id,
+                Some(&session_id),
+                "Budget fixture",
+                true,
+            )
+            .await
+            .unwrap();
+            assert_eq!(session.id, session_id);
+            assert_eq!(session.message_count, first_message_count);
+            assert_eq!(
+                crate::session::budget_task_id(&session.extension_data).as_deref(),
+                Some(expected_task.as_str())
+            );
+            crate::meeting_writeup::complete_accounted_writeup(
+                Arc::clone(&manager),
+                &session,
+                &expected_task,
+                Arc::new(MeetingPaidProvider::new(
+                    Arc::new(AtomicUsize::new(0)),
+                    crate::model::ModelConfig::new("claude-haiku-4-5")
+                        .unwrap()
+                        .with_canonical_limits("anthropic")
+                        .with_max_tokens(Some(128)),
+                )),
+                "Extract the saved meeting commitments.",
+            )
+            .await
+            .unwrap();
+        }
+
+        let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
+        let (_, resumed) = ensure_triage_session(
+            Arc::clone(&manager),
+            project_id,
+            recording_id,
+            "meeting-budget-note",
+            triage_id,
+            Some(&session_id),
+            "Budget fixture",
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resumed.id, session_id);
+        assert_eq!(resumed.message_count, first_message_count);
+        assert_eq!(
+            crate::session::budget_task_id(&resumed.extension_data).as_deref(),
+            Some(expected_task.as_str())
+        );
+        let resumed_calls = Arc::new(AtomicUsize::new(0));
+        let mut requested_config = crate::model::ModelConfig::new("claude-sonnet-4-5")
+            .unwrap()
+            .with_canonical_limits("anthropic")
+            .with_max_tokens(Some(crate::meeting_writeup::MAX_MEETING_WRITEUP_OUTPUT_TOKENS));
+        requested_config.fast_model_config = Some(Box::new(
+            crate::model::ModelConfig::new("claude-haiku-4-5")
+                .unwrap()
+                .with_canonical_limits("anthropic")
+                .with_max_tokens(Some(128)),
+        ));
+        let provider = Arc::new(MeetingPaidProvider::new(
+            Arc::clone(&resumed_calls),
+            requested_config,
+        ));
+        let selected = Arc::clone(&provider.selected);
+        crate::meeting_writeup::complete_accounted_writeup(
+            Arc::clone(&manager),
+            &resumed,
+            &expected_task,
+            provider,
+            "Resume extraction for the same saved recording.",
+        )
+        .await
+        .unwrap();
+        assert_eq!(resumed_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            selected.lock().unwrap().as_slice(),
+            [("claude-sonnet-4-5".to_string(), Some(crate::meeting_writeup::MAX_MEETING_WRITEUP_OUTPUT_TOKENS))],
+            "write-up must preserve the selected model and its finite output cap rather than silently switching to the provider fast model"
+        );
+
+        let mut wrong_extension = resumed.extension_data.clone();
+        wrong_extension.set_extension_state(
+            crate::session::BUDGET_TASK_EXTENSION_NAME,
+            crate::session::BUDGET_TASK_EXTENSION_VERSION,
+            serde_json::Value::String("different-recording-task".into()),
+        );
+        manager
+            .update(&session_id)
+            .extension_data(wrong_extension)
+            .apply()
+            .await
+            .unwrap();
+        let wrong_session = manager.get_session(&session_id, false).await.unwrap();
+        let refused_calls = Arc::new(AtomicUsize::new(0));
+        let refusal = crate::meeting_writeup::complete_accounted_writeup(
+            Arc::clone(&manager),
+            &wrong_session,
+            &expected_task,
+            Arc::new(MeetingPaidProvider::new(
+                Arc::clone(&refused_calls),
+                crate::model::ModelConfig::new("claude-haiku-4-5")
+                    .unwrap()
+                    .with_canonical_limits("anthropic")
+                    .with_max_tokens(Some(128)),
+            )),
+            "A mismatched identity must not dispatch.",
+        )
+        .await;
+        assert!(refusal
+            .unwrap_err()
+            .contains("task identity changed before write-up dispatch"));
+        assert_eq!(refused_calls.load(Ordering::SeqCst), 0);
+
+        let pool = manager.pool_clone().await.unwrap();
+        let (reservation_count, settled_count): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COALESCE(SUM(state = 'settled'), 0)
+             FROM cost_reservations WHERE task_id = ?",
+        )
+        .bind(&expected_task)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(reservation_count, 2);
+        assert_eq!(settled_count, 2);
+        let (ledger_count, distinct_tasks, task_id, cost): (i64, i64, String, f64) = sqlx::query_as(
+            "SELECT COUNT(*), COUNT(DISTINCT task_id), MIN(task_id), SUM(cost_usd)
+             FROM cost_ledger WHERE session_id = ?",
+        )
+        .bind(&session_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(ledger_count, 2);
+        assert_eq!(distinct_tasks, 1);
+        assert_eq!(task_id, expected_task);
+        assert!(cost > 0.0);
     }
 
     #[test]

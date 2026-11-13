@@ -8,11 +8,16 @@ pub const ORCHESTRATOR_TRIAGE_SESSION_PREFIX: &str = "orchestrator-meeting-triag
 /// Legacy shared session name — retained for backward compatibility in tests.
 pub const LEGACY_MEETING_EXTRACTION_SESSION: &str = "meeting-todo-extraction";
 
-use crate::agents::reply_parts::AccountedFastCompletion;
+use crate::agents::reply_parts::{AccountedFastCompletion, FastModelPolicy};
 use crate::conversation::message::Message;
 use crate::cost_router::packs::{load_packs, ModelPack};
 use crate::mesh::{self, InferenceRoute, PrivacyApproach, Workload};
 use crate::model::ModelConfig;
+use crate::session::session_manager::CallPurpose;
+use crate::session::{budget_task_id, Session, SessionManager, SessionType};
+use std::sync::Arc;
+
+const MAX_MEETING_WRITEUP_OUTPUT_TOKENS: i32 = 2_048;
 
 /// How the summary was produced — surfaced in the note body and markdown export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,64 +342,135 @@ pub fn context_limit_for_plan(plan: &MeetingWriteupPlan) -> usize {
 }
 
 pub async fn run_writeup_plan(plan: &MeetingWriteupPlan, prompt: &str) -> Result<String, String> {
-    run_writeup_plan_with_session(plan, prompt, LEGACY_MEETING_EXTRACTION_SESSION).await
+    let _ = (plan, prompt);
+    Err(
+        "write-up requires the persisted recording session and durable task identity".to_string(),
+    )
+}
+
+fn persisted_triage_task_matches(session: &Session, expected_budget_task_id: &str) -> bool {
+    let Some(triage_state) = session
+        .extension_data
+        .get_extension_state("meeting_triage", "v1")
+    else {
+        return false;
+    };
+    triage_state
+        .get("budgetTaskId")
+        .and_then(serde_json::Value::as_str)
+        == Some(expected_budget_task_id)
+        && triage_state
+            .get("triageId")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| !id.trim().is_empty())
+}
+
+async fn verified_triage_session(
+    manager: &Arc<SessionManager>,
+    session: &Session,
+    expected_budget_task_id: &str,
+) -> Result<Session, String> {
+    if session.session_type != SessionType::Hidden || expected_budget_task_id.trim().is_empty() {
+        return Err("write-up requires a hidden recording session with a durable task identity".into());
+    }
+    let persisted = manager
+        .get_session(&session.id, false)
+        .await
+        .map_err(|e| format!("saved triage session could not be verified: {e}"))?;
+    if persisted.session_type != SessionType::Hidden
+        || persisted.name != session.name
+        || budget_task_id(&persisted.extension_data).as_deref() != Some(expected_budget_task_id)
+        || !persisted_triage_task_matches(&persisted, expected_budget_task_id)
+    {
+        return Err("saved triage task identity changed before write-up dispatch".into());
+    }
+    Ok(persisted)
 }
 
 pub async fn run_writeup_plan_with_session(
     plan: &MeetingWriteupPlan,
     prompt: &str,
-    session_name: &str,
+    manager: &Arc<SessionManager>,
+    session: &Session,
+    expected_budget_task_id: &str,
 ) -> Result<String, String> {
+    if matches!(plan, MeetingWriteupPlan::Skip) {
+        return Err("write-up skipped".to_string());
+    }
+    let session = verified_triage_session(manager, session, expected_budget_task_id).await?;
     match plan {
         MeetingWriteupPlan::Skip => Err("write-up skipped".to_string()),
-        MeetingWriteupPlan::ViaMesh { model, .. } => {
-            let response = crate::mesh::pool::generate(crate::mesh::pool::GenerateRequest {
-                session_id: None,
-                model: model.clone(),
-                prompt: prompt.to_string(),
-                system: Some(EXTRACTION_SYSTEM.to_string()),
-                options: Some(serde_json::json!({ "temperature": 0.0 })),
-                keep_alive: None,
-                timeout: None,
-                workload: Workload::Batch,
-            })
-            .await
-            .map_err(|e| e.message)?;
-            Ok(response.text)
-        }
+        MeetingWriteupPlan::ViaMesh { model, .. } => run_mesh_writeup(model, prompt).await,
         MeetingWriteupPlan::ViaSession { provider, model } => {
-            let mut model_config =
-                ModelConfig::new(model).map_err(|e| format!("model config failed: {e}"))?;
-            // Ollama supports temperature zero, including when used as the
-            // session fallback. Other providers keep their compatibility rules.
+            let mut model_config = meeting_writeup_model_config(provider, model)?;
             if provider == "ollama" {
                 model_config = model_config.with_temperature(Some(0.0));
             }
             let provider = crate::providers::create(provider, model_config, Vec::new())
                 .await
                 .map_err(|e| format!("provider init failed: {e}"))?;
-            let user = Message::user().with_text(prompt);
-            let manager = std::sync::Arc::new(crate::session::SessionManager::instance());
-            let session = AccountedFastCompletion::ensure_background_session(
-                std::sync::Arc::clone(&manager),
-                session_name,
-            )
-            .await
-            .map_err(|e| format!("background session init failed: {e}"))?;
-            let (response, _usage) = AccountedFastCompletion::complete_fast_accounted(
-                manager,
-                session,
+            complete_accounted_writeup(
+                Arc::clone(manager),
+                &session,
+                expected_budget_task_id,
                 provider,
-                EXTRACTION_SYSTEM,
-                &[user],
-                &[],
-                false,
+                prompt,
             )
             .await
-            .map_err(|e| format!("model call failed: {e}"))?;
-            Ok(response.as_concat_text())
         }
     }
+}
+
+fn meeting_writeup_model_config(provider: &str, model: &str) -> Result<ModelConfig, String> {
+    let model_config = ModelConfig::new(model)
+        .map_err(|e| format!("model config failed: {e}"))?
+        .with_canonical_limits(provider);
+    let output_cap = model_config
+        .max_tokens
+        .unwrap_or_else(|| model_config.max_output_tokens())
+        .min(MAX_MEETING_WRITEUP_OUTPUT_TOKENS);
+    Ok(model_config.with_max_tokens(Some(output_cap)))
+}
+
+pub(crate) async fn complete_accounted_writeup(
+    manager: Arc<SessionManager>,
+    session: &Session,
+    expected_budget_task_id: &str,
+    provider: Arc<dyn crate::providers::base::Provider>,
+    prompt: &str,
+) -> Result<String, String> {
+    let session = verified_triage_session(&manager, session, expected_budget_task_id).await?;
+    let user = Message::user().with_text(prompt);
+    let (response, _usage) = AccountedFastCompletion::complete_fast_accounted_with_purpose(
+        manager,
+        session,
+        provider,
+        EXTRACTION_SYSTEM,
+        &[user],
+        &[],
+        false,
+        CallPurpose::BackgroundCheck,
+        FastModelPolicy::KeepRequestedModel,
+    )
+    .await
+    .map_err(|e| format!("model call failed: {e}"))?;
+    Ok(response.as_concat_text())
+}
+
+async fn run_mesh_writeup(model: &str, prompt: &str) -> Result<String, String> {
+    let response = crate::mesh::pool::generate(crate::mesh::pool::GenerateRequest {
+        session_id: None,
+        model: model.to_string(),
+        prompt: prompt.to_string(),
+        system: Some(EXTRACTION_SYSTEM.to_string()),
+        options: Some(serde_json::json!({ "temperature": 0.0 })),
+        keep_alive: None,
+        timeout: None,
+        workload: Workload::Batch,
+    })
+    .await
+    .map_err(|e| e.message)?;
+    Ok(response.text)
 }
 
 #[cfg(test)]
@@ -549,6 +625,14 @@ mod tests {
             large > 24_000,
             "30B-class windows should exceed the old 24k cap"
         );
+    }
+
+    #[test]
+    fn meeting_writeup_model_config_has_a_finite_output_cap() {
+        let config = meeting_writeup_model_config("anthropic", "claude-haiku-4-5").unwrap();
+        assert!(config.max_tokens.is_some_and(|tokens| {
+            tokens > 0 && tokens <= MAX_MEETING_WRITEUP_OUTPUT_TOKENS
+        }));
     }
 
     #[test]
