@@ -37,10 +37,32 @@ impl GuardStatusClient {
         Self {
             info: InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
                 .with_server_info(Implementation::new(EXTENSION_NAME, "1.0.0"))
-                .with_instructions("Read Guard daemon status or explicitly check its configured dependencies. Neither starts a scan or calls a model. Generic goal-worker engine pending is not scan-service health; a ready dependency check is not a completed scan. No rescan action is exposed here."),
+                .with_instructions("Read Guard status or explicitly check configured dependencies; neither starts scans or calls models. Worker-engine pending is not scan-service health, and a ready check is not a completed scan. No rescan action."),
             service,
             use_global: false,
         }
+    }
+    pub fn get_tools() -> Vec<Tool> {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        vec![
+            Tool::new(
+                "guard_status".to_string(),
+                "Read configured Guard daemon service status and last dependency observation. Does not run a check or a scan.".to_string(),
+                schema.clone(),
+            ),
+            Tool::new(
+                "guard_check_dependencies".to_string(),
+                "Check configured Guard SSH/Docker/scanner dependencies with bounded subprocesses. No scan, model call, or local Docker startup. Returns observation timestamp; readiness is not scan completion.".to_string(),
+                schema,
+            ),
+        ]
     }
     async fn dispatch(&self, name: &str, arguments: Option<JsonObject>) -> Result<serde_json::Value, String> {
         if !matches!(name, "guard_status" | "guard_check_dependencies") {
@@ -65,11 +87,11 @@ impl GuardStatusClient {
 impl McpClientTrait for GuardStatusClient {
     fn get_info(&self) -> Option<&InitializeResult> { Some(&self.info) }
     async fn list_tools(&self, _session_id: &str, _next_cursor: Option<String>, _cancel_token: CancellationToken) -> Result<ListToolsResult, Error> {
-        let schema = serde_json::json!({"type":"object","properties":{},"additionalProperties":false}).as_object().unwrap().clone();
-        Ok(ListToolsResult { tools: vec![
-            Tool::new("guard_status".to_string(), "Read configured Guard daemon service status and last dependency observation. Does not run a check or a scan.".to_string(), schema.clone()),
-            Tool::new("guard_check_dependencies".to_string(), "Check configured Guard SSH/Docker/scanner dependencies with bounded subprocesses. No scan, model call, or local Docker startup. Returns observation timestamp; readiness is not scan completion.".to_string(), schema),
-        ], next_cursor: None, meta: None })
+        Ok(ListToolsResult {
+            tools: Self::get_tools(),
+            next_cursor: None,
+            meta: None,
+        })
     }
     async fn call_tool(&self, _ctx: &ToolCallContext, name: &str, arguments: Option<JsonObject>, cancel_token: CancellationToken) -> Result<CallToolResult, Error> {
         let result = tokio::select! {

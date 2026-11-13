@@ -516,9 +516,12 @@ impl ExtensionManagerClient {
             )),
             Tool::new(
                 ENABLE_TOOLS_TOOL_NAME.to_string(),
-                "Add tools found with extensionmanager__find_tools to your tool list for the rest of this session. \
-                 Pass exact tool names (or `extension__*` for one extension). Their schemas appear \
-                 in your tool list from your next step on."
+                "Add exact names from extensionmanager__find_tools (or `extension__*` for one extension) \
+                 for this session; schemas appear next step. It only adds schemas; it does not invoke tools \
+                 or authorize actions. \
+                 Complete explicit enable steps already requested. After one successful single-name exact \
+                 enable, one immediate retry of that same name reports `already available` without re-asking. \
+                 Wildcard, multi-name, and later retries remain guarded."
                     .to_string(),
                 Arc::new(
                     serde_json::to_value(schema_for!(EnableToolsParams))

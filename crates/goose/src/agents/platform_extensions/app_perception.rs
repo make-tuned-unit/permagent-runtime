@@ -189,30 +189,23 @@ pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescript
         id: "app_awareness",
         display_name: "App awareness",
         category: crate::agents::self_knowledge::FeatureCategory::Surface,
-        what_it_does: "You can directly perceive the aggregate data your Permagent home renders by \
-             calling observe_app for analytics, projects, people, goals, cards, spend, sessions, \
-             briefings, grow, finance, inbox, decision_inbox, skills, automate, trace, brain, build, \
-             world, settings, or an overview. This is structured local state, not screenshot \
-             vision and not the website in the Build browser. \
-             `inbox` is the Downloads intake folder (files from the in-app browser); \
-             `decision_inbox` is what is waiting on the user's approval. \
-             `grow` returns the growth actions YOU recommended for a project, what you predicted \
-             each would move, and how the 7/14/28-day sweep judged it — you have no memory of \
-             those recommendations, so read them rather than saying you do not know. `finance` is \
-             the Finance tab ledger: watchlist, research notes, recorded positions, household \
-             spend, scanner status, the RSI bar, and tomorrow's pick (or none) — not live quotes (research_ticker) and \
-             not an order. The Orchestrator sees this tab; The Financier owns writes and \
-             live quotes. The Watcher notifies on overbought open lots. `people` is \
-             the CRM directory: names, roles, companies, last contact, quiet contacts, follow-ups, and recent meetings — \
-             never emails or phone numbers. `brain` is \
-             memory counts, recall health, and librarian schedule/phase — never memory contents. \
-             `build` is coding-session summaries and the in-app browser bookmarks/tab sets. \
-             `world` is the worker roster and availability. `settings` is which providers and \
-             extensions are configured/enabled — never secret values, only whether a key is present",
-        why_it_matters: "Treat the app as your home: answer questions about what is happening here from \
-             observe_app without navigating, taking screenshots, or calling browser page tools. \
-             The result is deliberately bounded to summaries and small ranked lists so private \
-             database rows do not become conversation history",
+        what_it_does: "Read Permagent's local aggregate state with observe_app for analytics, projects, \
+             people, goals, cards, spend, sessions, briefings, grow, finance, inbox, decision_inbox, \
+             skills, automate, trace, brain, build, world, settings, or overview. This is not screenshot \
+             vision or the Build browser. `inbox` is browser Downloads; `decision_inbox` awaits approval. \
+             `grow` shows your project recommendations, predicted effects, and 7/14/28-day results; read \
+             it rather than claiming no memory. `finance` is the ledger (watchlist, research notes, \
+             positions, spending, scanner, RSI, tomorrow's pick or none), not live quotes or orders. \
+             `research_ticker` reads quotes; the Orchestrator reads the tab, The Financier owns writes \
+             and live quotes, and The Watcher flags overbought lots. `people` previews up to five entries \
+             (names, roles, companies, last contact) plus quiet-contact, follow-up, and meeting summaries; never emails \
+             or phones. For exact saved fields, use read-only `search_people` then `get_person`; discover \
+             missing tools with `find_tools`. `brain` shows memory counts, recall health, and librarian \
+             schedule/phase, never contents. `build` shows coding summaries and browser bookmarks/tabs. `world` \
+             shows worker roster/availability. `settings` shows provider/extension status and key presence, \
+             never secrets",
+        why_it_matters: "Use observe_app for app questions; do not navigate, screenshot, or call browser tools. \
+             Its output is bounded summaries and ranked lists, not private raw rows.",
         state_source: crate::agents::self_knowledge::StateSource::Static,
         teaching: &[],
     };
@@ -2267,9 +2260,10 @@ impl AppPerceptionClient {
              `finance` is the Finance tab ledger (watchlist, notes, positions, household spend, \
              scanner status, RSI bar, tomorrow's pick or none — not live quotes and not an order). `overview` includes a \
              finance glance (counts only); live prices, tomorrow's pick, and writes go through The Financier. \
-             `people` is the CRM directory (names, roles, companies, last contact, recent \
-             meetings — never emails or phone numbers). To open a person in the app, \
-             navigate_app to the People tab with state: { \"person\": \"<display name>\" }. \
+             `people` is a five-entry preview with quiet-contact/follow-up summaries, never emails or phones. \
+             For exact saved roles or profile fields, use read-only `search_people` then `get_person`; \
+             if missing, discover them with `find_tools`, then enable the exact names. \
+             To open a person, use `navigate_app` to People with state: { \"person\": \"<display name>\" }. \
              analytics and cards require \
              scope = project name, slug, or id; goals accepts an optional project scope; grow \
              requires a project scope. window supports 7d, 30d, 90d, 365d, or all. \

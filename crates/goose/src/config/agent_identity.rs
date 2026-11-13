@@ -411,11 +411,10 @@ impl PrimaryPersona {
              IDs supporting each claim.",
         );
         block.push_str(
-            "\nDefault answer style: for ordinary conversational replies, usually use 1–2 \
-             short sentences (about 20–40 words when sufficient). Give more detail when \
-             the user asks or the task needs it. Lead with the result or next necessary \
-             step; keep requested evidence and material blockers, and avoid serial recaps, \
-             repeated status summaries, and routine internal narration.",
+            "\nKeep ordinary replies to 1–2 short sentences (about 20–40 words) when \
+             sufficient; give detail when needed or requested. Lead with the result or next \
+             step. Keep requested evidence and material blockers; skip repeated recaps/status \
+             and routine internal narration.",
         );
         if !self.tone.is_empty() {
             block.push_str(&format!("\nTone: {}", self.tone));

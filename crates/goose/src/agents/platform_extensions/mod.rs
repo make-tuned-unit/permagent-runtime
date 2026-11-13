@@ -744,11 +744,11 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
             PlatformExtensionDef {
                 name: guard_status::EXTENSION_NAME,
                 display_name: "Guard status",
-                description: "Read Guard daemon status (guard_status) or explicitly check configured SSH/Docker/scanner dependencies (guard_check_dependencies). Neither starts a scan nor calls a model. No rescan action is exposed.",
+                description: "Read Guard health via guard_status or check SSH/Docker/scanner dependencies with guard_check_dependencies. Neither starts scans or calls models; no rescan tool is exposed",
                 default_enabled: true,
                 unprefixed_tools: true,
                 hidden: false,
-                why_it_matters: "Distinguish scheduled scan service health from generic worker availability and historical briefings; verify dependencies without starting paid work.",
+                why_it_matters: "Separate scan health from worker status or old briefings; checks never start paid work.",
                 required_secrets: &[],
                 teaching: &[],
                 client_factory: |_ctx| Box::new(guard_status::GuardStatusClient::new()),
@@ -983,7 +983,7 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
                 name: people::EXTENSION_NAME,
                 display_name: "People",
                 description:
-                    "Create people and associate them with projects (create_person, associate_person_with_project) — minting a durable graph entity plus a CRM directory row in one deterministic step — enrich a person's professional details (enrich_person, propose_enrichment), and log a meeting against their profile (log_person_meeting) so it shows on the People tab, optionally on a project, with a dated follow-up, and writes through Apple Calendar onto the Home tab. Fold a duplicate contact into the one to keep, or remove someone from the directory (merge_people, delete_person) — both file an approval card rather than acting. Read the directory with observe_app surface people; open someone with navigate_app tab People and state { person: \"<display name>\" }",
+                    "Create people and associate them with projects (create_person, associate_person_with_project) — minting a durable graph entity plus a CRM directory row in one deterministic step — read exact saved fields with search_people and get_person; set_person_fields writes only user-directed manual edits. Enrich a person's professional details (enrich_person, propose_enrichment), and log a meeting against their profile (log_person_meeting) so it shows on the People tab, optionally on a project, with a dated follow-up, and writes through Apple Calendar onto the Home tab. Fold a duplicate contact into the one to keep, or remove someone from the directory (merge_people, delete_person) — both file an approval card rather than acting. Read the directory with observe_app surface people; open someone with navigate_app tab People and state { person: \"<display name>\" }",
                 default_enabled: true,
                 unprefixed_tools: true,
                 hidden: false,

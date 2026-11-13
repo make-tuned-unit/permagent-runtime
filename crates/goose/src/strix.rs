@@ -268,7 +268,7 @@ pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescript
                        what you found in one plain sentence before going further. The read-only \
                        /api/guard/preflight endpoint checks those exact dependencies and reports a \
                        timestamp. Project Guard's Rescan action uses \
-                       POST /api/projects/{project_id}/guard/rescan; queued is not completed. \
+                       POST /api/projects/{id}/guard/rescan; queued is not completed. \
                        Scans use the configured paid scanner model and retain all existing gates.",
                 open_surface: None,
                 confirm: None,

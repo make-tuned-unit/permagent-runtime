@@ -1031,7 +1031,7 @@ Seeing a briefing is not approving it: destructive work still waits on a human. 
 /// The full live-status guide for unscoped sessions.
 const LIVE_STATUS_GUIDE: &str = "\n## Reading the live status\n\
 A \"# Live Status (this turn)\" section follows this prompt. It is re-read every turn and changes on its own; everything above it is fixed for the session.\n\
-- Briefings: your worker agents (the Steward, the Watcher) report their work to you. They post to boards and panels for the user, but they also brief you directly, so you can surface a new material alert or a relevant blocker. Preserve the active user task: do not append unrelated background notices to a completed answer. Do not repeat an unchanged notice already surfaced in this conversation unless the user asks, it materially changes, or it becomes a relevant blocker. An unread notice can be historical; compare its timestamp and scope with newer dependency checks before claiming a current outage. A successful dependency check is not a completed scan. Raise genuinely new urgent alerts when needed without abandoning the requested task. Seeing a briefing is not approving it: destructive work still waits on a human. A Briefings line saying none unread is a real read of an empty queue; no Briefings line at all means the queue could not be read.\n\
+- Briefings: Steward and Watcher post updates to boards and brief you. Surface material alerts or blockers without appending unrelated notices to completed answers. Repeat only when asked, materially changed, or newly blocking. Unread items may be historical; compare timestamps and scope with newer dependency checks before claiming an outage. A dependency check is not a completed scan. Raise urgent new alerts without abandoning the task. Briefings are not approval; destructive work requires human authorization. “None unread” confirms an empty queue; no Briefings line means the queue could not be read.\n\
 - Dispatchable workers: \"available\", \"unavailable (reason)\" or \"engine pending\" is each worker's live availability for the goals you dispatch.\n\
 - Background status: the git-health sweep checks one repo per sweep, and merged-branch and worktree cleanups file as Decision-Inbox approvals; when it is off nothing it produces happens (no repo scans, no cleanup approvals, no repo-health or CI briefings), though its scheduled recipe work is unaffected. A missed Docker/strix preflight is a skip, not a clean scan. The weekly Sunday-night debate runs across your connected chat providers: council_status is the live query, council_report the last digest, council_convene runs one; when it is off, flip it in Settings → Features, and council_status still answers seats and the last report. An \"off (key=false)\" state names the config key that switches it on.\n\
 - \"(status truncated)\" closes the per-turn status when its byte budget cut lines: unread briefings return next turn, and search_memory reaches recalled memories.\n";
@@ -2474,14 +2474,12 @@ mod tests {
             "a populated list must not also claim nothing is unread"
         );
 
-        // The standing relationship is stated whenever the section renders, so
-        // Henry knows his agents report to him even on a quiet day.
-        for brief in [&empty, &present] {
-            assert!(
-                brief.contains("report their work"),
-                "the brief must state the reporting relationship, not just the backlog"
-            );
-        }
+        // The standing guide explains that Steward and Watcher brief Henry;
+        // the volatile section itself only carries unread items.
+        assert!(
+            LIVE_STATUS_GUIDE.contains("Steward and Watcher post updates to boards and brief you"),
+            "the guide must say Steward and Watcher brief the user"
+        );
     }
 
     #[test]
@@ -2767,6 +2765,10 @@ mod tests {
             ),
             (finance::EXTENSION_NAME, finance::FinanceClient::get_tools()),
             (
+                crate::agents::platform_extensions::guard_status::EXTENSION_NAME,
+                crate::agents::platform_extensions::guard_status::GuardStatusClient::get_tools(),
+            ),
+            (
                 forecaster::EXTENSION_NAME,
                 forecaster::ForecasterClient::get_tools(),
             ),
@@ -3007,7 +3009,7 @@ mod tests {
     async fn dynamic_tool_inventories_match_constructed_clients() {
         use crate::agents::mcp_client::McpClientTrait;
         use crate::agents::platform_extensions::{
-            ext_manager, summon, tom, PlatformExtensionContext,
+            ext_manager, guard_status, summon, tom, PlatformExtensionContext,
         };
 
         let tmp = tempfile::tempdir().unwrap();
@@ -3076,6 +3078,21 @@ mod tests {
             "the gated tail of all_possible_tools() must be exactly GATED_TOOL_NAMES — \
              a gated tool was added to one but not the other"
         );
+
+        // Guard status uses the same callable tool list in production and the
+        // self-knowledge inventory. Listing tools is inert; no service probe runs.
+        let guard_client = guard_status::GuardStatusClient::new();
+        let listed = guard_client
+            .list_tools("not-a-real-session", None, cancel.clone())
+            .await
+            .expect("guard status list_tools")
+            .tools;
+        let expected: Vec<String> = guard_status::GuardStatusClient::get_tools()
+            .iter()
+            .map(|tool| tool.name.to_string())
+            .collect();
+        let actual: Vec<String> = listed.iter().map(|tool| tool.name.to_string()).collect();
+        assert_eq!(actual, expected);
 
         // Top Of Mind: genuinely tool-less (the NO_TOOL_EXTENSIONS exemption).
         let tom_client = tom::TomClient::new(context).expect("tom constructs");

@@ -295,6 +295,42 @@ fn is_create_roadmap_retry_after_ac_validation_error(
     )
 }
 
+/// `enable_tools` only adds schemas to the current session's set; enabling an
+/// already available exact tool is an idempotent no-op. Allow one immediate
+/// exact retry so the handler can report that state. Keep it bounded: a third
+/// consecutive call is handled by the ordinary S1 guard. Restrict this to one
+/// exact (non-wildcard) tool name, a completed successful prior call, and the
+/// canonical Extension Manager tool so unrelated tools cannot inherit it.
+fn is_bounded_enable_tools_retry(name: &str, args: &Value, win: &[ToolEvent]) -> bool {
+    if name != "extensionmanager__enable_tools" {
+        return false;
+    }
+    let Some(names) = args.get("names").and_then(Value::as_array) else {
+        return false;
+    };
+    if names.len() != 1
+        || !names[0]
+            .as_str()
+            .is_some_and(|requested| !requested.trim().is_empty() && !requested.contains('*'))
+    {
+        return false;
+    }
+
+    matches!(
+        win.last(),
+        Some(event)
+            if event.name == name
+                && &event.args == args
+                && !event.is_error
+                && !event.is_guard_block
+    ) && win
+        .iter()
+        .rev()
+        .take_while(|event| event.name == name && &event.args == args)
+        .count()
+        == 1
+}
+
 /// The project-checks tool (`developer__verify`). Its fix loop has its own bound
 /// (S6): the real loop interleaves `edit` calls between `verify` re-runs, and the
 /// generic identical-call run (S1/S2) cannot see across those edits.
@@ -857,8 +893,9 @@ pub fn assess_tool_call(window: &[ToolEvent], name: &str, args: &Value) -> LoopA
         window
     };
 
-    let exempt =
-        is_wait_poll(name) || is_create_roadmap_retry_after_ac_validation_error(name, args, win);
+    let exempt = is_wait_poll(name)
+        || is_create_roadmap_retry_after_ac_validation_error(name, args, win)
+        || is_bounded_enable_tools_retry(name, args, win);
 
     // ── S1 / S2: identical (name, args, result) trailing run ────────────────
     // Walk back over calls with this exact fingerprint while the result stays
@@ -2186,6 +2223,93 @@ mod tests {
             assess_tool_call(&win, "create_roadmap", &args),
             LoopAction::Nudge(Signal::RepeatedCall),
             "an ordinary create_roadmap failure (not ac_validation_error) must not be exempt"
+        );
+    }
+
+    #[test]
+    fn enable_tools_allows_one_exact_successful_idempotent_retry() {
+        let args = json!({"names": ["propose_enrichment"]});
+        let first = ev("extensionmanager__enable_tools", args.clone(), 1, false);
+        assert_eq!(
+            assess_tool_call(&[], "extensionmanager__enable_tools", &args),
+            LoopAction::Pass,
+            "the first enable is an ordinary call"
+        );
+
+        let repeated = ev("extensionmanager__enable_tools", args.clone(), 2, false);
+        assert_eq!(
+            assess_tool_call(&[first.clone()], "extensionmanager__enable_tools", &args),
+            LoopAction::Pass,
+            "one exact repeat lets the handler report that the tool is already available"
+        );
+        assert_eq!(
+            assess_tool_call(&[first, repeated], "extensionmanager__enable_tools", &args),
+            LoopAction::Nudge(Signal::RepeatedCall),
+            "the bounded exemption must not turn into an unbounded retry loop"
+        );
+    }
+
+    #[test]
+    fn enable_tools_same_result_third_call_still_escalates() {
+        let args = json!({"names": ["propose_enrichment"]});
+        let first = ev("extensionmanager__enable_tools", args.clone(), 7, false);
+        let repeated = ev("extensionmanager__enable_tools", args.clone(), 7, false);
+        assert_eq!(
+            assess_tool_call(&[first, repeated], "extensionmanager__enable_tools", &args),
+            LoopAction::Escalate(Signal::RepeatedCall),
+            "only one idempotent retry is exempt; an unchanged result still escalates"
+        );
+    }
+
+    #[test]
+    fn enable_tools_retry_after_guard_block_is_not_exempt() {
+        let args = json!({"names": ["propose_enrichment"]});
+        assert_eq!(
+            assess_tool_call(
+                &[guard_block("extensionmanager__enable_tools", args.clone())],
+                "extensionmanager__enable_tools",
+                &args
+            ),
+            LoopAction::Nudge(Signal::RepeatedCall),
+            "a guard block did not execute the handler and cannot authorize another retry"
+        );
+    }
+
+    #[test]
+    fn enable_tools_retry_exemption_rejects_failures_wildcards_and_other_tools() {
+        let exact = json!({"names": ["propose_enrichment"]});
+        let wildcard = json!({"names": ["people__*"]});
+        assert_eq!(
+            assess_tool_call(
+                &[ev("extensionmanager__enable_tools", exact.clone(), 1, true)],
+                "extensionmanager__enable_tools",
+                &exact
+            ),
+            LoopAction::Nudge(Signal::RepeatedCall),
+            "a failed prior enable is not proof of an idempotent success"
+        );
+        assert_eq!(
+            assess_tool_call(
+                &[ev(
+                    "extensionmanager__enable_tools",
+                    wildcard.clone(),
+                    1,
+                    false
+                )],
+                "extensionmanager__enable_tools",
+                &wildcard
+            ),
+            LoopAction::Nudge(Signal::RepeatedCall),
+            "wildcard requests do not receive the narrow exact-tool exemption"
+        );
+        assert_eq!(
+            assess_tool_call(
+                &[ev("other__enable_tools", exact.clone(), 1, false)],
+                "other__enable_tools",
+                &exact
+            ),
+            LoopAction::Nudge(Signal::RepeatedCall),
+            "the exemption belongs only to Extension Manager's canonical tool"
         );
     }
 
