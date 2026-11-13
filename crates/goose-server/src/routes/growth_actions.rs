@@ -3896,7 +3896,9 @@ mod tests {
             assert_eq!(underway_card.identity.as_ref().unwrap().id, row.id);
             // The row remains visible, while missing legacy evidence is marked
             // explicitly instead of reading as supported prose.
-            assert!(underway_card.evidence.starts_with("Unverified legacy action"));
+            assert!(underway_card
+                .evidence
+                .starts_with("Unverified legacy action"));
             assert_eq!(underway_card.impact, "");
             assert!(board.active.iter().any(|a| a.title == "Freshly suggested"));
         }
