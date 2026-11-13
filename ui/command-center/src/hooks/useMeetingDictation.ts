@@ -1215,8 +1215,7 @@ export function useMeetingDictation() {
     setState('pausing');
     flushChunk();
     teardownAudio();
-    // Calling stopSystemAudio starts native shutdown immediately; queue waits
-    // below happen only after both sources have stopped collecting new audio.
+    // Start native shutdown immediately while both sources stop collecting.
     const stopFar = activeSources?.system ? stopSystemAudio() : Promise.resolve(null);
     const operation = (async () => {
       try {

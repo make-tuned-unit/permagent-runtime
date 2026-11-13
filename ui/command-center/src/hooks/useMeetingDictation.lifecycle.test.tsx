@@ -211,9 +211,11 @@ beforeEach(() => {
       if (farTranscriptionGate) await farTranscriptionGate;
       return { text: farTexts.get(text.slice(4)) ?? '' };
     }
+    // Bind a fixture response to this request before awaiting a gate. Queued
+    // older requests must not consume text intended for a newer recording.
+    const next = micTexts.shift();
     onMicTranscriptionStarted?.();
     if (micTranscriptionGate) await micTranscriptionGate;
-    const next = micTexts.shift();
     if (next instanceof Error) throw next;
     return { text: next ?? '' };
   });
@@ -514,7 +516,8 @@ describe('pause, resume, and live transcript preview', () => {
     onMicTranscriptionStarted = signalFreshStarted;
     micTexts = ['fresh meeting words'];
     await run(() => r.h.start(PROJECT_B));
-    speak(2);
+    // One complete chunk guarantees a fresh request enters the gated queue.
+    speak(45);
     await act(async () => { await freshStarted; });
     expect(r.h.pendingTranscriptions).toBe(1);
 
