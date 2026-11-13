@@ -133,6 +133,8 @@ function emit(event: string, payload: unknown) {
  *  the bytes we return from `read_audio_chunk`; mic chunks are queued. */
 let micTexts: Array<string | Error> = [];
 const farTexts = new Map<string, string>();
+let farTranscriptionGate: Promise<void> | null = null;
+let onFarTranscriptionStarted: (() => void) | null = null;
 let micTranscriptionGate: Promise<void> | null = null;
 let onMicTranscriptionStarted: (() => void) | null = null;
 
@@ -156,6 +158,7 @@ beforeEach(() => {
   handlers = {}; invokeLog = []; flushOnStop = []; failStartSystemAudio = false; startSystemAudioGate = null; startSystemAudioEntered = null; stopReturns = []; helperAvailable = true;
   runningApps = [{ bundleId: 'ai.permagent.record-practice-20261007', name: 'Record Practice' }];
   micTexts = []; farTexts.clear();
+  farTranscriptionGate = null; onFarTranscriptionStarted = null;
   micTranscriptionGate = null; onMicTranscriptionStarted = null;
 
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
@@ -203,7 +206,11 @@ beforeEach(() => {
   });
   transcribeAudio.mockImplementation(async (blob: Blob) => {
     const text = await blobText(blob);
-    if (text.startsWith('far:')) return { text: farTexts.get(text.slice(4)) ?? '' };
+    if (text.startsWith('far:')) {
+      onFarTranscriptionStarted?.();
+      if (farTranscriptionGate) await farTranscriptionGate;
+      return { text: farTexts.get(text.slice(4)) ?? '' };
+    }
     onMicTranscriptionStarted?.();
     if (micTranscriptionGate) await micTranscriptionGate;
     const next = micTexts.shift();
@@ -276,7 +283,7 @@ describe('microphone preflight error wording', () => {
 });
 
 describe('pause, resume, and live transcript preview', () => {
-  it('releases both capture sources before waiting for a slow transcription tail', async () => {
+  it('pauses once capture stops while the final transcription continues in the background', async () => {
     const r = mount();
     act(() => r.h.setSystemAudio(true));
     await run(() => r.h.start(PROJECT_A));
@@ -295,15 +302,131 @@ describe('pause, resume, and live transcript preview', () => {
       await started;
     });
 
-    expect(r.h.state).toBe('pausing');
+    expect(await run(() => pausePromise)).toBe(true);
+    expect(r.h.state).toBe('paused');
     expect(tracks[0].stopped).toBe(true);
     expect(invokeLog).toContain('stop_system_audio');
     expect(r.h.liveTranscript).toBe('');
+    expect(r.h.pendingTranscriptions).toBeGreaterThan(0);
 
+    micTranscriptionGate = null;
     releaseTail();
+    await settle();
+    expect(r.h.liveTranscript).toContain('slow tail');
+  });
+
+  it('resumes during pending transcription and keeps queued chunks in speech order', async () => {
+    const r = mount();
+    await run(() => r.h.start(PROJECT_A));
+    micTexts = ['before pause', 'after resume'];
+
+    let signalStarted!: () => void;
+    const started = new Promise<void>(resolve => { signalStarted = resolve; });
+    let releaseTail!: () => void;
+    micTranscriptionGate = new Promise<void>(resolve => { releaseTail = resolve; });
+    onMicTranscriptionStarted = signalStarted;
+    speak(2);
+
+    let pausePromise!: Promise<boolean>;
+    await act(async () => {
+      pausePromise = r.h.pause();
+      await started;
+    });
     expect(await run(() => pausePromise)).toBe(true);
     expect(r.h.state).toBe('paused');
-    expect(r.h.liveTranscript).toContain('slow tail');
+    expect(r.h.pendingTranscriptions).toBeGreaterThan(0);
+
+    expect(await run(() => r.h.resume())).toBe(true);
+    speak(MEETING_CHUNK_SECONDS);
+    expect(transcribeAudio).toHaveBeenCalledTimes(1);
+    micTranscriptionGate = null;
+    releaseTail();
+    await settle();
+    expect(r.h.liveTranscript).toBe('**You (microphone):** before pause after resume');
+
+    await run(() => r.h.stop());
+    expect(noteBody()).toContain('before pause after resume');
+    expect(noteBody()).not.toContain(GAP_MARKER);
+  });
+
+  it('keeps accepted system-audio tails when pausing and resuming before transcription ends', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A));
+
+    const pauseTail = '/synthetic/pause-tail.wav';
+    const resumedChunk = '/synthetic/resumed.wav';
+    farTexts.set(pauseTail, 'first system segment');
+    farTexts.set(resumedChunk, 'second system segment');
+    flushOnStop = [pauseTail];
+    let signalStarted!: () => void;
+    const started = new Promise<void>(resolve => { signalStarted = resolve; });
+    let releaseTail!: () => void;
+    farTranscriptionGate = new Promise<void>(resolve => { releaseTail = resolve; });
+    onFarTranscriptionStarted = signalStarted;
+
+    let pausePromise!: Promise<boolean>;
+    await act(async () => {
+      pausePromise = r.h.pause();
+      await started;
+    });
+    expect(await run(() => pausePromise)).toBe(true);
+    expect(r.h.state).toBe('paused');
+    expect(r.h.pendingTranscriptions).toBeGreaterThan(0);
+
+    expect(await run(() => r.h.resume())).toBe(true);
+    act(() => emit('system_audio_chunk', resumedChunk));
+    await settle();
+    expect(transcribeAudio).toHaveBeenCalledTimes(1);
+
+    farTranscriptionGate = null;
+    releaseTail();
+    await settle();
+    const transcript = r.h.liveTranscript;
+    expect(transcript.indexOf('first system segment')).toBeGreaterThanOrEqual(0);
+    expect(transcript.indexOf('second system segment')).toBeGreaterThan(transcript.indexOf('first system segment'));
+
+    await run(() => r.h.stop());
+    expect(noteBody().indexOf('first system segment')).toBeGreaterThanOrEqual(0);
+    expect(noteBody().indexOf('second system segment')).toBeGreaterThan(noteBody().indexOf('first system segment'));
+    expect(noteBody()).not.toContain(GAP_MARKER);
+  });
+
+  it('does not restart a native source while shutdown is unconfirmed, even with pending transcription', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A));
+    micTexts = ['captured before uncertain shutdown'];
+
+    let signalStarted!: () => void;
+    const started = new Promise<void>(resolve => { signalStarted = resolve; });
+    let releaseTail!: () => void;
+    micTranscriptionGate = new Promise<void>(resolve => { releaseTail = resolve; });
+    onMicTranscriptionStarted = signalStarted;
+    speak(2);
+    failStopSystemAudioCount = 1;
+
+    let pausing!: Promise<boolean>;
+    await act(async () => {
+      pausing = r.h.pause();
+      await started;
+    });
+    expect(await run(() => pausing)).toBe(false);
+    expect(r.h.state).toBe('stop-unconfirmed');
+    expect(r.h.pendingTranscriptions).toBeGreaterThan(0);
+
+    const startsBeforeRetry = invokeLog.filter(cmd => cmd === 'start_system_audio').length;
+    failStopSystemAudioCount = 1;
+    expect(await run(() => r.h.resume())).toBe(false);
+    expect(r.h.state).toBe('stop-unconfirmed');
+    expect(invokeLog.filter(cmd => cmd === 'start_system_audio')).toHaveLength(startsBeforeRetry);
+    expect(r.h.pendingTranscriptions).toBeGreaterThan(0);
+
+    micTranscriptionGate = null;
+    releaseTail();
+    await settle();
+    expect(r.h.liveTranscript).toContain('captured before uncertain shutdown');
+    act(() => r.h.discard());
   });
 
   it('stops microphone capture before draining the tail, resumes the same recording, and freezes paused time', async () => {
@@ -319,6 +442,7 @@ describe('pause, resume, and live transcript preview', () => {
     speak(2);
 
     expect(await run(() => r.h.pause())).toBe(true);
+    await settle();
     expect(r.h.state).toBe('paused');
     expect(tracks[0].stopped).toBe(true);
     expect(contexts[0].state).toBe('closed');
@@ -361,7 +485,7 @@ describe('pause, resume, and live transcript preview', () => {
     expect(noteBody()).not.toContain(GAP_MARKER);
   });
 
-  it('does not let a pending pause restore paused state after discard', async () => {
+  it('does not let a pending transcription restore a discarded meeting', async () => {
     const r = mount();
     await run(() => r.h.start(PROJECT_A));
     micTexts = ['tail that must not resurrect'];
@@ -377,12 +501,37 @@ describe('pause, resume, and live transcript preview', () => {
       pausePromise = r.h.pause();
       await started;
     });
+    expect(await run(() => pausePromise)).toBe(true);
+    expect(r.h.state).toBe('paused');
+    expect(r.h.pendingTranscriptions).toBeGreaterThan(0);
     act(() => r.h.discard());
+
+    micTranscriptionGate = null;
+    let signalFreshStarted!: () => void;
+    const freshStarted = new Promise<void>(resolve => { signalFreshStarted = resolve; });
+    let releaseFresh!: () => void;
+    micTranscriptionGate = new Promise<void>(resolve => { releaseFresh = resolve; });
+    onMicTranscriptionStarted = signalFreshStarted;
+    micTexts = ['fresh meeting words'];
+    await run(() => r.h.start(PROJECT_B));
+    speak(2);
+    await act(async () => { await freshStarted; });
+    expect(r.h.pendingTranscriptions).toBe(1);
+
+    micTranscriptionGate = null;
     releaseTail();
-    expect(await run(() => pausePromise)).toBe(false);
+    await settle();
+    expect(r.h.state).toBe('recording');
+    expect(r.h.pendingTranscriptions).toBe(1);
+    expect(r.h.liveTranscript).toBe('');
+
+    releaseFresh();
+    await settle();
+    expect(r.h.pendingTranscriptions).toBe(0);
+    expect(r.h.liveTranscript).toContain('fresh meeting words');
+    act(() => r.h.discard());
     expect(r.h.state).toBe('idle');
     expect(readDrafts()).toHaveLength(0);
-    expect(r.h.liveTranscript).toBe('');
   });
 
   it('shares one native shutdown when discard races an in-flight pause', async () => {
@@ -488,6 +637,7 @@ describe('pause, resume, and live transcript preview', () => {
       startSystemAudioGate?.();
     }
     expect(await run(() => resuming)).toBe(false);
+    await settle();
     expect(r.h.state).toBe('stop-unconfirmed');
     expect(r.h.liveTranscript).toContain('speech during failed resume');
     expect(readDrafts()[0].parts.join(' ')).toContain('speech during failed resume');
@@ -506,6 +656,7 @@ describe('pause, resume, and live transcript preview', () => {
     failStopSystemAudioCount = 3;
 
     expect(await run(() => r.h.pause())).toBe(false);
+    await settle();
     expect(r.h.state).toBe('stop-unconfirmed');
     expect(tracks[0].stopped).toBe(true);
     expect(r.h.liveTranscript).toBe('**You (microphone):** captured before failure');
@@ -592,6 +743,41 @@ describe('start → stop, mic only', () => {
     expect(r.h.state).toBe('finishing');
     expect(createProjectNote).not.toHaveBeenCalled();
     await act(async () => { release({ text: 'last words' }); await stopping; });
+    expect(done).toBe(true);
+    expect(noteBody()).toBe('last words');
+  });
+
+  it('keeps Stop & save pending work ordered after a nonblocking pause', async () => {
+    const r = mount();
+    await run(() => r.h.start(PROJECT_A));
+    micTexts = ['last words'];
+
+    let signalStarted!: () => void;
+    const started = new Promise<void>(resolve => { signalStarted = resolve; });
+    let releaseTail!: () => void;
+    micTranscriptionGate = new Promise<void>(resolve => { releaseTail = resolve; });
+    onMicTranscriptionStarted = signalStarted;
+    speak(1);
+
+    let pausePromise!: Promise<boolean>;
+    await act(async () => {
+      pausePromise = r.h.pause();
+      await started;
+    });
+    expect(await run(() => pausePromise)).toBe(true);
+    expect(r.h.state).toBe('paused');
+
+    let done = false;
+    let stopping!: Promise<unknown>;
+    act(() => { stopping = r.h.stop().then(() => { done = true; }); });
+    await settle();
+    expect(r.h.state).toBe('finishing');
+    expect(r.h.pendingTranscriptions).toBeGreaterThan(0);
+    expect(createProjectNote).not.toHaveBeenCalled();
+
+    micTranscriptionGate = null;
+    releaseTail();
+    await act(async () => { await stopping; });
     expect(done).toBe(true);
     expect(noteBody()).toBe('last words');
   });
