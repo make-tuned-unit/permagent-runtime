@@ -76,8 +76,9 @@ export function Dashboard() {
   // Confirm configuration here rather than treating the store's null as empty.
   useEffect(() => { void loadProviders(); }, [loadProviders, configRev]);
   const hasModel = Boolean(currentModel || (chatRoute?.source !== 'unconfigured' && chatRoute?.model));
-  // One shared live-goal subscription for every "in flight" surface (count,
-  // list, header, status) so they always agree. Sessions are a separate stat.
+  // One shared live-goal subscription for the active-goal list and count.
+  // These are board lifecycle states; `data.in_flight` separately represents
+  // turns that are actually running in chat sessions.
   const { goals: activeGoals, activeCount } = useLiveGoals();
   // Stable props identity for the memoized InFlightCard — only changes when the
   // (deduped) goal list actually changes, so a benign refetch never re-renders it.

@@ -79,7 +79,7 @@ export function summarizeDecisions(
     headline: loading
       ? `Checking with ${agentName}…`
       : `${agentName} needs ${count} answer${count === 1 ? '' : 's'}`,
-    allClearLabel: `All clear — ${goals} goal${goals === 1 ? '' : 's'} in flight`,
+    allClearLabel: `All clear — ${goals} active goal${goals === 1 ? '' : 's'}`,
     oldestLabel: count > 0 && oldestAt ? `oldest waiting ${formatAge(oldestAt)}` : null,
     attentionLabel: attention > 0
       ? `${attention} parked goal${attention === 1 ? '' : 's'} need${attention === 1 ? 's' : ''} your attention`

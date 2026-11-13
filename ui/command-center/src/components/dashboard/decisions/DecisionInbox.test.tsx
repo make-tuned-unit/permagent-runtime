@@ -108,12 +108,12 @@ describe('DecisionInbox states (R2)', () => {
     render(makeInbox({ data: { ...emptyInbox, handled_count: 4 } }));
     expect(document.body.textContent).not.toContain('Nova has handled');
     expect(Array.from(document.body.querySelectorAll('button')).some(b => b.textContent === 'Review what Nova did')).toBe(false);
-    expect(document.body.textContent).toContain('0 goals in flight.');
+    expect(document.body.textContent).toContain('0 active goals.');
   });
 
-  it('with nothing handled, empty says how much is in flight', () => {
+  it('with nothing handled, empty reports how many active goals there are', () => {
     render(makeInbox({ data: emptyInbox }));
-    const detail = Array.from(document.body.querySelectorAll('div')).find(el => el.textContent === '0 goals in flight.');
+    const detail = Array.from(document.body.querySelectorAll('div')).find(el => el.textContent === '0 active goals.');
     expect(detail).toBeDefined();
     expect(detail!.style.color).toBe(asRendered(getThemedColors().textMuted));
   });

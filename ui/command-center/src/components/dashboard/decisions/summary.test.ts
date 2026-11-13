@@ -47,7 +47,7 @@ describe('decision summary', () => {
   it('is all-clear only when nothing is pending and nothing is parked', () => {
     const s = summarizeDecisions(resp({ goals_in_flight: 2 }), 'Nova');
     expect(s.allClear).toBe(true);
-    expect(s.allClearLabel).toBe('All clear — 2 goals in flight');
+    expect(s.allClearLabel).toBe('All clear — 2 active goals');
   });
 
   it('carries the age of the oldest item so both placements can show it', () => {
@@ -70,7 +70,7 @@ describe('decision summary', () => {
 
   it('lets Home override the goal count with the shared live-goals source', () => {
     const s = summarizeDecisions(resp({ goals_in_flight: 2 }), 'Nova', 5);
-    expect(s.allClearLabel).toBe('All clear — 5 goals in flight');
+    expect(s.allClearLabel).toBe('All clear — 5 active goals');
   });
 
   it('names the top-ranked open decision verbatim, so a reader sees WHAT is waiting', () => {

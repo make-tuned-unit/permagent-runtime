@@ -189,7 +189,7 @@ export function DecisionInbox({ inbox, onClose, placement = 'center' }: Props) {
               <StateBlock
                 tone="empty"
                 title="Nothing needs you"
-                detail={handledSentence(handled, agentName) ?? `${goals} goal${goals === 1 ? '' : 's'} in flight.`}
+                detail={handledSentence(handled, agentName) ?? `${goals} active goal${goals === 1 ? '' : 's'}.`}
               />
               {handledHistoryFilter(handled) === 'agent' && (
                 <Button colors={colors} variant="ghost" type="button" onClick={() => { void openHistory('agent'); }}>

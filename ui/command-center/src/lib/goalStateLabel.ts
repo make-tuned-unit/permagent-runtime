@@ -1,6 +1,6 @@
 /**
  * GM4 (dagK) / R5: one state-label vocabulary for a goal, shared by every
- * surface that shows one. Before this, Home's "In flight" list and the goal
+ * surface that shows one. Before this, Home's active-goals list and the goal
  * detail modal computed a goal's label independently — the list read the
  * live `/api/goals/active` hold_note (server text like "held 1/3: verified,
  * waiting on a commit"), the modal read only the board column's name and

@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 /**
- * Home's In flight card hard-clipped its rows (E2E QA on the installed app,
+ * Home's active-goals card hard-clipped its rows (E2E QA on the installed app,
  * qa-r1-02-inflight-crop.png): titles cut mid-glyph with no ellipsis ("Find
  * and analyz", "Diagnose event"), the "Ready · permag" subtitles likewise, and
  * the second row sliced through its subtitle at the card's bottom edge.
@@ -212,7 +212,7 @@ describe('InFlightCard fits a grid-sized tile', () => {
 
 describe('InFlightCard at Home\'s real tile size (~180 x 230)', () => {
   it('gives each row\'s text the row\'s width: no logo beside it', () => {
-    // QA (real-size walk): "2 active" over a box showing only the Permagent
+    // QA (real-size walk): a count over a box showing only the Permagent
     // logo. Mobius `size={36}` is its height; the active frames are 1024x485,
     // so it drew 76px wide and left a ~16px text column in a 180px tile.
     act(() => root.render(<InFlightCard goals={GOALS} />));
@@ -266,8 +266,8 @@ describe('wholeRowsHeight', () => {
 // a wiring question again: the registry renders THIS component for the
 // `in_flight` type, and the default Home layout shows that card. (Whether a
 // user's saved layout still has it, and whether any goal is active so rows
-// render instead of "Nothing in flight", is live state this cannot see.)
-describe('In flight card is wired into Home', () => {
+// render instead of "No active goals", is live state this cannot see.)
+describe('Active goals card is wired into Home', () => {
   it('is the component the registry renders, and Home shows it by default', async () => {
     const { CARD_REGISTRY } = await import('./registry');
     const { DEFAULT_LAYOUT } = await import('../useLayout');

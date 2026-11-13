@@ -1,7 +1,6 @@
 import { memo, useLayoutEffect, useRef, useState } from 'react';
 import { duration, ease, font, radius, space, textSize } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
-import { useOrchestratorName } from '../../world/shared/useOrchestratorName';
 import { SectionTitle, EmptyNote } from '../atoms';
 import { useCommandCenter } from '../../../lib/store';
 import type { ActiveGoal } from '../../../lib/useLiveGoals';
@@ -57,7 +56,6 @@ interface Props {
 
 export const InFlightCard = memo(function InFlightCard({ goals }: Props) {
   const { colors } = useTheme();
-  const persona = useOrchestratorName() ?? 'your agent';
   // The region the grid gives the list, and the list itself: measured so the
   // list's scroll viewport ends on a row boundary (see `wholeRowsHeight`).
   const regionRef = useRef<HTMLDivElement>(null);
@@ -101,10 +99,13 @@ export const InFlightCard = memo(function InFlightCard({ goals }: Props) {
       display: 'flex', flexDirection: 'column',
       overflow: 'hidden',
     }}>
-      <SectionTitle title="In flight" right={goals.length > 0 ? `${goals.length} active` : undefined} />
+      <SectionTitle
+        title="Active goals"
+        right={goals.length > 0 ? `${goals.length} ${goals.length === 1 ? 'goal' : 'goals'}` : undefined}
+      />
       {goals.length === 0 ? (
-        <EmptyNote hint={`Goals ${persona} is working on appear here`}>
-          Nothing in flight
+        <EmptyNote hint="Ready and In Progress goals appear here; some may be waiting for a worker.">
+          No active goals
         </EmptyNote>
       ) : (
         // `flex: '0 1 auto'` (not `'1 1 0'`): the card's outer height is now

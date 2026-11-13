@@ -131,7 +131,7 @@ export const CARD_REGISTRY: Record<string, CardRegistryEntry> = {
   // to "not there" instead of a MissingCard ghost tile.
   decisions: { component: DecisionsCard, name: 'Decisions',      description: 'What your agent needs from you', defaultSize: { w: 5, h: 4 } },
   stats:     { component: StatsCard,    name: 'Stats',           description: 'Sessions today, memory nodes',  defaultSize: { w: 5, h: 4 } },
-  in_flight: { component: InFlightCard, name: 'In Flight',       description: 'Goals your agent is actively working',defaultSize: { w: 12, h: 3 } },
+  in_flight: { component: InFlightCard, name: 'Active goals', description: 'Goals in Ready or In Progress. Some may be queued or waiting; this is not a count of running workers.', defaultSize: { w: 12, h: 3 } },
   recent:    { component: RecentCard,   name: 'Recent conversations', description: 'Your recent conversations',   defaultSize: { w: 12, h: 4 } },
   timeline:  { component: TimelineCard, name: 'Timeline',        description: 'What your agents did, day by day', defaultSize: { w: 12, h: 6 } },
   todos:     { component: TodosCard,    name: 'To-dos',          description: 'Dated cards from every board, soonest first', defaultSize: { w: 5, h: 6 } },
