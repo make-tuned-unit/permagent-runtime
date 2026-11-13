@@ -59,6 +59,21 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
     Your microphone — hearing you ✓
      · transcribed locally on this device
   </div>
+  <section
+    aria-label="Live transcript preview"
+    style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
+  >
+    <div
+      style="font-size: 10px; color: rgb(90, 100, 120); margin-bottom: 4px;"
+    >
+      Completed transcript chunks · updates in 45-second audio windows
+    </div>
+    <div
+      style="font-size: 11px; color: rgb(90, 100, 120);"
+    >
+      Transcript appears after the first audio window is transcribed.
+    </div>
+  </section>
   <textarea
     aria-label="Meeting notepad"
     placeholder="Jot what matters — I'll build the notes around it"
@@ -74,6 +89,16 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
   <div
     style="display: flex; gap: 8px;"
   >
+    <button
+      class="pa-btn pa-btn--ghost"
+      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px;"
+    >
+      <span
+        class="pa-btn__label"
+      >
+        Pause
+      </span>
+    </button>
     <button
       class="pa-btn pa-btn--ghost"
       style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #00D5FF; --pa-btn-border: rgba(0,213,255,0.18); --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.14); --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #00D5FF; --pa-btn-weight: 600; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px;"
@@ -130,6 +155,21 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
     Your microphone — hearing you ✓
      · transcribed locally on this device
   </div>
+  <section
+    aria-label="Live transcript preview"
+    style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
+  >
+    <div
+      style="font-size: 10px; color: rgb(90, 100, 120); margin-bottom: 4px;"
+    >
+      Completed transcript chunks · updates in 45-second audio windows
+    </div>
+    <div
+      style="font-size: 11px; color: rgb(90, 100, 120);"
+    >
+      Transcript appears after the first audio window is transcribed.
+    </div>
+  </section>
   <textarea
     aria-label="Meeting notepad"
     placeholder="Jot what matters — I'll build the notes around it"
@@ -145,6 +185,16 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
   <div
     style="display: flex; gap: 8px;"
   >
+    <button
+      class="pa-btn pa-btn--ghost"
+      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px;"
+    >
+      <span
+        class="pa-btn__label"
+      >
+        Pause
+      </span>
+    </button>
     <button
       class="pa-btn pa-btn--ghost"
       style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #00D5FF; --pa-btn-border: rgba(0,213,255,0.18); --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.14); --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #00D5FF; --pa-btn-weight: 600; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px;"
@@ -228,6 +278,21 @@ exports[`DOM recorder 1024x640 silver dock-closed 1`] = `
     Your microphone — hearing you ✓
      · transcribed locally on this device
   </div>
+  <section
+    aria-label="Live transcript preview"
+    style="border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
+  >
+    <div
+      style="font-size: 10px; color: rgb(107, 117, 133); margin-bottom: 4px;"
+    >
+      Completed transcript chunks · updates in 45-second audio windows
+    </div>
+    <div
+      style="font-size: 11px; color: rgb(107, 117, 133);"
+    >
+      Transcript appears after the first audio window is transcribed.
+    </div>
+  </section>
   <textarea
     aria-label="Meeting notepad"
     placeholder="Jot what matters — I'll build the notes around it"
@@ -243,6 +308,16 @@ exports[`DOM recorder 1024x640 silver dock-closed 1`] = `
   <div
     style="display: flex; gap: 8px;"
   >
+    <button
+      class="pa-btn pa-btn--ghost"
+      style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 400; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px;"
+    >
+      <span
+        class="pa-btn__label"
+      >
+        Pause
+      </span>
+    </button>
     <button
       class="pa-btn pa-btn--ghost"
       style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: rgba(0,191,239,0.10); --pa-btn-fg: #00BFEF; --pa-btn-border: rgba(0,191,239,0.40); --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.10); --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #00BFEF; --pa-btn-weight: 600; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px;"
@@ -299,6 +374,21 @@ exports[`DOM recorder 1024x640 silver dock-open 1`] = `
     Your microphone — hearing you ✓
      · transcribed locally on this device
   </div>
+  <section
+    aria-label="Live transcript preview"
+    style="border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
+  >
+    <div
+      style="font-size: 10px; color: rgb(107, 117, 133); margin-bottom: 4px;"
+    >
+      Completed transcript chunks · updates in 45-second audio windows
+    </div>
+    <div
+      style="font-size: 11px; color: rgb(107, 117, 133);"
+    >
+      Transcript appears after the first audio window is transcribed.
+    </div>
+  </section>
   <textarea
     aria-label="Meeting notepad"
     placeholder="Jot what matters — I'll build the notes around it"
@@ -314,6 +404,16 @@ exports[`DOM recorder 1024x640 silver dock-open 1`] = `
   <div
     style="display: flex; gap: 8px;"
   >
+    <button
+      class="pa-btn pa-btn--ghost"
+      style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 400; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px;"
+    >
+      <span
+        class="pa-btn__label"
+      >
+        Pause
+      </span>
+    </button>
     <button
       class="pa-btn pa-btn--ghost"
       style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: rgba(0,191,239,0.10); --pa-btn-fg: #00BFEF; --pa-btn-border: rgba(0,191,239,0.40); --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.10); --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #00BFEF; --pa-btn-weight: 600; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px;"
@@ -397,6 +497,21 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
     Your microphone — hearing you ✓
      · transcribed locally on this device
   </div>
+  <section
+    aria-label="Live transcript preview"
+    style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
+  >
+    <div
+      style="font-size: 10px; color: rgb(90, 100, 120); margin-bottom: 4px;"
+    >
+      Completed transcript chunks · updates in 45-second audio windows
+    </div>
+    <div
+      style="font-size: 11px; color: rgb(90, 100, 120);"
+    >
+      Transcript appears after the first audio window is transcribed.
+    </div>
+  </section>
   <textarea
     aria-label="Meeting notepad"
     placeholder="Jot what matters — I'll build the notes around it"
@@ -412,6 +527,16 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
   <div
     style="display: flex; gap: 8px;"
   >
+    <button
+      class="pa-btn pa-btn--ghost"
+      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px;"
+    >
+      <span
+        class="pa-btn__label"
+      >
+        Pause
+      </span>
+    </button>
     <button
       class="pa-btn pa-btn--ghost"
       style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #00D5FF; --pa-btn-border: rgba(0,213,255,0.18); --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.14); --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #00D5FF; --pa-btn-weight: 600; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px;"
@@ -468,6 +593,21 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
     Your microphone — hearing you ✓
      · transcribed locally on this device
   </div>
+  <section
+    aria-label="Live transcript preview"
+    style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
+  >
+    <div
+      style="font-size: 10px; color: rgb(90, 100, 120); margin-bottom: 4px;"
+    >
+      Completed transcript chunks · updates in 45-second audio windows
+    </div>
+    <div
+      style="font-size: 11px; color: rgb(90, 100, 120);"
+    >
+      Transcript appears after the first audio window is transcribed.
+    </div>
+  </section>
   <textarea
     aria-label="Meeting notepad"
     placeholder="Jot what matters — I'll build the notes around it"
@@ -483,6 +623,16 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
   <div
     style="display: flex; gap: 8px;"
   >
+    <button
+      class="pa-btn pa-btn--ghost"
+      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px;"
+    >
+      <span
+        class="pa-btn__label"
+      >
+        Pause
+      </span>
+    </button>
     <button
       class="pa-btn pa-btn--ghost"
       style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(0,213,255,0.14); --pa-btn-fg: #00D5FF; --pa-btn-border: rgba(0,213,255,0.18); --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.14); --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #00D5FF; --pa-btn-weight: 600; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px;"
@@ -566,6 +716,21 @@ exports[`DOM recorder 1280x800 silver dock-closed 1`] = `
     Your microphone — hearing you ✓
      · transcribed locally on this device
   </div>
+  <section
+    aria-label="Live transcript preview"
+    style="border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
+  >
+    <div
+      style="font-size: 10px; color: rgb(107, 117, 133); margin-bottom: 4px;"
+    >
+      Completed transcript chunks · updates in 45-second audio windows
+    </div>
+    <div
+      style="font-size: 11px; color: rgb(107, 117, 133);"
+    >
+      Transcript appears after the first audio window is transcribed.
+    </div>
+  </section>
   <textarea
     aria-label="Meeting notepad"
     placeholder="Jot what matters — I'll build the notes around it"
@@ -581,6 +746,16 @@ exports[`DOM recorder 1280x800 silver dock-closed 1`] = `
   <div
     style="display: flex; gap: 8px;"
   >
+    <button
+      class="pa-btn pa-btn--ghost"
+      style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 400; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px;"
+    >
+      <span
+        class="pa-btn__label"
+      >
+        Pause
+      </span>
+    </button>
     <button
       class="pa-btn pa-btn--ghost"
       style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: rgba(0,191,239,0.10); --pa-btn-fg: #00BFEF; --pa-btn-border: rgba(0,191,239,0.40); --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.10); --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #00BFEF; --pa-btn-weight: 600; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px;"
@@ -637,6 +812,21 @@ exports[`DOM recorder 1280x800 silver dock-open 1`] = `
     Your microphone — hearing you ✓
      · transcribed locally on this device
   </div>
+  <section
+    aria-label="Live transcript preview"
+    style="border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
+  >
+    <div
+      style="font-size: 10px; color: rgb(107, 117, 133); margin-bottom: 4px;"
+    >
+      Completed transcript chunks · updates in 45-second audio windows
+    </div>
+    <div
+      style="font-size: 11px; color: rgb(107, 117, 133);"
+    >
+      Transcript appears after the first audio window is transcribed.
+    </div>
+  </section>
   <textarea
     aria-label="Meeting notepad"
     placeholder="Jot what matters — I'll build the notes around it"
@@ -652,6 +842,16 @@ exports[`DOM recorder 1280x800 silver dock-open 1`] = `
   <div
     style="display: flex; gap: 8px;"
   >
+    <button
+      class="pa-btn pa-btn--ghost"
+      style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 400; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px;"
+    >
+      <span
+        class="pa-btn__label"
+      >
+        Pause
+      </span>
+    </button>
     <button
       class="pa-btn pa-btn--ghost"
       style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: rgba(0,191,239,0.10); --pa-btn-fg: #00BFEF; --pa-btn-border: rgba(0,191,239,0.40); --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.10); --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #00BFEF; --pa-btn-weight: 600; font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11px;"

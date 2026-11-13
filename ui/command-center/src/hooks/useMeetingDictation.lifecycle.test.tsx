@@ -488,7 +488,7 @@ describe('pause, resume, and live transcript preview', () => {
     act(() => r.h.setSystemAudio(true));
     await run(() => r.h.start(PROJECT_A));
     const originalDraft = readDrafts()[0];
-    r.h.setUserNotes('The exact note survives.');
+    act(() => r.h.setUserNotes('The exact note survives.'));
     await settle();
     micTexts = ['captured before failure'];
     speak(2);
