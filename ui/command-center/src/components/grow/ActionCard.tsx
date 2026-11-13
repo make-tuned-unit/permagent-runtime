@@ -347,9 +347,8 @@ export function ActionCard({
         </ol>
       )}
 
-      {/* Always a coding-agent prompt, even when the generator stored a bare
-          post. Copying the raw artifact is how SEO work landed in chat as a
-          blog post with no path and no instruction. */}
+      {/* Only implementation-mode cards receive a coding-agent prompt. Review
+          prerequisites stay read-only even though their evidence is admitted. */}
       {lane === 'actions' && action.evidenceStatus === 'verified' && action.actionMode === 'review_only' && (
         <div role="status" style={{ marginTop: space.lg, color: colors.textDim, fontSize: textSize.caption }}>
           <strong style={{ color: colors.text }}>Review evidence</strong>
