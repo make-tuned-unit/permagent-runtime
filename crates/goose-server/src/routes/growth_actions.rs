@@ -22,6 +22,7 @@
 use crate::routes::analytics_attribution as attribution;
 use crate::routes::analytics_verify::Check;
 use crate::routes::growth_evidence::{self, EvidenceContext};
+use crate::routes::growth_source::{self, SourceEvidenceContext};
 use crate::routes::growth_verify;
 use crate::state::AppState;
 use axum::{
@@ -598,11 +599,16 @@ pub fn render_summary(project_name: &str, s: &AnalyticsSummary) -> String {
 }
 
 const SYSTEM: &str = "You are a strict Grow evidence selector. The user-facing output is assembled by the server from typed facts; your prose and artifacts are never admitted.\n\n\
-    Select the one fixed measurement prerequisite only when it is useful. Its purpose is to verify current route declarations, event semantics, and cohort linkage before any conversion claim. It is not an implementation task and has no success metric. Cite one or more provided aggregate event fact IDs (or the explicit no-events fact). Do not assert route existence, event meaning, visitor linkage, funnel loss, checkout outcomes, or a metric target. Return an empty actions array when this prerequisite is not useful.\n\n\
-    Reply ONLY with JSON in this schema:\n\
-    {\"actions\":[{\"claimKind\":\"measurement_proposal\",\"factIds\":[\"analytics.event.0\"],\
-    \"operation\":\"verify_event_semantics\",\"route\":null,\"event\":null,\
-    \"journey\":null,\"outcomeMetric\":null,\"targetMetric\":null,\"targetDir\":null}]}";
+    Select a server-authored review prerequisite, or return an empty list. A page-route review needs its source-route ID and matching aggregate path-pageview fact. An API-endpoint review uses its source-route ID only; pageviews do not measure endpoint requests. An owner-configured event-contract review needs exactly one source-event ID and the matching aggregate event-name fact. Source files do not establish deployment or HTTP success; owner-configured event labels are not independently verified semantics. Reviews do not edit code or make outcome claims. Never infer visitor linkage, funnel loss, checkout outcomes, or a metric target.\n\n\
+    Reply ONLY with JSON. Choose at most one of these exact claimKind/operation pairs; copy IDs from the evidence block. Return an empty actions array if no example is supported:\n\
+    Generic event-semantics review (use aggregate event IDs, or the explicit no-events fact when there are none):\n\
+    {\"actions\":[{\"claimKind\":\"measurement_proposal\",\"factIds\":[\"analytics.event.0\"],\"operation\":\"verify_event_semantics\",\"routeId\":null,\"route\":null,\"event\":null,\"journey\":null,\"outcomeMetric\":null,\"targetMetric\":null,\"targetDir\":null}]}\n\
+    Page-route review (include the route ID and its matching path-pageview ID):\n\
+    {\"actions\":[{\"claimKind\":\"route_measurement_review\",\"factIds\":[\"source-route:app/page.tsx\",\"analytics.path_pageviews.0\"],\"operation\":\"review_source_declared_route\",\"routeId\":\"source-route:app/page.tsx\",\"route\":null,\"event\":null,\"journey\":null,\"outcomeMetric\":null,\"targetMetric\":null,\"targetDir\":null}]}\n\
+    API-endpoint review (cite only the endpoint route ID):\n\
+    {\"actions\":[{\"claimKind\":\"route_measurement_review\",\"factIds\":[\"source-route:app/api/checkout/route.ts\"],\"operation\":\"review_source_declared_route\",\"routeId\":\"source-route:app/api/checkout/route.ts\",\"route\":null,\"event\":null,\"journey\":null,\"outcomeMetric\":null,\"targetMetric\":null,\"targetDir\":null}]}\n\
+    Owner-configured event review (include one source-event ID and its exact matching aggregate event ID):\n\
+    {\"actions\":[{\"claimKind\":\"event_contract_review\",\"factIds\":[\"source-event:browser-download\",\"analytics.event.0\"],\"operation\":\"review_source_event_contract\",\"routeId\":null,\"route\":null,\"event\":null,\"journey\":null,\"outcomeMetric\":null,\"targetMetric\":null,\"targetDir\":null}]}";
 
 /// Longest action title kept, in characters. Titles are headlines, but the
 /// model writes full sentences often enough ("…to capture answer-engine traffic
@@ -1261,6 +1267,9 @@ pub struct GenerationBrief<'a> {
     /// Without it, "Review again" is blind to work that has already landed,
     /// which is why the same FAQPage / instrumentation cards kept coming back.
     pub codebase: Option<String>,
+    /// Typed route facts from supported source declarations. Unavailable is
+    /// explicit; no route is inferred from historical pageviews alone.
+    pub source_evidence: &'a SourceEvidenceContext,
 }
 
 /// Render the brief. Pure, so the prompt can be asserted in a unit test without
@@ -1268,7 +1277,9 @@ pub struct GenerationBrief<'a> {
 pub fn render_brief(brief: &GenerationBrief<'_>, correction: Option<&str>) -> String {
     let mut out = render_summary(brief.project_name, brief.summary);
     out.push_str("\n\n");
-    out.push_str(&EvidenceContext::from_summary(brief.summary).render());
+    out.push_str(
+        &EvidenceContext::from_summary_and_source(brief.summary, brief.source_evidence).render(),
+    );
     for block in [
         brief.codebase.as_deref(),
         brief.board.as_deref(),
@@ -1291,6 +1302,7 @@ pub fn render_brief(brief: &GenerationBrief<'_>, correction: Option<&str>) -> St
 
 async fn generate(
     brief: &GenerationBrief<'_>,
+    project: &Project,
     correction: Option<&str>,
 ) -> Result<Vec<GrowthAction>, String> {
     let config = permagent::config::Config::global();
@@ -1317,7 +1329,12 @@ async fn generate(
         .complete_fast("growth-actions", SYSTEM, std::slice::from_ref(&user), &[])
         .await
         .map_err(|e| format!("The model call failed: {e}"))?;
-    let context = EvidenceContext::from_summary(brief.summary);
+    let source_is_current = brief.source_evidence.is_current(project).await;
+    let context = if source_is_current {
+        EvidenceContext::from_summary_and_source(brief.summary, brief.source_evidence)
+    } else {
+        EvidenceContext::from_summary(brief.summary)
+    };
     let (actions, rejected) = growth_evidence::admit_reply(&response.as_concat_text(), &context);
     if rejected > 0 {
         tracing::warn!(
@@ -1458,6 +1475,24 @@ fn cache_action_prose(action: &GrowthAction, fingerprint: String) -> CachedProse
         impact: action.impact.clone(),
         confidence: action.confidence.clone(),
     }
+}
+
+fn assemble_action_prose(
+    project_id: &str,
+    actions: &[GrowthAction],
+    persisted: &PersistOutcome,
+) -> Vec<CachedProse> {
+    actions
+        .iter()
+        .filter_map(|action| {
+            let fingerprint =
+                growth_store::fingerprint(project_id, &action.title, &action.recommendation);
+            persisted
+                .rows
+                .contains_key(&fingerprint)
+                .then(|| cache_action_prose(action, fingerprint))
+        })
+        .collect()
 }
 
 /// What lives in `projects.metadata_json["growth_actions"]` now: prose, and the
@@ -1767,7 +1802,8 @@ async fn review(pool: &Pool<Sqlite>, project: &Project) {
     let dismissed_before = growth_verify::dismiss_already_present(pool, project).await;
 
     let mut dropped_for_no_target = 0usize;
-    let (actions, reason) = match readiness(&summary) {
+    let mut source_snapshot = None;
+    let (mut actions, mut reason) = match readiness(&summary) {
         Err(reason) => (Vec::new(), Some(reason)),
         Ok(()) => {
             // The board is what the generator was blind to. It is rendered from
@@ -1787,6 +1823,8 @@ async fn review(pool: &Pool<Sqlite>, project: &Project) {
             );
             let pooled_block = pooled_learning(pool, &project.id).await;
             let codebase = growth_verify::render_codebase_brief(project, &dismissed_before).await;
+            let source_evidence = growth_source::collect_source_evidence(project).await;
+            source_snapshot = Some(source_evidence.clone());
             let brief = GenerationBrief {
                 project_name: &project.name,
                 summary: &summary,
@@ -1794,9 +1832,10 @@ async fn review(pool: &Pool<Sqlite>, project: &Project) {
                 learning,
                 pooled: pooled_block,
                 codebase,
+                source_evidence: &source_evidence,
             };
 
-            match generate(&brief, None).await {
+            match generate(&brief, project, None).await {
                 Err(reason) => (Vec::new(), Some(reason)),
                 Ok(first) => {
                     let proposed = first.len();
@@ -1813,7 +1852,13 @@ async fn review(pool: &Pool<Sqlite>, project: &Project) {
                         // Exactly one corrective. A second would be a loop, and
                         // a model that ignores a correction naming its own
                         // offending titles will ignore the next one too.
-                        match generate(&brief, Some(&retry_correction(&dropped))).await {
+                        match generate(
+                            &brief,
+                            project,
+                            Some(&retry_correction(&dropped)),
+                        )
+                        .await
+                        {
                             Ok(second) => {
                                 let (kept_again, dropped_again) = split_targeted(second);
                                 for (action, why) in &dropped_again {
@@ -1860,6 +1905,20 @@ async fn review(pool: &Pool<Sqlite>, project: &Project) {
         }
     };
 
+    if let Some(source_evidence) = source_snapshot.as_ref() {
+        let has_source_bound_actions = actions
+            .iter()
+            .any(growth_evidence::is_source_bound_review);
+        if has_source_bound_actions && !source_evidence.is_current(project).await {
+            let removed = growth_evidence::drop_stale_source_reviews(&mut actions, false);
+            if removed > 0 {
+                reason = Some(
+                    "Source evidence changed during this review. Recheck the current route and event declarations before acting on source-based suggestions.".into(),
+                );
+            }
+        }
+    }
+
     // Identity first, then rank, then cache: ranking reads what actually worked
     // on this project, which only exists once the rows are there.
     let ranked = rank_with_history(actions, &category_history(pool, &project.id).await);
@@ -1874,17 +1933,7 @@ async fn review(pool: &Pool<Sqlite>, project: &Project) {
         // Only actions that reached a row contribute prose. A restatement was
         // refused, so its evidence would be an orphan the next merge deletes
         // anyway.
-        prose: ranked
-            .iter()
-            .filter_map(|action| {
-                let fingerprint =
-                    growth_store::fingerprint(&project.id, &action.title, &action.recommendation);
-                persisted
-                    .rows
-                    .contains_key(&fingerprint)
-                    .then(|| cache_action_prose(action, fingerprint))
-            })
-            .collect(),
+        prose: assemble_action_prose(&project.id, &ranked, &persisted),
         generated_at: Some(now),
         reason,
         period_days: Some(period_days),
@@ -3384,6 +3433,7 @@ mod tests {
             "claimKind":"measurement_proposal",
             "factIds":["analytics.event.0"],
             "operation":"verify_event_semantics",
+            "routeId":null,
             "route":null,"event":null,"journey":null,"outcomeMetric":null,
             "targetMetric":null,"targetDir":null
         }]});
@@ -3405,6 +3455,7 @@ mod tests {
             "claimKind":"measurement_proposal",
             "factIds":["analytics.event.0"],
             "operation":"verify_event_semantics",
+            "routeId":null,
             "route":null,"event":null,"journey":null,"outcomeMetric":null,
             "targetMetric":null,"targetDir":null,
             "title":"Reduce checkout abandonment",
@@ -3427,6 +3478,7 @@ mod tests {
             "claimKind":"measurement_proposal",
             "factIds":["analytics.event.0"],
             "operation":"verify_event_semantics",
+            "routeId":null,
             "route":null,"event":null,"journey":null,"outcomeMetric":null,
             "targetMetric":null,"targetDir":null
         }]});
@@ -3573,6 +3625,7 @@ mod tests {
     #[test]
     fn the_brief_carries_the_board_the_learning_and_the_pool() {
         let summary = busy();
+        let source_evidence = SourceEvidenceContext::unavailable("fixture has no repo root");
         let brief = GenerationBrief {
             project_name: "GrocerySaver",
             summary: &summary,
@@ -3592,6 +3645,7 @@ mod tests {
                  already in the tree.\nHEAD 8f2a1c33 \"Add FAQPage schema\"\n"
                     .to_string(),
             ),
+            source_evidence: &source_evidence,
         };
         let text = render_brief(&brief, None);
         let at = |needle: &str| {
@@ -3808,7 +3862,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn admitted_measurement_prerequisite_renders_with_its_receipt() {
+        async fn admitted_measurement_prerequisite_renders_with_production_assembled_receipt() {
             let pool = pool().await;
             let project = project(&pool, "Evidence backed Grow card").await;
             let summary = AnalyticsSummary {
@@ -3818,18 +3872,14 @@ mod tests {
                 ..Default::default()
             };
             let context = EvidenceContext::from_summary(&summary);
-            let reply = r#"{"actions":[{"claimKind":"measurement_proposal","factIds":["analytics.event.0"],"operation":"verify_event_semantics","route":null,"event":null,"journey":null,"outcomeMetric":null,"targetMetric":null,"targetDir":null}]}"#;
+            let reply = r#"{"actions":[{"claimKind":"measurement_proposal","factIds":["analytics.event.0"],"operation":"verify_event_semantics","routeId":null,"route":null,"event":null,"journey":null,"outcomeMetric":null,"targetMetric":null,"targetDir":null}]}"#;
             let (actions, rejected) = growth_evidence::admit_reply(reply, &context);
             assert_eq!(rejected, 0);
             assert_eq!(actions.len(), 1);
-            persist(&pool, &project.id, &actions).await;
+            let persisted = persist(&pool, &project.id, &actions).await;
 
-            let action = &actions[0];
             let cache = ActionsCache {
-                prose: vec![cache_action_prose(
-                    action,
-                    growth_store::fingerprint(&project.id, &action.title, &action.recommendation),
-                )],
+                prose: assemble_action_prose(&project.id, &actions, &persisted),
                 ..Default::default()
             };
             let rendered = render_board(&pool, &project.id, &cache).await;

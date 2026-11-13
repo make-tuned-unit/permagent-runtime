@@ -7,24 +7,34 @@
 //! facing action is assembled here from fixed text and those verified facts.
 
 use super::growth_actions::{AnalyticsSummary, GrowthAction};
+use super::growth_source::{RouteSurface, SourceEventFact, SourceEvidenceContext};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 const MEASUREMENT_TITLE: &str = "Verify route and event semantics before proposing conversion work";
 const MEASUREMENT_RECOMMENDATION: &str = "Verify current route and analytics event definitions, and document whether events can be linked to the same session, before making a conversion claim.";
-pub const ADMISSION_RECEIPT: &str = "growth-evidence-v1:measurement-prerequisite";
+const SOURCE_ROUTE_RECOMMENDATION: &str = "Verify that the deployed route serves the intended page, then review its content and existing analytics emitters before proposing a code change.";
+const SOURCE_API_RECOMMENDATION: &str = "Verify that the deployed API endpoint has the intended request and response behavior, then review its callers and analytics emitters before drawing journey conclusions.";
+const SOURCE_EVENT_RECOMMENDATION: &str = "Verify the owner-configured event against the product action it is intended to represent, and confirm whether it can be linked to the relevant visitor cohort. Do not treat a click or download event as a checkout completion.";
+pub const ADMISSION_RECEIPT: &str = "growth-evidence-v1:structured-measurement";
 pub const ACTION_MODE_REVIEW_ONLY: &str = "review_only";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FactKind {
     Aggregate,
     EventAggregate,
+    PathPageviews,
+    SourceRoute,
+    SourceEvent,
 }
 
 #[derive(Debug, Clone)]
 struct Fact {
     kind: FactKind,
     rendered: String,
+    path: Option<String>,
+    count: Option<i64>,
+    event_name: Option<String>,
 }
 
 /// Immutable evidence available to one review. This includes aggregate
@@ -33,39 +43,116 @@ struct Fact {
 #[derive(Debug, Clone)]
 pub struct EvidenceContext {
     facts: BTreeMap<String, Fact>,
+    routes: BTreeMap<String, super::growth_source::SourceRouteFact>,
+    events: BTreeMap<String, SourceEventFact>,
 }
 
 impl EvidenceContext {
     pub fn from_summary(summary: &AnalyticsSummary) -> Self {
+        Self::from_summary_and_source(summary, &SourceEvidenceContext::default())
+    }
+
+    pub fn from_summary_and_source(
+        summary: &AnalyticsSummary,
+        source: &SourceEvidenceContext,
+    ) -> Self {
         let mut facts = BTreeMap::new();
-        let mut add = |id: String, kind: FactKind, rendered: String| {
-            facts.insert(id, Fact { kind, rendered });
-        };
-        add(
+        add_fact(
+            &mut facts,
             "analytics.pageviews".into(),
             FactKind::Aggregate,
             format!("{} aggregate pageviews", summary.pageviews),
+            None,
         );
-        add(
+        add_fact(
+            &mut facts,
             "analytics.sessions".into(),
             FactKind::Aggregate,
             format!("{} aggregate sessions", summary.sessions),
+            None,
         );
         for (index, (name, count)) in summary.top_events.iter().enumerate() {
-            add(
+            add_fact(
+                &mut facts,
                 format!("analytics.event.{index}"),
                 FactKind::EventAggregate,
                 format!("event `{name}` was recorded {count} times in aggregate"),
+                Some(name.clone()),
             );
         }
+        for (index, (path, count)) in summary.top_pages.iter().enumerate() {
+            facts.insert(
+                format!("analytics.path_pageviews.{index}"),
+                Fact {
+                    kind: FactKind::PathPageviews,
+                    rendered: format!("path `{path}` received {count} pageviews in aggregate"),
+                    path: Some(path.clone()),
+                    count: Some(*count),
+                    event_name: None,
+                },
+            );
+        }
+        let mut routes = BTreeMap::new();
+        let mut events = BTreeMap::new();
+        for route in &source.routes {
+            facts.insert(
+                route.id.clone(),
+                Fact {
+                    kind: FactKind::SourceRoute,
+                    rendered: format!(
+                        "source-declared {} `{}` in observed working-tree file `{}` with SHA256 `{}`; Git HEAD base `{}`. These bytes may differ from HEAD; deployment and HTTP response are unknown",
+                        route.surface.label(), route.route, route.source_path, route.source_sha256, route.base_commit
+                    ),
+                    path: Some(route.route.clone()),
+                    count: None,
+                    event_name: None,
+                },
+            );
+            routes.insert(route.id.clone(), route.clone());
+        }
+        for event in &source.events {
+            let id = format!("source-event:{}", event.id);
+            facts.insert(
+                id.clone(),
+                Fact {
+                    kind: FactKind::SourceEvent,
+                    rendered: format!(
+                        "owner-configured event `{}` for journey `{}` stage `{}` from `{}` on source-declared route `{}` in observed working-tree file `{}` SHA256 `{}`; emitter `{}:{}` observed working-tree SHA256 `{}`, contract `{}` observed working-tree SHA256 `{}`; Git HEAD base `{}`. These bytes may differ from HEAD",
+                        event.name,
+                        event.journey,
+                        event.stage,
+                        event.source_kind,
+                        event.route,
+                        event.route_source_path,
+                        event.route_source_sha256,
+                        event.emitter_path,
+                        event.emitter_line,
+                        event.emitter_sha256,
+                        event.contract_path,
+                        event.contract_sha256,
+                        event.base_commit
+                    ),
+                    path: Some(event.route.clone()),
+                    count: None,
+                    event_name: Some(event.name.clone()),
+                },
+            );
+            events.insert(id, event.clone());
+        }
         if summary.top_events.is_empty() {
-            add(
+            add_fact(
+                &mut facts,
                 "analytics.events.none".into(),
                 FactKind::Aggregate,
                 "no product events were recorded in this summary".into(),
+                None,
             );
         }
-        Self { facts }
+        Self {
+            facts,
+            routes,
+            events,
+        }
     }
 
     /// Short server-authored block shown to the model, with citation IDs.
@@ -76,15 +163,32 @@ impl EvidenceContext {
             .map(|(id, fact)| format!("- `{id}`: {}", fact.rendered))
             .collect::<Vec<_>>()
             .join("\n");
-        format!(
-            "Evidence IDs (aggregate only; these do not establish routes, event meaning, linked visitors, or conversion outcomes):\n{facts}"
-        )
+        format!("Evidence IDs (aggregate-only counts and source-declared routes; source routes do not establish deployment, event meaning, linked visitors, or conversion outcomes):\n{facts}")
     }
 }
 
-/// Admit only a route-agnostic measurement prerequisite. All free-form model
-/// copy is rejected, so prompt text cannot smuggle unsupported route, funnel,
-/// event, or outcome assertions into a suggested card.
+fn add_fact(
+    facts: &mut BTreeMap<String, Fact>,
+    id: String,
+    kind: FactKind,
+    rendered: String,
+    event_name: Option<String>,
+) {
+    facts.insert(
+        id,
+        Fact {
+            kind,
+            rendered,
+            path: None,
+            count: None,
+            event_name,
+        },
+    );
+}
+
+/// Admit only fixed review prerequisites. All free-form model copy is rejected,
+/// so prompt text cannot smuggle unsupported route, funnel, event, or outcome
+/// assertions into a suggested card.
 pub fn admit_reply(text: &str, context: &EvidenceContext) -> (Vec<GrowthAction>, usize) {
     let Some(start) = text.find('{') else {
         return (Vec::new(), 0);
@@ -102,9 +206,13 @@ pub fn admit_reply(text: &str, context: &EvidenceContext) -> (Vec<GrowthAction>,
     let mut admitted = Vec::new();
     let mut rejected = 0;
     for item in items {
-        if valid_measurement_proposal(item, context) {
+        if valid_review_proposal(item, context) {
             if admitted.is_empty() {
-                admitted.push(measurement_proposal(context, item));
+                admitted.push(match item["operation"].as_str() {
+                    Some("review_source_declared_route") => source_route_review(context, item),
+                    Some("review_source_event_contract") => source_event_review(context, item),
+                    _ => measurement_proposal(context, item),
+                });
             } else {
                 rejected += 1;
             }
@@ -115,7 +223,7 @@ pub fn admit_reply(text: &str, context: &EvidenceContext) -> (Vec<GrowthAction>,
     (admitted, rejected)
 }
 
-fn valid_measurement_proposal(item: &Value, context: &EvidenceContext) -> bool {
+fn valid_review_proposal(item: &Value, context: &EvidenceContext) -> bool {
     let Some(object) = item.as_object() else {
         return false;
     };
@@ -132,12 +240,20 @@ fn valid_measurement_proposal(item: &Value, context: &EvidenceContext) -> bool {
         "outcomeMetric",
         "targetMetric",
         "targetDir",
+        "routeId",
     ];
+    let claim_kind = object.get("claimKind").and_then(Value::as_str);
+    let operation = object.get("operation").and_then(Value::as_str);
+    let matched_claim_operation = matches!(
+        (claim_kind, operation),
+        (Some("measurement_proposal"), Some("verify_event_semantics"))
+            | (Some("route_measurement_review"), Some("review_source_declared_route"))
+            | (Some("event_contract_review"), Some("review_source_event_contract"))
+    );
     if object
         .keys()
         .any(|key| !ALLOWED_KEYS.contains(&key.as_str()))
-        || object.get("claimKind").and_then(Value::as_str) != Some("measurement_proposal")
-        || object.get("operation").and_then(Value::as_str) != Some("verify_event_semantics")
+        || !matched_claim_operation
         || !is_explicit_null(object.get("route"))
         || !is_explicit_null(object.get("event"))
         || !is_explicit_null(object.get("journey"))
@@ -154,7 +270,24 @@ fn valid_measurement_proposal(item: &Value, context: &EvidenceContext) -> bool {
     if ids.is_empty() || ids.len() > 4 {
         return false;
     }
+    let operation = object.get("operation").and_then(Value::as_str).unwrap_or_default();
+    let route_id = object.get("routeId").and_then(Value::as_str);
+    let route = route_id.and_then(|id| context.routes.get(id));
+    if operation == "review_source_declared_route"
+        && (route.is_none() || !ids.iter().any(|id| id.as_str() == route_id))
+    {
+        return false;
+    }
+    if matches!(operation, "verify_event_semantics" | "review_source_event_contract")
+        && !is_explicit_null(object.get("routeId"))
+    {
+        return false;
+    }
     let mut has_supporting_fact = false;
+    let mut has_cited_source_route = false;
+    let mut has_matching_path_pageviews = false;
+    let mut source_event: Option<&SourceEventFact> = None;
+    let mut matching_aggregate_event: Option<&str> = None;
     for id in ids {
         let Some(id) = id.as_str() else {
             return false;
@@ -162,10 +295,62 @@ fn valid_measurement_proposal(item: &Value, context: &EvidenceContext) -> bool {
         let Some(fact) = context.facts.get(id) else {
             return false;
         };
+        if operation == "review_source_declared_route"
+            && !matches!(fact.kind, FactKind::SourceRoute | FactKind::PathPageviews)
+        {
+            return false;
+        }
+        if operation == "review_source_event_contract"
+            && !matches!(fact.kind, FactKind::SourceEvent | FactKind::EventAggregate)
+        {
+            return false;
+        }
+        if operation == "verify_event_semantics"
+            && fact.kind != FactKind::EventAggregate
+            && id != "analytics.events.none"
+        {
+            return false;
+        }
+        if fact.kind == FactKind::SourceEvent {
+            source_event = context.events.get(id);
+        }
+        if fact.kind == FactKind::SourceRoute && Some(id) == route_id {
+            has_cited_source_route = true;
+        }
+        if fact.kind == FactKind::EventAggregate {
+            matching_aggregate_event = fact.event_name.as_deref();
+        }
+        if fact.kind == FactKind::PathPageviews
+            && route.is_some_and(|route| fact.path.as_deref() == Some(route.route.as_str()))
+        {
+            has_matching_path_pageviews = fact.count.is_some();
+        }
         has_supporting_fact |=
             matches!(fact.kind, FactKind::EventAggregate) || id == "analytics.events.none";
     }
-    has_supporting_fact
+    match operation {
+        "verify_event_semantics" => {
+            object.get("claimKind").and_then(Value::as_str) == Some("measurement_proposal")
+                && has_supporting_fact
+        }
+        "review_source_event_contract" => {
+            object.get("claimKind").and_then(Value::as_str) == Some("event_contract_review")
+                && ids.len() == 2
+                && source_event.is_some_and(|event| {
+                    matching_aggregate_event == Some(event.name.as_str())
+                })
+        }
+        "review_source_declared_route" => {
+            object.get("claimKind").and_then(Value::as_str) == Some("route_measurement_review")
+                && has_cited_source_route
+                && match route.map(|route| route.surface) {
+                    Some(RouteSurface::Page) => ids.len() == 2 && has_matching_path_pageviews,
+                    Some(RouteSurface::ApiEndpoint) => ids.len() == 1,
+                    None => false,
+                }
+        }
+        _ => false,
+    }
 }
 
 fn is_explicit_null(value: Option<&Value>) -> bool {
@@ -203,17 +388,166 @@ fn measurement_proposal(context: &EvidenceContext, item: &Value) -> GrowthAction
     }
 }
 
-/// Exact template check used by `split_targeted` for the one honest,
-/// non-gradeable prerequisite this policy allows.
+fn source_route_review(context: &EvidenceContext, item: &Value) -> GrowthAction {
+    let route = context
+        .routes
+        .get(item["routeId"].as_str().expect("validated routeId"))
+        .expect("validated source route");
+    let ids = item["factIds"].as_array().expect("validated factIds");
+    let pageviews = ids
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(|id| context.facts.get(id))
+        .find(|fact| {
+            fact.kind == FactKind::PathPageviews
+                && fact.path.as_deref() == Some(route.route.as_str())
+        });
+    let (title, recommendation, steps) = match route.surface {
+        RouteSurface::Page => (
+            format!("Review source-declared page route {}", route.route),
+            SOURCE_ROUTE_RECOMMENDATION,
+            vec![
+                "Confirm that the source-declared page route is deployed and returns the expected page.".into(),
+                "Compare the page content and event emitters with the intended visitor task.".into(),
+                "Only propose a code change after the route and measurement contract are verified.".into(),
+            ],
+        ),
+        RouteSurface::ApiEndpoint => (
+            format!("Review source-declared API endpoint {}", route.route),
+            SOURCE_API_RECOMMENDATION,
+            vec![
+                "Confirm that the source-declared API endpoint is deployed and has the expected request and response behavior.".into(),
+                "Review its callers and event emitters without treating endpoint requests as pageviews or checkout outcomes.".into(),
+                "Only draw journey conclusions after the endpoint and measurement contracts are verified.".into(),
+            ],
+        ),
+    };
+    GrowthAction {
+        evidence_status: "verified".into(),
+        action_mode: ACTION_MODE_REVIEW_ONLY.into(),
+        title,
+        evidence: match route.surface {
+            RouteSurface::Page => format!(
+                "{}; source declares this page in observed working-tree file `{}` with SHA256 `{}`; Git HEAD base `{}`. These bytes may differ from HEAD. Deployment and HTTP behavior are unknown.",
+                pageviews.expect("validated page route pageviews").rendered,
+                route.source_path,
+                route.source_sha256,
+                route.base_commit
+            ),
+            RouteSurface::ApiEndpoint => format!(
+                "Source declares API endpoint `{}` in observed working-tree file `{}` with SHA256 `{}`; Git HEAD base `{}`. These bytes may differ from HEAD. Endpoint request counts and deployment status are unknown.",
+                route.route,
+                route.source_path,
+                route.source_sha256,
+                route.base_commit
+            ),
+        },
+        recommendation: recommendation.into(),
+        steps,
+        artifact_kind: "none".into(),
+        artifact: None,
+        category: "measurement".into(),
+        impact: "low".into(),
+        confidence: "low".into(),
+        target_metric: None,
+        target_dir: None,
+        transfer: None,
+        identity: None,
+    }
+}
+
+fn source_event_review(context: &EvidenceContext, item: &Value) -> GrowthAction {
+    let ids = item["factIds"].as_array().expect("validated factIds");
+    let event_id = ids
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|id| id.starts_with("source-event:"))
+        .expect("validated source event");
+    let event = context
+        .events
+        .get(event_id)
+        .expect("validated source event");
+    let aggregate = ids
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(|id| context.facts.get(id))
+        .find(|fact| fact.kind == FactKind::EventAggregate)
+        .expect("validated matching aggregate event");
+    GrowthAction {
+        evidence_status: "verified".into(),
+        action_mode: ACTION_MODE_REVIEW_ONLY.into(),
+        title: format!(
+            "Review owner-configured event {} for {}",
+            event.name, event.journey
+        ),
+        evidence: format!(
+            "{}; owner-configured journey `{}` stage `{}` channel `{}` on source-declared route `{}` in observed working-tree file `{}` SHA256 `{}`; emitter `{}:{}` observed SHA256 `{}`, contract `{}` observed SHA256 `{}`; Git HEAD base `{}`. These bytes may differ from HEAD. This source contract does not link visitors or establish checkout outcomes.",
+            aggregate.rendered,
+            event.journey,
+            event.stage,
+            event.source_kind,
+            event.route,
+            event.route_source_path,
+            event.route_source_sha256,
+            event.emitter_path,
+            event.emitter_line,
+            event.emitter_sha256,
+            event.contract_path,
+            event.contract_sha256,
+            event.base_commit,
+        ),
+        recommendation: SOURCE_EVENT_RECOMMENDATION.into(),
+        steps: vec![
+            "Confirm that the owner-configured journey, stage, and source channel match the product behavior at the cited call site.".into(),
+            "Check whether this event can be linked to the same visitor cohort as the next journey step.".into(),
+            "Keep click, download, checkout-start, and purchase events distinct until their source contracts are verified.".into(),
+        ],
+        artifact_kind: "none".into(),
+        artifact: None,
+        category: "measurement".into(),
+        impact: "low".into(),
+        confidence: "low".into(),
+        target_metric: None,
+        target_dir: None,
+        transfer: None,
+        identity: None,
+    }
+}
+
+/// Exact server-built review templates accepted by `split_targeted`; they
+/// remain read-only and cannot acquire an implementation artifact or metric.
 pub fn is_measurement_prerequisite(action: &GrowthAction) -> bool {
     action.evidence_status == "verified"
         && action.action_mode == ACTION_MODE_REVIEW_ONLY
-        && action.title == MEASUREMENT_TITLE
-        && action.recommendation == MEASUREMENT_RECOMMENDATION
         && action.category == "measurement"
         && action.target_metric.is_none()
         && action.target_dir.is_none()
         && action.artifact.is_none()
+        && ((action.title == MEASUREMENT_TITLE
+            && action.recommendation == MEASUREMENT_RECOMMENDATION)
+            || (action.title.starts_with("Review source-declared page route ")
+                && action.recommendation == SOURCE_ROUTE_RECOMMENDATION)
+            || (action.title.starts_with("Review source-declared API endpoint ")
+                && action.recommendation == SOURCE_API_RECOMMENDATION)
+            || (action.title.starts_with("Review owner-configured event ")
+                && action.recommendation == SOURCE_EVENT_RECOMMENDATION))
+}
+
+/// Source-backed review cards must be checked once more immediately before
+/// persistence because the repository may change after model admission.
+pub fn is_source_bound_review(action: &GrowthAction) -> bool {
+    action.title.starts_with("Review source-declared page route ")
+        || action.title.starts_with("Review source-declared API endpoint ")
+        || action.title.starts_with("Review owner-configured event ")
+}
+
+pub fn drop_stale_source_reviews(actions: &mut Vec<GrowthAction>, source_is_current: bool) -> usize {
+    if source_is_current {
+        return 0;
+    }
+    let before = actions.len();
+    actions.retain(|action| !is_source_bound_review(action));
+    before - actions.len()
 }
 
 #[cfg(test)]
@@ -234,6 +568,7 @@ mod tests {
             "claimKind":"measurement_proposal",
             "factIds":["analytics.event.0"],
             "operation":"verify_event_semantics",
+            "routeId":null,
             "route":null,
             "event":null,
             "journey":null,
@@ -283,8 +618,14 @@ mod tests {
         unknown["actions"][0]["factIds"] = serde_json::json!(["analytics.pageviews", "fake.route"]);
         let mut session_goal = proposal();
         session_goal["actions"][0]["targetMetric"] = Value::String("sessions".into());
+        let mut added_session_fact = proposal();
+        added_session_fact["actions"][0]["factIds"] =
+            serde_json::json!(["analytics.event.0", "analytics.sessions"]);
         assert!(admit_reply(&unknown.to_string(), &context()).0.is_empty());
         assert!(admit_reply(&session_goal.to_string(), &context())
+            .0
+            .is_empty());
+        assert!(admit_reply(&added_session_fact.to_string(), &context())
             .0
             .is_empty());
     }
@@ -301,6 +642,71 @@ mod tests {
         assert_eq!(rejected, 0);
         assert_eq!(actions.len(), 1);
         assert!(actions[0].evidence.contains("no product events"));
+    }
+
+    #[test]
+    fn owner_configured_event_review_requires_the_exact_aggregate_name() {
+        let source = SourceEvidenceContext {
+            events: vec![SourceEventFact {
+                id: "browser-download".into(),
+                name: "download_click".into(),
+                journey: "free_download".into(),
+                stage: "click".into(),
+                source_kind: "browser".into(),
+                route: "/to/candi".into(),
+                route_source_path: "app/to/candi/page.tsx".into(),
+                route_source_sha256: "d".repeat(64),
+                emitter_path: "app/to/candi/page.tsx".into(),
+                emitter_line: 1,
+                emitter_sha256: "a".repeat(64),
+                contract_path: ".permagent/growth-evidence.json".into(),
+                contract_sha256: "b".repeat(64),
+                base_commit: "c".repeat(40),
+            }],
+            ..Default::default()
+        };
+        let summary = AnalyticsSummary {
+            top_events: vec![("download_click".into(), 11), ("buy_click".into(), 5)],
+            ..Default::default()
+        };
+        let context = EvidenceContext::from_summary_and_source(&summary, &source);
+        let reply = serde_json::json!({"actions":[{
+            "claimKind":"event_contract_review",
+            "factIds":["source-event:browser-download", "analytics.event.0"],
+            "operation":"review_source_event_contract",
+            "routeId":null,"route":null,"event":null,"journey":null,
+            "outcomeMetric":null,"targetMetric":null,"targetDir":null
+        }]});
+        let (actions, rejected) = admit_reply(&reply.to_string(), &context);
+        assert_eq!(rejected, 0);
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].action_mode, ACTION_MODE_REVIEW_ONLY);
+        assert!(actions[0].title.contains("download_click"));
+        assert!(actions[0].title.contains("free_download"));
+        assert!(actions[0].evidence.contains("channel `browser`"));
+        assert!(actions[0].evidence.contains("does not link visitors"));
+        assert!(actions[0].target_metric.is_none());
+        assert!(actions[0].artifact.is_none());
+        assert!(is_measurement_prerequisite(&actions[0]));
+
+        let (generic, _) = admit_reply(&proposal().to_string(), &context());
+        let mut mixed = vec![actions[0].clone(), generic[0].clone()];
+        assert_eq!(drop_stale_source_reviews(&mut mixed, false), 1);
+        assert_eq!(mixed.len(), 1);
+        assert_eq!(mixed[0].title, MEASUREMENT_TITLE);
+        assert_eq!(drop_stale_source_reviews(&mut mixed, true), 0);
+
+        let mut mislinked = reply.clone();
+        mislinked["actions"][0]["factIds"][1] = Value::String("analytics.event.1".into());
+        assert!(admit_reply(&mislinked.to_string(), &context).0.is_empty());
+
+        let unconfigured = SourceEvidenceContext::default();
+        let unconfigured_context = EvidenceContext::from_summary_and_source(&summary, &unconfigured);
+        assert!(admit_reply(&reply.to_string(), &unconfigured_context).0.is_empty());
+
+        let mut target = reply;
+        target["actions"][0]["targetMetric"] = Value::String("sessions".into());
+        assert!(admit_reply(&target.to_string(), &context).0.is_empty());
     }
 
     #[test]
