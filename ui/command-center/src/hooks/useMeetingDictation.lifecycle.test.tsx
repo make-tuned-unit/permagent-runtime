@@ -418,7 +418,8 @@ describe('both sides', () => {
 
     farTexts.set('/tmp/sysaudio_starting.wav', 'captured before start completed');
     act(() => emit('system_audio_chunk', '/tmp/sysaudio_starting.wav'));
-    await settle();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    expect(r.h.farChunksHeard).toBe(1);
     r.unmount();
     await act(async () => {
       startSystemAudioGate?.();
