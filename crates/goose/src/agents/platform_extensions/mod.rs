@@ -17,6 +17,7 @@ pub mod code_execution;
 pub mod code_mode_worker;
 pub(crate) mod code_map;
 pub mod configure_app;
+pub mod guard_status;
 pub mod council;
 pub mod dashboard;
 pub mod desktop;
@@ -735,6 +736,22 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
                 client_factory: |ctx| {
                     Box::new(recipe_author::RecipeAuthorClient::new(ctx).unwrap())
                 },
+            },
+        );
+
+        map.insert(
+            guard_status::EXTENSION_NAME,
+            PlatformExtensionDef {
+                name: guard_status::EXTENSION_NAME,
+                display_name: "Guard status",
+                description: "Read Guard daemon status (guard_status) or explicitly check configured SSH/Docker/scanner dependencies (guard_check_dependencies). Neither starts a scan nor calls a model. No rescan action is exposed.",
+                default_enabled: true,
+                unprefixed_tools: true,
+                hidden: false,
+                why_it_matters: "Distinguish scheduled scan service health from generic worker availability and historical briefings; verify dependencies without starting paid work.",
+                required_secrets: &[],
+                teaching: &[],
+                client_factory: |_ctx| Box::new(guard_status::GuardStatusClient::new()),
             },
         );
 

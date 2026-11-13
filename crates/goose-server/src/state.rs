@@ -469,6 +469,10 @@ impl AppState {
         }
 
         // Make scheduler available to platform extensions (RecipeAuthor).
+        // Inert registration only: never checks dependencies or starts a scan.
+        permagent::agents::platform_extensions::guard_status::register_service(
+            Arc::new(crate::strix::GuardReadService),
+        );
         permagent::agents::platform_extensions::recipe_author::set_global_scheduler(
             agent_manager.scheduler(),
         );

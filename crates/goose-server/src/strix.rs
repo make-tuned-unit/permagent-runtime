@@ -3568,3 +3568,16 @@ Some progress line
         assert!(rows[1].1.contains("came back on Atlas Atlantic"));
     }
 }
+
+/// Read-only core-to-daemon capability; deliberately has no rescan method.
+pub struct GuardReadService;
+#[async_trait::async_trait]
+impl permagent::agents::platform_extensions::guard_status::GuardStatusService for GuardReadService {
+    async fn status(&self) -> Result<serde_json::Value, String> {
+        Ok(service_status())
+    }
+    async fn probe(&self) -> Result<serde_json::Value, String> {
+        let check = probe_dependencies().await;
+        Ok(serde_json::json!({"preflight": check, "service": service_status(), "scan_started": false}))
+    }
+}
