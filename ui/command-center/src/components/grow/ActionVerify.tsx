@@ -278,7 +278,16 @@ export function ActionVerify({
               agent's left to be right or wrong. The selects below are now the
               FALLBACK, for an action whose agent declined to predict (or one
               suggested before predictions existed). */}
-          {predicted ? (
+          {action.evidenceStatus !== 'verified' ? (
+            <span
+              role="status"
+              data-testid="unverified-measurement-guard"
+              style={{ fontSize: textSize.micro, color: colors.textDim }}
+            >
+              This legacy suggestion has no current evidence validation. Review the source in a
+              fresh Grow review before starting measurement. You can dismiss this suggestion.
+            </span>
+          ) : predicted ? (
             <>
               <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
                 I expect this to move{' '}

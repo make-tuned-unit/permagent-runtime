@@ -81,6 +81,15 @@ describe('the verify control', () => {
     expect(v).toMatch(/disabled=\{busy \|\| !metric \|\| !dir\}/);
   });
 
+  it('withholds predictions and the measurement action for unverified legacy evidence', () => {
+    const verify = fn('ActionVerify');
+    expect(verify).toContain("action.evidenceStatus !== 'verified' ? (");
+    expect(verify).toContain('unverified-measurement-guard');
+    expect(verify).toContain('before starting measurement');
+    const card = fn('ActionCard');
+    expect(card).toContain("action.evidenceStatus === 'verified' && action.impact && action.confidence && (");
+  });
+
   it('offers only the metrics the backend can actually measure', () => {
     // TargetMetric is a closed set (metrics.rs:41-47): device signatures merge
     // people and bots_excluded is a filter diagnostic, so neither can carry a
@@ -316,7 +325,7 @@ describe('what the row says and what the cache says', () => {
     // refuses when it declines to default a target metric.
     const card = fn('ActionCard');
     expect(card).toContain('{action.evidence && (');
-    expect(card).toContain('{action.impact && action.confidence && (');
+    expect(card).toContain("action.evidenceStatus === 'verified' && action.impact && action.confidence && (");
   });
 
   it('names the project every transferred result came from', () => {

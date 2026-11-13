@@ -1175,6 +1175,10 @@ async fn render_board(
         let admitted = receipt == Some(growth_evidence::ADMISSION_RECEIPT)
             || receipt == Some(growth_evidence::COPY_HYPOTHESIS_RECEIPT);
         let copy_hypothesis = receipt == Some(growth_evidence::COPY_HYPOTHESIS_RECEIPT);
+        // A durable verified record keeps its pre-registered target visible even
+        // if old prose has since been pruned. An unverified legacy row does not
+        // get to present cached model labels or targets as current claims.
+        let has_durable_claim = admitted || row.verified_at.is_some();
         let evidence = match prose {
             Some(p) if admitted => p.evidence.clone(),
             Some(p) if !p.evidence.is_empty() => format!(
@@ -1209,10 +1213,18 @@ async fn render_board(
             },
             artifact: admitted.then(|| row.artifact.clone()).flatten(),
             category: row.category.clone().unwrap_or_else(|| "ux".to_string()),
-            impact: prose.map(|p| p.impact.clone()).unwrap_or_default(),
-            confidence: prose.map(|p| p.confidence.clone()).unwrap_or_default(),
-            target_metric: row.target_metric.clone(),
-            target_dir: row.target_dir.clone(),
+            impact: if admitted {
+                prose.map(|p| p.impact.clone()).unwrap_or_default()
+            } else {
+                String::new()
+            },
+            confidence: if admitted {
+                prose.map(|p| p.confidence.clone()).unwrap_or_default()
+            } else {
+                String::new()
+            },
+            target_metric: has_durable_claim.then(|| row.target_metric.clone()).flatten(),
+            target_dir: has_durable_claim.then(|| row.target_dir.clone()).flatten(),
             transfer: row
                 .category
                 .as_deref()
@@ -1224,7 +1236,14 @@ async fn render_board(
             // 2026-08-14 have no cache entry left, so a card built from the
             // cache had no id to post a dismissal with and rendered with no
             // control at all — visible, stale, and impossible to act on.
-            identity: Some(identity_of(pool, &row).await),
+            identity: {
+                let mut identity = identity_of(pool, &row).await;
+                if !has_durable_claim {
+                    identity.target_metric = None;
+                    identity.target_dir = None;
+                }
+                Some(identity)
+            },
         };
         // Four lists, because the user needs four different things from them:
         // work still asking for a decision, work whose effect is being
@@ -2075,6 +2094,30 @@ fn verify_mode(action: &growth_store::GrowthActionRow) -> VerifyMode {
     }
 }
 
+/// A new measurement needs a receipt from the current evidence-admission path.
+/// Previously verified rows remain eligible for read-only re-checks even when
+/// their prose cache has been pruned.
+fn has_current_evidence_admission(
+    cache: &ActionsCache,
+    action: &growth_store::GrowthActionRow,
+) -> bool {
+    cache.prose.iter().any(|prose| {
+        if prose.fingerprint != action.fingerprint {
+            return false;
+        }
+        let receipt = prose.admission_receipt.as_deref();
+        receipt == Some(growth_evidence::ADMISSION_RECEIPT)
+            || receipt == Some(growth_evidence::COPY_HYPOTHESIS_RECEIPT)
+    })
+}
+
+fn can_start_measurement(
+    action: &growth_store::GrowthActionRow,
+    cache: &ActionsCache,
+) -> bool {
+    verify_mode(action) == VerifyMode::Recheck || has_current_evidence_admission(cache, action)
+}
+
 /// Refuse to archive something nothing has happened to.
 ///
 /// Archiving is what releases an action's text for re-proposal — `board`
@@ -2275,6 +2318,15 @@ async fn verify_action(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .ok_or((StatusCode::NOT_FOUND, "unknown action".to_string()))?;
+    if !can_start_measurement(&action, &cached(&project)) {
+        return Err((
+            StatusCode::CONFLICT,
+            "This legacy suggestion has no current evidence validation, so it cannot start \
+             measurement. Run a fresh Grow review to validate its source first."
+                .to_string(),
+        )
+        .into());
+    }
 
     // Pre-registration may arrive with the verify call, but it must exist before
     // a baseline is frozen — otherwise the metric is chosen with the outcome
@@ -3921,6 +3973,55 @@ mod tests {
         assert_eq!(verify_mode(&fresh), VerifyMode::Record);
     }
 
+    #[test]
+    fn only_currently_admitted_suggestions_can_start_measurement() {
+        let mut action = row(Some(("sessions", "down")), None);
+        action.fingerprint = "current-fingerprint".into();
+        action.verified_at = None;
+        let legacy = ActionsCache {
+            prose: vec![CachedProse {
+                fingerprint: action.fingerprint.clone(),
+                evidence: "legacy cited evidence".into(),
+                admission_receipt: None,
+                steps: Vec::new(),
+                impact: "high".into(),
+                confidence: "medium".into(),
+            }],
+            ..Default::default()
+        };
+        assert!(!can_start_measurement(&action, &legacy));
+
+        let wrong_action = ActionsCache {
+            prose: vec![CachedProse {
+                fingerprint: "different-action".into(),
+                admission_receipt: Some(growth_evidence::ADMISSION_RECEIPT.into()),
+                ..legacy.prose[0].clone()
+            }],
+            ..Default::default()
+        };
+        assert!(!can_start_measurement(&action, &wrong_action));
+
+        let admitted = ActionsCache {
+            prose: vec![CachedProse {
+                admission_receipt: Some(growth_evidence::ADMISSION_RECEIPT.into()),
+                ..legacy.prose[0].clone()
+            }],
+            ..Default::default()
+        };
+        assert!(can_start_measurement(&action, &admitted));
+        let copy_hypothesis = ActionsCache {
+            prose: vec![CachedProse {
+                admission_receipt: Some(growth_evidence::COPY_HYPOTHESIS_RECEIPT.into()),
+                ..legacy.prose[0].clone()
+            }],
+            ..Default::default()
+        };
+        assert!(can_start_measurement(&action, &copy_hypothesis));
+
+        action.verified_at = Some("2026-08-11T14:00:00Z".into());
+        assert!(can_start_measurement(&action, &ActionsCache::default()));
+    }
+
     /// Once the baseline is frozen the claim is fixed. Editing it afterwards
     /// would mean choosing the hypothesis with the result already in view.
     #[test]
@@ -4009,6 +4110,13 @@ mod tests {
             assert!(action.evidence.starts_with("Unverified legacy evidence"));
             assert_eq!(action.artifact_kind, "none");
             assert!(action.artifact.is_none());
+            assert_eq!(action.impact, "");
+            assert_eq!(action.confidence, "");
+            assert_eq!(action.target_metric, None);
+            assert_eq!(action.target_dir, None);
+            let identity = action.identity.as_ref().unwrap();
+            assert_eq!(identity.target_metric, None);
+            assert_eq!(identity.target_dir, None);
         }
 
         #[tokio::test]

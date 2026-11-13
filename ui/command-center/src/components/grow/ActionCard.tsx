@@ -305,7 +305,7 @@ export function ActionCard({
             confidence" invented for a card whose cache entry was pruned is the
             same fabrication the backend refuses when it declines to default a
             target. */}
-        {action.impact && action.confidence && (
+        {action.evidenceStatus === 'verified' && action.impact && action.confidence && (
           // Two words the card invents and never defines. The gloss says what
           // each measures AND that both are the model's own estimate rather
           // than something measured — which is the part a reader would
