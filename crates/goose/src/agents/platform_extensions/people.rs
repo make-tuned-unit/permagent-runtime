@@ -15,7 +15,6 @@ use crate::agents::mcp_client::{Error, McpClientTrait};
 use crate::agents::platform_extensions::get_global_brain;
 use crate::agents::tool_execution::ToolCallContext;
 use crate::people::{self, PeopleFilter, Person};
-use crate::people_provenance::Provenance;
 use crate::{project_association, projects};
 use async_trait::async_trait;
 use indoc::indoc;
@@ -27,6 +26,7 @@ use schemars::{schema_for, JsonSchema};
 use serde::{Deserialize, Serialize};
 use sqlx::{Pool, Sqlite};
 use tokio_util::sync::CancellationToken;
+use std::collections::HashMap;
 
 pub static EXTENSION_NAME: &str = "people";
 
@@ -37,6 +37,32 @@ struct CreatePersonParams {
     /// Optional project name, slug, or id to associate the new person with right
     /// after creating them — handles "add X and associate with Y" in one call.
     associate_with_project: Option<String>,
+    /// Values explicitly supplied by the user, e.g. notes. Never researched or inferred data.
+    #[serde(default)]
+    fields: HashMap<String, String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct SearchPeopleParams {
+    /// Nonempty case-insensitive name substring. Use this before creating a person.
+    query: String,
+    /// Maximum matches returned, 1-50 (default 10). A truncated result is not absence.
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct ReadPersonParams {
+    /// Exact entity_uuid returned by search_people or create_person; never guess a UUID.
+    entity_uuid: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct SetPersonFieldsParams {
+    /// Exact entity_uuid already identified by the user or a directory lookup.
+    entity_uuid: String,
+    /// Only values supplied or explicitly directed by the user. Includes manual notes.
+    /// Never use for web-researched findings; those must use propose_enrichment.
+    fields: HashMap<String, String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -142,6 +168,13 @@ impl PeopleClient {
                 Create people and associate them with projects. People are
                 graph-authoritative: creating one mints a durable graph entity and
                 a CRM directory row in a single, deterministic path.
+
+                Use `search_people` to check the directory before creating; use
+                `get_person` with an exact entity_uuid for complete authoritative fields.
+                Use `set_person_fields` for a user's explicit profile edits or notes.
+                These manual writes never substitute for research approval: researched
+                findings still require `propose_enrichment`. Do not claim a profile is
+                absent from an observe_app preview or unrelated memory search.
 
                 Use `create_person` when the user says "add <name>", "create a
                 person", or "remember <name> as a contact". Use
@@ -270,7 +303,8 @@ impl PeopleClient {
              mounted. Cannot create people right now."
                 .to_string()
         })?;
-        crate::people_create::create_person(pool, &brain, name, Provenance::Runtime).await
+        crate::people_profiles::create_with_fields(pool, Some(&brain), name, HashMap::new())
+            .await.map(|(person, _)| person).map_err(|(_, message)| message)
     }
 
     async fn handle_create_person(
@@ -282,14 +316,13 @@ impl PeopleClient {
             .map_err(|e| format!("Invalid arguments: {e}"))?;
         let pool = self.pool().await?;
 
-        let person = self
-            .create_person_and_row(&pool, &params.display_name)
-            .await?;
-
-        let mut out = format!(
-            "Created person \"{}\" (entity_uuid: {}).",
-            person.display_name, person.entity_uuid
-        );
+        let brain = get_global_brain();
+        let (person, created) = crate::people_profiles::create_with_fields(
+            &pool, brain.as_ref(), &params.display_name, params.fields,
+        ).await.map_err(|(_, message)| message)?;
+        let mut out = format!("{} person {} (entity_uuid: {}). Authoritative profile: {}",
+            if created { "Created" } else { "Found existing" }, person.display_name,
+            person.entity_uuid, serde_json::to_string(&person).map_err(|e| e.to_string())?);
 
         if let Some(project_q) = params.associate_with_project.as_deref() {
             let project = Self::resolve_project(&pool, project_q).await?;
@@ -301,6 +334,38 @@ impl PeopleClient {
             ));
         }
         Ok(vec![Content::text(out)])
+    }
+
+    async fn handle_search_people(&self, arguments: Option<JsonObject>) -> Result<Vec<Content>, String> {
+        let params: SearchPeopleParams = serde_json::from_value(serde_json::Value::Object(arguments.ok_or("Missing arguments")?)).map_err(|e| e.to_string())?;
+        let query = params.query.trim();
+        if query.is_empty() || query.chars().count() > 256 { return Err("Supply a nonempty person query of at most 256 characters".into()); }
+        let pool = self.pool().await?;
+        let mut people = people::list_people(&pool, &PeopleFilter { query: Some(query.into()), ..Default::default() }).await?;
+        let total = people.len();
+        people.truncate(params.limit.unwrap_or(10).clamp(1, 50));
+        // Search is identity-only. Never confuse absent graph data with an
+        // empty profile; get_person performs the authoritative field read.
+        let matches: Vec<_> = people.iter().map(|p| serde_json::json!({
+            "entity_uuid":p.entity_uuid, "display_name":p.display_name, "canonical_id":p.canonical_id,
+        })).collect();
+        Ok(vec![Content::text(serde_json::json!({"people":matches,"total_matches":total,"truncated":total > params.limit.unwrap_or(10).clamp(1,50)}).to_string())])
+    }
+
+    async fn handle_get_person(&self, arguments: Option<JsonObject>) -> Result<Vec<Content>, String> {
+        let params: ReadPersonParams = serde_json::from_value(serde_json::Value::Object(arguments.ok_or("Missing arguments")?)).map_err(|e| e.to_string())?;
+        let pool = self.pool().await?;
+        let brain = get_global_brain();
+        let person = crate::people_profiles::read_person(&pool, brain.as_ref(), &params.entity_uuid).await.map_err(|(_, message)| message)?;
+        Ok(vec![Content::text(serde_json::to_string(&person).map_err(|e| e.to_string())?)])
+    }
+
+    async fn handle_set_person_fields(&self, arguments: Option<JsonObject>) -> Result<Vec<Content>, String> {
+        let params: SetPersonFieldsParams = serde_json::from_value(serde_json::Value::Object(arguments.ok_or("Missing arguments")?)).map_err(|e| e.to_string())?;
+        let pool = self.pool().await?;
+        let brain = get_global_brain();
+        let person = crate::people_profiles::set_manual_fields(&pool, brain.as_ref(), &params.entity_uuid, params.fields).await.map_err(|(_, message)| message)?;
+        Ok(vec![Content::text(serde_json::to_string(&person).map_err(|e| e.to_string())?)])
     }
 
     async fn handle_associate(
@@ -834,6 +899,12 @@ impl PeopleClient {
         let create_schema = serde_json::to_value(schema_for!(CreatePersonParams)).unwrap();
         let associate_schema = serde_json::to_value(schema_for!(AssociatePersonParams)).unwrap();
         vec![
+            Tool::new("search_people".to_string(), "Search the CRM directory before creating a person. Returns identity matches with exact UUIDs and explicit truncation; use get_person for authoritative profile fields; absence from an app preview is not a directory search.".to_string(), serde_json::to_value(schema_for!(SearchPeopleParams)).unwrap().as_object().unwrap().clone())
+                .annotate(ToolAnnotations::from_raw(Some("Search People".into()), Some(true), Some(false), Some(true), Some(false))),
+            Tool::new("get_person".to_string(), "Read one CRM person by exact entity_uuid, including authoritative manual notes. Does not research or contact anyone.".to_string(), serde_json::to_value(schema_for!(ReadPersonParams)).unwrap().as_object().unwrap().clone())
+                .annotate(ToolAnnotations::from_raw(Some("Read Person".into()), Some(true), Some(false), Some(true), Some(false))),
+            Tool::new("set_person_fields".to_string(), "Write only user-supplied or explicitly user-directed CRM fields with manual provenance, by exact entity_uuid. Use for an authorized note/profile edit, subject to the existing tool permission policy. Never insert researched or inferred facts here: use propose_enrichment and await its approval instead.".to_string(), serde_json::to_value(schema_for!(SetPersonFieldsParams)).unwrap().as_object().unwrap().clone())
+                .annotate(ToolAnnotations::from_raw(Some("Edit Person Fields".into()), Some(false), Some(true), Some(true), Some(false))),
             Tool::new(
                 "create_person".to_string(),
                 indoc! {r#"
@@ -1035,6 +1106,9 @@ impl McpClientTrait for PeopleClient {
         _cancel_token: CancellationToken,
     ) -> Result<CallToolResult, Error> {
         let content = match name {
+            "search_people" => self.handle_search_people(arguments).await,
+            "get_person" => self.handle_get_person(arguments).await,
+            "set_person_fields" => self.handle_set_person_fields(arguments).await,
             "create_person" => self.handle_create_person(arguments).await,
             "associate_person_with_project" => self.handle_associate(arguments).await,
             "enrich_person" => self.handle_enrich_person(arguments).await,
@@ -1054,5 +1128,27 @@ impl McpClientTrait for PeopleClient {
 
     fn get_info(&self) -> Option<&InitializeResult> {
         Some(&self.info)
+    }
+}
+
+#[cfg(test)]
+mod profile_tool_tests {
+    use super::*;
+
+    #[test]
+    fn people_profile_tools_expose_targeted_uuid_and_manual_fields_contracts() {
+        let tools = PeopleClient::get_tools();
+        for name in ["search_people", "get_person", "set_person_fields", "create_person"] {
+            assert_eq!(tools.iter().filter(|t| t.name.as_ref() == name).count(), 1);
+        }
+        let write = tools.iter().find(|t| t.name.as_ref() == "set_person_fields").unwrap();
+        assert!(write.input_schema["properties"].get("entity_uuid").is_some());
+        assert!(write.description.as_deref().unwrap().contains("Never insert researched"));
+        let create = tools.iter().find(|t| t.name.as_ref() == "create_person").unwrap();
+        assert!(create.input_schema["properties"].get("fields").is_some());
+        let old: CreatePersonParams = serde_json::from_value(serde_json::json!({"display_name":"Fixture"})).unwrap();
+        assert!(old.fields.is_empty());
+        let proposal = tools.iter().find(|t| t.name.as_ref() == "propose_enrichment").unwrap();
+        assert!(proposal.description.as_deref().unwrap().contains("approves"));
     }
 }

@@ -33,90 +33,9 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
 
-/// Overlay person attributes from the graph (`entity_fields`) onto identity rows,
-/// **replacing** any people-table column values — the graph is the single source
-/// of truth for attributes (Decision A, #255). Read-through in one batched
-/// `entity_fields_for` hop, keyed by each row's immutable `graph_entity_id`.
-///
-/// Attributes are blank where the graph holds nothing (unenriched until slice
-/// 2b/4 write them). The columns remain in the DB as a safety net until the
-/// Step-3 drop, but are never the response source. Logs the read-through latency
-/// for the Decision E (measure-before-cache) ruling.
-///
-/// [`Person::set_attribute`] owns the name→slot mapping, including the
-/// `job_title`→`role` synonym; this function only fixes the *order* fields are
-/// applied in, which is what decides an alias collision.
 pub(crate) async fn overlay_graph_attributes(brain: Option<&SafeBrain>, people: Vec<&mut Person>) {
-    // Decision A: the response reflects the graph only — clear column-sourced
-    // values first so a stale/empty column can never leak through.
-    let mut people = people;
-    for p in people.iter_mut() {
-        p.clear_attributes();
-    }
-
-    let Some(brain) = brain else {
-        return;
-    };
-
-    // Batch the graph read: collect valid EntityIds, remembering which rows map
-    // to each bare-hex id.
-    let mut ids = Vec::new();
-    let mut by_hex: HashMap<String, Vec<usize>> = HashMap::new();
-    for (i, p) in people.iter().enumerate() {
-        if let Some(hex) = p.graph_entity_id.as_deref() {
-            if let Ok(eid) = hex.parse::<spectral::core::entity_id::EntityId>() {
-                by_hex.entry(hex.to_string()).or_default().push(i);
-                ids.push(eid);
-            }
-        }
-    }
-    if ids.is_empty() {
-        return;
-    }
-
-    let n = ids.len();
-    let started = Instant::now();
-    let fields_map = match brain.entity_fields_for(ids).await {
-        Ok(m) => m,
-        Err(e) => {
-            tracing::warn!(
-                target: "permagentd::people_attrs",
-                error = %e,
-                "Graph attribute read failed — attributes blank this request"
-            );
-            return;
-        }
-    };
-    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-    tracing::info!(
-        target: "permagentd::people_attrs",
-        people = n,
-        with_fields = fields_map.len(),
-        elapsed_ms,
-        "Graph attribute read-through (Decision E latency)"
-    );
-
-    for (hex, mut fields) in fields_map {
-        // Apply `Enriched` fields before `Manual` ones so a manual value always
-        // wins. Spectral's store already refuses an `Enriched` write over a
-        // `Manual` value of the *same name*, but an alias collides across names:
-        // `job_title` (enrichable) and `role` (manually editable) are one
-        // attribute, and nothing below the reader can see that. Stable sort, so
-        // fields of equal provenance keep the store's order.
-        fields.sort_by_key(|f| match f.source {
-            spectral::ingest::FieldSource::Manual => 1u8,
-            _ => 0u8,
-        });
-        if let Some(idxs) = by_hex.get(&hex) {
-            for &i in idxs {
-                for f in &fields {
-                    people[i].set_attribute(&f.field_name, f.value.clone());
-                }
-            }
-        }
-    }
+    let _ = permagent::people_profiles::overlay_graph_attributes(brain, people).await;
 }
 
 pub(crate) async fn overlay_meeting_contact(
@@ -192,71 +111,19 @@ pub struct SetFieldsRequest {
     pub fields: HashMap<String, String>,
 }
 
-const MAX_PERSON_FIELD_VALUE_LEN: usize = 2_000;
+#[cfg(test)]
+use permagent::people_profiles::{validate_person_field, MAX_PERSON_FIELD_VALUE_LEN};
 
-/// Person fields whose value is a URL the UI turns into a navigation target.
-const PERSON_LINK_FIELDS: [&str; 5] = [
-    "linkedin",
-    "facebook",
-    "instagram",
-    "personal_site",
-    "photo_url",
-];
-
-fn validate_person_field(name: &str, value: &str) -> Result<(), String> {
-    if !people::PERSON_FIELD_NAMES.contains(&name) {
-        return Err(format!("Unknown person field: {name}"));
-    }
-    if value.chars().count() > MAX_PERSON_FIELD_VALUE_LEN {
-        return Err(format!(
-            "Person field {name} exceeds {MAX_PERSON_FIELD_VALUE_LEN} characters"
-        ));
-    }
-    if value.chars().any(char::is_control) {
-        return Err(format!("Person field {name} contains control characters"));
-    }
-    if name == "email" && !value.is_empty() {
-        let (local, domain) = value
-            .split_once('@')
-            .ok_or_else(|| "Invalid email address".to_string())?;
-        if local.is_empty()
-            || domain.starts_with('.')
-            || domain.ends_with('.')
-            || !domain.contains('.')
-            || value.chars().any(char::is_whitespace)
-        {
-            return Err("Invalid email address".to_string());
-        }
-    }
-    if name == "birthday" && !value.is_empty() {
-        let valid = value.len() == 10
-            && value.as_bytes()[4] == b'-'
-            && value.as_bytes()[7] == b'-'
-            && value
-                .bytes()
-                .enumerate()
-                .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit());
-        if !valid {
-            return Err("Invalid birthday; expected YYYY-MM-DD".to_string());
-        }
-        let month: u8 = value.get(5..7).and_then(|s| s.parse().ok()).unwrap_or(0);
-        let day: u8 = value.get(8..10).and_then(|s| s.parse().ok()).unwrap_or(0);
-        if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-            return Err("Invalid birthday; expected YYYY-MM-DD".to_string());
-        }
-    }
-    // Profile links are rendered as a click target that navigates the in-app
-    // browser, so the scheme is a security boundary, not cosmetics: reject
-    // anything that is not http(s) rather than hand `javascript:` or `file:` to
-    // the webview. Enriched values reaching the same button are checked again
-    // client-side, since they never pass through this handler.
-    if PERSON_LINK_FIELDS.contains(&name) && !value.is_empty() {
-        let lower = value.to_ascii_lowercase();
-        if !(lower.starts_with("https://") || lower.starts_with("http://")) {
-            return Err(format!("Person field {name} must be an http(s) URL"));
-        }
-    }
-    Ok(())
+fn profile_http_error((kind, message): permagent::people_profiles::ProfileError) -> (StatusCode, String) {
+    use permagent::people_profiles::ProfileErrorKind;
+    let status = match kind {
+        ProfileErrorKind::BadRequest => StatusCode::BAD_REQUEST,
+        ProfileErrorKind::NotFound => StatusCode::NOT_FOUND,
+        ProfileErrorKind::Conflict => StatusCode::CONFLICT,
+        ProfileErrorKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        ProfileErrorKind::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (status, message)
 }
 
 /// Set one or more typed person fields with **manual** provenance (slice 2b).
@@ -271,63 +138,12 @@ async fn set_person_fields_handler(
     Path(entity_uuid): Path<String>,
     Json(req): Json<SetFieldsRequest>,
 ) -> Result<Json<Person>, (StatusCode, String)> {
-    if req.fields.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "No fields supplied".to_string()));
-    }
-    // Validate the whole batch before opening the all-or-nothing write.
-    for (name, value) in &req.fields {
-        validate_person_field(name, value).map_err(|message| (StatusCode::BAD_REQUEST, message))?;
-    }
-
-    let pool = state
-        .session_manager()
-        .pool_clone()
-        .await
+    let pool = state.session_manager().pool_clone().await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let mut person = people::get_by_uuid(&pool, &entity_uuid)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
-        .ok_or((StatusCode::NOT_FOUND, "Person not found".to_string()))?;
-
-    let brain = state.brain.as_ref().ok_or((
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Brain unavailable — cannot persist manual fields".to_string(),
-    ))?;
-
-    let hex = person.graph_entity_id.as_deref().ok_or((
-        StatusCode::CONFLICT,
-        "Person has no graph bridge yet — cannot write graph fields".to_string(),
-    ))?;
-    let entity_id: spectral::core::entity_id::EntityId = hex.parse().map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("invalid graph_entity_id: {e:?}"),
-        )
-    })?;
-
-    brain
-        .set_manual_entity_fields(entity_id, req.fields.clone().into_iter().collect())
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    tracing::info!(
-        target: "permagentd::people_attrs",
-        entity_uuid = %entity_uuid,
-        fields = req.fields.len(),
-        "Manual person-field write (FieldSource::Manual)"
-    );
-
-    // Reflect authoritative graph state back (Decision A): clear columns, overlay
-    // the freshly-written `entity_fields`. The response is the graph's truth.
-    overlay_graph_attributes(state.brain.as_ref(), vec![&mut person]).await;
+    let mut person = permagent::people_profiles::set_manual_fields(
+        &pool, state.brain.as_ref(), &entity_uuid, req.fields,
+    ).await.map_err(profile_http_error)?;
     overlay_meeting_contact(&pool, std::slice::from_mut(&mut person)).await;
-    // Same-tab `bumpPeople()` covers the writer; this event refreshes every
-    // other open client (and the phone) without a full reload.
-    permagent::events::emit(permagent::events::person_changed(
-        "",
-        &entity_uuid,
-        "updated",
-    ));
     Ok(Json(person))
 }
 
@@ -787,109 +603,12 @@ async fn create_person_handler(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CreatePersonRequest>,
 ) -> Result<(StatusCode, Json<CreatePersonResponse>), (StatusCode, String)> {
-    let display_name = req.display_name.trim().to_string();
-    if display_name.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "Name is required".to_string()));
-    }
-    if display_name.chars().count() > MAX_PERSON_FIELD_VALUE_LEN {
-        return Err((StatusCode::BAD_REQUEST, "Name is too long".to_string()));
-    }
-    if display_name.chars().any(char::is_control) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "Name contains control characters".to_string(),
-        ));
-    }
-    // Validate the whole field batch before any write, exactly as PATCH does.
-    let fields = req.fields.unwrap_or_default();
-    for (name, value) in &fields {
-        validate_person_field(name, value).map_err(|message| (StatusCode::BAD_REQUEST, message))?;
-    }
-
-    let pool = state
-        .session_manager()
-        .pool_clone()
-        .await
+    let pool = state.session_manager().pool_clone().await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let canonical_id = permagent::identity::canonical::canonicalize_entity_id(
-        permagent::identity::canonical::EntityPrefix::Person,
-        &display_name,
-    )
-    .map_err(|e| (StatusCode::BAD_REQUEST, format!("Unusable name: {e:?}")))?;
-    let graph_hex = permagent::identity::canonical::graph_entity_id_hex("person", &display_name);
-
-    let by_canonical = people::get_by_canonical_id(&pool, &canonical_id)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let by_graph = people::get_by_graph_entity_id(&pool, &graph_hex)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-    // The two keys must not point at different humans.
-    if let (Some(a), Some(b)) = (&by_canonical, &by_graph) {
-        if a.entity_uuid != b.entity_uuid {
-            return Err((
-                StatusCode::CONFLICT,
-                format!(
-                    "\"{display_name}\" matches two different existing people \
-                     ({} and {}) under the two identity keys. Open the existing \
-                     person instead — creating here would write onto the wrong one.",
-                    a.display_name, b.display_name
-                ),
-            ));
-        }
-    }
-    let existing = by_canonical.or(by_graph);
-    let created = existing.is_none();
-
-    let brain = state.brain.clone().ok_or((
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Brain unavailable — a person cannot be created without their graph node".to_string(),
-    ))?;
-
-    let mut person = match existing {
-        Some(p) => p,
-        None => permagent::people_create::create_person(
-            &pool,
-            &brain,
-            &display_name,
-            permagent::people_provenance::Provenance::Runtime,
-        )
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?,
-    };
-
-    if !fields.is_empty() {
-        let hex = person.graph_entity_id.as_deref().ok_or((
-            StatusCode::CONFLICT,
-            "Person has no graph bridge yet — cannot write graph fields".to_string(),
-        ))?;
-        let entity_id: spectral::core::entity_id::EntityId = hex.parse().map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("invalid graph_entity_id: {e:?}"),
-            )
-        })?;
-        brain
-            .set_manual_entity_fields(entity_id, fields.into_iter().collect())
-            .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    }
-
-    overlay_graph_attributes(state.brain.as_ref(), vec![&mut person]).await;
-
-    // `people_create::create_person` emits `person_changed(.., "created")` —
-    // the one create path announces itself, so the Henry `create_person` tool
-    // and the Librarian extraction reach open clients the same way this route
-    // does. Do not re-emit here.
-
-    let status = if created {
-        StatusCode::CREATED
-    } else {
-        StatusCode::OK
-    };
-    Ok((status, Json(CreatePersonResponse { person, created })))
+    let (person, created) = permagent::people_profiles::create_with_fields(
+        &pool, state.brain.as_ref(), &req.display_name, req.fields.unwrap_or_default(),
+    ).await.map_err(profile_http_error)?;
+    Ok((if created { StatusCode::CREATED } else { StatusCode::OK }, Json(CreatePersonResponse { person, created })))
 }
 
 #[derive(Debug, Deserialize)]

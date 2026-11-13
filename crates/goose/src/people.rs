@@ -559,7 +559,7 @@ pub async fn list_people(
         clauses.push("role = ?");
     }
     if filter.query.is_some() {
-        clauses.push("(display_name LIKE ? OR email LIKE ? OR company LIKE ?)");
+        clauses.push("(LOWER(display_name) LIKE LOWER(?) OR LOWER(email) LIKE LOWER(?) OR LOWER(company) LIKE LOWER(?))");
     }
 
     let where_sql = if clauses.is_empty() {
@@ -705,6 +705,22 @@ mod tests {
             .unwrap();
         spectral_schema::init_spectral_db(&pool).await.unwrap();
         pool
+    }
+
+    #[tokio::test]
+    async fn people_profile_search_matches_ascii_case_even_with_sensitive_like() {
+        let pool = fresh_pool().await;
+        sqlx::query("PRAGMA case_sensitive_like = ON").execute(&pool).await.unwrap();
+        let person = upsert_person(&pool, "person:permagent-qa-fixture-20261113", "Permagent Qa Fixture 20261113", &PersonAttrs::default()).await.unwrap();
+        let found = list_people(&pool, &PeopleFilter {
+            query: Some("Permagent QA Fixture 20261113".into()), ..Default::default()
+        }).await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].entity_uuid, person.entity_uuid);
+        let absent = list_people(&pool, &PeopleFilter {
+            query: Some("different person".into()), ..Default::default()
+        }).await.unwrap();
+        assert!(absent.is_empty());
     }
 
     #[tokio::test]
