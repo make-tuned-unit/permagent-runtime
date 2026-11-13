@@ -314,7 +314,10 @@ impl WhisperTranscriber {
             return Ok(String::new());
         }
 
-        let (mel_tensor, actual_content_frames) = self.prepare_audio_input(audio_data)?;
+        let Some((mel_tensor, actual_content_frames)) = self.prepare_audio_input(audio_data)? else {
+            tracing::debug!(audio_bytes = audio_data.len(), "decoded exact digital silence");
+            return Ok(String::new());
+        };
         let (_, _, padded_frames) = mel_tensor.dims3()?;
 
         let content_frames = actual_content_frames.min(padded_frames);
@@ -390,9 +393,12 @@ impl WhisperTranscriber {
         Ok(result)
     }
 
-    fn prepare_audio_input(&self, audio_data: &[u8]) -> Result<(Tensor, usize)> {
+    fn prepare_audio_input(&self, audio_data: &[u8]) -> Result<Option<(Tensor, usize)>> {
         tracing::debug!(audio_bytes = audio_data.len(), "decoding audio to PCM");
         let pcm_data = decode_audio_simple(audio_data)?;
+        if is_exact_digital_silence(&pcm_data) {
+            return Ok(None);
+        }
         let pcm_samples = pcm_data.len();
         tracing::debug!(pcm_samples, "converting PCM to mel spectrogram");
 
@@ -416,7 +422,7 @@ impl WhisperTranscriber {
             &self.device,
         )?;
 
-        Ok((mel_tensor, actual_content_frames))
+        Ok(Some((mel_tensor, actual_content_frames)))
     }
 
     fn process_segment(
@@ -1089,6 +1095,13 @@ fn decode_audio_simple(audio_data: &[u8]) -> Result<Vec<f32>> {
     Ok(resampled)
 }
 
+/// True only when decoded audio contains samples and every decoded sample is
+/// exactly zero. This is a no-inference fast path for digital silence, not a
+/// loudness threshold; quiet speech and low-level noise continue to Whisper.
+fn is_exact_digital_silence(samples: &[f32]) -> bool {
+    !samples.is_empty() && samples.iter().all(|sample| *sample == 0.0)
+}
+
 fn audio_buffer_to_f32(buffer: &AudioBufferRef) -> Vec<f32> {
     let num_channels = buffer.spec().channels.count();
     let num_frames = buffer.frames();
@@ -1329,6 +1342,50 @@ mod tests {
     const AAC_MONO: &[u8] = include_bytes!("testdata/speech_mono_16k_aac.m4a");
     const AAC_STEREO: &[u8] = include_bytes!("testdata/speech_stereo_16k_aac.m4a");
     const ALAC_MONO: &[u8] = include_bytes!("testdata/speech_mono_16k_alac.m4a");
+
+    fn pcm16_mono_wav(samples: &[i16]) -> Vec<u8> {
+        let data_len = (samples.len() * 2) as u32;
+        let mut wav = Vec::with_capacity(44 + data_len as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes()); // PCM fmt chunk size
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&16_000u32.to_le_bytes());
+        wav.extend_from_slice(&32_000u32.to_le_bytes()); // byte rate
+        wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        for sample in samples {
+            wav.extend_from_slice(&sample.to_le_bytes());
+        }
+        wav
+    }
+
+    #[test]
+    fn exact_silence_detection_uses_decoded_samples_without_thresholding() {
+        let silence_wav = pcm16_mono_wav(&vec![0; 4 * 16_000]);
+        let silence = decode_audio_simple(&silence_wav).expect("valid silent WAV should decode");
+        assert_eq!(silence.len(), 4 * 16_000);
+        assert!(is_exact_digital_silence(&silence));
+
+        let mut tiny_signal = vec![0; 4 * 16_000];
+        tiny_signal[32_000] = 1;
+        let non_silence_wav = pcm16_mono_wav(&tiny_signal);
+        let non_silence = decode_audio_simple(&non_silence_wav)
+            .expect("valid WAV with a nonzero sample should decode");
+        assert!(!is_exact_digital_silence(&non_silence));
+        assert!(non_silence.iter().any(|sample| *sample != 0.0));
+    }
+
+    #[test]
+    fn exact_silence_detection_rejects_empty_and_preserves_signed_zero() {
+        assert!(!is_exact_digital_silence(&[]));
+        assert!(is_exact_digital_silence(&[0.0, -0.0, 0.0]));
+        assert!(!is_exact_digital_silence(&[f32::from_bits(1)]));
+    }
 
     /// What the container alone says, before any decoder exists. This is the
     /// exact information the old guard had to work with.
