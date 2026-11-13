@@ -445,6 +445,7 @@ export function useMeetingDictation() {
   /** Identity of the current recording. Bumped by `start`, and the stamp that
    *  keeps one meeting's far-side audio out of the next one's note. */
   const recordingIdRef = useRef(0);
+  const mountedRef = useRef(true);
   // Near-side proof-of-capture: mic chunks that transcribed to actual words.
   // Without it a dead microphone looks exactly like a quiet one for the whole
   // meeting and only announces itself as "No speech was transcribed" at stop —
@@ -741,12 +742,16 @@ export function useMeetingDictation() {
   // Unmounting mid-recording releases the mic AND the far-side helper — it is
   // a separate process and would otherwise record the call with nobody
   // listening. The draft stays, so the words are offered back next mount.
-  useEffect(() => () => {
-    teardownAudio();
-    // Retired unconditionally: a start still awaiting the helper sees the
-    // change and stops it rather than leaving it running.
-    recordingIdRef.current += 1;
-    if (unlistenRef.current.length > 0) void stopSystemAudio(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      teardownAudio();
+      // Retired unconditionally: a start still awaiting the helper sees the
+      // change and stops it rather than leaving it running.
+      recordingIdRef.current += 1;
+      if (unlistenRef.current.length > 0) void stopSystemAudio(false);
+    };
   }, [teardownAudio, stopSystemAudio]);
 
   /** Cut the buffered PCM into a WAV and queue it for serialized local
@@ -864,28 +869,38 @@ export function useMeetingDictation() {
       return;
     }
     const settleCanceledStart = () => {
+      const key = draftKey(startedAt.toISOString());
       const capturedFar = farStashRef.current.recordingId === recordingId ? farStashRef.current.parts : [];
-      const capturedSomething = partsRef.current.some(part => part.length > 0)
-        || capturedFar.some(part => part.length > 0)
-        || userNotesRef.current.trim().length > 0;
-      if (capturedSomething) {
-        try {
-          localStorage.setItem(draftKey(startedAt.toISOString()), JSON.stringify({
+      try {
+        const persisted = parseDraft(localStorage.getItem(key));
+        const nearParts = partsRef.current.some(part => part.length > 0) ? partsRef.current : persisted?.parts ?? partsRef.current;
+        const farParts = capturedFar.some(part => part.length > 0) ? capturedFar : persisted?.farParts ?? capturedFar;
+        const notes = userNotesRef.current || persisted?.userNotes || '';
+        const capturedSomething = nearParts.some(part => part.length > 0)
+          || farParts.some(part => part.length > 0)
+          || notes.trim().length > 0
+          || Boolean(persisted?.body?.length);
+        if (capturedSomething) {
+          localStorage.setItem(key, JSON.stringify({
             projectId: nextTarget.projectId,
             projectName: nextTarget.projectName,
             startedAt: startedAt.toISOString(),
-            parts: partsRef.current,
-            farParts: capturedFar,
-            userNotes: userNotesRef.current,
-            recordingId: meetingIdRef.current,
+            parts: nearParts,
+            farParts,
+            userNotes: notes,
+            recordingId: persisted?.recordingId ?? meetingIdRef.current,
+            ...(persisted?.title ? { title: persisted.title } : {}),
+            ...(persisted?.body ? { body: persisted.body } : {}),
           } satisfies MeetingDraft));
           draftKeptRef.current = true;
-          setRecoveredDrafts(readDrafts());
-        } catch {
+          if (mountedRef.current) setRecoveredDrafts(readDrafts());
+        } else {
+          clearDraft(startedAt.toISOString());
+        }
+      } catch {
+        if (mountedRef.current) {
           setDraftPersistenceError('Captured content from the interrupted start could not be saved on this device. Keep this window open and save what is still available.');
         }
-      } else {
-        clearDraft(startedAt.toISOString());
       }
       targetRef.current = null;
     };

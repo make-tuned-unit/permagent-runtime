@@ -420,8 +420,10 @@ describe('both sides', () => {
     act(() => emit('system_audio_chunk', '/tmp/sysaudio_starting.wav'));
     await settle();
     r.unmount();
-    startSystemAudioGate?.();
-    await pending;
+    await act(async () => {
+      startSystemAudioGate?.();
+      await pending;
+    });
 
     expect(readDrafts()[0]?.farParts).toEqual(['captured before start completed']);
   });
