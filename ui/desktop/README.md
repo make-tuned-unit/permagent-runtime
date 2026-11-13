@@ -37,7 +37,8 @@ API calls to the daemon on `:3001`.
 | `build:ui` | Build command-center to dist/ |
 | `build:daemon` | `cargo build --release --bin permagentd` |
 | `build:sidecar` | Copy daemon binary with arch-specific name |
-| `build:all` | All of the above + `tauri build` |
+| `build` / `build:local` | Build the app bundle, then verify its Mach-O dependency closure and run isolated daemon/CLI version smokes |
+| `build:all` | All of the above + app bundle verification |
 
 ## Architecture
 

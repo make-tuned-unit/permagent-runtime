@@ -91,11 +91,39 @@ install_name_tool -id "@loader_path/$STABLE_ONNX" "$BIN_DIR/$STABLE_ONNX"
 DYLIBS+=("$STABLE_ONNX")
 echo "Dylib staged: $BIN_DIR/$STABLE_ONNX (from $ONNX_REF, $(du -h "$BIN_DIR/$STABLE_ONNX" | cut -f1))"
 
-# --- Fix rpaths on the daemon binary ---
+# --- Fix rpaths and the daemon's ONNX Runtime load command ---
 # In the app bundle, dylibs land in Contents/Frameworks/ (via tauri.conf.json
 # macOS.frameworks). The daemon is in Contents/MacOS/. Standard macOS convention:
-install_name_tool -add_rpath "@executable_path/../Frameworks" "$DST" 2>/dev/null || true
+if ! otool -l "$DST" | grep -Fq "path @executable_path/../Frameworks"; then
+  install_name_tool -add_rpath "@executable_path/../Frameworks" "$DST"
+fi
+if ! otool -l "$DST" | grep -Fq "path @executable_path/../Frameworks"; then
+  echo "ERROR: daemon lacks the Contents/Frameworks runpath" >&2
+  exit 1
+fi
 echo "Added @executable_path/../Frameworks rpath to daemon"
+
+# Dynamic ORT builds can link the daemon directly to a loader-relative library.
+# That reference resolves beside Contents/MacOS/permagentd, while the verified
+# dylib is bundled in Contents/Frameworks. Point every daemon ONNX reference at
+# the runpath above and the stable framework name instead. This is distinct from
+# sherpa below: both packaged dependencies must resolve from their actual bundle
+# locations.
+while IFS= read -r dependency; do
+  [ -n "$dependency" ] || continue
+  if [ "$dependency" != "@rpath/$STABLE_ONNX" ]; then
+    install_name_tool -change "$dependency" "@rpath/$STABLE_ONNX" "$DST"
+    echo "Fixed daemon -> $STABLE_ONNX reference from $dependency to @rpath"
+  fi
+done < <(
+  otool -L "$DST" | awk 'NR > 1 { print $1 }' |
+    grep -E '(^|/)libonnxruntime[^/]*\.dylib$' || true
+)
+if otool -L "$DST" | grep -Eq '@(loader|executable)_path/libonnxruntime[^/]*\.dylib'; then
+  echo "ERROR: daemon still has an unresolved executable-relative ONNX Runtime dependency:" >&2
+  otool -L "$DST" | grep -E 'libonnxruntime[^[:space:]]*\.dylib' >&2
+  exit 1
+fi
 
 # Point sherpa-onnx at the staged copy. Both dylibs sit in Contents/Frameworks/,
 # so @loader_path resolves there regardless of rpath.
