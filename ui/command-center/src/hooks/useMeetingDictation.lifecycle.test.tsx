@@ -105,6 +105,7 @@ let invokeLog: string[] = [];
 let flushOnStop: string[] = [];
 let failStartSystemAudio = false;
 let startSystemAudioGate: (() => void) | null = null;
+let startSystemAudioEntered: (() => void) | null = null;
 /** What `stop_system_audio` RETURNS: the newer native lists unread chunk
  *  paths; `undefined` models an older native that returns nothing. Consumed
  *  by the next stop. */
@@ -139,7 +140,7 @@ beforeEach(() => {
   localStorage.clear();
   tracks = []; proc = null; contexts = []; failAudioContext = false;
   contextInitiallySuspended = false; resumeAudioContext = vi.fn(async () => {});
-  handlers = {}; invokeLog = []; flushOnStop = []; failStartSystemAudio = false; startSystemAudioGate = null; stopReturns = []; helperAvailable = true;
+  handlers = {}; invokeLog = []; flushOnStop = []; failStartSystemAudio = false; startSystemAudioGate = null; startSystemAudioEntered = null; stopReturns = []; helperAvailable = true;
   runningApps = [{ bundleId: 'ai.permagent.record-practice-20261007', name: 'Record Practice' }];
   micTexts = []; farTexts.clear();
 
@@ -168,7 +169,10 @@ beforeEach(() => {
       return runningApps;
     }
     if (cmd === 'start_system_audio' && failStartSystemAudio) throw new Error('helper missing');
-    if (cmd === 'start_system_audio' && startSystemAudioGate) await new Promise<void>(resolve => { startSystemAudioGate = resolve; });
+    if (cmd === 'start_system_audio' && startSystemAudioGate) {
+      startSystemAudioEntered?.();
+      await new Promise<void>(resolve => { startSystemAudioGate = resolve; });
+    }
     if (cmd === 'stop_system_audio') {
       flushOnStop.splice(0).forEach(p => emit('system_audio_chunk', p));
       return stopReturns.shift();
@@ -412,8 +416,13 @@ describe('both sides', () => {
     act(() => r.h.setSystemAudio(true));
     startSystemAudioGate = () => {};
     let pending!: Promise<void>;
-    act(() => { pending = r.h.start(PROJECT_A); });
-    await new Promise(resolve => setTimeout(resolve, 0));
+    let entered!: () => void;
+    const startEntered = new Promise<void>(resolve => { entered = resolve; });
+    startSystemAudioEntered = entered;
+    await act(async () => {
+      pending = r.h.start(PROJECT_A);
+      await startEntered;
+    });
     expect(invokeLog).toContain('start_system_audio');
 
     farTexts.set('/tmp/sysaudio_starting.wav', 'captured before start completed');
