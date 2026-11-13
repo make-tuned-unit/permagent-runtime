@@ -2233,8 +2233,11 @@ impl ExtensionManager {
         }
 
         let mut plan = crate::agents::tool_tiering::plan_for(
-            session_id, self, &crate::agents::tool_tiering::TierConfig::from_global(),
-        ).await;
+            session_id,
+            self,
+            &crate::agents::tool_tiering::TierConfig::from_global(),
+        )
+        .await;
         if !crate::agents::tool_tiering::is_active(session_id) {
             plan.allowlist = vec![crate::agents::tool_tiering::ALL_TOOLS_PATTERN.to_string()];
         }

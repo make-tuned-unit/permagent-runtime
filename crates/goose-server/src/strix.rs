@@ -52,7 +52,11 @@ fn scan_target() -> String {
     strix::docker_ssh_target().unwrap_or_else(|| "local".to_string())
 }
 
-fn service_status_for(enabled: bool, target: &str, check: Option<PreflightStatus>) -> serde_json::Value {
+fn service_status_for(
+    enabled: bool,
+    target: &str,
+    check: Option<PreflightStatus>,
+) -> serde_json::Value {
     let check = check.filter(|check| check.target == target);
     serde_json::json!({
         "kind": "scheduled_scan_service",
@@ -69,7 +73,10 @@ fn service_status_for(enabled: bool, target: &str, check: Option<PreflightStatus
 }
 
 pub fn service_status() -> serde_json::Value {
-    let check = LAST_PREFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let check = LAST_PREFLIGHT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     service_status_for(strix::is_enabled(), &scan_target(), check)
 }
 
@@ -89,7 +96,10 @@ pub async fn probe_dependencies() -> PreflightStatus {
     check
 }
 
-async fn resolve_recovered_preflight_briefings(pool: &Pool<Sqlite>, before: &str) -> Result<u64, String> {
+async fn resolve_recovered_preflight_briefings(
+    pool: &Pool<Sqlite>,
+    before: &str,
+) -> Result<u64, String> {
     // Keep historical records; acknowledge only this service's old dependency
     // failure notices, never findings or a newer concurrently filed failure.
     sqlx::query("UPDATE agent_briefings SET acknowledged_at=? WHERE acknowledged_at IS NULL AND from_agent=? AND kind='preflight_failed' AND julianday(created_at)<=julianday(?)")
@@ -2707,34 +2717,82 @@ Some progress line
         assert!(unknown["dependency_preflight"].is_null());
         assert_eq!(unknown["goal_worker_pending_is_scan_health"], false);
         assert_eq!(unknown["manual_project_rescan_supported"], true);
-        let check = PreflightStatus { checked_at: "2026-11-13T02:00:00Z".into(),
-            target: "remote".into(), dependencies_ready: true, error: None };
+        let check = PreflightStatus {
+            checked_at: "2026-11-13T02:00:00Z".into(),
+            target: "remote".into(),
+            dependencies_ready: true,
+            error: None,
+        };
         let ready = service_status_for(true, "remote", Some(check.clone()));
-        assert_eq!(ready["dependency_preflight"]["checked_at"], check.checked_at);
+        assert_eq!(
+            ready["dependency_preflight"]["checked_at"],
+            check.checked_at
+        );
         assert_eq!(ready["preflight_is_completed_scan"], false);
         assert_eq!(ready["scanner_uses_paid_model"], true);
-        assert!(service_status_for(true, "other-host", Some(check))["dependency_preflight"].is_null());
+        assert!(
+            service_status_for(true, "other-host", Some(check))["dependency_preflight"].is_null()
+        );
     }
 
     #[tokio::test]
     async fn guard_recovery_resolves_only_older_own_dependency_failures() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1)
-            .connect("sqlite::memory:").await.unwrap();
-        permagent::session::spectral_schema::apply_briefings_schema(&pool).await.unwrap();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        permagent::session::spectral_schema::apply_briefings_schema(&pool)
+            .await
+            .unwrap();
         for (id, agent, kind, at) in [
-            ("old", strix::STRIX_FEATURE_ID, "preflight_failed", "2026-11-13T01:00:00Z"),
-            ("new", strix::STRIX_FEATURE_ID, "preflight_failed", "2026-11-13T03:00:00Z"),
-            ("finding", strix::STRIX_FEATURE_ID, "scan_failed", "2026-11-13T01:00:00Z"),
-            ("other", "other-agent", "preflight_failed", "2026-11-13T01:00:00Z"),
+            (
+                "old",
+                strix::STRIX_FEATURE_ID,
+                "preflight_failed",
+                "2026-11-13T01:00:00Z",
+            ),
+            (
+                "new",
+                strix::STRIX_FEATURE_ID,
+                "preflight_failed",
+                "2026-11-13T03:00:00Z",
+            ),
+            (
+                "finding",
+                strix::STRIX_FEATURE_ID,
+                "scan_failed",
+                "2026-11-13T01:00:00Z",
+            ),
+            (
+                "other",
+                "other-agent",
+                "preflight_failed",
+                "2026-11-13T01:00:00Z",
+            ),
         ] {
             sqlx::query("INSERT INTO agent_briefings(id,from_agent,kind,severity,summary,created_at) VALUES(?,?,?,'action_required','fixture',?)")
                 .bind(id).bind(agent).bind(kind).bind(at).execute(&pool).await.unwrap();
         }
-        assert_eq!(resolve_recovered_preflight_briefings(&pool, "2026-11-13T02:00:00+00:00").await.unwrap(), 1);
-        let remaining: Vec<String> = sqlx::query_scalar("SELECT id FROM agent_briefings WHERE acknowledged_at IS NULL ORDER BY id")
-            .fetch_all(&pool).await.unwrap();
+        assert_eq!(
+            resolve_recovered_preflight_briefings(&pool, "2026-11-13T02:00:00+00:00")
+                .await
+                .unwrap(),
+            1
+        );
+        let remaining: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM agent_briefings WHERE acknowledged_at IS NULL ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
         assert_eq!(remaining, vec!["finding", "new", "other"]);
-        assert_eq!(resolve_recovered_preflight_briefings(&pool, "2026-11-13T02:00:00Z").await.unwrap(), 0);
+        assert_eq!(
+            resolve_recovered_preflight_briefings(&pool, "2026-11-13T02:00:00Z")
+                .await
+                .unwrap(),
+            0
+        );
     }
 
     /// Preflight failure files ONE briefing, not one per 15-minute tick — and

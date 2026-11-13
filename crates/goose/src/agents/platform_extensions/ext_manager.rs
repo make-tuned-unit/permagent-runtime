@@ -368,7 +368,9 @@ impl ExtensionManagerClient {
         if tiering::is_active(session_id) {
             tiering::enable_for_session(session_id, result.enabled.iter().cloned());
         }
-        Ok(vec![Content::text(tiering::render_enable_result(&result, &all))])
+        Ok(vec![Content::text(tiering::render_enable_result(
+            &result, &all,
+        ))])
     }
 
     async fn handle_list_resources(
@@ -1232,11 +1234,29 @@ mod tests {
     #[test]
     fn discovery_descriptions_use_callable_manager_names() {
         let tools = ExtensionManagerClient::all_possible_tools();
-        let find = tools.iter().find(|tool| tool.name.as_ref() == FIND_TOOLS_TOOL_NAME).unwrap();
-        let enable = tools.iter().find(|tool| tool.name.as_ref() == ENABLE_TOOLS_TOOL_NAME).unwrap();
-        assert!(find.description.as_deref().unwrap().contains("extensionmanager__enable_tools"));
-        assert!(find.description.as_deref().unwrap().contains("already available"));
-        assert!(enable.description.as_deref().unwrap().contains("extensionmanager__find_tools"));
+        let find = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == FIND_TOOLS_TOOL_NAME)
+            .unwrap();
+        let enable = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == ENABLE_TOOLS_TOOL_NAME)
+            .unwrap();
+        assert!(find
+            .description
+            .as_deref()
+            .unwrap()
+            .contains("extensionmanager__enable_tools"));
+        assert!(find
+            .description
+            .as_deref()
+            .unwrap()
+            .contains("already available"));
+        assert!(enable
+            .description
+            .as_deref()
+            .unwrap()
+            .contains("extensionmanager__find_tools"));
         assert!(enable.input_schema.contains_key("properties"));
     }
 

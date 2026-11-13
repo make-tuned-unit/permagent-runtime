@@ -16690,8 +16690,11 @@ impl OrchestratorClient {
         arguments: Option<JsonObject>,
     ) -> Result<CallToolResult, String> {
         self.handle_escalate_with_sink(
-            session_id, arguments, crate::decision_inbox::escalate::global_decision_sink(),
-        ).await
+            session_id,
+            arguments,
+            crate::decision_inbox::escalate::global_decision_sink(),
+        )
+        .await
     }
 
     async fn handle_escalate_with_sink(
@@ -82644,13 +82647,25 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     async fn escalation_intent_no_action_never_reaches_sink_but_real_blockers_do() {
         use crate::decision_inbox::escalate::{DecisionKind, InMemoryDecisionSink};
         let tmp = tempfile::tempdir().unwrap();
-        let sm = Arc::new(crate::session::SessionManager::new(tmp.path().to_path_buf()));
+        let sm = Arc::new(crate::session::SessionManager::new(
+            tmp.path().to_path_buf(),
+        ));
         let client = OrchestratorClient::new(PlatformExtensionContext {
-            extension_manager: None, session_manager: sm, session: None,
-        }).unwrap();
+            extension_manager: None,
+            session_manager: sm,
+            session: None,
+        })
+        .unwrap();
         let sink = Arc::new(InMemoryDecisionSink::default());
         let no_action = serde_json::json!({"intent":"no_action"});
-        let result = client.handle_escalate_with_sink("intent-fixture", Some(no_action.as_object().unwrap().clone()), sink.clone()).await.unwrap();
+        let result = client
+            .handle_escalate_with_sink(
+                "intent-fixture",
+                Some(no_action.as_object().unwrap().clone()),
+                sink.clone(),
+            )
+            .await
+            .unwrap();
         assert_ne!(result.is_error, Some(true));
         assert!(sink.recorded().is_empty());
         let genuine = serde_json::json!({
@@ -82658,29 +82673,56 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             "specific_ask":"Confirm the intended destination", "why_blocked":"The requested destination was not specified; cannot choose on the user's behalf.",
             "resume":"auto"
         });
-        client.handle_escalate_with_sink("intent-fixture", Some(genuine.as_object().unwrap().clone()), sink.clone()).await.unwrap();
+        client
+            .handle_escalate_with_sink(
+                "intent-fixture",
+                Some(genuine.as_object().unwrap().clone()),
+                sink.clone(),
+            )
+            .await
+            .unwrap();
         assert_eq!(sink.recorded().len(), 1);
         assert_ne!(sink.recorded()[0].1.kind, DecisionKind::Malformed);
         let malformed = serde_json::json!({"intent":"request_human_action", "why_blocked":"Genuine blocker with an incomplete envelope"});
-        client.handle_escalate_with_sink("intent-fixture", Some(malformed.as_object().unwrap().clone()), sink.clone()).await.unwrap();
+        client
+            .handle_escalate_with_sink(
+                "intent-fixture",
+                Some(malformed.as_object().unwrap().clone()),
+                sink.clone(),
+            )
+            .await
+            .unwrap();
         assert_eq!(sink.recorded().len(), 2);
         assert_eq!(sink.recorded()[1].1.kind, DecisionKind::Malformed);
         let mut legacy = genuine.as_object().unwrap().clone();
         legacy.remove("intent");
-        client.handle_escalate_with_sink("intent-fixture", Some(legacy), sink.clone()).await.unwrap();
+        client
+            .handle_escalate_with_sink("intent-fixture", Some(legacy), sink.clone())
+            .await
+            .unwrap();
         assert_eq!(sink.recorded().len(), 3);
         assert_ne!(sink.recorded()[2].1.kind, DecisionKind::Malformed);
         let mut unknown_intent = genuine.as_object().unwrap().clone();
         unknown_intent.insert("intent".into(), serde_json::json!("unrecognized"));
-        client.handle_escalate_with_sink("intent-fixture", Some(unknown_intent), sink.clone()).await.unwrap();
-        assert_eq!(sink.recorded().len(), 4, "unknown intent cannot suppress a real blocker");
+        client
+            .handle_escalate_with_sink("intent-fixture", Some(unknown_intent), sink.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            sink.recorded().len(),
+            4,
+            "unknown intent cannot suppress a real blocker"
+        );
     }
 
     #[test]
     fn escalation_intent_schema_requires_choice_without_fabricating_action_fields() {
         let obj = escalation_submission_schema();
         assert_eq!(obj["required"], serde_json::json!(["intent"]));
-        assert_eq!(obj["properties"]["intent"]["enum"], serde_json::json!(["request_human_action", "no_action"]));
+        assert_eq!(
+            obj["properties"]["intent"]["enum"],
+            serde_json::json!(["request_human_action", "no_action"])
+        );
         assert!(obj["properties"].get("specific_ask").is_some());
         assert!(!obj.contains_key("oneOf") && !obj.contains_key("anyOf"));
     }

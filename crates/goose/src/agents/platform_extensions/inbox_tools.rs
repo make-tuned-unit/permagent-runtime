@@ -720,16 +720,25 @@ mod tests {
         let items = many(113);
         let mut seen = std::collections::HashSet::new();
         for (after, expected) in [(None, 50), (Some("d49"), 50), (Some("d99"), 13)] {
-            let text = render_open_decisions(&items, &ListDecisionsParams {
-                limit: Some(50),
-                after_id: after.map(str::to_string),
-                ..Default::default()
-            });
-            let ids: Vec<_> = text.lines().filter_map(|line| {
-                line.strip_prefix("- id: ").and_then(|rest| rest.split_whitespace().next())
-            }).collect();
+            let text = render_open_decisions(
+                &items,
+                &ListDecisionsParams {
+                    limit: Some(50),
+                    after_id: after.map(str::to_string),
+                    ..Default::default()
+                },
+            );
+            let ids: Vec<_> = text
+                .lines()
+                .filter_map(|line| {
+                    line.strip_prefix("- id: ")
+                        .and_then(|rest| rest.split_whitespace().next())
+                })
+                .collect();
             assert_eq!(ids.len(), expected);
-            for id in ids { assert!(seen.insert(id.to_string()), "duplicate {id}"); }
+            for id in ids {
+                assert!(seen.insert(id.to_string()), "duplicate {id}");
+            }
         }
         assert_eq!(seen.len(), 113);
         assert!(seen.contains("d112"));
@@ -749,20 +758,26 @@ mod tests {
         assert!(text.contains("- id: d07 "));
         assert!(!text.contains("- id: d03 "));
         assert!(text.contains("after_id=\"d07\""));
-        let missing = render_open_decisions(&items, &ListDecisionsParams {
-            after_id: Some("resolved-or-wrong-filter".to_string()),
-            ..params
-        });
+        let missing = render_open_decisions(
+            &items,
+            &ListDecisionsParams {
+                after_id: Some("resolved-or-wrong-filter".to_string()),
+                ..params
+            },
+        );
         assert!(missing.contains("Restart without after_id"));
         assert!(!missing.contains("- id: "));
     }
 
     #[test]
     fn listing_last_cursor_reports_end_without_repeating_items() {
-        let text = render_open_decisions(&many(3), &ListDecisionsParams {
-            after_id: Some("d02".to_string()),
-            ..Default::default()
-        });
+        let text = render_open_decisions(
+            &many(3),
+            &ListDecisionsParams {
+                after_id: Some("d02".to_string()),
+                ..Default::default()
+            },
+        );
         assert!(text.contains("End of this open-inbox inventory"));
         assert!(!text.contains("- id: "));
         assert!(!text.contains("more not shown"));
