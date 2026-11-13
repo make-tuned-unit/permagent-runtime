@@ -23,7 +23,7 @@ import { useCommandCenter } from '../../lib/store';
 import { setTheme } from '../../styles/tokens';
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root; let host: HTMLDivElement;
-beforeEach(() => { mockDictation.state = 'recording'; mockDictation.stopRequested = false; mockDictation.systemAudioError = null; mockDictation.liveTranscript = ''; mockDictation.pendingTranscriptions = 0; localStorage.clear(); localStorage.setItem('permagent-reduce-motion', 'true'); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
+beforeEach(() => { mockDictation.state = 'recording'; mockDictation.stopRequested = false; mockDictation.systemAudioError = null; mockDictation.liveTranscript = ''; mockDictation.pendingTranscriptions = 0; localStorage.clear(); localStorage.setItem('permagent-reduce-motion', 'true'); act(() => useCommandCenter.setState({ chatDockOpen: false })); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
 afterEach(() => { act(() => root.unmount()); host.remove(); act(() => setTheme('dark')); });
 for (const [width, height] of [[1280, 800], [1024, 640]]) for (const theme of ['dark', 'silver'] as const) for (const docked of [false, true]) {
   it(`DOM recorder ${width}x${height} ${theme} dock-${docked ? 'open' : 'closed'}`, async () => {
@@ -42,14 +42,14 @@ it('shows a paused transcript with honest channel labels and a processing status
   mockDictation.liveTranscript = '**Others (system audio):** We will send the agenda.\n\n**You (microphone):** I will share it.';
   mockDictation.pendingTranscriptions = 1;
   await act(async () => root.render(<MeetingRecorder open />));
-  expect(host.textContent).toContain('Paused at 0:12');
-  expect(host.textContent).toContain('Resume recording');
-  expect(host.textContent).toContain('Stop & save');
-  expect(host.textContent).toContain('Completed transcript chunks');
-  expect(host.textContent).toContain('Others (system audio): We will send the agenda.');
-  expect(host.textContent).toContain('You (microphone): I will share it.');
-  expect(host.textContent).toContain('Transcribing captured audio locally…');
-  expect(host.textContent).not.toContain('Speaker 1');
+  expect(document.body.textContent).toContain('Paused at 0:12');
+  expect(document.body.textContent).toContain('Resume recording');
+  expect(document.body.textContent).toContain('Stop & save');
+  expect(document.body.textContent).toContain('Completed transcript chunks');
+  expect(document.body.textContent).toContain('Others (system audio): We will send the agenda.');
+  expect(document.body.textContent).toContain('You (microphone): I will share it.');
+  expect(document.body.textContent).toContain('Transcribing captured audio locally…');
+  expect(document.body.textContent).not.toContain('Speaker 1');
 });
 
 it.each([
@@ -60,7 +60,7 @@ it.each([
 ] as const)('renders the %s meeting lifecycle status honestly', async (state, status) => {
   mockDictation.state = state;
   await act(async () => root.render(<MeetingRecorder open />));
-  expect(host.textContent).toContain(status);
+  expect(document.body.textContent).toContain(status);
 });
 
 it('does not claim capture stopped after a failed native shutdown', async () => {
@@ -68,9 +68,9 @@ it('does not claim capture stopped after a failed native shutdown', async () => 
   mockDictation.systemAudioError = 'System audio capture is still unconfirmed: shutdown failed';
   mockDictation.stopRequested = true;
   await act(async () => root.render(<MeetingRecorder open />));
-  expect(host.textContent).toContain('Capture stop unconfirmed');
-  expect(host.textContent).toContain('System audio may still be capturing.');
-  expect(host.textContent).toContain('Retry stop & save');
-  expect(host.textContent).not.toContain('Confirm shutdown & resume');
-  expect(host.textContent).not.toContain('Paused at');
+  expect(document.body.textContent).toContain('Capture stop unconfirmed');
+  expect(document.body.textContent).toContain('System audio may still be capturing.');
+  expect(document.body.textContent).toContain('Retry stop & save');
+  expect(document.body.textContent).not.toContain('Confirm shutdown & resume');
+  expect(document.body.textContent).not.toContain('Paused at');
 });

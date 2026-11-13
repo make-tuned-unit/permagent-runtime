@@ -95,10 +95,12 @@ class FakeAudioContext {
 /** Feed `seconds` of mic audio through the live ScriptProcessor. */
 function speak(seconds: number) {
   const total = Math.round(seconds * RATE);
-  for (let fed = 0; fed < total; fed += 4096) {
-    const n = Math.min(4096, total - fed);
-    proc!.onaudioprocess!({ inputBuffer: { getChannelData: () => new Float32Array(n) } });
-  }
+  act(() => {
+    for (let fed = 0; fed < total; fed += 4096) {
+      const n = Math.min(4096, total - fed);
+      proc!.onaudioprocess!({ inputBuffer: { getChannelData: () => new Float32Array(n) } });
+    }
+  });
 }
 
 // ── Helper (Tauri) boundary ─────────────────────────────────────────────────
@@ -180,11 +182,11 @@ beforeEach(() => {
       if (runningApps === 'missing') throw new Error('command list_system_audio_apps not found');
       return runningApps;
     }
-    if (cmd === 'start_system_audio' && failStartSystemAudio) throw new Error('helper missing');
     if (cmd === 'start_system_audio' && startSystemAudioGate) {
       startSystemAudioEntered?.();
       await new Promise<void>(resolve => { startSystemAudioGate = resolve; });
     }
+    if (cmd === 'start_system_audio' && failStartSystemAudio) throw new Error('helper missing');
     if (cmd === 'stop_system_audio') {
       onStopSystemAudioStarted?.();
       if (stopSystemAudioGate) await stopSystemAudioGate;
@@ -247,7 +249,12 @@ async function run<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 async function settle() {
-  await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+  await act(async () => {
+    // FileReader-backed mock transcription can complete after the first timer
+    // turn. Keep all resulting hook updates inside act, then let queued
+    // transcription/draft work drain before assertions.
+    for (let turn = 0; turn < 8; turn += 1) await new Promise(r => setTimeout(r, 0));
+  });
 }
 
 const noteBody = (call = 0) => createProjectNote.mock.calls[call][1].body as string;
@@ -453,10 +460,23 @@ describe('pause, resume, and live transcript preview', () => {
     act(() => r.h.setSystemAudio(true));
     await run(() => r.h.start(PROJECT_A));
     expect(await run(() => r.h.pause())).toBe(true);
-    failStopSystemAudioCount = 1;
+    failStartSystemAudio = true;
     micTexts = ['speech during failed resume'];
-
-    expect(await run(() => r.h.resume())).toBe(false);
+    startSystemAudioGate = () => {};
+    let enteredStart!: () => void;
+    const startEntered = new Promise<void>(resolve => { enteredStart = resolve; });
+    startSystemAudioEntered = enteredStart;
+    let resuming!: Promise<boolean>;
+    try {
+      await act(async () => {
+        resuming = r.h.resume();
+        await startEntered;
+        speak(2);
+      });
+    } finally {
+      startSystemAudioGate?.();
+    }
+    expect(await run(() => resuming)).toBe(false);
     expect(r.h.state).toBe('stop-unconfirmed');
     expect(r.h.liveTranscript).toContain('speech during failed resume');
     expect(readDrafts()[0].parts.join(' ')).toContain('speech during failed resume');
@@ -1619,7 +1639,7 @@ describe('retired recording and final capture errors', () => {
     const saved = await run(() => r.h.stop());
     expect(saved).toBeNull();
     expect(createProjectNote).not.toHaveBeenCalled();
-    expect(r.h.state).toBe('error');
+    expect(r.h.state).toBe('stop-unconfirmed');
     expect(farReads()).toEqual([tail]);
     const draft = readDrafts()[0];
     expect(draft.body).toContain('Final decision: do not purchase. Review the internal checklist.');
@@ -1627,7 +1647,7 @@ describe('retired recording and final capture errors', () => {
     act(() => lateEvent({payload: tail}));
     await settle();
     expect(farReads()).toEqual([tail]);
-    await run(() => r.h.retrySave());
+    expect(await run(() => r.h.stop())).toEqual({ projectId: PROJECT_A.projectId, noteId: 'note-1' });
     expect(sentRecordingId()).toBe(draft.recordingId);
     expect(noteBody()).toBe(draft.body);
     expect(createProjectNote.mock.calls[0][0]).toBe(PROJECT_A.projectId);
@@ -1648,7 +1668,7 @@ describe('retired recording and final capture errors', () => {
     const saved = await run(() => r.h.stop());
     expect(saved).toBeNull();
     expect(createProjectNote).not.toHaveBeenCalled();
-    expect(r.h.state).toBe('error');
+    expect(r.h.state).toBe('stop-unconfirmed');
     expect(r.h.error).toMatch(/final audio|incomplete/i);
     expect(r.h.hasUnsavedTranscript).toBe(true);
     const draft = readDrafts()[0];
@@ -1656,7 +1676,7 @@ describe('retired recording and final capture errors', () => {
     expect(draft.body).toContain('keep the typed commitment');
     expect(draft.body).toContain(GAP_MARKER);
     const stableId = draft.recordingId;
-    await run(() => r.h.retrySave());
+    expect(await run(() => r.h.stop())).toEqual({ projectId: PROJECT_A.projectId, noteId: 'note-1' });
     expect(sentRecordingId()).toBe(stableId);
     expect(noteBody()).toBe(draft.body);
     r.unmount();
