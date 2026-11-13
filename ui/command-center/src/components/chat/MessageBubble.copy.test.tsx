@@ -13,6 +13,7 @@ import { act } from 'react-dom/test-utils';
 const { commandState } = vi.hoisted(() => ({
   commandState: { agentName: 'Henry', _streamingMessageId: null as string | null },
 }));
+const { committedContents } = vi.hoisted(() => ({ committedContents: [] as string[] }));
 
 vi.mock('../../lib/store', () => {
   const state = commandState;
@@ -22,7 +23,15 @@ vi.mock('../../lib/store', () => {
   );
   return { useCommandCenter, recordStreamVisibleContent: vi.fn() };
 });
-vi.mock('./MessageRenderer', () => ({ MessageRenderer: ({ message }: { message: { content: string } }) => <div data-testid="rendered-content">{message.content}</div> }));
+vi.mock('./MessageRenderer', async () => {
+  const react = await vi.importActual<typeof import('react')>('react');
+  return {
+    MessageRenderer: ({ message }: { message: { content: string } }) => {
+      react.useLayoutEffect(() => { committedContents.push(message.content); }, [message.content]);
+      return <div data-testid="rendered-content">{message.content}</div>;
+    },
+  };
+});
 vi.mock('../awareness/CitationMarker', () => ({ CitationMarker: () => null }));
 
 import { MessageBubble } from './MessageBubble';
@@ -47,6 +56,7 @@ const msg = (over: Record<string, unknown>) => ({
 
 beforeEach(() => {
   commandState._streamingMessageId = null;
+  committedContents.length = 0;
   writeText = vi.fn().mockResolvedValue(undefined);
   setClipboard({ writeText });
   container = document.createElement('div');
@@ -140,7 +150,10 @@ describe('live answer pacing', () => {
     // the same row into authoritative, non-streaming content with zero chars
     // already shown; that transition must start (not cancel) the pacing timer.
     commandState._streamingMessageId = null;
+    committedContents.length = 0;
     await render(msg({ content: body, paceInitialVisibleChars: 0 }));
+    expect(committedContents[0]).toBe('');
+    expect(committedContents).not.toContain(body);
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     expect(content().length).toBe(40);
     expect(content().length).toBeLessThan(body.length);

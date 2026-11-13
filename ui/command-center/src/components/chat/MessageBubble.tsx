@@ -102,7 +102,13 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
   };
   // When the reasoning row mounted before the first answer delta, hide that
   // delta in this render already; waiting for the effect would flash it once.
-  const renderPaced = !bypassRef.current && (paced || (isLiveStream && points.length > 0));
+  // Apply the hint in render as well as the effect below. A Finish can replace
+  // an empty streaming placeholder with authoritative text while reusing this
+  // component; waiting for the effect would commit the full answer once, then
+  // shrink it back to the paced prefix (a visible flash).
+  const renderPaced = !bypassRef.current && (
+    paced || (isLiveStream && points.length > 0) || (hasPaceHint && initialVisible < points.length)
+  );
   const shownContent = renderPaced ? points.slice(0, revealed).join('') : message.content;
 
   // Keep the live display progress available to the Finish reconciliation
