@@ -788,6 +788,11 @@ export function useMeetingDictation() {
 
   const start = useCallback(async (nextTarget: MeetingTarget) => {
     if (state === 'recording' || state === 'finishing' || startingRef.current || savingRef.current || stoppingRef.current) return;
+    if (unsavedRef.current) {
+      setError('This meeting still has an unsaved transcript. Retry the save, download its transcript, or explicitly discard it before starting another recording.');
+      setState('error');
+      return;
+    }
     const existingDrafts = readDrafts();
     setRecoveredDrafts(existingDrafts);
     if (existingDrafts.length >= MAX_DRAFTS) {
@@ -812,12 +817,6 @@ export function useMeetingDictation() {
     }
     startingRef.current = true;
     draftKeptRef.current = false;
-    // A failed save left a transcript in hand. Starting over drops it from the
-    // live panel, but its draft is still stashed — put it on the recovery card
-    // now instead of hiding it until the next launch.
-    if (unsavedRef.current) {
-      setRecoveredDrafts(readDrafts());
-    }
     setError(null);
     setFailedChunks(0);
     setElapsedSeconds(0);
@@ -864,6 +863,14 @@ export function useMeetingDictation() {
       startingRef.current = false;
       return;
     }
+    const settleCanceledStart = () => {
+      const capturedSomething = partsRef.current.some(part => part.length > 0)
+        || liveFarParts().some(part => part.length > 0)
+        || userNotesRef.current.trim().length > 0;
+      if (capturedSomething) stashDraft();
+      else clearDraft(startedAt.toISOString());
+      targetRef.current = null;
+    };
     // The microphone comes FIRST. Starting the far-side helper before it meant
     // a refused mic left the helper recording the call with no recording to
     // belong to — and every chunk it delivered stashed a draft under the
@@ -879,10 +886,9 @@ export function useMeetingDictation() {
     // else under its name, and never quietly widen to all system audio.
     if (app) {
       const running = await listSystemAudioApps();
-      if (recordingIdRef.current !== recordingId) { clearDraft(startedAt.toISOString()); targetRef.current = null; startingRef.current = false; return; }
+      if (recordingIdRef.current !== recordingId) { settleCanceledStart(); startingRef.current = false; return; }
       if (appAvailability(app, running) !== 'available') {
-        clearDraft(startedAt.toISOString());
-        targetRef.current = null;
+        settleCanceledStart();
         recordingIdRef.current += 1;
         setTarget(null);
         setError(unavailableAppMessage(app, running));
@@ -892,10 +898,9 @@ export function useMeetingDictation() {
       }
     }
     const helperAvailable = micWanted || await probeSystemAudio();
-    if (recordingIdRef.current !== recordingId) { clearDraft(startedAt.toISOString()); targetRef.current = null; startingRef.current = false; return; }
+    if (recordingIdRef.current !== recordingId) { settleCanceledStart(); startingRef.current = false; return; }
     if (!helperAvailable) {
-      clearDraft(startedAt.toISOString());
-      targetRef.current = null;
+      settleCanceledStart();
       recordingIdRef.current += 1;
       setTarget(null);
       setError("System audio capture isn't available in this build, so there is nothing to record. Turn on “Record my microphone”, or use a build that includes the capture helper.");
@@ -909,8 +914,7 @@ export function useMeetingDictation() {
       // stream before assigning refs or creating any AudioContext/timer/draft.
       if (recordingIdRef.current !== recordingId) {
         stream.getTracks().forEach(track => track.stop());
-        clearDraft(startedAt.toISOString());
-        targetRef.current = null;
+        settleCanceledStart();
         startingRef.current = false;
         return;
       }
@@ -927,8 +931,7 @@ export function useMeetingDictation() {
       if (recordingIdRef.current !== recordingId) {
         stream.getTracks().forEach(track => track.stop());
         if (ctx.state !== 'closed') void ctx.close();
-        clearDraft(startedAt.toISOString());
-        targetRef.current = null;
+        settleCanceledStart();
         startingRef.current = false;
         return;
       }
@@ -952,8 +955,7 @@ export function useMeetingDictation() {
       proc.connect(ctx.destination);
     } catch (e) {
       teardownAudio();
-      clearDraft(startedAt.toISOString());
-      targetRef.current = null;
+      settleCanceledStart();
       // Retire the identity so nothing late can file itself under it.
       recordingIdRef.current += 1;
       setTarget(null);
@@ -979,8 +981,7 @@ export function useMeetingDictation() {
     if (recordingIdRef.current !== recordingId) {
       // Unmounted while the helper was starting: neither source may outlive us.
       teardownAudio();
-      clearDraft(startedAt.toISOString());
-      targetRef.current = null;
+      settleCanceledStart();
       void stopSystemAudio(false);
       return;
     }
@@ -1122,6 +1123,7 @@ export function useMeetingDictation() {
       // response comes back as the same note, not a second one.
       const created = await api.createProjectNote(projectId, { title, body, kind: 'meeting', recordingId });
       unsavedRef.current = null;
+      setDraftPersistenceError(null);
       clearDraft(startedAtRef.current.toISOString());
       // Saved and cleared — a late chunk must not resurrect the draft.
       targetRef.current = null;
@@ -1287,6 +1289,7 @@ export function useMeetingDictation() {
     target,
     /** True when a failed save left a transcript to retry. */
     hasUnsavedTranscript: unsavedRef.current !== null,
+    unsavedRecovery: unsavedRef.current,
     start,
     stop,
     retrySave,

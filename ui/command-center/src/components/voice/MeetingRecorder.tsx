@@ -61,6 +61,11 @@ export function meetingDraftExportJson(draft: MeetingDraft): string {
   return JSON.stringify(draft, null, 2);
 }
 
+/** Exact frozen content retained in memory after a failed live save. */
+export function unsavedMeetingExportJson(draft: { title: string; body: string; recordingId: string }): string {
+  return JSON.stringify(draft, null, 2);
+}
+
 function firstFocusable(root: HTMLElement): HTMLElement | null {
   return focusables(root)[0] ?? null;
 }
@@ -140,7 +145,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   // that asks for glass rather than being inherited from whoever mounted first.
   const floatingGlass = useGlass('glass');
   const {
-    state, error, elapsedSeconds, failedChunks, target, hasUnsavedTranscript, dictationReadiness,
+    state, error, elapsedSeconds, failedChunks, target, hasUnsavedTranscript, unsavedRecovery, dictationReadiness,
     start, stop, retrySave, discard,
     systemAudio, setSystemAudio, systemAudioError, systemAudioAvailable,
     recordMic, setRecordMic, systemAudioApp, setSystemAudioApp, listSystemAudioApps, activeSources,
@@ -1088,7 +1093,25 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             {state === 'error' && (
               <>
                 {hasUnsavedTranscript && (
-                  <Button colors={colors} onClick={handleRetry} style={btnVars('primary')}>Retry save</Button>
+                  <>
+                    <Button colors={colors} onClick={handleRetry} style={btnVars('primary')}>Retry save</Button>
+                    {unsavedRecovery && (
+                      <Button
+                        colors={colors}
+                        onClick={() => {
+                          const url = URL.createObjectURL(new Blob([unsavedMeetingExportJson(unsavedRecovery)], { type: 'application/json' }));
+                          const link = document.createElement('a');
+                          link.href = url;
+                          link.download = `meeting-transcript-${unsavedRecovery.recordingId}.json`;
+                          link.click();
+                          window.setTimeout(() => URL.revokeObjectURL(url), 0);
+                        }}
+                        style={btnVars('quiet')}
+                      >
+                        Download transcript
+                      </Button>
+                    )}
+                  </>
                 )}
                 {/* With a transcript still unsaved, Dismiss deletes it — the
                     whole meeting — so it takes the same two steps as Discard. */}

@@ -10,7 +10,7 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('../../lib/api', () => ({ api: {}, apiFetch: vi.fn() }));
 
 import {
-  captureLine, meetingDraftExportJson, noSpeechFeedback, focusables, pickerDescription, recordButtonTooltip, triageStatusLine,
+  captureLine, meetingDraftExportJson, unsavedMeetingExportJson, noSpeechFeedback, focusables, pickerDescription, recordButtonTooltip, triageStatusLine,
 } from './MeetingRecorder';
 import { appAvailability, describeSources, unavailableAppMessage } from '../../hooks/useMeetingDictation';
 
@@ -134,6 +134,11 @@ describe('recovery export', () => {
       parts: ['agenda'], farParts: ['response'], userNotes: 'decision', recordingId: 'record-1',
     };
     expect(JSON.parse(meetingDraftExportJson(draft))).toEqual(draft);
+  });
+
+  it('exports the exact frozen in-memory body after a failed note save', () => {
+    const current = { title: 'Meeting', body: 'the exact unsaved words', recordingId: 'record-2' };
+    expect(JSON.parse(unsavedMeetingExportJson(current))).toEqual(current);
   });
 });
 

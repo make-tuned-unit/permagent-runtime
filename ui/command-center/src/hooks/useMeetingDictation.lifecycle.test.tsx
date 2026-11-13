@@ -494,11 +494,36 @@ describe('save failure, retry and races', () => {
     act(() => r.h.setUserNotes('remember the renewal date'));
     await act(async () => { vi.advanceTimersByTime(NOTES_STASH_DEBOUNCE_MS); });
     expect(r.h.draftPersistenceError).toMatch(/still in memory/);
-    expect(r.h.error).toMatch(/could not be saved on this device/);
     expect(r.h.state).toBe('recording');
     setItem.mockRestore();
     r.unmount();
     vi.useRealTimers();
+  });
+
+  it('preserves exact in-memory words after quota plus daemon failure and blocks a new start', async () => {
+    const r = mount();
+    await run(() => r.h.start(PROJECT_A));
+    act(() => r.h.setUserNotes('the exact words that must survive'));
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota exceeded', 'QuotaExceededError');
+    });
+    createProjectNote.mockRejectedValueOnce(new Error('offline'));
+
+    await run(() => r.h.stop());
+    const frozen = r.h.unsavedRecovery;
+    expect(frozen?.body).toContain('the exact words that must survive');
+    expect(r.h.draftPersistenceError).toMatch(/still in memory/);
+    const openedTracks = tracks.length;
+
+    await run(() => r.h.start(PROJECT_B));
+    expect(tracks).toHaveLength(openedTracks);
+    expect(r.h.unsavedRecovery).toEqual(frozen);
+    expect(r.h.error).toMatch(/Retry the save, download its transcript/);
+
+    setItem.mockRestore();
+    await run(() => r.h.retrySave());
+    expect(createProjectNote.mock.calls[createProjectNote.mock.calls.length - 1]?.[1].body).toBe(frozen?.body);
+    r.unmount();
   });
 
   it('starting over after a failed save puts the stranded transcript on the recovery card', async () => {
