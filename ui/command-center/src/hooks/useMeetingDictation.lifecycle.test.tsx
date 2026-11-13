@@ -42,6 +42,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen }));
 
 import {
   GAP_MARKER,
+  MAX_DRAFTS,
   MAX_TRIAGE_POLL_ERRORS,
   MEETING_CHUNK_SECONDS,
   NOTES_STASH_DEBOUNCE_MS,
@@ -449,6 +450,55 @@ describe('save failure, retry and races', () => {
     expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(1);
     expect(r.h.target).toEqual(PROJECT_A);
     r.unmount();
+  });
+
+  it('blocks a sixth recording while preserving every unrecovered draft', async () => {
+    for (let i = 0; i < MAX_DRAFTS; i++) {
+      const startedAt = `2026-10-07T10:0${i}:00.000Z`;
+      localStorage.setItem(`permagent-meeting-draft:${startedAt}`, JSON.stringify({
+        projectId: PROJECT_A.projectId, projectName: PROJECT_A.projectName,
+        startedAt, parts: [`draft ${i}`], farParts: [],
+      }));
+    }
+    const r = mount();
+    await run(() => r.h.start(PROJECT_B));
+    expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+    expect(r.h.recoveredDrafts).toHaveLength(MAX_DRAFTS);
+    expect(readDrafts()).toHaveLength(MAX_DRAFTS);
+    expect(r.h.error).toMatch(/Save or discard a recovered recording/);
+    expect(r.h.state).toBe('idle');
+    r.unmount();
+  });
+
+  it('refuses to start when the durable recovery seed hits the storage quota', async () => {
+    const r = mount();
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota exceeded', 'QuotaExceededError');
+    });
+    await run(() => r.h.start(PROJECT_A));
+    expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+    expect(r.h.state).toBe('error');
+    expect(r.h.error).toMatch(/recording did not start/);
+    expect(r.h.draftPersistenceError).toMatch(/recording did not start/);
+    setItem.mockRestore();
+    r.unmount();
+  });
+
+  it('surfaces a mid-recording quota failure instead of claiming notes are saved', async () => {
+    vi.useFakeTimers();
+    const r = mount();
+    await run(() => r.h.start(PROJECT_A));
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota exceeded', 'QuotaExceededError');
+    });
+    act(() => r.h.setUserNotes('remember the renewal date'));
+    await act(async () => { vi.advanceTimersByTime(NOTES_STASH_DEBOUNCE_MS); });
+    expect(r.h.draftPersistenceError).toMatch(/still in memory/);
+    expect(r.h.error).toMatch(/could not be saved on this device/);
+    expect(r.h.state).toBe('recording');
+    setItem.mockRestore();
+    r.unmount();
+    vi.useRealTimers();
   });
 
   it('starting over after a failed save puts the stranded transcript on the recovery card', async () => {

@@ -180,9 +180,9 @@ export interface MeetingTarget {
 const DRAFT_PREFIX = 'permagent-meeting-draft:';
 /** The pre-2026-08-07 single slot, migrated on first read. */
 const LEGACY_DRAFT_KEY = 'permagent-meeting-draft';
-/** Stranded drafts kept before the oldest are pruned. Bounded because this is
- *  localStorage: an unbounded stash of meeting transcripts eventually hits the
- *  quota and then NOTHING can be stashed, which is the failure this guards. */
+/** Maximum number of unrecovered recordings. At capacity, starting is blocked
+ *  until the user saves or discards a draft; older recordings are never
+ *  deleted automatically. */
 export const MAX_DRAFTS = 5;
 /** Quiet time after a keystroke before the notepad is stashed. Exported for tests. */
 export const NOTES_STASH_DEBOUNCE_MS = 400;
@@ -394,17 +394,6 @@ export function readDrafts(): MeetingDraft[] {
   return found.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
 
-/** Drop the oldest drafts beyond `MAX_DRAFTS`, never the one being written.
- *  Exported for tests. */
-export function pruneDrafts(keepStartedAt: string): void {
-  const doomed = readDrafts()
-    .filter(d => d.startedAt !== keepStartedAt)
-    .slice(MAX_DRAFTS - 1);
-  try {
-    doomed.forEach(d => localStorage.removeItem(draftKey(d.startedAt)));
-  } catch { /* storage unavailable */ }
-}
-
 /** Compose a draft's body with the same honesty rule as a live stop: the
  *  two-speaker form only when far-side audio actually exists. */
 export function composeDraftBody(d: MeetingDraft): string {
@@ -473,8 +462,9 @@ export function useMeetingDictation() {
   // A notes-only draft counts: the notepad is the user's words too.
   const [recoveredDrafts, setRecoveredDrafts] = useState<MeetingDraft[]>(() => {
     migrateLegacyDraft();
-    return readDrafts().filter(d => draftBody(d).length > 0);
+    return readDrafts();
   });
+  const [draftPersistenceError, setDraftPersistenceError] = useState<string | null>(null);
 
   /** The notepad: what the user types while the meeting runs. Sparse by
    *  design — these fragments steer what the summary argues, they are not
@@ -533,8 +523,11 @@ export function useMeetingDictation() {
         recordingId: meetingIdRef.current,
         ...final,
       } satisfies MeetingDraft));
-      pruneDrafts(startedAt);
-    } catch { /* quota/serialization — the live path is unaffected */ }
+      setDraftPersistenceError(null);
+    } catch {
+      const message = 'This recording is still in memory, but its latest transcript and notes could not be saved on this device. Stop and save it now, or keep this window open while you free storage.';
+      setDraftPersistenceError(message);
+    }
   }, []);
   const clearDraft = useCallback((startedAt: string) => {
     try { localStorage.removeItem(draftKey(startedAt)); } catch { /* nothing to clear */ }
@@ -795,6 +788,13 @@ export function useMeetingDictation() {
 
   const start = useCallback(async (nextTarget: MeetingTarget) => {
     if (state === 'recording' || state === 'finishing' || startingRef.current || savingRef.current || stoppingRef.current) return;
+    const existingDrafts = readDrafts();
+    setRecoveredDrafts(existingDrafts);
+    if (existingDrafts.length >= MAX_DRAFTS) {
+      setError(`All ${MAX_DRAFTS} recovery slots are in use. Save or discard a recovered recording before starting another.`);
+      setState('idle');
+      return;
+    }
     const readiness = getDictationReadiness();
     if (readiness.status !== 'ready') {
       setError(readiness.message || 'Local transcription is not ready. Check recording setup and retry.');
@@ -816,7 +816,7 @@ export function useMeetingDictation() {
     // live panel, but its draft is still stashed — put it on the recovery card
     // now instead of hiding it until the next launch.
     if (unsavedRef.current) {
-      setRecoveredDrafts(readDrafts().filter(d => draftBody(d).length > 0));
+      setRecoveredDrafts(readDrafts());
     }
     setError(null);
     setFailedChunks(0);
@@ -828,11 +828,42 @@ export function useMeetingDictation() {
     setSystemAudioError(null);
     setUserNotes('');
     userNotesRef.current = '';
+    setDraftPersistenceError(null);
     // A new identity for this recording. Any far-side parts still stamped with
     // the previous one stop being visible the instant this line runs, so a
     // mic-only meeting can never inherit the last call's other side.
     const recordingId = ++recordingIdRef.current;
     unsavedRef.current = null;
+    // Reserve a durable recovery slot before opening either capture source.
+    // This makes a full or unwritable local store a start-time error instead
+    // of a recording that silently has nowhere to recover from.
+    const startedAt = new Date();
+    startedAtRef.current = startedAt;
+    meetingIdRef.current = newRecordingId();
+    targetRef.current = nextTarget;
+    try {
+      while (localStorage.getItem(draftKey(startedAt.toISOString())) !== null) {
+        startedAt.setTime(startedAt.getTime() + 1);
+      }
+      startedAtRef.current = startedAt;
+      localStorage.setItem(draftKey(startedAt.toISOString()), JSON.stringify({
+        projectId: nextTarget.projectId,
+        projectName: nextTarget.projectName,
+        startedAt: startedAt.toISOString(),
+        parts: [],
+        farParts: [],
+        userNotes: '',
+        recordingId: meetingIdRef.current,
+      } satisfies MeetingDraft));
+    } catch {
+      targetRef.current = null;
+      const message = 'A recovery draft could not be saved on this device, so recording did not start. Save or discard an existing recovered draft, or free device storage, then try again.';
+      setDraftPersistenceError(message);
+      setError(message);
+      setState(existingDrafts.length > 0 ? 'idle' : 'error');
+      startingRef.current = false;
+      return;
+    }
     // The microphone comes FIRST. Starting the far-side helper before it meant
     // a refused mic left the helper recording the call with no recording to
     // belong to — and every chunk it delivered stashed a draft under the
@@ -848,8 +879,10 @@ export function useMeetingDictation() {
     // else under its name, and never quietly widen to all system audio.
     if (app) {
       const running = await listSystemAudioApps();
-      if (recordingIdRef.current !== recordingId) { startingRef.current = false; return; }
+      if (recordingIdRef.current !== recordingId) { clearDraft(startedAt.toISOString()); targetRef.current = null; startingRef.current = false; return; }
       if (appAvailability(app, running) !== 'available') {
+        clearDraft(startedAt.toISOString());
+        targetRef.current = null;
         recordingIdRef.current += 1;
         setTarget(null);
         setError(unavailableAppMessage(app, running));
@@ -859,8 +892,10 @@ export function useMeetingDictation() {
       }
     }
     const helperAvailable = micWanted || await probeSystemAudio();
-    if (recordingIdRef.current !== recordingId) { startingRef.current = false; return; }
+    if (recordingIdRef.current !== recordingId) { clearDraft(startedAt.toISOString()); targetRef.current = null; startingRef.current = false; return; }
     if (!helperAvailable) {
+      clearDraft(startedAt.toISOString());
+      targetRef.current = null;
       recordingIdRef.current += 1;
       setTarget(null);
       setError("System audio capture isn't available in this build, so there is nothing to record. Turn on “Record my microphone”, or use a build that includes the capture helper.");
@@ -874,6 +909,8 @@ export function useMeetingDictation() {
       // stream before assigning refs or creating any AudioContext/timer/draft.
       if (recordingIdRef.current !== recordingId) {
         stream.getTracks().forEach(track => track.stop());
+        clearDraft(startedAt.toISOString());
+        targetRef.current = null;
         startingRef.current = false;
         return;
       }
@@ -890,6 +927,8 @@ export function useMeetingDictation() {
       if (recordingIdRef.current !== recordingId) {
         stream.getTracks().forEach(track => track.stop());
         if (ctx.state !== 'closed') void ctx.close();
+        clearDraft(startedAt.toISOString());
+        targetRef.current = null;
         startingRef.current = false;
         return;
       }
@@ -913,6 +952,8 @@ export function useMeetingDictation() {
       proc.connect(ctx.destination);
     } catch (e) {
       teardownAudio();
+      clearDraft(startedAt.toISOString());
+      targetRef.current = null;
       // Retire the identity so nothing late can file itself under it.
       recordingIdRef.current += 1;
       setTarget(null);
@@ -921,12 +962,7 @@ export function useMeetingDictation() {
       startingRef.current = false;
       return;
     }
-    startedAtRef.current = new Date();
-    // Minted once, here, and carried through every save, retry and recovery
-    // of this recording — never regenerated.
-    meetingIdRef.current = newRecordingId();
     setTarget(nextTarget);
-    targetRef.current = nextTarget;
     // Seed the stash immediately: even a crash before the first chunk
     // leaves a record of which project the recording was for.
     stashDraft();
@@ -943,6 +979,8 @@ export function useMeetingDictation() {
     if (recordingIdRef.current !== recordingId) {
       // Unmounted while the helper was starting: neither source may outlive us.
       teardownAudio();
+      clearDraft(startedAt.toISOString());
+      targetRef.current = null;
       void stopSystemAudio(false);
       return;
     }
@@ -1279,6 +1317,7 @@ export function useMeetingDictation() {
      *  dismissal. One slot per recording — a later meeting never buries an
      *  earlier one that was not recovered. */
     recoveredDrafts,
+    draftPersistenceError,
     recoverDraft,
     dismissDraft,
     /** The last saved meeting and where its Orchestrator triage stands —

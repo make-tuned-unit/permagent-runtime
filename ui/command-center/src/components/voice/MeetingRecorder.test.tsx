@@ -10,7 +10,7 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('../../lib/api', () => ({ api: {}, apiFetch: vi.fn() }));
 
 import {
-  captureLine, noSpeechFeedback, focusables, pickerDescription, recordButtonTooltip, triageStatusLine,
+  captureLine, meetingDraftExportJson, noSpeechFeedback, focusables, pickerDescription, recordButtonTooltip, triageStatusLine,
 } from './MeetingRecorder';
 import { appAvailability, describeSources, unavailableAppMessage } from '../../hooks/useMeetingDictation';
 
@@ -124,6 +124,16 @@ describe('recordButtonTooltip', () => {
     expect(recordButtonTooltip('idle')).toBe('Record a meeting to a project note');
     expect(recordButtonTooltip('error')).toBe('Record a meeting to a project note');
     expect(recordButtonTooltip('finishing')).toBe('Transcribing & saving…');
+  });
+});
+
+describe('recovery export', () => {
+  it('exports the complete saved draft fields as readable JSON', () => {
+    const draft = {
+      projectId: 'p1', projectName: 'Acme', startedAt: '2026-10-07T10:00:00.000Z',
+      parts: ['agenda'], farParts: ['response'], userNotes: 'decision', recordingId: 'record-1',
+    };
+    expect(JSON.parse(meetingDraftExportJson(draft))).toEqual(draft);
   });
 });
 

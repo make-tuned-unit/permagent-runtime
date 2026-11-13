@@ -36,7 +36,7 @@ import { duration, ease, font, radius, space, textSize } from '../../styles/toke
 import { useTheme } from '../../styles/useTheme';
 import {
   useMeetingDictation, formatElapsed, describeSources, appAvailability, unavailableAppMessage,
-  type MeetingDictationState, type MeetingTriageView, type RecordingSources,
+  type MeetingDictationState, type MeetingDraft, type MeetingTriageView, type RecordingSources,
 } from '../../hooks/useMeetingDictation';
 import type { SystemAudioApp } from '../../lib/systemAudio';
 import { FiChevronDown, FiMic } from 'react-icons/fi';
@@ -54,6 +54,11 @@ const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([di
 /** Tabbable elements inside `root`, in DOM order. Exported for tests. */
 export function focusables(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE));
+}
+
+/** Stable JSON payload for taking a recovery copy off this device. */
+export function meetingDraftExportJson(draft: MeetingDraft): string {
+  return JSON.stringify(draft, null, 2);
 }
 
 function firstFocusable(root: HTMLElement): HTMLElement | null {
@@ -140,7 +145,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
     systemAudio, setSystemAudio, systemAudioError, systemAudioAvailable,
     recordMic, setRecordMic, systemAudioApp, setSystemAudioApp, listSystemAudioApps, activeSources,
     farChunksHeard, nearChunksHeard,
-    recoveredDrafts, recoverDraft, dismissDraft,
+    recoveredDrafts, recoverDraft, dismissDraft, draftPersistenceError,
     userNotes, setUserNotes,
     triage, retryTriage, refreshTriage, dismissTriage,
   } = useMeetingDictation();
@@ -833,7 +838,10 @@ export function MeetingRecorder({ open }: { open: boolean }) {
           {error && (
             <div style={{ fontSize: textSize.micro, color: colors.danger, lineHeight: 1.4 }}>{error}</div>
           )}
-          <div style={{ display: 'flex', gap: space.md }}>
+          {draftPersistenceError && draftPersistenceError !== error && (
+            <div role="alert" style={{ fontSize: textSize.micro, color: colors.danger, lineHeight: 1.4 }}>{draftPersistenceError}</div>
+          )}
+          <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap' }}>
             <Button
               colors={colors}
               onClick={async () => {
@@ -852,6 +860,20 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             </Button>
             <Button colors={colors} onClick={() => dismissDraft(newestDraft)} style={btnVars('quiet')}>
               Discard
+            </Button>
+            <Button
+              colors={colors}
+              onClick={() => {
+                const url = URL.createObjectURL(new Blob([meetingDraftExportJson(newestDraft)], { type: 'application/json' }));
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = `meeting-draft-${newestDraft.startedAt.replace(/[:.]/g, '-')}.json`;
+                link.click();
+                window.setTimeout(() => URL.revokeObjectURL(url), 0);
+              }}
+              style={btnVars('quiet')}
+            >
+              Download draft
             </Button>
           </div>
         </div>,
@@ -1021,9 +1043,11 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                 }}
               />
               <div style={{ fontSize: 10, color: colors.textDim }}>
-                {userNotes.trim()
-                  ? 'Your notes stay verbatim and steer the write-up · saved as you type'
-                  : 'Optional — the transcript is captured either way'}
+                {draftPersistenceError
+                  ? 'Local recovery save failed · stop and save now, or keep this window open while you free storage'
+                  : userNotes.trim()
+                    ? 'Your notes stay verbatim and steer the write-up · saved as you type'
+                    : 'Optional — the transcript is captured either way'}
               </div>
             </>
           )}
@@ -1038,6 +1062,9 @@ export function MeetingRecorder({ open }: { open: boolean }) {
 
           {error && (
             <div style={{ fontSize: textSize.micro, color: colors.danger, lineHeight: 1.4 }}>{error}</div>
+          )}
+          {draftPersistenceError && draftPersistenceError !== error && (
+            <div role="alert" style={{ fontSize: textSize.micro, color: colors.danger, lineHeight: 1.4 }}>{draftPersistenceError}</div>
           )}
 
           <div style={{ display: 'flex', gap: space.md }}>
