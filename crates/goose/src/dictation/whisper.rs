@@ -314,8 +314,12 @@ impl WhisperTranscriber {
             return Ok(String::new());
         }
 
-        let Some((mel_tensor, actual_content_frames)) = self.prepare_audio_input(audio_data)? else {
-            tracing::debug!(audio_bytes = audio_data.len(), "decoded exact digital silence");
+        let Some((mel_tensor, actual_content_frames)) = self.prepare_audio_input(audio_data)?
+        else {
+            tracing::debug!(
+                audio_bytes = audio_data.len(),
+                "decoded exact digital silence"
+            );
             return Ok(String::new());
         };
         let (_, _, padded_frames) = mel_tensor.dims3()?;
