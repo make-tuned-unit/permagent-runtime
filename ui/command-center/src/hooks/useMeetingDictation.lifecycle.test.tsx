@@ -381,6 +381,31 @@ describe('pause, resume, and live transcript preview', () => {
     expect(invokeLog.filter(cmd => cmd === 'stop_system_audio')).toHaveLength(1);
   });
 
+  it('cancels a new start if discard retires it during unresolved-shutdown recovery', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A));
+    failStopSystemAudioCount = 1;
+    expect(await run(() => r.h.pause())).toBe(false);
+    expect(r.h.state).toBe('stop-unconfirmed');
+
+    let releaseStop!: () => void;
+    stopSystemAudioGate = new Promise<void>(resolve => { releaseStop = resolve; });
+    const stopEntered = new Promise<void>(resolve => { onStopSystemAudioStarted = resolve; });
+    let startPromise!: Promise<void>;
+    await act(async () => {
+      startPromise = r.h.start(PROJECT_B);
+      await stopEntered;
+    });
+    act(() => r.h.discard());
+    releaseStop!();
+    await run(() => startPromise);
+    expect(r.h.state).toBe('idle');
+    expect(r.h.target).toBeNull();
+    expect(invokeLog.filter(cmd => cmd === 'start_system_audio')).toHaveLength(1);
+    expect(readDrafts()).toHaveLength(0);
+  });
+
   it('ignores a prior system-audio status listener after resume', async () => {
     const r = mount();
     act(() => r.h.setSystemAudio(true));

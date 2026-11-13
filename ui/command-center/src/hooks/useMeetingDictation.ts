@@ -913,9 +913,16 @@ export function useMeetingDictation() {
       setState('error');
       return;
     }
+    const startLifecycleGeneration = lifecycleGenerationRef.current;
+    const startRecordingIdentity = recordingIdRef.current;
     startingRef.current = true;
     if (nativeStopUnresolvedRef.current) {
       const stopError = await stopSystemAudio();
+      if (!mountedRef.current || lifecycleGenerationRef.current !== startLifecycleGeneration
+        || recordingIdRef.current !== startRecordingIdentity) {
+        startingRef.current = false;
+        return;
+      }
       if (stopError || nativeStopUnresolvedRef.current) {
         const reason = stopError || 'the native helper still has not confirmed shutdown';
         setError(`A new meeting cannot start until system audio shutdown is confirmed: ${reason}.`);
@@ -1564,20 +1571,20 @@ export function useMeetingDictation() {
         return null;
       }
       const title = meetingNoteTitle(startedAtRef.current);
-      const recordingId = meetingIdRef.current;
+      const noteRecordingId = meetingIdRef.current;
       // Freeze the exact title and body (and the latest notes) into the draft
       // BEFORE the save can fail or its response be lost: a recovery then
       // re-sends the same bytes under the same id, which the daemon treats as
       // the same note.
       stashDraft({ title, body: composed });
-      unsavedRef.current = { title, body: composed, recordingId };
+      unsavedRef.current = { title, body: composed, recordingId: noteRecordingId };
       if (farStopError) {
         setError(`System audio shutdown is unconfirmed (${farStopError}). Your captured transcript and notes are kept; retry Stop & save or discard the recording.`);
         stateRef.current = 'stop-unconfirmed';
         setState('stop-unconfirmed');
         return null;
       }
-      return await attemptSave(target, title, composed, recordingId);
+      return await attemptSave(target, title, composed, noteRecordingId);
     } finally {
       stoppingRef.current = false;
     }
