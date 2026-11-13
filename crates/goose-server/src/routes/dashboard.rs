@@ -55,11 +55,11 @@ async fn get_dashboard(State(state): State<Arc<AppState>>) -> Json<DashboardResp
     let now = Utc::now();
     let today_midnight = now.date_naive().and_time(NaiveTime::MIN).and_utc();
 
-    // Fetch all sessions — lean projection (SessionSummary). This view only
-    // reads scalar fields/counts, never the heavy JSON blobs. See #341/#371.
+    // Fetch only scalar activity fields; this endpoint polls far more often
+    // than History and does not need its JSON, goal, or project metadata.
     let sessions = state
         .session_manager()
-        .list_session_summaries()
+        .list_session_activity_summaries()
         .await
         .unwrap_or_default();
 
@@ -199,7 +199,7 @@ fn is_onboarding_memory(key: &str, source: Option<&str>) -> bool {
 /// does; otherwise a live request on its event bus is the truth, and a
 /// scheduled run (no bus) counts only while it is still writing.
 fn session_is_in_flight(
-    s: &permagent::session::session_manager::SessionSummary,
+    s: &permagent::session::session_manager::SessionActivitySummary,
     has_active_request: bool,
     two_min_ago: DateTime<Utc>,
 ) -> bool {
@@ -739,7 +739,7 @@ async fn get_insights(
 
     let sessions = state
         .session_manager()
-        .list_session_summaries()
+        .list_session_activity_summaries()
         .await
         .unwrap_or_default();
     let now = Utc::now();
@@ -869,13 +869,16 @@ mod tests {
     fn summary(
         message_count: usize,
         session_type: &str,
-    ) -> permagent::session::session_manager::SessionSummary {
-        let now = chrono::Utc::now().to_rfc3339();
-        serde_json::from_value(serde_json::json!({
-            "id": "s1", "name": "New Chat", "session_type": session_type,
-            "created_at": now, "updated_at": now, "message_count": message_count,
-        }))
-        .expect("summary")
+    ) -> permagent::session::session_manager::SessionActivitySummary {
+        let now = chrono::Utc::now();
+        permagent::session::session_manager::SessionActivitySummary {
+            id: "s1".to_string(),
+            name: "New Chat".to_string(),
+            session_type: session_type.parse().expect("session type"),
+            created_at: now,
+            updated_at: now,
+            message_count,
+        }
     }
 
     #[test]

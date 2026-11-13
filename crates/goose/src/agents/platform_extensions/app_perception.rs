@@ -1214,7 +1214,12 @@ impl AppPerceptionClient {
             Ok(v) => v,
             Err(e) => return unavailable("sessions", e),
         };
-        let sessions = match self.context.session_manager.list_session_summaries().await {
+        let sessions = match self
+            .context
+            .session_manager
+            .list_session_activity_summaries()
+            .await
+        {
             Ok(rows) => rows,
             Err(e) => return unavailable("sessions", format!("sessions query failed: {e}")),
         };
@@ -2086,7 +2091,11 @@ impl AppPerceptionClient {
     async fn observe_overview(&self, pool: &Pool<Sqlite>) -> Value {
         let projects = projects::list_projects(pool, None).await;
         let goals = cards::list_active_goals(pool).await;
-        let sessions = self.context.session_manager.list_session_summaries().await;
+        let sessions = self
+            .context
+            .session_manager
+            .list_session_activity_summaries()
+            .await;
         let briefings = briefings::try_unacknowledged_count(pool).await;
         let spend = app_views::read_spend_rows(pool).await;
 

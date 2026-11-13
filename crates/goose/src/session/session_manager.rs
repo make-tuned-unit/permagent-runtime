@@ -2256,6 +2256,17 @@ impl SessionManager {
         self.storage.list_session_summaries(Some(types)).await
     }
 
+    /// Compact activity projection for frequently polled dashboards. It keeps
+    /// the session fields and exact message counts those views display while
+    /// avoiding JSON parsing and project/goal lookups used by History.
+    pub async fn list_session_activity_summaries(
+        &self,
+    ) -> Result<Vec<SessionActivitySummary>> {
+        self.storage
+            .list_session_activity_summaries(&Self::DEFAULT_LIST_TYPES)
+            .await
+    }
+
     pub async fn delete_session(&self, id: &str) -> Result<()> {
         self.storage.delete_session(id).await
     }
@@ -2614,6 +2625,58 @@ pub struct SessionSummary {
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_name: Option<String>,
+}
+
+/// Scalar activity data for dashboards that do not render History metadata.
+#[derive(Debug, Clone)]
+pub struct SessionActivitySummary {
+    pub id: String,
+    pub name: String,
+    pub session_type: SessionType,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub message_count: usize,
+}
+
+fn session_activity_query(type_count: usize) -> String {
+    let placeholders = std::iter::repeat("?")
+        .take(type_count)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        r#"
+        SELECT s.id, s.name, s.description, s.session_type, s.created_at, s.updated_at,
+               (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count
+        FROM sessions s
+        WHERE s.session_type IN ({placeholders})
+        ORDER BY s.updated_at DESC
+        "#
+    )
+}
+
+impl sqlx::FromRow<'_, sqlx::sqlite::SqliteRow> for SessionActivitySummary {
+    fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
+        use sqlx::Row;
+
+        let name: String = row.try_get("name").unwrap_or_default();
+        let name = if name.is_empty() {
+            row.try_get("description").unwrap_or_default()
+        } else {
+            name
+        };
+        let session_type_str: String = row
+            .try_get("session_type")
+            .unwrap_or_else(|_| "user".to_string());
+
+        Ok(Self {
+            id: row.try_get("id")?,
+            name,
+            session_type: session_type_str.parse().unwrap_or_default(),
+            created_at: row.try_get("created_at")?,
+            updated_at: row.try_get("updated_at")?,
+            message_count: row.try_get::<i64, _>("message_count").unwrap_or(0) as usize,
+        })
+    }
 }
 
 impl sqlx::FromRow<'_, sqlx::sqlite::SqliteRow> for SessionSummary {
@@ -5362,6 +5425,22 @@ impl SessionStorage {
             .map_err(Into::into)
     }
 
+    async fn list_session_activity_summaries(
+        &self,
+        types: &[SessionType],
+    ) -> Result<Vec<SessionActivitySummary>> {
+        if types.is_empty() {
+            return Ok(Vec::new());
+        }
+        let query = session_activity_query(types.len());
+        let mut q = sqlx::query_as::<_, SessionActivitySummary>(sqlx::AssertSqlSafe(query));
+        for session_type in types {
+            q = q.bind(session_type.to_string());
+        }
+        let pool = self.pool().await?;
+        q.fetch_all(pool).await.map_err(Into::into)
+    }
+
     /// Lean LIST query: selects only the cheap scalar columns the session-list
     /// UI uses, skipping the heavy JSON blobs that the full [`Session`] query
     /// drags along (extension_data / recipe_json / user_recipe_values_json /
@@ -6846,6 +6925,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_session_activity_query_uses_indexed_counts() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let pool = sm.storage.pool().await.unwrap();
+        let plan_sql = format!("EXPLAIN QUERY PLAN {}", session_activity_query(2));
+        let rows: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(plan_sql))
+                .bind("user")
+                .bind("scheduled")
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        let details = rows
+            .iter()
+            .map(|(_, _, _, detail)| detail.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+
+        assert!(
+            details.contains("idx_messages_session"),
+            "message activity counts should use idx_messages_session: {details}"
+        );
+        assert!(
+            !details.contains("MATERIALIZE"),
+            "message activity counts should not materialize a global aggregate: {details}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_activity_summary_uses_rich_summary_name_fallback() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = SessionManager::new(temp_dir.path().to_path_buf());
+        let session = sm
+            .create_session(
+                PathBuf::from("/tmp/test"),
+                "Initial title".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
+        let pool = sm.storage.pool().await.unwrap();
+        sqlx::query("UPDATE sessions SET name = '', description = ? WHERE id = ?")
+            .bind("Description fallback")
+            .bind(&session.id)
+            .execute(pool)
+            .await
+            .unwrap();
+
+        let rich = sm.list_session_summaries().await.unwrap();
+        let activity = sm.list_session_activity_summaries().await.unwrap();
+        assert_eq!(rich.len(), 1);
+        assert_eq!(activity.len(), 1);
+        assert_eq!(activity[0].name, rich[0].name);
+        assert_eq!(activity[0].name, "Description fallback");
+    }
+
+    #[tokio::test]
     async fn test_list_session_summaries_lean_projection() {
         let temp_dir = TempDir::new().unwrap();
         let sm = SessionManager::new(temp_dir.path().to_path_buf());
@@ -6882,15 +7019,39 @@ mod tests {
         )
         .await
         .unwrap();
+        let scheduled_session = sm
+            .create_session(
+                PathBuf::from("/tmp/test"),
+                "Scheduled session".to_string(),
+                SessionType::Scheduled,
+                GooseMode::default(),
+            )
+            .await
+            .unwrap();
 
         let summaries = sm.list_session_summaries().await.unwrap();
-        assert_eq!(summaries.len(), 1);
-        let s = &summaries[0];
+        assert_eq!(summaries.len(), 2);
+        let s = summaries.iter().find(|s| s.id == user_session.id).unwrap();
         assert_eq!(s.id, user_session.id);
         assert_eq!(s.name, "User session");
         assert_eq!(s.session_type, SessionType::User);
         // message_count is computed by the lean query's subselect, not dropped.
         assert_eq!(s.message_count, 1);
+
+        let activity = sm.list_session_activity_summaries().await.unwrap();
+        assert_eq!(activity.len(), 2, "default activity types stay User + Scheduled");
+        let activity_user = activity.iter().find(|s| s.id == user_session.id).unwrap();
+        assert_eq!(activity_user.name, "User session");
+        assert_eq!(activity_user.session_type, SessionType::User);
+        assert_eq!(activity_user.message_count, s.message_count);
+        assert_eq!(activity_user.created_at, s.created_at);
+        assert_eq!(activity_user.updated_at, s.updated_at);
+        let activity_scheduled = activity
+            .iter()
+            .find(|s| s.id == scheduled_session.id)
+            .unwrap();
+        assert_eq!(activity_scheduled.session_type, SessionType::Scheduled);
+        assert_eq!(activity_scheduled.message_count, 0);
     }
 
     /// History's "Agent runs" filter asks for SubAgent sessions explicitly; the
@@ -7069,6 +7230,14 @@ mod tests {
             .collect();
         assert_eq!(lean_by_id.get(&empty.id), Some(&0));
         assert_eq!(lean_by_id.get(&busy.id), Some(&3));
+
+        let activity = sm.list_session_activity_summaries().await.unwrap();
+        let activity_by_id: std::collections::HashMap<_, _> = activity
+            .iter()
+            .map(|s| (s.id.clone(), s.message_count))
+            .collect();
+        assert_eq!(activity_by_id.get(&empty.id), Some(&0));
+        assert_eq!(activity_by_id.get(&busy.id), Some(&3));
     }
 
     #[tokio::test]

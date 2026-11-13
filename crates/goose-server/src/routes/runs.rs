@@ -122,7 +122,7 @@ async fn list_runs(State(state): State<Arc<AppState>>) -> Json<RunsResponse> {
     let two_min_ago = Utc::now() - chrono::Duration::seconds(120);
     let sessions = state
         .session_manager()
-        .list_session_summaries()
+        .list_session_activity_summaries()
         .await
         .unwrap_or_default();
     for s in sessions.iter().filter(|s| {

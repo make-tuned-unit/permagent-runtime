@@ -1100,7 +1100,7 @@ async fn get_henry_status(State(state): State<Arc<AppState>>) -> Json<CardData> 
 
     let sessions = state
         .session_manager()
-        .list_session_summaries()
+        .list_session_activity_summaries()
         .await
         .unwrap_or_default();
     let now = chrono::Utc::now();
@@ -1511,7 +1511,7 @@ async fn get_week_headline(State(state): State<Arc<AppState>>) -> Json<CardData>
     };
     let sessions = state
         .session_manager()
-        .list_session_summaries()
+        .list_session_activity_summaries()
         .await
         .unwrap_or_default();
     let since = chrono::Utc::now() - chrono::Duration::days(7);
@@ -1543,7 +1543,7 @@ async fn get_week_headline(State(state): State<Arc<AppState>>) -> Json<CardData>
 async fn get_week_small_multiples(State(state): State<Arc<AppState>>) -> Json<CardData> {
     let sessions = state
         .session_manager()
-        .list_session_summaries()
+        .list_session_activity_summaries()
         .await
         .unwrap_or_default();
     let now = chrono::Utc::now();
