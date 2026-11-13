@@ -101,6 +101,7 @@ pub const DEFAULT_TEXT_CHAT_TOOLS: &[&str] = &[
     "project_resolve",
     "project_create",
     "project_update",
+    "project_note_create",
     "project_launch",
     "card_list",
     "card_due_list",
@@ -1078,6 +1079,7 @@ mod tests {
             "configure_read",
             "council_status",
             "card_create",
+            "project_note_create",
             // named by the compact capability inventory
             "describe_capability",
         ] {

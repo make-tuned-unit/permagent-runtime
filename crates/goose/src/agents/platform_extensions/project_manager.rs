@@ -52,7 +52,7 @@ struct ProjectUpdateParams {
     site_url: Option<Option<String>>,
     /// New repo URL, or null to clear (optional)
     repo_url: Option<Option<String>>,
-    /// New notes (optional)
+    /// Scalar project metadata. For a new item in the Notes panel use project_note_create.
     notes: Option<String>,
 }
 
@@ -185,6 +185,16 @@ struct ProjectDocumentReadParams {
     id_or_slug: String,
     /// Document ID, from project_documents_list
     document_id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct ProjectNoteCreateParams {
+    /// Exact project ID or slug to attach the new note to.
+    id_or_slug: String,
+    /// Optional short note title.
+    title: Option<String>,
+    /// Note body. A new note is created; existing notes and project metadata are preserved.
+    body: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -683,6 +693,14 @@ impl ProjectManagerClient {
                 named workspaces with filesystem paths, URLs, and metadata. Each project
                 has a slug (stable identifier), name (display label), and optional
                 root_path, site_url, and repo_url.
+
+                ## Project notes
+
+                When the user asks to write or add a note to a project, use
+                project_note_create. It creates a distinct note, indexes it in Brain,
+                and preserves both existing notes and project metadata. Do not use
+                project_update.notes for individual notes; that field is scalar project
+                metadata, not the Notes panel.
 
                 The implicit "Personal" project always exists and cannot be deleted.
 
@@ -1770,6 +1788,39 @@ impl ProjectManagerClient {
         ))])
     }
 
+    async fn handle_project_note_create(
+        &self,
+        arguments: Option<JsonObject>,
+    ) -> Result<Vec<Content>, String> {
+        let args = arguments.ok_or("Missing arguments")?;
+        let params: ProjectNoteCreateParams = serde_json::from_value(serde_json::Value::Object(args))
+            .map_err(|e| format!("Invalid arguments: {e}"))?;
+        let (project, pool) = self.resolve_project(&params.id_or_slug).await?;
+        let note = crate::project_notes::create_note_indexed(
+            &pool,
+            super::get_global_brain().as_ref(),
+            &project.id,
+            params.title.as_deref(),
+            &params.body,
+        )
+        .await?;
+        crate::project_notes::write_note_export(
+            &project.slug,
+            &project.name,
+            &note,
+            None,
+            None,
+        )
+        .await;
+        let note = crate::project_notes::with_export_path(note, &project.slug);
+        crate::events::emit(crate::events::project_changed(&project.id, "notes"));
+        Ok(vec![Content::text(format!(
+            "Created a new note on project \"{}\". Existing notes and project metadata were preserved.\n\n{}",
+            project.name,
+            serde_json::to_string_pretty(&note).unwrap_or_default()
+        ))])
+    }
+
     /// `project_document_read` — reads one project document's TEXT (not the
     /// digest-only summary the passive Reader ingest pipeline hands back;
     /// this is an explicit ask, so it gets the real extracted content).
@@ -2500,6 +2551,8 @@ impl ProjectManagerClient {
         let delete_schema = serde_json::to_value(schema_for!(ProjectDeleteParams)).unwrap();
         let list_schema = serde_json::to_value(schema_for!(ProjectListParams)).unwrap();
         let resolve_schema = serde_json::to_value(schema_for!(ProjectResolveParams)).unwrap();
+        let note_create_schema =
+            serde_json::to_value(schema_for!(ProjectNoteCreateParams)).unwrap();
         let documents_list_schema =
             serde_json::to_value(schema_for!(ProjectDocumentsListParams)).unwrap();
         let document_read_schema =
@@ -2602,6 +2655,18 @@ impl ProjectManagerClient {
             )
             .annotate(ToolAnnotations::from_raw(
                 Some("Resolve Project".to_string()),
+                Some(false),
+                Some(false),
+                Some(false),
+                Some(false),
+            )),
+            Tool::new(
+                "project_note_create".to_string(),
+                "Create a new note entity on a project. Use for requests to write, add, or save a project note. This preserves existing notes and the project's scalar notes field; it is separate from project_update.",
+                note_create_schema.as_object().unwrap().clone(),
+            )
+            .annotate(ToolAnnotations::from_raw(
+                Some("Create Project Note".to_string()),
                 Some(false),
                 Some(false),
                 Some(false),
@@ -3144,6 +3209,7 @@ impl McpClientTrait for ProjectManagerClient {
             "project_delete" => self.handle_delete(arguments).await,
             "project_list" => self.handle_list(arguments).await,
             "project_resolve" => self.handle_resolve(arguments).await,
+            "project_note_create" => self.handle_project_note_create(arguments).await,
             "project_documents_list" => self.handle_project_documents_list(arguments).await,
             "project_document_read" => self.handle_project_document_read(arguments).await,
             "card_create" => self.handle_card_create(arguments).await,
@@ -3697,6 +3763,83 @@ mod tests {
             .unwrap();
         init_spectral_db(&pool).await.unwrap();
         pool
+    }
+
+    #[tokio::test]
+    async fn project_note_creation_uses_note_entities_and_preserves_project_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let export_root = tempfile::tempdir().unwrap();
+        let _env = env_lock::lock_env([(
+            "PERMAGENT_PATH_ROOT",
+            Some(export_root.path().to_str().unwrap()),
+        )]);
+        let client = test_project_manager_client(dir.path().to_path_buf());
+        let pool = client.context.session_manager.pool_clone().await.unwrap();
+        let project = projects::create_project(
+            &pool,
+            projects::CreateProject {
+                name: "Note entity test".into(),
+                notes: Some("Keep this scalar metadata".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        crate::project_notes::create_note_indexed(
+            &pool,
+            None,
+            &project.id,
+            Some("Existing"),
+            "Existing note body",
+        )
+        .await
+        .unwrap();
+
+        let result = client
+            .call_tool(
+                &ToolCallContext::new("note-test".into(), None, None),
+                "project_note_create",
+                Some(json_args(serde_json::json!({
+                    "id_or_slug": project.slug.clone(),
+                    "title": "Follow-up",
+                    "body": "Append this as a separate project note"
+                }))),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(result.is_error, Some(true));
+        let listed = crate::project_notes::list_notes(&pool, &project.id)
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().any(|note| note.title.as_deref() == Some("Follow-up")
+            && note.body == "Append this as a separate project note"));
+        assert!(listed.iter().any(|note| note.title.as_deref() == Some("Existing")
+            && note.body == "Existing note body"));
+        let appended = listed
+            .iter()
+            .find(|note| note.title.as_deref() == Some("Follow-up"))
+            .unwrap();
+        assert!(crate::project_notes::note_export_path(&project.slug, appended).is_file());
+        let scalar: String = sqlx::query_scalar("SELECT notes FROM projects WHERE id = ?")
+            .bind(&project.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(scalar, "Keep this scalar metadata");
+    }
+
+    #[test]
+    fn project_note_create_is_registered_as_a_distinct_write_tool() {
+        let tool = ProjectManagerClient::get_tools()
+            .into_iter()
+            .find(|tool| tool.name == "project_note_create")
+            .expect("project note create tool is registered");
+        let annotations = tool.annotations.expect("write annotation is present");
+        assert_eq!(annotations.read_only_hint, Some(false));
+        assert_eq!(annotations.destructive_hint, Some(false));
+        assert_eq!(annotations.idempotent_hint, Some(false));
     }
 
     fn new_todo(title: &str) -> cards::CreateCard {

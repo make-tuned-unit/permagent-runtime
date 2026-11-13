@@ -2124,6 +2124,7 @@ mod tests {
         assert!(is_mutating("write_file"));
         assert!(is_mutating("developer__shell"));
         assert!(is_mutating("git_commit"));
+        assert!(is_mutating("projectmanager__project_note_create"));
         assert!(!is_mutating("read_file"));
         assert!(!is_mutating("list_directory"));
         assert!(!is_mutating("search"));
