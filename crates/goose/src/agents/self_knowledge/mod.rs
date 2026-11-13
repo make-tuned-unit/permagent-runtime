@@ -1031,7 +1031,7 @@ Seeing a briefing is not approving it: destructive work still waits on a human. 
 /// The full live-status guide for unscoped sessions.
 const LIVE_STATUS_GUIDE: &str = "\n## Reading the live status\n\
 A \"# Live Status (this turn)\" section follows this prompt. It is re-read every turn and changes on its own; everything above it is fixed for the session.\n\
-- Briefings: your worker agents (the Steward, the Watcher) report their work to you. They post to boards and panels for the user, but they also brief you directly, so you can raise what matters unprompted instead of waiting to be asked. Seeing a briefing is not approving it: destructive work still waits on a human. A Briefings line saying none unread is a real read of an empty queue; no Briefings line at all means the queue could not be read.\n\
+- Briefings: your worker agents (the Steward, the Watcher) report their work to you. They post to boards and panels for the user, but they also brief you directly, so you can surface a new material alert or a relevant blocker. Preserve the active user task: do not append unrelated background notices to a completed answer. Do not repeat an unchanged notice already surfaced in this conversation unless the user asks, it materially changes, or it becomes a relevant blocker. An unread notice can be historical; compare its timestamp and scope with newer dependency checks before claiming a current outage. A successful dependency check is not a completed scan. Raise genuinely new urgent alerts when needed without abandoning the requested task. Seeing a briefing is not approving it: destructive work still waits on a human. A Briefings line saying none unread is a real read of an empty queue; no Briefings line at all means the queue could not be read.\n\
 - Dispatchable workers: \"available\", \"unavailable (reason)\" or \"engine pending\" is each worker's live availability for the goals you dispatch.\n\
 - Background status: the git-health sweep checks one repo per sweep, and merged-branch and worktree cleanups file as Decision-Inbox approvals; when it is off nothing it produces happens (no repo scans, no cleanup approvals, no repo-health or CI briefings), though its scheduled recipe work is unaffected. A missed Docker/strix preflight is a skip, not a clean scan. The weekly Sunday-night debate runs across your connected chat providers: council_status is the live query, council_report the last digest, council_convene runs one; when it is off, flip it in Settings → Features, and council_status still answers seats and the last report. An \"off (key=false)\" state names the config key that switches it on.\n\
 - \"(status truncated)\" closes the per-turn status when its byte budget cut lines: unread briefings return next turn, and search_memory reaches recalled memories.\n";
@@ -3907,6 +3907,18 @@ mod tests {
         ] {
             assert!(stable.contains(prose), "{prose:?} is no longer reachable");
         }
+    }
+
+    #[test]
+    fn briefing_guidance_preserves_active_task_and_material_alerts() {
+        let stable = unscoped_builder().build_parts().0;
+        assert!(stable.contains("Preserve the active user task"));
+        assert!(stable.contains("Do not repeat an unchanged notice already surfaced"));
+        assert!(stable.contains("new material alert or a relevant blocker"));
+        assert!(stable.contains("compare its timestamp and scope with newer dependency checks"));
+        assert!(stable.contains("A successful dependency check is not a completed scan"));
+        assert!(stable.contains("Raise genuinely new urgent alerts"));
+        assert!(stable.contains("Seeing a briefing is not approving it"));
     }
 
     #[test]
