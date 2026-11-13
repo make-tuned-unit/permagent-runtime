@@ -61,4 +61,30 @@ describe('ProjectOverview card liveness', () => {
     await vi.waitFor(() => expect(container.textContent).toContain('New task from chat'));
     expect(container.textContent).toContain('View board (1)');
   });
+
+  it('does not let a slow initial board response overwrite a newer revision', async () => {
+    let resolveOldColumns!: (value: unknown) => void;
+    let resolveOldCards!: (value: unknown) => void;
+    const oldColumns = new Promise(resolve => { resolveOldColumns = resolve; });
+    const oldCards = new Promise(resolve => { resolveOldCards = resolve; });
+    const columns = [{ id: 'c1', projectId: 'p1', name: 'To do', position: 0, columnKind: 'todo', stateBinding: 'ready', wipLimit: null }];
+    const newestCard = { id: 'new', projectId: 'p1', cardType: 'task', title: 'Newest task', description: '', columnId: 'c1', position: 0, createdBy: 'agent', assignedTo: null, metadataJson: {}, createdAt: '', updatedAt: '', archivedAt: null };
+    apiFetch
+      .mockImplementationOnce(() => oldColumns)
+      .mockImplementationOnce(() => oldCards)
+      .mockResolvedValueOnce(columns)
+      .mockResolvedValueOnce([newestCard]);
+
+    await act(async () => { root.render(createElement(ProjectOverview, { project })); });
+    await act(async () => { useCommandCenter.getState().bumpProjects(); });
+    await vi.waitFor(() => expect(container.textContent).toContain('Newest task'));
+
+    await act(async () => {
+      resolveOldColumns([]);
+      resolveOldCards([]);
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain('Newest task');
+    expect(container.textContent).toContain('View board (1)');
+  });
 });

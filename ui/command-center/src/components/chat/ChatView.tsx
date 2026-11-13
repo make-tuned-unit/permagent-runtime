@@ -98,7 +98,7 @@ export function ChatView() {
 
   return (
     <DropZone zoneId="chat-dock-drop" priority={20} onDrop={(files) => chatInputRef.current?.addFiles(files)}>
-      <div className="relative flex h-full flex-col" style={{ backgroundColor: colors.bg }}>
+      <div className="relative flex h-full min-h-0 flex-col" style={{ backgroundColor: colors.bg }}>
       <div
         className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
         style={{ borderBottom: `1px solid ${colors.border}` }}
@@ -112,13 +112,15 @@ export function ChatView() {
         setProviderCheckKnown(false);
         void loadProviders().then(() => setProviderCheckKnown(true));
       }} /> : <MessageList />}
-      <SkillPromptBanner />
-      <RoleRoutingPrompt />
-      {/* Meeting-recorder dock slot: MeetingRecorder portals its live panel
-          here while the dock is open (state stays in the Sidebar mount).
-          Zero-height when empty; content-sized, capped, scrollable when not. */}
-      <div id="meeting-dock-slot" style={{ flexShrink: 0, maxHeight: '45%', overflowY: 'auto' }} />
-      <DiscussNotice />
+      <div data-testid="chat-notice-rail" style={{ flexShrink: 1, minHeight: 0, maxHeight: '35vh', overflowY: 'auto' }}>
+        <SkillPromptBanner />
+        <RoleRoutingPrompt />
+        {/* Meeting-recorder dock slot: MeetingRecorder portals its live panel
+            here while the dock is open (state stays in the Sidebar mount).
+            The shared rail caps simultaneous prompts and dock content. */}
+        <div id="meeting-dock-slot" style={{ flexShrink: 0, maxHeight: '45%', overflowY: 'auto' }} />
+        <DiscussNotice />
+      </div>
       {/* Pending decisions are NOT shown here. They were a strip of cards
           above the composer (and a footer inside the voice orb) carrying
           Approve / Reject / Add note / Discuss buttons; the user asked for

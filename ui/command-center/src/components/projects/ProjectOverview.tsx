@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, type CSSProperties, type ReactNode } from 'react';
+import { useState, useEffect, useCallback, useRef, type CSSProperties, type ReactNode } from 'react';
 import { FiLink, FiTerminal, FiTrendingUp } from 'react-icons/fi';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
@@ -32,6 +32,7 @@ export function ProjectOverview({ project, onProjectUpdated }: {
   const [cards, setCards] = useState<Card[]>([]);
   const [boardLoading, setBoardLoading] = useState(true);
   const [boardError, setBoardError] = useState(false);
+  const boardRequest = useRef(0);
   // The non-goal card whose detail is open — the same CardDetailModal the
   // Kanban lens opens on a click, so a task reads and edits the same in both.
   const [detailCardId, setDetailCardId] = useState<string | null>(null);
@@ -44,28 +45,29 @@ export function ProjectOverview({ project, onProjectUpdated }: {
   // `ProjectKanban.loadBoard` fetches these two endpoints one lens away and
   // already tracks loading/error/ready; this is that, for the same data.
   const loadBoard = useCallback(async () => {
+    const request = ++boardRequest.current;
     try {
       const [cols, cds] = await Promise.all([
         apiFetch<BoardColumn[]>(`/api/projects/${project.id}/columns`),
         apiFetch<Card[]>(`/api/projects/${project.id}/cards`),
       ]);
+      if (request !== boardRequest.current) return;
       setColumns(cols);
       setCards(cds);
       setBoardError(false);
     } catch {
-      setBoardError(true);
+      if (request === boardRequest.current) setBoardError(true);
     } finally {
-      setBoardLoading(false);
+      if (request === boardRequest.current) setBoardLoading(false);
     }
   }, [project.id]);
 
   const retryBoard = useCallback(() => { setBoardLoading(true); void loadBoard(); }, [loadBoard]);
 
-  useEffect(() => { loadBoard(); }, [loadBoard]);
+  // One fetch on mount/project change, and one more for each card revision.
   // Plain card writes publish project_changed(..., "cards"), which
-  // livenessSync maps to bumpProjects(). Goal events remain subscribed below
-  // for their lifecycle transitions; they do not cover ordinary task cards.
-  useEffect(() => { if (projectsRev > 0) loadBoard(); }, [projectsRev, loadBoard]);
+  // livenessSync maps to bumpProjects(); goal events remain subscribed below.
+  useEffect(() => { void loadBoard(); }, [projectsRev, loadBoard]);
   // Live task status — refetch on any goal create/transition (#473).
   useGoalEvents(loadBoard);
 
