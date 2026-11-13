@@ -864,11 +864,29 @@ export function useMeetingDictation() {
       return;
     }
     const settleCanceledStart = () => {
+      const capturedFar = farStashRef.current.recordingId === recordingId ? farStashRef.current.parts : [];
       const capturedSomething = partsRef.current.some(part => part.length > 0)
-        || liveFarParts().some(part => part.length > 0)
+        || capturedFar.some(part => part.length > 0)
         || userNotesRef.current.trim().length > 0;
-      if (capturedSomething) stashDraft();
-      else clearDraft(startedAt.toISOString());
+      if (capturedSomething) {
+        try {
+          localStorage.setItem(draftKey(startedAt.toISOString()), JSON.stringify({
+            projectId: nextTarget.projectId,
+            projectName: nextTarget.projectName,
+            startedAt: startedAt.toISOString(),
+            parts: partsRef.current,
+            farParts: capturedFar,
+            userNotes: userNotesRef.current,
+            recordingId: meetingIdRef.current,
+          } satisfies MeetingDraft));
+          draftKeptRef.current = true;
+          setRecoveredDrafts(readDrafts());
+        } catch {
+          setDraftPersistenceError('Captured content from the interrupted start could not be saved on this device. Keep this window open and save what is still available.');
+        }
+      } else {
+        clearDraft(startedAt.toISOString());
+      }
       targetRef.current = null;
     };
     // The microphone comes FIRST. Starting the far-side helper before it meant

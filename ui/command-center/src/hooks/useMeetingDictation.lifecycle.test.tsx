@@ -104,6 +104,7 @@ let invokeLog: string[] = [];
 /** Paths the helper flushes as its final chunk when told to stop. */
 let flushOnStop: string[] = [];
 let failStartSystemAudio = false;
+let startSystemAudioGate: (() => void) | null = null;
 /** What `stop_system_audio` RETURNS: the newer native lists unread chunk
  *  paths; `undefined` models an older native that returns nothing. Consumed
  *  by the next stop. */
@@ -138,7 +139,7 @@ beforeEach(() => {
   localStorage.clear();
   tracks = []; proc = null; contexts = []; failAudioContext = false;
   contextInitiallySuspended = false; resumeAudioContext = vi.fn(async () => {});
-  handlers = {}; invokeLog = []; flushOnStop = []; failStartSystemAudio = false; stopReturns = []; helperAvailable = true;
+  handlers = {}; invokeLog = []; flushOnStop = []; failStartSystemAudio = false; startSystemAudioGate = null; stopReturns = []; helperAvailable = true;
   runningApps = [{ bundleId: 'ai.permagent.record-practice-20261007', name: 'Record Practice' }];
   micTexts = []; farTexts.clear();
 
@@ -167,6 +168,7 @@ beforeEach(() => {
       return runningApps;
     }
     if (cmd === 'start_system_audio' && failStartSystemAudio) throw new Error('helper missing');
+    if (cmd === 'start_system_audio' && startSystemAudioGate) await new Promise<void>(resolve => { startSystemAudioGate = resolve; });
     if (cmd === 'stop_system_audio') {
       flushOnStop.splice(0).forEach(p => emit('system_audio_chunk', p));
       return stopReturns.shift();
@@ -404,6 +406,25 @@ describe('both sides', () => {
     expect(invokeLog).toContain('stop_system_audio');
     expect(tracks[0].stopped).toBe(true);
   });
+
+  it('keeps a far-side chunk received during a canceled helper start', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    startSystemAudioGate = () => {};
+    let pending!: Promise<void>;
+    act(() => { pending = r.h.start(PROJECT_A); });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(invokeLog).toContain('start_system_audio');
+
+    farTexts.set('/tmp/sysaudio_starting.wav', 'captured before start completed');
+    act(() => emit('system_audio_chunk', '/tmp/sysaudio_starting.wav'));
+    await settle();
+    r.unmount();
+    startSystemAudioGate?.();
+    await pending;
+
+    expect(readDrafts()[0]?.farParts).toEqual(['captured before start completed']);
+  });
 });
 
 describe('save failure, retry and races', () => {
@@ -526,7 +547,7 @@ describe('save failure, retry and races', () => {
     r.unmount();
   });
 
-  it('starting over after a failed save puts the stranded transcript on the recovery card', async () => {
+  it('blocks a new start after a failed save and keeps the stranded transcript available', async () => {
     const r = mount();
     await run(() => r.h.start(PROJECT_A));
     micTexts = ['stranded words'];
@@ -534,10 +555,13 @@ describe('save failure, retry and races', () => {
     createProjectNote.mockRejectedValueOnce(new Error('offline'));
     await run(() => r.h.stop());
     expect(r.h.recoveredDrafts).toEqual([]);
+    const frozen = r.h.unsavedRecovery;
+    const openedTracks = tracks.length;
 
     await run(() => r.h.start(PROJECT_B));
-    expect(r.h.recoveredDrafts.map(d => d.projectId)).toEqual([PROJECT_A.projectId]);
-    expect(r.h.recoveredDrafts[0].parts).toEqual(['stranded words']);
+    expect(tracks).toHaveLength(openedTracks);
+    expect(r.h.unsavedRecovery).toEqual(frozen);
+    expect(frozen?.body).toContain('stranded words');
     r.unmount();
   });
 
