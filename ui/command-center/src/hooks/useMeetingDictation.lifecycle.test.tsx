@@ -252,6 +252,7 @@ describe('pause, resume, and live transcript preview', () => {
     const r = mount();
     act(() => r.h.setSystemAudio(true));
     await run(() => r.h.start(PROJECT_A));
+    const stopCountBeforePause = invokeLog.filter(cmd => cmd === 'stop_system_audio').length;
     invokeLog = [];
     micTexts = ['slow tail'];
     speak(2);
@@ -372,13 +373,13 @@ describe('pause, resume, and live transcript preview', () => {
       await stopEntered;
     });
     act(() => r.h.discard());
-    expect(invokeLog.filter(cmd => cmd === 'stop_system_audio')).toHaveLength(1);
+    expect(invokeLog.filter(cmd => cmd === 'stop_system_audio')).toHaveLength(stopCountBeforePause + 1);
     releaseStop!();
     expect(await run(() => pausePromise)).toBe(false);
     await settle();
     expect(r.h.state).toBe('idle');
     expect(readDrafts()).toHaveLength(0);
-    expect(invokeLog.filter(cmd => cmd === 'stop_system_audio')).toHaveLength(1);
+    expect(invokeLog.filter(cmd => cmd === 'stop_system_audio')).toHaveLength(stopCountBeforePause + 1);
   });
 
   it('cancels a new start if discard retires it during unresolved-shutdown recovery', async () => {
@@ -388,6 +389,10 @@ describe('pause, resume, and live transcript preview', () => {
     failStopSystemAudioCount = 1;
     expect(await run(() => r.h.pause())).toBe(false);
     expect(r.h.state).toBe('stop-unconfirmed');
+    failStopSystemAudioCount = 1;
+    act(() => r.h.discard());
+    expect(r.h.state).toBe('idle');
+    await settle(); // let discard's failed stop release the shared native-stop promise
 
     let releaseStop!: () => void;
     stopSystemAudioGate = new Promise<void>(resolve => { releaseStop = resolve; });
