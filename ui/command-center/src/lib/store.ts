@@ -75,6 +75,9 @@ export interface ChatMessage {
     probed_memories: ProbedMemoryRef[];
     recalled_memories: RecalledMemoryRef[];
   };
+  /** Transient UI hint: characters already shown in the live aggregate before
+   *  Finish split it into authoritative assistant segments. Never persisted. */
+  paceInitialVisibleChars?: number;
 }
 
 export interface SessionState {
@@ -540,7 +543,11 @@ interface CommandCenterStore {
 
   // --- Actions ---
   loadEvents: (params?: { type?: string; limit?: number }) => Promise<void>;
-  loadSessionMessages: (sessionId: string, opts?: { quiet?: boolean }) => Promise<void>;
+  loadSessionMessages: (sessionId: string, opts?: {
+    quiet?: boolean;
+    retainMessageId?: string | null;
+    paceSegments?: boolean;
+  }) => Promise<void>;
   handleSessionEvent: (data: SSEEvent) => void;
   clearEvents: () => void;
 
@@ -974,6 +981,22 @@ function buildAppContext(state: CommandCenterStore): AppContextPayload | undefin
  *  daemon-derived messages. The live-sync poll compares against it so an
  *  unchanged conversation costs one GET and zero re-renders. */
 let _lastSyncedSig = '';
+// Track user-visible history reads separately from quiet live-sync polls.
+// A quiet poll must never supersede a Finish load and strand chatHistoryLoaded.
+let _sessionMessagesLoadEpoch = 0;
+let _quietSessionMessagesLoadEpoch = 0;
+let _sessionMessagesTurnEpoch = 0;
+let _nonQuietSessionLoadInFlight = false;
+const _visibleStreamText = new Map<string, string>();
+/** Record the live prefix actually painted so Finish can reconcile only text
+ *  already seen, while never hiding a corrected authoritative segment. */
+export function recordStreamVisibleContent(messageId: string, content: string): void {
+  _visibleStreamText.set(messageId, content);
+  if (_visibleStreamText.size > 32) {
+    const oldest = _visibleStreamText.keys().next().value;
+    if (oldest) _visibleStreamText.delete(oldest);
+  }
+}
 function syncSignature(sessionId: string, msgs: ChatMessage[]): string {
   return `${sessionId}|${msgs.length}|${msgs.map(m => `${m.role}${m.content.length}`).join(',')}`;
 }
@@ -1475,6 +1498,11 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     console.log('[send] entry — files:', files?.length ?? 0, 'text length:', text.length);
     const state = get();
     if (state.isStreaming) return;
+    // A history request must not overwrite this new turn while ensureSession,
+    // attachment ingestion, or reply setup are still awaiting work.
+    ++_sessionMessagesTurnEpoch;
+    ++_quietSessionMessagesLoadEpoch;
+    _nonQuietSessionLoadInFlight = false;
 
     const sessionId = await get().ensureSession();
     // Sending is what commits to a conversation: opening an old chat from
@@ -1649,6 +1677,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     const streamMsgId = `msg-${Date.now()}-stream`;
     set(s => ({
       isStreaming: true,
+      chatHistoryLoaded: true,
       _textBreakPending: false,
       _thinkingBreakPending: false,
       _streamingMessageId: streamMsgId,
@@ -1720,7 +1749,17 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     if (!isStreaming || !chatSessionId || !_activeRequestId) return false;
     const { cancelled } = await api.cancelReply(chatSessionId, _activeRequestId);
     if (!cancelled) {
-      set({ isStreaming: false, _streamingMessageId: null, _activeRequestId: null });
+      const streamId = get()._streamingMessageId;
+      set(s => ({
+        isStreaming: false,
+        _streamingMessageId: null,
+        _activeRequestId: null,
+        ...(streamId ? {
+          chatMessages: s.chatMessages.map(m => m.id === streamId
+            ? { ...m, paceInitialVisibleChars: Array.from(m.content).length }
+            : m),
+        } : {}),
+      }));
       return false;
     }
     return true;
@@ -2038,18 +2077,33 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
    *  inline via sessionLoadError (MessageList renders it with a Retry —
    *  the #568 lesson), instead of silently discarding a working session and
    *  leaving connectSession running against a disowned id. */
-  loadSessionMessages: async (sessionId: string, opts?: { quiet?: boolean }) => {
+  loadSessionMessages: async (sessionId: string, opts?: { quiet?: boolean; retainMessageId?: string | null; paceSegments?: boolean }) => {
     // quiet = the live-sync poll (liveSessionSync.ts): a background re-read of
     // the open session that must not flash the loading state, surface a
     // transient failure, or touch anything when nothing changed on the hub.
     const quiet = opts?.quiet === true;
+    // A local live placeholder is newer than every persisted snapshot. Finish
+    // clears this id before asking for the authoritative settled history.
+    if (get()._streamingMessageId) return;
+    if (quiet && _nonQuietSessionLoadInFlight) return;
+    const epoch = quiet ? ++_quietSessionMessagesLoadEpoch : ++_sessionMessagesLoadEpoch;
+    const turnEpoch = _sessionMessagesTurnEpoch;
+    if (!quiet) {
+      _nonQuietSessionLoadInFlight = true;
+      ++_quietSessionMessagesLoadEpoch;
+    }
+    const isCurrent = () => get().chatSessionId === sessionId
+      && turnEpoch === _sessionMessagesTurnEpoch
+      && (quiet
+        ? epoch === _quietSessionMessagesLoadEpoch && !_nonQuietSessionLoadInFlight
+        : epoch === _sessionMessagesLoadEpoch);
     if (!quiet) set({ sessionLoadError: null, chatHistoryLoaded: false });
     try {
       const session = await api.getSession(sessionId);
       // A reply for a session that is no longer the open one (rapid switch
       // from History), or a quiet read that raced a live turn, is stale: drop
       // it instead of painting another conversation over the open one.
-      if (get().chatSessionId !== sessionId) return;
+      if (!isCurrent()) return;
       if (quiet && get().isStreaming) return;
       if (get().chatSessionId === sessionId) {
         set({ chatSessionRouteEvidence: !!session.provider_name?.trim() && !!session.model_config?.model_name?.trim() });
@@ -2057,9 +2111,56 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       if (session.conversation && session.conversation.length > 0) {
         const responses = indexToolResponses(session.conversation);
         // Map before filtering so each fallback id keeps its conversation index.
-        const msgs = session.conversation
+        let msgs = session.conversation
           .map((m, i) => (isToolResultCarrier(m) ? null : daemonMsgToChat(m, i, sessionId, responses)))
           .filter((m): m is ChatMessage => m !== null);
+        // A completed stream uses a client-local row id. Keep that React
+        // identity only when the daemon has an authoritative row with exactly
+        // the same prose; multi-segment turns remain separate authoritative
+        // rows, including their tool calls and reasoning.
+        const retainedId = opts?.retainMessageId;
+        if (retainedId) {
+          const live = get().chatMessages.find(m => m.id === retainedId && m.role === 'assistant');
+          if (live) {
+            if (opts?.paceSegments !== false) {
+              const visible = _visibleStreamText.get(retainedId) ?? '';
+              const visiblePoints = Array.from(visible);
+              const livePoints = Array.from(live.content);
+              let searchFrom = 0;
+              const lastUser = msgs.reduce((last, m, i) => m.role === 'user' ? i : last, -1);
+              msgs = msgs.map((m, i) => {
+                if (m.role !== 'assistant' || !m.content || i <= lastUser) return m;
+                const segment = Array.from(m.content);
+                let at = -1;
+                for (let j = searchFrom; j <= livePoints.length - segment.length; j++) {
+                  if (segment.every((char, k) => livePoints[j + k] === char)) { at = j; break; }
+                }
+                if (at < 0) {
+                  // Changed authoritative text is a correction; show it in full
+                  // rather than replaying or concealing it as if already seen.
+                  return { ...m, paceInitialVisibleChars: segment.length };
+                }
+                searchFrom = at + segment.length;
+                const shown = Math.max(0, Math.min(segment.length, visiblePoints.length - at));
+                return { ...m, paceInitialVisibleChars: shown };
+              });
+            }
+            let match = -1;
+            const lastUser = msgs.reduce((last, m, i) => m.role === 'user' ? i : last, -1);
+            for (let i = msgs.length - 1; i >= 0; i--) {
+              if (i > lastUser && msgs[i].role === 'assistant' && msgs[i].content === live.content) {
+                match = i;
+                break;
+              }
+            }
+            if (match >= 0) {
+              msgs = msgs.map((m, i) => i === match
+                ? { ...m, id: retainedId, context_attached: live.context_attached ?? m.context_attached }
+                : m);
+            }
+            _visibleStreamText.delete(retainedId);
+          }
+        }
         const sig = syncSignature(sessionId, msgs);
         if (quiet && sig === _lastSyncedSig) return;
         _lastSyncedSig = sig;
@@ -2073,7 +2174,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         set({ chatMessages: [] });
       }
     } catch (err) {
-      if (quiet) return; // a missed background poll is not an error to show
+      if (quiet || !isCurrent()) return; // stale/background failures are not errors to show
       if ((err as { status?: number }).status === 404) {
         // Session no longer exists — clear the stale ID and start fresh.
         console.warn('Session not found, will create new on next message');
@@ -2088,7 +2189,10 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         });
       }
     } finally {
-      if (!quiet) set({ chatHistoryLoaded: true });
+      if (!quiet && epoch === _sessionMessagesLoadEpoch && turnEpoch === _sessionMessagesTurnEpoch) {
+        _nonQuietSessionLoadInFlight = false;
+        set({ chatHistoryLoaded: true });
+      }
     }
   },
 
@@ -2233,6 +2337,8 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         break;
       }
       case 'Finish': {
+        const finishedMessageId = get()._streamingMessageId;
+        const stoppedByUser = (data as { reason?: string }).reason === 'stop';
         // Speak-replies (#18): voice the completed reply when enabled — after
         // the state settles, never blocking the text path.
         {
@@ -2278,7 +2384,16 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
             );
           }
         }
-        set({ isStreaming: false, _streamingMessageId: null, _activeRequestId: null });
+        set(s => ({
+          isStreaming: false,
+          _streamingMessageId: null,
+          _activeRequestId: null,
+          ...(stoppedByUser && finishedMessageId ? {
+            chatMessages: s.chatMessages.map(m => m.id === finishedMessageId
+              ? { ...m, paceInitialVisibleChars: Array.from(m.content).length }
+              : m),
+          } : {}),
+        }));
         // Reload proposals + skills after each reply completes — the agent may
         // have created a skill (save_skill) or a new proposal may have fired.
         get().loadProposals();
@@ -2293,7 +2408,10 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         // streaming message — a separate, behaviorally-verified follow-on.)
         {
           const sid = get().chatSessionId;
-          if (sid) void get().loadSessionMessages(sid);
+          if (sid) void get().loadSessionMessages(sid, {
+            retainMessageId: finishedMessageId,
+            paceSegments: (data as { reason?: string }).reason !== 'stop',
+          });
         }
         break;
       }

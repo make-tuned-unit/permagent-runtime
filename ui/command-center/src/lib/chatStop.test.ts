@@ -105,6 +105,10 @@ describe('active request tracking', () => {
     useCommandCenter.setState({
       isStreaming: true,
       _activeRequestId: 'req-1',
+      _streamingMessageId: 'live-stop',
+      chatMessages: [{
+        id: 'live-stop', role: 'assistant', content: 'visible reply', timestamp: new Date(1).toISOString(),
+      }],
       chatSessionId: 's1',
       // Neutralize the Finish side-effect cascade (skills/proposals/transcript reload).
       loadProposals: vi.fn(),
@@ -116,6 +120,7 @@ describe('active request tracking', () => {
     const s = useCommandCenter.getState();
     expect(s.isStreaming).toBe(false);
     expect(s._activeRequestId).toBeNull();
+    expect(s.chatMessages[0].paceInitialVisibleChars).toBe('visible reply'.length);
   });
 
   it('clears the active request_id on an Error frame', () => {
@@ -143,13 +148,20 @@ describe('stopStreaming', () => {
     // {cancelled:false}: the turn already ended or the daemon restarted — no
     // terminal frame is coming, so waiting would spin the Stop button forever.
     cancelReply.mockResolvedValueOnce({ cancelled: false });
-    useCommandCenter.setState({ isStreaming: true, chatSessionId: 'sess-1', _activeRequestId: 'req-gone', _streamingMessageId: 'msg-z' });
+    useCommandCenter.setState({
+      isStreaming: true,
+      chatSessionId: 'sess-1',
+      _activeRequestId: 'req-gone',
+      _streamingMessageId: 'msg-z',
+      chatMessages: [{ id: 'msg-z', role: 'assistant', content: 'partial answer', timestamp: new Date(1).toISOString() }],
+    });
     const issued = await useCommandCenter.getState().stopStreaming();
     expect(issued).toBe(false);
     const s = useCommandCenter.getState();
     expect(s.isStreaming).toBe(false);
     expect(s._activeRequestId).toBeNull();
     expect(s._streamingMessageId).toBeNull();
+    expect(s.chatMessages[0].paceInitialVisibleChars).toBe('partial answer'.length);
   });
 
   it('is a no-op (returns false) when not streaming', async () => {

@@ -1,6 +1,6 @@
-import { memo, useCallback, type CSSProperties } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { FiAlertCircle, FiCheck, FiCopy } from 'react-icons/fi';
-import { useCommandCenter, type ChatMessage } from '../../lib/store';
+import { recordStreamVisibleContent, useCommandCenter, type ChatMessage } from '../../lib/store';
 import { MessageRenderer } from './MessageRenderer';
 import { CitationMarker } from '../awareness/CitationMarker';
 import { useCopyToClipboard } from '../../lib/clipboard';
@@ -23,6 +23,90 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
   const agentName = useCommandCenter(s => s.agentName);
   const isUser = message.role === 'user';
   const isSystem = message.role === 'system';
+  const isLiveStream = useCommandCenter(s => s._streamingMessageId === message.id);
+  const points = Array.from(message.content ?? '');
+  const hasPaceHint = typeof message.paceInitialVisibleChars === 'number';
+  const initialVisible = Math.max(0, Math.min(points.length, message.paceInitialVisibleChars ?? 0));
+  const paceOnMount = message.role === 'assistant' && (
+    (isLiveStream && points.length > 0) || (hasPaceHint && initialVisible < points.length)
+  );
+  const [paced, setPaced] = useState(paceOnMount);
+  const [revealed, setRevealed] = useState(initialVisible);
+  const pacedRef = useRef(paceOnMount);
+  const streamingRef = useRef(false);
+  const bypassRef = useRef(false);
+  const targetRef = useRef(0);
+  const revealedRef = useRef(initialVisible);
+  const lastTickAtRef = useRef(Date.now());
+  targetRef.current = points.length;
+  streamingRef.current = isLiveStream;
+  revealedRef.current = revealed;
+
+  // Pace the live row and any authoritative segments that Finish derives from
+  // it. If the row survives Finish, keep revealing at the same rate until its
+  // complete server text is visible. Ordinary history always renders in full.
+  useEffect(() => {
+    if ((!isLiveStream || !points.length) || bypassRef.current) return;
+    if (!pacedRef.current) {
+      pacedRef.current = true;
+      setPaced(true);
+      setRevealed(initialVisible);
+      revealedRef.current = initialVisible;
+      lastTickAtRef.current = Date.now();
+    }
+  }, [isLiveStream, points.length, initialVisible]);
+
+  // Stop is an explicit request to end the paced presentation as well as the
+  // provider turn. The store marks the current row fully visible before its
+  // authoritative Finish re-read starts.
+  useLayoutEffect(() => {
+    if (isLiveStream || !hasPaceHint || initialVisible < points.length || !paced) return;
+    bypassRef.current = true;
+    pacedRef.current = false;
+    revealedRef.current = points.length;
+    setRevealed(points.length);
+    setPaced(false);
+  }, [isLiveStream, hasPaceHint, initialVisible, points.length, paced]);
+
+  useEffect(() => {
+    if (!paced) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      const elapsed = Math.min(100, Math.max(0, now - lastTickAtRef.current));
+      lastTickAtRef.current = now;
+      const increment = Math.max(1, Math.floor(elapsed * 42 / 1000));
+      const next = Math.min(targetRef.current, revealedRef.current + increment);
+      if (next !== revealedRef.current) {
+        revealedRef.current = next;
+        setRevealed(next);
+      }
+      if (!streamingRef.current && next >= targetRef.current) {
+        pacedRef.current = false;
+        setPaced(false);
+        window.clearInterval(timer);
+      }
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [paced, message.id]);
+
+  const showAll = () => {
+    bypassRef.current = true;
+    pacedRef.current = false;
+    revealedRef.current = targetRef.current;
+    setRevealed(targetRef.current);
+    recordStreamVisibleContent(message.id, points.join(''));
+    setPaced(false);
+  };
+  // When the reasoning row mounted before the first answer delta, hide that
+  // delta in this render already; waiting for the effect would flash it once.
+  const renderPaced = !bypassRef.current && (paced || (isLiveStream && points.length > 0));
+  const shownContent = renderPaced ? points.slice(0, revealed).join('') : message.content;
+
+  // Keep the live display progress available to the Finish reconciliation
+  // without causing a store render for every reveal tick.
+  useEffect(() => {
+    if (isLiveStream) recordStreamVisibleContent(message.id, shownContent);
+  }, [isLiveStream, message.id, shownContent]);
   const ctx = message.context_attached;
 
   const { state: copyState, copy } = useCopyToClipboard();
@@ -102,7 +186,18 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
             {message.content}
           </div>
         ) : (
-          <MessageRenderer message={message} />
+          <MessageRenderer message={shownContent === message.content ? message : { ...message, content: shownContent }} />
+        )}
+
+        {renderPaced && revealed < points.length && (
+          <button
+            type="button"
+            onClick={showAll}
+            className="mt-1 text-[11px] underline underline-offset-2 opacity-70 hover:opacity-100"
+            style={{ color: colors.textMuted, fontFamily: font.body }}
+          >
+            Show all
+          </button>
         )}
 
         {ctx && (ctx.probed_memories.length > 0 || ctx.recalled_memories.length > 0) && (

@@ -10,15 +10,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
+const { commandState } = vi.hoisted(() => ({
+  commandState: { agentName: 'Henry', _streamingMessageId: null as string | null },
+}));
+
 vi.mock('../../lib/store', () => {
-  const state = { agentName: 'Henry' };
+  const state = commandState;
   const useCommandCenter = Object.assign(
     (selector: (v: typeof state) => unknown) => selector(state),
     { getState: () => state },
   );
   return { useCommandCenter };
 });
-vi.mock('./MessageRenderer', () => ({ MessageRenderer: () => null }));
+vi.mock('./MessageRenderer', () => ({ MessageRenderer: ({ message }: { message: { content: string } }) => <div data-testid="rendered-content">{message.content}</div> }));
 vi.mock('../awareness/CitationMarker', () => ({ CitationMarker: () => null }));
 
 import { MessageBubble } from './MessageBubble';
@@ -42,6 +46,7 @@ const msg = (over: Record<string, unknown>) => ({
 });
 
 beforeEach(() => {
+  commandState._streamingMessageId = null;
   writeText = vi.fn().mockResolvedValue(undefined);
   setClipboard({ writeText });
   container = document.createElement('div');
@@ -53,6 +58,7 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   setClipboard(undefined);
+  vi.useRealTimers();
 });
 
 function copyButton() {
@@ -117,5 +123,86 @@ describe('copy control on an agent message', () => {
     expect(copyButton()).toBeNull();
     await render(msg({ content: '   ' }));
     expect(copyButton()).toBeNull();
+  });
+});
+
+describe('live answer pacing', () => {
+  it('does not flash a large first delta when the bubble mounted for reasoning first', async () => {
+    commandState._streamingMessageId = 'm1';
+    await render(msg({ content: '', thinking: 'Working…' }));
+    await render(msg({ content: 'a'.repeat(300), thinking: 'Working…' }));
+    expect(container.querySelector('[data-testid="rendered-content"]')?.textContent).toBe('');
+  });
+
+  it('renders ordinary historical assistant and user messages in full without pacing controls', async () => {
+    const body = 'historical answer '.repeat(20);
+    await render(msg({ content: body }));
+    expect(container.querySelector('[data-testid="rendered-content"]')?.textContent).toBe(body);
+    expect(container.textContent).not.toContain('Show all');
+    await render(msg({ role: 'user', content: body }));
+    expect(container.textContent).toContain(body);
+    expect(container.textContent).not.toContain('Show all');
+  });
+
+  it('reveals at a measured pace, keeps going after Finish, and lets Show all bypass it', async () => {
+    vi.useFakeTimers();
+    commandState._streamingMessageId = 'm1';
+    const body = 'a'.repeat(300);
+    await render(msg({ content: body }));
+    const content = () => container.querySelector('[data-testid="rendered-content"]')?.textContent ?? '';
+
+    expect(content()).toBe('');
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(content().length).toBe(40);
+
+    commandState._streamingMessageId = null; // Finish: keep revealing, do not flush.
+    await render(msg({ content: body }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(content().length).toBe(80);
+    expect(content().length).toBeLessThan(body.length);
+
+    const showAll = [...container.querySelectorAll('button')].find(button => button.textContent === 'Show all');
+    expect(showAll).toBeTruthy();
+    await act(async () => { showAll!.click(); });
+    expect(content()).toBe(body);
+  });
+
+  it('keeps the already visible prefix when Finish splits a live reply into history segments', async () => {
+    vi.useFakeTimers();
+    const body = 'a'.repeat(300);
+    await render(msg({ content: body, paceInitialVisibleChars: 42 }));
+    const content = () => container.querySelector('[data-testid="rendered-content"]')?.textContent ?? '';
+
+    expect(content().length).toBe(42);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(content().length).toBe(82);
+    expect(content().slice(0, 42)).toBe('a'.repeat(42));
+  });
+
+  it('reveals the current row immediately when a Stop Finish arrives', async () => {
+    vi.useFakeTimers();
+    commandState._streamingMessageId = 'm1';
+    const body = 'a'.repeat(300);
+    await render(msg({ content: body }));
+    const content = () => container.querySelector('[data-testid="rendered-content"]')?.textContent ?? '';
+    expect(content()).toBe('');
+
+    commandState._streamingMessageId = null;
+    await render(msg({ content: body, paceInitialVisibleChars: body.length }));
+    expect(content()).toBe(body);
+    expect(container.textContent).not.toContain('Show all');
+  });
+
+  it('does not bank unused reveal time during a stream pause', async () => {
+    vi.useFakeTimers();
+    commandState._streamingMessageId = 'm1';
+    await render(msg({ content: 'a'.repeat(10) }));
+    const content = () => container.querySelector('[data-testid="rendered-content"]')?.textContent ?? '';
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(content().length).toBe(10);
+
+    await render(msg({ content: 'a'.repeat(310) }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(content().length).toBe(14);
   });
 });
