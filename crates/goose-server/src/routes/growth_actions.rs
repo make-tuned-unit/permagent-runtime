@@ -3349,40 +3349,69 @@ mod tests {
         }
     }
 
-    /// REGRESSION. SYSTEM used to end the pre-registration paragraph with "If
-    /// an action genuinely does not target any of these, omit both fields
-    /// rather than guessing". The model took that escape hatch on every one of
-    /// the seven live actions, including a homepage rewrite that obviously
-    /// targets bounce rate, which left `target_metric` NULL and hard-blocked
-    /// verification, measurement and the whole loop behind it.
+    /// The only currently admitted actions are review prerequisites, which
+    /// deliberately carry no outcome metric. Unsupported model-authored target
+    /// claims cannot turn them into checkout or session experiments.
     #[test]
-    fn the_system_prompt_no_longer_offers_a_way_to_skip_the_target() {
-        assert!(
-            !SYSTEM.contains("omit both fields"),
-            "the escape hatch is back"
-        );
-        assert!(SYSTEM.contains("EVERY action must carry both fields"));
-        assert!(SYSTEM.contains("discarded and never reaches the user"));
+    fn admitted_review_prerequisites_do_not_claim_a_success_metric() {
+        let mut reply = serde_json::json!({"actions":[{
+            "claimKind":"measurement_proposal",
+            "factIds":["analytics.event.0"],
+            "operation":"verify_event_semantics",
+            "route":null,"event":null,"journey":null,"outcomeMetric":null,
+            "targetMetric":null,"targetDir":null
+        }]});
+        reply["actions"][0]["targetMetric"] = serde_json::Value::String("sessions".into());
+        let context = EvidenceContext::from_summary(&AnalyticsSummary {
+            top_events: vec![("buy_click".into(), 23)],
+            ..Default::default()
+        });
+        assert!(growth_evidence::admit_reply(&reply.to_string(), &context)
+            .0
+            .is_empty());
     }
 
-    /// REGRESSION. SYSTEM never mentioned that the project already had open
-    /// actions, so on 2026-08-19 the generator proposed three that were rewords
-    /// of three it had proposed on 2026-08-14. Telling it the rule is only half
-    /// the fix — `render_brief` supplies the board itself — but without the
-    /// rule the board reads as background rather than as a constraint.
+    /// Rewording cannot bypass structured admission: model-authored card copy
+    /// is not persisted as a suggested action.
     #[test]
-    fn the_system_prompt_forbids_restating_an_open_action() {
-        assert!(SYSTEM.contains("already on this project's board"));
-        assert!(SYSTEM.contains("Do NOT restate"));
+    fn unsupported_reworded_actions_do_not_enter_the_board() {
+        let reply = serde_json::json!({"actions":[{
+            "claimKind":"measurement_proposal",
+            "factIds":["analytics.event.0"],
+            "operation":"verify_event_semantics",
+            "route":null,"event":null,"journey":null,"outcomeMetric":null,
+            "targetMetric":null,"targetDir":null,
+            "title":"Reduce checkout abandonment",
+            "recommendation":"Route download clicks to /api/checkout"
+        }]});
+        let context = EvidenceContext::from_summary(&AnalyticsSummary {
+            top_events: vec![("download".into(), 67)],
+            ..Default::default()
+        });
+        assert!(growth_evidence::admit_reply(&reply.to_string(), &context)
+            .0
+            .is_empty());
     }
 
-    /// REGRESSION. `post` used to mean "bare copy, ready to publish". Copying
-    /// that into a coding agent produced a blog post in chat, not a file in
-    /// the repo. SEO/content artifacts have to name where the copy goes.
+    /// No model-supplied recipe or artifact is user-facing; only fixed server
+    /// templates survive admission.
     #[test]
-    fn post_artifacts_are_coding_agent_instructions() {
-        assert!(SYSTEM.contains("artifactKind \"post\": still a coding-agent instruction"));
-        assert!(SYSTEM.contains("where it belongs"));
+    fn generated_artifacts_are_rejected_by_the_production_admission_shape() {
+        let mut reply = serde_json::json!({"actions":[{
+            "claimKind":"measurement_proposal",
+            "factIds":["analytics.event.0"],
+            "operation":"verify_event_semantics",
+            "route":null,"event":null,"journey":null,"outcomeMetric":null,
+            "targetMetric":null,"targetDir":null
+        }]});
+        reply["actions"][0]["artifact"] = serde_json::Value::String("Edit /api/checkout".into());
+        let context = EvidenceContext::from_summary(&AnalyticsSummary {
+            top_events: vec![("buy_click".into(), 23)],
+            ..Default::default()
+        });
+        assert!(growth_evidence::admit_reply(&reply.to_string(), &context)
+            .0
+            .is_empty());
     }
 
     #[test]
@@ -3434,18 +3463,6 @@ mod tests {
         assert_eq!(by_project[0].helped, 1);
         assert_eq!(by_project[0].hindered, 1);
         assert_eq!(by_project[1].helped, 1);
-    }
-
-    /// REGRESSION. Review was blind to the checkout: it saw analytics and the
-    /// open board, never the files, so "Review again" reprinted FAQPage /
-    /// instrumentation cards that were already in the tree. The Steward's
-    /// dismiss pass is the mechanism; this rule is what stops the model
-    /// proposing them again in the same turn.
-    #[test]
-    fn the_system_prompt_forbids_proposing_work_already_in_the_repo() {
-        assert!(SYSTEM.contains("already in the tree"));
-        assert!(SYSTEM.contains("Steward dismissed"));
-        assert!(SYSTEM.contains("already shipped"));
     }
 
     #[test]
@@ -3850,9 +3867,9 @@ mod tests {
                 growth_store::STATUS_MEASURING
             );
             assert_eq!(underway_card.identity.as_ref().unwrap().id, row.id);
-            // The row is the truth; absent prose renders as nothing, never as a
-            // guess.
-            assert_eq!(underway_card.evidence, "");
+            // The row remains visible, while missing legacy evidence is marked
+            // explicitly instead of reading as supported prose.
+            assert!(underway_card.evidence.starts_with("Unverified legacy action"));
             assert_eq!(underway_card.impact, "");
             assert!(board.active.iter().any(|a| a.title == "Freshly suggested"));
         }
@@ -4098,8 +4115,12 @@ mod tests {
             // mandatory — and still dismissible, because dismissal needs the
             // id and nothing else.
             assert_eq!(identity.target_metric, None);
-            // The row is the truth; absent prose renders as nothing.
-            assert_eq!(stale.evidence, "");
+            // Missing legacy prose is marked unverified and cannot produce a
+            // coding-agent prompt.
+            assert!(stale.evidence.starts_with("Unverified legacy action"));
+            assert_eq!(stale.evidence_status, "unverified");
+            assert_eq!(stale.artifact_kind, "none");
+            assert!(stale.artifact.is_none());
         }
 
         /// The user, 2026-08-19: "once a verified action was taken it should
