@@ -30,6 +30,7 @@ vi.mock('../../lib/api', () => ({
 
 import { GrowActions } from './GrowActions';
 import { getThemedColors } from '../../styles/tokens';
+import { useCommandCenter } from '../../lib/store';
 import type { Project } from '../projects/types';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -116,7 +117,7 @@ function routeTo(actions: unknown, verify?: unknown, reopen?: unknown, handoff?:
   });
 }
 
-it('revalidates a source-bound CTA hypothesis before copying its coding directive', async () => {
+function sourceCopyAction() {
   const payload = actionsPayload({}).actions[0] as Record<string, any>;
   Object.assign(payload, {
     actionMode: 'implementation', artifactKind: 'source_text_change',
@@ -124,23 +125,50 @@ it('revalidates a source-bound CTA hypothesis before copying its coding directiv
     identity: { id: 'copy-1', status: 'suggested', targetMetric: null, targetDir: null,
       verifiedBy: null, verifiedAt: null, outcomes: [] },
   });
-  const handoff = { artifact: {
-    projectId: 'p1', repositoryRoot: '/repo', baseCommit: 'abc', route: '/to/candi',
+  return payload;
+}
+
+function sourceCopyHandoff(repositoryRoot = '/repo-current') {
+  return { artifact: {
+    projectId: 'p1', repositoryRoot, baseCommit: 'abc', route: '/to/candi',
     journey: 'free_download', stage: 'click', sourceKind: 'browser',
     sourcePath: 'app/to/candi/page.tsx', sourceLine: 12, expectedSourceSha256: 'sha256',
     expectedText: 'Download guide', replacementText: 'Get the guide', preserveHref: '/api/download',
     preserveEvent: 'download_click', expectedContractPath: '.permagent/growth-evidence.json', expectedContractSha256: 'contract-sha',
   } };
+}
+
+it('revalidates source-bound CTA copy and uses the current verified repository root', async () => {
+  const payload = sourceCopyAction();
+  const handoff = sourceCopyHandoff();
   routeTo({ ...actionsPayload({}), actions: [payload] }, undefined, undefined, handoff);
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-  await render(<GrowActions project={project} colors={colors} />);
+  await render(<GrowActions project={{ ...project, rootPath: '/repo-stale' }} colors={colors} />);
   await act(async () => { button('Copy').click(); });
   const check = apiFetch.mock.calls.find(([url]: [string]) => url.includes('/handoff-check'));
   expect(check).toBeTruthy();
   expect(writeText).toHaveBeenCalledOnce();
   expect(writeText.mock.calls[0][0]).toContain('exactly sha256');
   expect(writeText.mock.calls[0][0]).toContain('"preserveEvent": "download_click"');
+  expect(writeText.mock.calls[0][0]).toContain('expected HEAD base: abc');
+  expect(writeText.mock.calls[0][0]).toContain('contract file SHA256 is exactly contract-sha');
+  await act(async () => { button('Send').click(); });
+  expect(useCommandCenter.getState().pendingTerminalLaunch?.rootPath).toBe('/repo-current');
+  expect(apiFetch.mock.calls.filter(([url]: [string]) => url.includes('/handoff-check'))).toHaveLength(2);
+});
+
+it('blocks copy and terminal launch when fresh source evidence refuses handoff', async () => {
+  routeTo({ ...actionsPayload({}), actions: [sourceCopyAction()] }, undefined, undefined,
+    new Error('Source snapshot changed'));
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  await render(<GrowActions project={{ ...project, rootPath: '/repo-stale' }} colors={colors} />);
+  await act(async () => { button('Copy').click(); });
+  expect(writeText).not.toHaveBeenCalled();
+  await act(async () => { button('Send').click(); });
+  expect(useCommandCenter.getState().pendingTerminalLaunch).toBeNull();
+  expect(apiFetch.mock.calls.filter(([url]: [string]) => url.includes('/handoff-check'))).toHaveLength(2);
 });
 
 /**
@@ -178,6 +206,7 @@ let root: Root;
 
 beforeEach(() => {
   apiFetch.mockReset();
+  useCommandCenter.setState({ pendingTerminalLaunch: null });
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -185,6 +214,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  useCommandCenter.setState({ pendingTerminalLaunch: null });
   container.remove();
 });
 
