@@ -381,6 +381,38 @@ describe('pause, resume, and live transcript preview', () => {
     expect(invokeLog.filter(cmd => cmd === 'stop_system_audio')).toHaveLength(1);
   });
 
+  it('ignores a prior system-audio status listener after resume', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A));
+    const oldStatusListener = handlers.system_audio_error?.[0];
+    expect(oldStatusListener).toBeDefined();
+    expect(await run(() => r.h.pause())).toBe(true);
+    expect(await run(() => r.h.resume())).toBe(true);
+    const stopCount = invokeLog.filter(cmd => cmd === 'stop_system_audio').length;
+
+    act(() => oldStatusListener!({ payload: { kind: 'permission', detail: 'late prior segment failure' } }));
+    expect(r.h.state).toBe('recording');
+    expect(r.h.systemAudioError).toBeNull();
+    expect(invokeLog.filter(cmd => cmd === 'stop_system_audio')).toHaveLength(stopCount);
+    await run(() => r.h.discard());
+  });
+
+  it('keeps mic audio captured during a failed system-audio resume', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A));
+    expect(await run(() => r.h.pause())).toBe(true);
+    failStopSystemAudioCount = 1;
+    micTexts = ['speech during failed resume'];
+
+    expect(await run(() => r.h.resume())).toBe(false);
+    expect(r.h.state).toBe('stop-unconfirmed');
+    expect(r.h.liveTranscript).toContain('speech during failed resume');
+    expect(readDrafts()[0].parts.join(' ')).toContain('speech during failed resume');
+    act(() => r.h.discard());
+  });
+
   it('refuses resume and exposes a second failed native stop while paused', async () => {
     const r = mount();
     act(() => r.h.setSystemAudio(true));
@@ -393,15 +425,15 @@ describe('pause, resume, and live transcript preview', () => {
     failStopSystemAudioCount = 3;
 
     expect(await run(() => r.h.pause())).toBe(false);
-    expect(r.h.state).toBe('paused');
+    expect(r.h.state).toBe('stop-unconfirmed');
     expect(tracks[0].stopped).toBe(true);
     expect(r.h.liveTranscript).toBe('**You (microphone):** captured before failure');
     expect(r.h.liveTranscript).not.toContain(GAP_MARKER);
     expect(readDrafts()[0].recordingId).toBe(originalDraft.recordingId);
 
     expect(await run(() => r.h.resume())).toBe(false);
-    expect(r.h.state).toBe('paused');
-    expect(r.h.error).toContain('could not be confirmed stopped');
+    expect(r.h.state).toBe('stop-unconfirmed');
+    expect(r.h.error).toContain('shutdown is unconfirmed');
     expect(readDrafts()[0].userNotes).toBe('The exact note survives.');
     expect(await run(() => r.h.stop())).toBeNull();
     expect(r.h.error).toContain('capture shutdown failed');

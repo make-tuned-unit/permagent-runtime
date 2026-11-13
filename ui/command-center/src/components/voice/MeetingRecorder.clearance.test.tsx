@@ -8,7 +8,7 @@ const { mockDictation } = vi.hoisted(() => ({
     state: 'recording' as string, error: null, elapsedSeconds: 12, failedChunks: 0,
     target: { projectId: 'fixture', projectName: 'Synthetic review' }, hasUnsavedTranscript: true,
     dictationReadiness: { status: 'ready' }, start: vi.fn(), pause: vi.fn(), resume: vi.fn(), stop: vi.fn(), retrySave: vi.fn(), discard: vi.fn(),
-    systemAudio: false, recordMic: true, systemAudioAvailable: async () => false,
+    systemAudio: false, systemAudioError: null as string | null, recordMic: true, systemAudioAvailable: async () => false,
     recoveredDrafts: [], triage: null, userNotes: 'Synthetic notes', setUserNotes: vi.fn(),
     activeSources: { mic: true, system: false, app: null }, nearChunksHeard: 1, farChunksHeard: 0,
     liveTranscript: '', pendingTranscriptions: 0,
@@ -23,7 +23,7 @@ import { useCommandCenter } from '../../lib/store';
 import { setTheme } from '../../styles/tokens';
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root; let host: HTMLDivElement;
-beforeEach(() => { mockDictation.state = 'recording'; mockDictation.liveTranscript = ''; mockDictation.pendingTranscriptions = 0; localStorage.clear(); localStorage.setItem('permagent-reduce-motion', 'true'); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
+beforeEach(() => { mockDictation.state = 'recording'; mockDictation.systemAudioError = null; mockDictation.liveTranscript = ''; mockDictation.pendingTranscriptions = 0; localStorage.clear(); localStorage.setItem('permagent-reduce-motion', 'true'); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
 afterEach(() => { act(() => root.unmount()); host.remove(); act(() => setTheme('dark')); });
 for (const [width, height] of [[1280, 800], [1024, 640]]) for (const theme of ['dark', 'silver'] as const) for (const docked of [false, true]) {
   it(`DOM recorder ${width}x${height} ${theme} dock-${docked ? 'open' : 'closed'}`, async () => {
@@ -50,4 +50,14 @@ it('shows a paused transcript with honest channel labels and a processing status
   expect(host.textContent).toContain('You (microphone): I will share it.');
   expect(host.textContent).toContain('Transcribing captured audio locally…');
   expect(host.textContent).not.toContain('Speaker 1');
+});
+
+it('does not claim capture stopped after a failed native shutdown', async () => {
+  mockDictation.state = 'stop-unconfirmed';
+  mockDictation.systemAudioError = 'System audio capture is still unconfirmed: shutdown failed';
+  await act(async () => root.render(<MeetingRecorder open />));
+  expect(host.textContent).toContain('Capture stop unconfirmed');
+  expect(host.textContent).toContain('System audio may still be capturing.');
+  expect(host.textContent).toContain('Confirm shutdown & resume');
+  expect(host.textContent).not.toContain('Paused at');
 });

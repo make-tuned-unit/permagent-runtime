@@ -123,6 +123,7 @@ describe('recordButtonTooltip', () => {
   it('points paused and pausing actions at the live meeting panel', () => {
     expect(recordButtonTooltip('paused')).toBe('Show the paused meeting panel');
     expect(recordButtonTooltip('pausing')).toBe('Show the paused meeting panel');
+    expect(recordButtonTooltip('stop-unconfirmed')).toBe('Show the paused meeting panel');
   });
 
   it('describes the idle, error and saving actions plainly', () => {

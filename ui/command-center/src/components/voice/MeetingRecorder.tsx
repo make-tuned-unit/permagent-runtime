@@ -135,7 +135,7 @@ export function triageStatusLine(view: MeetingTriageView): { text: string; tone:
 
 export function recordButtonTooltip(state: MeetingDictationState): string {
   if (state === 'recording') return 'Show the recording panel — Stop & save is there';
-  if (state === 'pausing' || state === 'paused' || state === 'resuming') return 'Show the paused meeting panel';
+  if (state === 'pausing' || state === 'paused' || state === 'stop-unconfirmed' || state === 'resuming') return 'Show the paused meeting panel';
   if (state === 'finishing') return 'Transcribing & saving…';
   return 'Record a meeting to a project note';
 }
@@ -167,7 +167,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   useEffect(() => {
     if (!recordOpenRequest) return;
     // Match the rail's navigation behavior. Never call start/stop or acquire media.
-    if (state === 'recording' || state === 'pausing' || state === 'paused' || state === 'resuming') useCommandCenter.getState().openChatDock();
+    if (state === 'recording' || state === 'pausing' || state === 'paused' || state === 'stop-unconfirmed' || state === 'resuming') useCommandCenter.getState().openChatDock();
     else if (state !== 'finishing') setPickerOpen(true);
     consumeNavigationRequest('recordOpen', recordOpenRequest);
   }, [recordOpenRequest, state]);
@@ -243,7 +243,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   const notepadRef = useRef<HTMLTextAreaElement | null>(null);
   const filterRef = useRef<HTMLInputElement | null>(null);
 
-  const busy = state === 'recording' || state === 'pausing' || state === 'paused' || state === 'resuming' || state === 'finishing';
+  const busy = state === 'recording' || state === 'pausing' || state === 'paused' || state === 'stop-unconfirmed' || state === 'resuming' || state === 'finishing';
 
   // Dock the live panel into the chat sidebar when it's open: the dock is a
   // flex SIBLING of <main>, so it sits beside the native browser webview
@@ -985,6 +985,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
               {state === 'recording' && `Recording ${formatElapsed(elapsedSeconds)}`}
               {state === 'pausing' && 'Pausing · finishing captured audio…'}
               {state === 'paused' && `Paused at ${formatElapsed(elapsedSeconds)}`}
+              {state === 'stop-unconfirmed' && `Capture stop unconfirmed · ${formatElapsed(elapsedSeconds)}`}
               {state === 'resuming' && `Resuming · ${formatElapsed(elapsedSeconds)}`}
               {state === 'finishing' && 'Transcribing & writing your notes…'}
               {state === 'error' && 'Meeting dictation'}
@@ -1016,7 +1017,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             )}
           </div>
 
-          {(state === 'recording' || state === 'paused' || state === 'pausing' || state === 'resuming') && (
+          {(state === 'recording' || state === 'paused' || state === 'stop-unconfirmed' || state === 'pausing' || state === 'resuming') && (
             <div style={{ fontSize: 10, color: colors.textDim }}>
               {activeSources && captureLine(activeSources, nearChunksHeard, farChunksHeard)}
               {' · transcribed locally on this device'}
@@ -1024,7 +1025,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             </div>
           )}
 
-          {(state === 'recording' || state === 'paused' || state === 'pausing' || state === 'resuming') && (
+          {(state === 'recording' || state === 'paused' || state === 'stop-unconfirmed' || state === 'pausing' || state === 'resuming') && (
             <section aria-label="Live transcript preview" style={{
               border: `1px solid ${colors.border}`, borderRadius: radius.md,
               padding: `${space.sm}px ${space.md}px`, maxHeight: 180, overflowY: 'auto',
@@ -1091,7 +1092,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
               missing) used to be set only where the closed picker would have
               shown it — the user recorded a whole call believing both sides
               were captured. Surface it here, where they are looking. */}
-          {(state === 'recording' || state === 'paused' || state === 'pausing' || state === 'resuming') && systemAudioError && (
+          {(state === 'recording' || state === 'paused' || state === 'stop-unconfirmed' || state === 'pausing' || state === 'resuming') && systemAudioError && (
             <div style={{ fontSize: textSize.micro, color: colors.danger, lineHeight: 1.4 }}>{systemAudioError}</div>
           )}
 
@@ -1133,10 +1134,15 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                 Starting capture…
               </span>
             )}
-            {state === 'paused' && (
+            {state === 'stop-unconfirmed' && (
+              <span role="alert" style={{ fontSize: textSize.micro, color: colors.danger }}>
+                System audio may still be capturing. Retry resume to confirm shutdown before restarting capture, or stop and save the captured audio.
+              </span>
+            )}
+            {(state === 'paused' || state === 'stop-unconfirmed') && (
               <>
                 <Button colors={colors} onClick={() => { void resume(); }} flashSuccess={false} style={btnVars('primary')}>
-                  Resume recording
+                  {state === 'stop-unconfirmed' ? 'Confirm shutdown & resume' : 'Resume recording'}
                 </Button>
                 <Button colors={colors} onClick={handleStop} flashSuccess={false} style={btnVars('quiet')}>
                   Stop &amp; save
