@@ -204,6 +204,7 @@ export interface SkillProposal {
   argument_shape_hash: string;
   occurrence_count: number;
   source_task_ids: string[];
+  source_session_ids?: string[];
   timestamp: string;
 }
 
@@ -1480,7 +1481,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       // Adopt the suite's current chat rather than minting an orphan; the
       // resolver itself falls back to a fresh plain chat if the daemon is old.
       sessionId = await resolveCurrentChatSession();
-      set({ chatSessionId: sessionId, currentChatSessionId: sessionId, chatSessionRouteEvidence: false });
+      set({ chatSessionId: sessionId, currentChatSessionId: sessionId, chatSessionRouteEvidence: false, pendingSkillProposal: null });
       try { localStorage.setItem('permagent-chat-session-id', sessionId); } catch { /* */ }
       get().connectSession(sessionId);
       return sessionId;
@@ -1804,7 +1805,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       });
     }
     get().disconnectSession();
-    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], isStreaming: false, _streamingMessageId: null, _activeRequestId: null });
+    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null });
     try { localStorage.setItem('permagent-chat-session-id', sessionId); } catch { /* */ }
     get().connectSession(sessionId);
     get().setActivePanel('chat');
@@ -1825,7 +1826,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
 
   switchToSession: async (sessionId: string) => {
     get().disconnectSession();
-    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], isStreaming: false, _streamingMessageId: null, _activeRequestId: null });
+    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null });
     try { localStorage.setItem('permagent-chat-session-id', sessionId); } catch { /* */ }
     await get().loadSessionMessages(sessionId);
     // A 404 inside loadSessionMessages disowns the id (the session is gone);
@@ -1961,6 +1962,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     set({ pendingSkillProposal: null });
   },
   loadProposals: async () => {
+    const sessionAtStart = get().chatSessionId;
     try {
       const data = await api.getSkillProposals();
       const proposals: SkillProposal[] = data.map(p => ({
@@ -1969,13 +1971,19 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         argument_shape_hash: p.argumentShapeHash,
         occurrence_count: p.occurrenceCount,
         source_task_ids: p.sourceTaskIds,
+        source_session_ids: p.sourceSessionIds,
         timestamp: new Date().toISOString(),
       }));
+      // A proposal list is user-global for the Automate library, but the chat
+      // banner belongs only to a session that contributed a source task. Drop
+      // stale in-flight responses after navigation so an old session's fetch
+      // cannot repaint its banner over a newly opened chat.
+      if (get().chatSessionId !== sessionAtStart) return;
       set({ proposals });
-      // Set the first proposal as the banner if none is currently shown
-      if (!get().pendingSkillProposal && proposals.length > 0) {
-        set({ pendingSkillProposal: proposals[0] });
-      }
+      const currentProposal = sessionAtStart
+        ? proposals.find(p => p.source_session_ids?.includes(sessionAtStart)) ?? null
+        : null;
+      set({ pendingSkillProposal: currentProposal });
     } catch (e) {
       // NOT `set({ proposals: [] })`. `loadSkills` above already learned this:
       // a failed refresh must not blank a list that loaded fine a minute ago,

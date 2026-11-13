@@ -2853,8 +2853,9 @@ impl Agent {
         if task_id.is_some() {
             if let Some(logger) = crate::tasks::global() {
                 let skills_config = crate::tasks::SkillsConfig::from_config();
-                if let Some(proposal_prompt) =
-                    logger.check_repetition_candidates(&skills_config).await
+                if let Some(proposal_prompt) = logger
+                    .check_repetition_candidates_for_session(&skills_config, &session.id)
+                    .await
                 {
                     self.install_skill_proposal(proposal_prompt).await;
                 }

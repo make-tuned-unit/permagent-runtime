@@ -18,8 +18,11 @@ const AUTO_SKILLS_LOG_TARGET: &str = "auto_skills";
 /// The one definition of "how many times did the user ask for this": a SQL
 /// prefix (CTEs `turns` and `rc`) shared by the agent's prompt proposal
 /// (`check_repetition_candidates`) and the UI banner (`skills::list_proposals`)
-/// so both agree. Callers append `SELECT ... FROM rc WHERE ...` and bind the
-/// window modifier (e.g. `-7 days`) TWICE before their own parameters.
+/// so both agree. Callers bind the window modifier and the optional session
+/// scope twice for each CTE: `(window, session, session, window, session,
+/// session)`. Passing `None` preserves the global proposal listing; live agent
+/// prompts pass their session ID so historical sessions cannot inject context
+/// into a new chat.
 ///
 /// Occurrences are counted per USER TURN, not per tool call: every tool call is
 /// a task, so the agent's own consecutive calls (and its retries of a call that
@@ -58,6 +61,7 @@ macro_rules! turn_counted_candidates_cte {
                AND tool_used IS NOT NULL
                AND argument_shape_hash IS NOT NULL
                AND completed_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)
+               AND (? IS NULL OR session_id = ?)
          ),
          rc AS (
              SELECT user_id, tool_used, argument_shape_hash,
@@ -68,6 +72,7 @@ macro_rules! turn_counted_candidates_cte {
                        AND t2.argument_shape_hash = turns.argument_shape_hash
                        AND t2.status = 'completed'
                        AND t2.completed_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)
+                       AND (? IS NULL OR t2.session_id = ?)
                      ORDER BY t2.completed_at DESC LIMIT 1) AS latest_description
              FROM turns
              GROUP BY user_id, tool_used, argument_shape_hash
@@ -278,6 +283,26 @@ impl TaskLogger {
     /// discrete user tasks. After surfacing a proposal, auto-dismisses for 7 days
     /// to prevent re-proposing every turn.
     pub async fn check_repetition_candidates(&self, config: &SkillsConfig) -> Option<String> {
+        self.check_repetition_candidates_scoped(config, None).await
+    }
+
+    /// Detect repetition only from completed tasks in the current chat. The
+    /// user-wide skills library remains global; only live prompt injection is
+    /// scoped so a fresh session does not inherit an older conversation's
+    /// pending suggestion.
+    pub async fn check_repetition_candidates_for_session(
+        &self,
+        config: &SkillsConfig,
+        session_id: &str,
+    ) -> Option<String> {
+        self.check_repetition_candidates_scoped(config, Some(session_id)).await
+    }
+
+    async fn check_repetition_candidates_scoped(
+        &self,
+        config: &SkillsConfig,
+        session_id: Option<&str>,
+    ) -> Option<String> {
         if !config.auto_detect {
             return None;
         }
@@ -311,7 +336,11 @@ impl TaskLogger {
               WHERE occurrence_count >= ? AND occurrence_count <= ?"
         ))
         .bind(&window_modifier)
+        .bind(session_id)
+        .bind(session_id)
         .bind(&window_modifier)
+        .bind(session_id)
+        .bind(session_id)
         .bind(config.repetition_threshold as i64)
         .bind(max_threshold)
         .fetch_all(&self.pool)
@@ -383,12 +412,15 @@ impl TaskLogger {
                    AND t.argument_shape_hash = ?
                    AND t.status = 'completed'
                    AND t.completed_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)
+                   AND (? IS NULL OR t.session_id = ?)
                  ORDER BY t.completed_at DESC
                  LIMIT 1",
             )
             .bind(&tool_used)
             .bind(&shape_hash)
             .bind(&window_modifier)
+            .bind(session_id)
+            .bind(session_id)
             .fetch_optional(&self.pool)
             .await
             .unwrap_or(None);
@@ -404,12 +436,15 @@ impl TaskLogger {
                    AND argument_shape_hash = ?
                    AND status = 'completed'
                    AND completed_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)
+                   AND (? IS NULL OR session_id = ?)
                  ORDER BY completed_at DESC
                  LIMIT 5",
             )
             .bind(&tool_used)
             .bind(&shape_hash)
             .bind(&window_modifier)
+            .bind(session_id)
+            .bind(session_id)
             .fetch_all(&self.pool)
             .await
             .unwrap_or_default();
@@ -949,7 +984,7 @@ mod tests {
         let logger = TaskLogger::new(pool);
         assert!(
             logger
-                .check_repetition_candidates(&SkillsConfig::default())
+                .check_repetition_candidates_for_session(&SkillsConfig::default(), "s-one-turn")
                 .await
                 .is_none(),
             "two calls with no real user message between them are one turn"
@@ -967,7 +1002,7 @@ mod tests {
 
         let logger = TaskLogger::new(pool);
         let prompt = logger
-            .check_repetition_candidates(&SkillsConfig::default())
+            .check_repetition_candidates_for_session(&SkillsConfig::default(), "s-two-turns")
             .await
             .expect("the user asked in two turns");
         assert!(prompt.contains("2 times recently"), "{prompt}");
@@ -983,10 +1018,16 @@ mod tests {
         }
 
         let logger = TaskLogger::new(pool);
-        let prompt = logger
-            .check_repetition_candidates(&SkillsConfig::default())
+        assert!(logger
+            .check_repetition_candidates_for_session(&SkillsConfig::default(), "s-a")
             .await
-            .expect("two sessions are two separate asks");
+            .is_none(), "one historical occurrence from another session must not enter this chat's prompt");
+        assert!(logger
+            .check_repetition_candidates_for_session(&SkillsConfig::default(), "s-b")
+            .await
+            .is_none(), "a fresh chat must not inherit another session's candidate");
+        let prompt = logger.check_repetition_candidates(&SkillsConfig::default()).await
+            .expect("global skills detection still sees two separate asks");
         assert!(prompt.contains("orchestrator__goal_list"), "{prompt}");
     }
 

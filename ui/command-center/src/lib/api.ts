@@ -2532,6 +2532,7 @@ export const api = {
     occurrenceCount: number;
     description: string;
     sourceTaskIds: string[];
+    sourceSessionIds: string[];
   }>>('/permagent/skills/proposals').catch(() => []),
 
   // Workspaces

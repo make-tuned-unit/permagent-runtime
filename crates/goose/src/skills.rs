@@ -63,6 +63,9 @@ pub struct SkillProposal {
     pub occurrence_count: i64,
     pub latest_description: String,
     pub source_task_ids: Vec<String>,
+    /// Sessions represented by the source tasks. Chat surfaces can keep a
+    /// global library proposal out of unrelated/new sessions.
+    pub source_session_ids: Vec<String>,
 }
 
 /// Full detail for a single skill.
@@ -338,7 +341,11 @@ pub async fn list_proposals(
            )"
     ))
     .bind("-7 days")
+    .bind(Option::<String>::None)
+    .bind(Option::<String>::None)
     .bind("-7 days")
+    .bind(Option::<String>::None)
+    .bind(Option::<String>::None)
     .bind(threshold)
     .fetch_all(pool)
     .await
@@ -366,12 +373,29 @@ pub async fn list_proposals(
         .await
         .unwrap_or_default();
 
+        let session_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT session_id FROM tasks
+             WHERE user_id = 'default'
+               AND tool_used = ?
+               AND argument_shape_hash = ?
+               AND status = 'completed'
+               AND completed_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 days')
+               AND session_id IS NOT NULL
+             ORDER BY session_id",
+        )
+        .bind(&tool_used)
+        .bind(&shape_hash)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+
         proposals.push(SkillProposal {
             tool_used,
             argument_shape_hash: shape_hash,
             occurrence_count: count,
             latest_description: description,
             source_task_ids: task_ids,
+            source_session_ids: session_ids,
         });
     }
 
