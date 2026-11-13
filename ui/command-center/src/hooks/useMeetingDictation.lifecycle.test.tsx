@@ -1676,7 +1676,10 @@ describe('retired recording and final capture errors', () => {
       error: 'capture helper exited unsuccessfully (exit status: 2)',
     }];
     expect(await run(() => r.h.stop())).toEqual({ projectId: PROJECT_A.projectId, noteId: 'note-1' });
-    expect(r.h.state).toBe('saved');
+    // Successful saves return the hook to its idle state; `saved` is not a
+    // lifecycle state. The saved-note result and note body above/below prove
+    // that the incomplete tail was preserved.
+    expect(r.h.state).toBe('idle');
     expect(createProjectNote).toHaveBeenCalledTimes(1);
     expect(noteBody()).toContain('The recorded portion is available.');
     expect(noteBody()).toContain(GAP_MARKER);
