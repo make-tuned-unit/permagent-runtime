@@ -874,6 +874,7 @@ describe('the coding-agent prompt', () => {
     routeTo(payload({
       actions: [action({
         evidenceStatus: 'unverified',
+        category: 'seo',
         title: 'Route /to/candi visitors to checkout',
         recommendation: 'Recover the checkout funnel',
         artifactKind: 'prompt',
