@@ -137,6 +137,9 @@ struct ListDecisionsParams {
     project: Option<String>,
     /// Most decisions to show (default 10, max 50).
     limit: Option<usize>,
+    /// Continue after this exact decision id from the previous page, keeping
+    /// the same filters. If it is no longer open, restart the inventory.
+    after_id: Option<String>,
 }
 
 const LIST_DEFAULT_LIMIT: usize = 10;
@@ -162,6 +165,9 @@ impl InboxClient {
                 when surfacing approvals would save them a trip to the Inbox. GROUP
                 related items into bundles ("5 approve_review decisions on goal
                 cards we already finished") and offer them as one decision.
+                For a request covering the whole inbox, follow every page with
+                `after_id` before answering; the first page is not the full inventory.
+                Finish inventory before applying answers, since answers remove rows.
 
                 `answer_decisions` ONLY to carry out a verdict the user just gave in
                 this conversation. Never answer on your own judgment, never infer
@@ -170,6 +176,10 @@ impl InboxClient {
                 what approve and reject do; read that back too. Rejecting the
                 unblock a goal is paused on CANCELS that goal for good — it is not
                 "leave it parked".
+                If the user has already explicitly given a verdict covering the
+                listed items, apply that supported verdict without asking for the
+                same permission again. Report each refused or stale item separately;
+                never claim the whole inbox is cleared from a partial result.
 
                 Prefer settling decisions HERE. Do not send the user to the Decision
                 Inbox when they can say yes/no in this conversation or tap Approve
@@ -404,12 +414,20 @@ fn render_open_decisions(
         .limit
         .unwrap_or(LIST_DEFAULT_LIMIT)
         .clamp(1, LIST_MAX_LIMIT);
+    let start = match params.after_id.as_deref() {
+        Some(id) => match matching.iter().position(|item| item.decision.id == id) {
+            Some(index) => index + 1,
+            None => return "The page cursor is no longer in this filtered open inbox. Restart without after_id and deduplicate by decision id; no decisions were answered.".to_string(),
+        },
+        None => 0,
+    };
+    let end = (start + limit).min(matching.len());
     let mut lines = vec![format!(
-        "{} open decision{} (newest first). Bundle related ones when offering them:",
+        "{} open decision{} (current inbox order). Bundle related ones when offering them:",
         matching.len(),
         if matching.len() == 1 { "" } else { "s" }
     )];
-    for item in matching.iter().take(limit) {
+    for item in &matching[start..end] {
         let d = &item.decision;
         let bulkable = decisions::effect_outbox_claim_key(&d.id, &d.kind).is_some();
         // What approve and reject really do for THIS decision (the same
@@ -448,11 +466,14 @@ fn render_open_decisions(
             },
         ));
     }
-    if matching.len() > limit {
+    if matching.len() > end {
         lines.push(format!(
-            "{} more not shown; narrow with goal_id/project or raise limit",
-            matching.len() - limit
+            "{} more not shown; continue with inbox__list_pending_decisions using after_id={} and the same filters. Finish listing before answering.",
+            matching.len() - end,
+            serde_json::to_string(&matching[end - 1].decision.id).expect("decision id serializes")
         ));
+    } else {
+        lines.push("End of this open-inbox inventory. New or resolved items may change it; report only the ids actually listed and answered.".to_string());
     }
     lines.join("\n")
 }
@@ -479,7 +500,8 @@ impl InboxClient {
                  Group related items into bundles they can approve in one breath. \
                  Never tell them to open the Inbox when they can approve here. \
                  Shows 10 by default: pass `id` for one known decision, `goal_id` or `project` \
-                 to narrow, `limit` (max 50) for more."
+                 to narrow, `limit` (max 50) for more, and `after_id` from the last row to \
+                 continue. Inventory every page before a whole-inbox action."
                     .to_string(),
                 list_schema,
             ),
@@ -678,7 +700,8 @@ mod tests {
         let text = render_open_decisions(&many(53), &ListDecisionsParams::default());
         assert_eq!(text.matches("- id: ").count(), 10);
         assert!(text.starts_with("53 open decisions"), "got: {text}");
-        assert!(text.ends_with("43 more not shown; narrow with goal_id/project or raise limit"));
+        assert!(text.contains("43 more not shown"));
+        assert!(text.contains("after_id=\"d09\""));
     }
 
     #[test]
@@ -690,6 +713,59 @@ mod tests {
         let text = render_open_decisions(&many(60), &params);
         assert_eq!(text.matches("- id: ").count(), 50);
         assert!(text.contains("10 more not shown"));
+    }
+
+    #[test]
+    fn listing_cursor_reaches_items_beyond_the_fifty_item_cap() {
+        let items = many(113);
+        let mut seen = std::collections::HashSet::new();
+        for (after, expected) in [(None, 50), (Some("d49"), 50), (Some("d99"), 13)] {
+            let text = render_open_decisions(&items, &ListDecisionsParams {
+                limit: Some(50),
+                after_id: after.map(str::to_string),
+                ..Default::default()
+            });
+            let ids: Vec<_> = text.lines().filter_map(|line| {
+                line.strip_prefix("- id: ").and_then(|rest| rest.split_whitespace().next())
+            }).collect();
+            assert_eq!(ids.len(), expected);
+            for id in ids { assert!(seen.insert(id.to_string()), "duplicate {id}"); }
+        }
+        assert_eq!(seen.len(), 113);
+        assert!(seen.contains("d112"));
+    }
+
+    #[test]
+    fn listing_cursor_preserves_filters_and_refuses_missing_cursor() {
+        let items = many(12);
+        let params = ListDecisionsParams {
+            goal_id: Some("g-odd".to_string()),
+            after_id: Some("d03".to_string()),
+            limit: Some(2),
+            ..Default::default()
+        };
+        let text = render_open_decisions(&items, &params);
+        assert!(text.contains("- id: d05 "));
+        assert!(text.contains("- id: d07 "));
+        assert!(!text.contains("- id: d03 "));
+        assert!(text.contains("after_id=\"d07\""));
+        let missing = render_open_decisions(&items, &ListDecisionsParams {
+            after_id: Some("resolved-or-wrong-filter".to_string()),
+            ..params
+        });
+        assert!(missing.contains("Restart without after_id"));
+        assert!(!missing.contains("- id: "));
+    }
+
+    #[test]
+    fn listing_last_cursor_reports_end_without_repeating_items() {
+        let text = render_open_decisions(&many(3), &ListDecisionsParams {
+            after_id: Some("d02".to_string()),
+            ..Default::default()
+        });
+        assert!(text.contains("End of this open-inbox inventory"));
+        assert!(!text.contains("- id: "));
+        assert!(!text.contains("more not shown"));
     }
 
     #[test]
