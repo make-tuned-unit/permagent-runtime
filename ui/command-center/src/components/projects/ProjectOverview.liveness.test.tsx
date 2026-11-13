@@ -13,7 +13,7 @@ vi.mock('../../lib/api', async () => {
   };
 });
 vi.mock('../../lib/useGoalEvents', () => ({ useGoalEvents: () => {} }));
-vi.mock('./Panel', () => ({ Panel: ({ title, children }: { title: string; children: ReactNode }) => createElement('section', null, createElement('h2', null, title), children) }));
+vi.mock('./Panel', () => ({ Panel: ({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) => createElement('section', null, createElement('header', null, createElement('h2', null, title), action), children) }));
 vi.mock('./GuardPanel', () => ({ GuardPanel: () => null }));
 vi.mock('./ActivityPanel', () => ({ ActivityPanel: () => null }));
 vi.mock('./CardDetailModal', () => ({ CardDetailModal: () => null }));

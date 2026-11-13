@@ -27,7 +27,7 @@ vi.mock('./MessageRenderer', async () => {
   const react = await vi.importActual<typeof import('react')>('react');
   return {
     MessageRenderer: ({ message }: { message: { content: string } }) => {
-      react.useLayoutEffect(() => { committedContents.push(message.content); }, [message.content]);
+      react.useLayoutEffect(() => { committedContents.push(message.content); });
       return <div data-testid="rendered-content">{message.content}</div>;
     },
   };
