@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  getConfig: vi.fn(),
+  getStartupConfig: vi.fn(),
   loadWorkspaces: vi.fn(),
   loadSkills: vi.fn(),
   setActivePanel: vi.fn(),
@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('./lib/api', () => ({
   api: {
-    getConfig: mocks.getConfig,
+    getStartupConfig: mocks.getStartupConfig,
     provisionDictationModel: vi.fn(),
   },
   fileToBase64: vi.fn(),
@@ -91,7 +91,7 @@ beforeEach(() => {
   // The boot deadline counts from the page's own origin. A reused test worker's
   // origin can be minutes old in a full serial run, so start each test fresh.
   Object.defineProperty(performance, 'timeOrigin', { value: Date.now(), configurable: true });
-  mocks.getConfig.mockReset();
+  mocks.getStartupConfig.mockReset();
   mocks.loadWorkspaces.mockReset();
   mocks.loadSkills.mockReset();
   mocks.setActivePanel.mockReset();
@@ -115,7 +115,7 @@ async function enterLoading() {
 describe('startup config contract', () => {
   it('keeps connection and auth failures out of onboarding', async () => {
     vi.useFakeTimers();
-    mocks.getConfig.mockRejectedValue(new Error('daemon unavailable'));
+    mocks.getStartupConfig.mockRejectedValue(new Error('daemon unavailable'));
     await enterLoading();
     await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
     expect(container.textContent).toContain("Couldn't reach Permagent's background service");
@@ -125,7 +125,7 @@ describe('startup config contract', () => {
   it('says an unpaired browser is unpaired', async () => {
     const { setDaemonTokenError, resetDaemonTokenError } = await import('./lib/daemonAuth');
     setDaemonTokenError('This browser is not paired with the daemon. Pair this device from Settings → Devices.');
-    mocks.getConfig.mockRejectedValue(Object.assign(new Error('unpaired'), { status: 401 }));
+    mocks.getStartupConfig.mockRejectedValue(Object.assign(new Error('unpaired'), { status: 401 }));
     await enterLoading();
     // The boot screen itself says so now (one connect loop, QA Q1/Q24 copy).
     const text = container.textContent ?? '';
@@ -136,10 +136,10 @@ describe('startup config contract', () => {
   });
 
   it('owns one connect loop: a slow first answer is asked for once', async () => {
-    mocks.getConfig.mockReturnValue(new Promise(() => { /* never resolves */ }));
+    mocks.getStartupConfig.mockReturnValue(new Promise(() => { /* never resolves */ }));
     await enterLoading();
     await act(async () => { await Promise.resolve(); });
-    expect(mocks.getConfig).toHaveBeenCalledTimes(1);
+    expect(mocks.getStartupConfig).toHaveBeenCalledTimes(1);
   });
 
   it('keeps malformed config distinct from first-run config', async () => {
@@ -151,20 +151,20 @@ describe('startup config contract', () => {
   });
 
   it('shows the invalid-config recovery state instead of onboarding', async () => {
-    mocks.getConfig.mockResolvedValue({ config: null });
+    mocks.getStartupConfig.mockResolvedValue({ config: null });
     await enterLoading();
     expect(container.querySelector('[data-testid="state-block"]')?.textContent).toContain('invalid configuration');
     expect(container.querySelector('[data-testid="wizard"]')).toBeNull();
   });
 
   it('enters onboarding only for a valid first-run response', async () => {
-    mocks.getConfig.mockResolvedValue({ config: { wizard_complete: false } });
+    mocks.getStartupConfig.mockResolvedValue({ config: { wizard_complete: false } });
     await enterLoading();
     expect(container.querySelector('[data-testid="wizard"]')).not.toBeNull();
   });
 
   it('enters the app for a completed response and retries successfully', async () => {
-    mocks.getConfig
+    mocks.getStartupConfig
       .mockRejectedValueOnce(new Error('daemon still starting'))
       .mockResolvedValueOnce({ config: { wizard_complete: true } });
     vi.useFakeTimers();

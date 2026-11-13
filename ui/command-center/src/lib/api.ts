@@ -2111,6 +2111,8 @@ export const api = {
 
   // Config
   getConfig: (signal?: AbortSignal) => apiFetch<PermagentConfig>('/config', signal ? { signal } : undefined),
+  getStartupConfig: (signal?: AbortSignal) =>
+    apiFetch<{ config: { wizard_complete?: unknown } }>('/config/startup', signal ? { signal } : undefined),
 
   /** Read-only connection status per integration (`gmail`, `slack`). Reports
    *  whether a token is stored — never the token. The daemon's Gmail connect

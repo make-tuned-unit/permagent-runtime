@@ -90,6 +90,22 @@ pub struct ConfigResponse {
     pub harness_workers: Vec<ResolvedWorkerRoute>,
 }
 
+/// Minimal startup projection used by the boot screen. Keeping this separate
+/// from [`ConfigResponse`] avoids resolving every configured model route just
+/// to decide whether first-run setup is complete.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct StartupConfigResponse {
+    pub config: StartupConfigValues,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct StartupConfigValues {
+    /// Missing is omitted, while an explicitly stored null is serialized as
+    /// null. The startup classifier treats those states differently.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wizard_complete: Option<Value>,
+}
+
 /// One configured coding-harness worker role and the model it routes to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct ResolvedWorkerRoute {
@@ -838,6 +854,26 @@ pub async fn read_all_config() -> Result<Json<ConfigResponse>, ErrorResponse> {
         effective_goose_mode,
         resolved_routes: resolved_model_routes(),
         harness_workers: resolved_worker_routes(),
+    }))
+}
+
+/// Read only the value the initial boot screen needs. In particular, this
+/// avoids full config serialization and the derived model/worker route scans.
+#[utoipa::path(
+    get,
+    path = "/config/startup",
+    responses(
+        (status = 200, description = "Minimal startup configuration", body = StartupConfigResponse)
+    )
+)]
+pub async fn read_startup_config() -> Result<Json<StartupConfigResponse>, ErrorResponse> {
+    let wizard_complete = match Config::global().get("wizard_complete", false) {
+        Ok(value) => Some(value),
+        Err(ConfigError::NotFound(_)) => None,
+        Err(error) => return Err(error.into()),
+    };
+    Ok(Json(StartupConfigResponse {
+        config: StartupConfigValues { wizard_complete },
     }))
 }
 
@@ -2078,6 +2114,7 @@ pub async fn untrust_workspace(
 pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/config", get(read_all_config))
+        .route("/config/startup", get(read_startup_config))
         .route("/config/upsert", post(upsert_config))
         .route("/config/model-route", post(set_model_route))
         .route("/config/remove", post(remove_config))
@@ -2577,5 +2614,27 @@ mod tests {
 
         let missing = serde_json::to_value(ConfigValueResponse::Value(Value::Null)).unwrap();
         assert!(missing.is_null());
+    }
+
+    #[test]
+    fn startup_config_preserves_missing_and_explicit_null() {
+        let missing = serde_json::to_value(StartupConfigResponse {
+            config: StartupConfigValues {
+                wizard_complete: None,
+            },
+        })
+        .unwrap();
+        assert_eq!(missing, serde_json::json!({ "config": {} }));
+
+        let explicit_null = serde_json::to_value(StartupConfigResponse {
+            config: StartupConfigValues {
+                wizard_complete: Some(Value::Null),
+            },
+        })
+        .unwrap();
+        assert_eq!(
+            explicit_null,
+            serde_json::json!({ "config": { "wizard_complete": null } })
+        );
     }
 }

@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
-vi.mock('../../lib/api', () => ({ api: { getConfig: vi.fn() } }));
+vi.mock('../../lib/api', () => ({ api: { getStartupConfig: vi.fn() } }));
 
 const eventMock = vi.hoisted(() => ({
   handlers: [] as Array<(e: { payload: unknown }) => void>,
@@ -28,7 +28,7 @@ import { api } from '../../lib/api';
 import { BootScreen } from './BootScreen';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
-const getConfigMock = vi.mocked(api.getConfig);
+const getStartupConfigMock = vi.mocked(api.getStartupConfig);
 
 let container: HTMLDivElement;
 let root: Root;
@@ -42,7 +42,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   setTimeOrigin(Date.now());
   window.__PERMAGENT_LAUNCH_EPOCH_MS__ = Date.now();
-  getConfigMock.mockReset();
+  getStartupConfigMock.mockReset();
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -79,7 +79,7 @@ async function runLoop() {
 
 describe('BootScreen', () => {
   it('calls onReady as soon as the daemon answers', async () => {
-    getConfigMock.mockResolvedValue({ config: { wizard_complete: true } });
+    getStartupConfigMock.mockResolvedValue({ config: { wizard_complete: true } });
     const onReady = vi.fn();
     act(() => { root.render(<BootScreen onReady={onReady} onMalformed={vi.fn()} />); });
     await flush();
@@ -87,15 +87,31 @@ describe('BootScreen', () => {
   });
 
   it('routes a first-run config to the wizard', async () => {
-    getConfigMock.mockResolvedValue({ config: { wizard_complete: false } });
+    getStartupConfigMock.mockResolvedValue({ config: { wizard_complete: false } });
     const onReady = vi.fn();
     act(() => { root.render(<BootScreen onReady={onReady} onMalformed={vi.fn()} />); });
     await flush();
     expect(onReady).toHaveBeenCalledWith('wizard');
   });
 
+  it('routes an omitted wizard flag to first-run setup', async () => {
+    getStartupConfigMock.mockResolvedValue({ config: {} });
+    const onReady = vi.fn();
+    act(() => { root.render(<BootScreen onReady={onReady} onMalformed={vi.fn()} />); });
+    await flush();
+    expect(onReady).toHaveBeenCalledWith('wizard');
+  });
+
+  it('keeps an explicit null wizard flag malformed', async () => {
+    getStartupConfigMock.mockResolvedValue({ config: { wizard_complete: null } });
+    const onMalformed = vi.fn();
+    act(() => { root.render(<BootScreen onReady={vi.fn()} onMalformed={onMalformed} />); });
+    await flush();
+    expect(onMalformed).toHaveBeenCalledTimes(1);
+  });
+
   it('shows honest connecting copy before the daemon answers, and no fake progress indicator', async () => {
-    getConfigMock.mockReturnValue(new Promise(() => { /* never resolves */ }));
+    getStartupConfigMock.mockReturnValue(new Promise(() => { /* never resolves */ }));
     act(() => { root.render(<BootScreen onReady={vi.fn()} onMalformed={vi.fn()} />); });
     await flush();
     expect(container.textContent).toContain('Connecting to Permagent');
@@ -104,7 +120,7 @@ describe('BootScreen', () => {
   });
 
   it('shows a real attempt count while retrying, not a fake progress bar', async () => {
-    getConfigMock.mockRejectedValue(new Error('ECONNREFUSED'));
+    getStartupConfigMock.mockRejectedValue(new Error('ECONNREFUSED'));
     act(() => { root.render(<BootScreen onReady={vi.fn()} onMalformed={vi.fn()} />); });
     await flush();
     await advance(1000); // second attempt starts -> 'retrying'
@@ -113,7 +129,7 @@ describe('BootScreen', () => {
   });
 
   it('after exhausting retries, shows an honest failure state with a Retry button (Button primitive)', async () => {
-    getConfigMock.mockRejectedValue(new Error('ECONNREFUSED'));
+    getStartupConfigMock.mockRejectedValue(new Error('ECONNREFUSED'));
     const onReady = vi.fn();
     act(() => { root.render(<BootScreen onReady={onReady} onMalformed={vi.fn()} />); });
     await runLoop();
@@ -127,14 +143,14 @@ describe('BootScreen', () => {
   });
 
   it('Retry re-attempts the connection and can succeed', async () => {
-    getConfigMock.mockRejectedValue(new Error('down'));
+    getStartupConfigMock.mockRejectedValue(new Error('down'));
     const onReady = vi.fn();
     act(() => { root.render(<BootScreen onReady={onReady} onMalformed={vi.fn()} />); });
     await runLoop();
     expect(container.textContent).toContain("Couldn't reach Permagent's background service");
     expect(container.textContent).not.toMatch(/daemon/i);
 
-    getConfigMock.mockResolvedValue({ config: { wizard_complete: false } });
+    getStartupConfigMock.mockResolvedValue({ config: { wizard_complete: false } });
     const retryBtn = container.querySelector('button.pa-btn') as HTMLButtonElement;
     act(() => { retryBtn.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
     await flush();
@@ -143,7 +159,7 @@ describe('BootScreen', () => {
   });
 
   it('routes a malformed config away from onboarding, through the shared classifier', async () => {
-    getConfigMock.mockResolvedValue({ config: { wizard_complete: 'false' } });
+    getStartupConfigMock.mockResolvedValue({ config: { wizard_complete: 'false' } });
     const onReady = vi.fn();
     const onMalformed = vi.fn();
     act(() => { root.render(<BootScreen onReady={onReady} onMalformed={onMalformed} />); });
@@ -153,14 +169,14 @@ describe('BootScreen', () => {
   });
 
   it('does not restart its connect loop when the parent re-renders with the same callbacks', async () => {
-    getConfigMock.mockReturnValue(new Promise(() => { /* never resolves */ }));
+    getStartupConfigMock.mockReturnValue(new Promise(() => { /* never resolves */ }));
     const onReady = vi.fn();
     const onMalformed = vi.fn();
     act(() => { root.render(<BootScreen onReady={onReady} onMalformed={onMalformed} />); });
     await flush();
     act(() => { root.render(<BootScreen onReady={onReady} onMalformed={onMalformed} />); });
     await flush();
-    expect(getConfigMock).toHaveBeenCalledTimes(1);
+    expect(getStartupConfigMock).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -169,12 +185,12 @@ describe('absolute startup deadline', () => {
   it('spends shell startup time: 8.5s remain after a 1.5s launch, with Retry exactly at launch + 10s', async () => {
     window.__PERMAGENT_LAUNCH_EPOCH_MS__ = Date.now() - 1500;
     let answer!: (value: never) => void;
-    getConfigMock.mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+    getStartupConfigMock.mockImplementation(() => new Promise(resolve => { answer = resolve; }));
     const onReady = vi.fn();
     act(() => root.render(<BootScreen onReady={onReady} onMalformed={vi.fn()} />));
     expect(container.textContent).toContain('8.5s remaining');
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
-    expect(getConfigMock.mock.calls[0][0]?.aborted).toBe(true);
+    expect(getStartupConfigMock.mock.calls[0][0]?.aborted).toBe(true);
     expect(container.textContent).toContain('6.5s remaining');
     await act(async () => { await vi.advanceTimersByTimeAsync(6499); });
     expect(container.querySelector('button')).toBeNull();
@@ -183,7 +199,7 @@ describe('absolute startup deadline', () => {
     expect(retry.textContent).toContain('Retry');
     expect(retry.disabled).toBe(false);
     expect(Date.now()).toBe(window.__PERMAGENT_LAUNCH_EPOCH_MS__ + 10_000);
-    expect(getConfigMock.mock.calls.every(([signal]) => signal?.aborted)).toBe(true);
+    expect(getStartupConfigMock.mock.calls.every(([signal]) => signal?.aborted)).toBe(true);
     await act(async () => { answer({ config: { wizard_complete: true } } as never); });
     expect(onReady).not.toHaveBeenCalled();
   });
@@ -200,7 +216,7 @@ describe('absolute startup deadline', () => {
     const screen = container.firstElementChild as HTMLElement;
     expect(screen.style.opacity).toBe('1');
     expect(screen.style.transition).toBe('none');
-    expect(getConfigMock).not.toHaveBeenCalled();
+    expect(getStartupConfigMock).not.toHaveBeenCalled();
   });
 
   it('uses navigation timeOrigin in a web build without Tauri', async () => {
@@ -209,7 +225,7 @@ describe('absolute startup deadline', () => {
     const original = Object.getOwnPropertyDescriptor(performance, 'timeOrigin');
     Object.defineProperty(performance, 'timeOrigin', { configurable: true, value: Date.now() - 1500 });
     try {
-      getConfigMock.mockReturnValue(new Promise(() => {}));
+      getStartupConfigMock.mockReturnValue(new Promise(() => {}));
       act(() => root.render(<BootScreen onReady={vi.fn()} onMalformed={vi.fn()} />));
       expect(container.textContent).toContain('8.5s remaining');
       await act(async () => { await vi.advanceTimersByTimeAsync(8499); });
@@ -226,12 +242,12 @@ describe('absolute startup deadline', () => {
     const launch = Date.now() - 60_000;
     window.__PERMAGENT_LAUNCH_EPOCH_MS__ = launch;
     setTimeOrigin(Date.now() - 1000); // this page began 59s after launch
-    getConfigMock.mockResolvedValue({ config: { wizard_complete: true } });
+    getStartupConfigMock.mockResolvedValue({ config: { wizard_complete: true } });
     const onReady = vi.fn();
     act(() => root.render(<BootScreen onReady={onReady} onMalformed={vi.fn()} />));
     expect(container.textContent).toContain('9s remaining');
     await flush();
-    expect(getConfigMock).toHaveBeenCalledTimes(1);
+    expect(getStartupConfigMock).toHaveBeenCalledTimes(1);
     expect(onReady).toHaveBeenCalledWith('app');
   });
 
@@ -239,7 +255,7 @@ describe('absolute startup deadline', () => {
     window.__PERMAGENT_LAUNCH_EPOCH_MS__ = Date.now() - 60_000;
     const origin = Date.now();
     setTimeOrigin(origin);
-    getConfigMock.mockReturnValue(new Promise(() => {}));
+    getStartupConfigMock.mockReturnValue(new Promise(() => {}));
     act(() => root.render(<BootScreen onReady={vi.fn()} onMalformed={vi.fn()} />));
     await act(async () => { await vi.advanceTimersByTimeAsync(9999); });
     expect(container.querySelector('button')).toBeNull();
@@ -251,7 +267,7 @@ describe('absolute startup deadline', () => {
   it('a web page whose origin is 11s after a stale/absent epoch is origin-based', async () => {
     delete window.__PERMAGENT_LAUNCH_EPOCH_MS__;
     setTimeOrigin(Date.now() - 1500);
-    getConfigMock.mockResolvedValue({ config: { wizard_complete: true } });
+    getStartupConfigMock.mockResolvedValue({ config: { wizard_complete: true } });
     const onReady = vi.fn();
     act(() => root.render(<BootScreen onReady={onReady} onMalformed={vi.fn()} />));
     expect(container.textContent).toContain('8.5s remaining');
@@ -264,17 +280,17 @@ describe('absolute startup deadline', () => {
     setTimeOrigin(window.__PERMAGENT_LAUNCH_EPOCH_MS__ + 3000);
     const onReady = vi.fn();
     const onMalformed = vi.fn();
-    getConfigMock.mockReturnValue(new Promise(() => {}));
+    getStartupConfigMock.mockReturnValue(new Promise(() => {}));
     act(() => root.render(<BootScreen onReady={onReady} onMalformed={onMalformed} />));
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-    expect(getConfigMock).not.toHaveBeenCalled();
+    expect(getStartupConfigMock).not.toHaveBeenCalled();
     act(() => (container.querySelector('button') as HTMLButtonElement).click());
     expect(container.textContent).toContain('10s remaining');
     await act(async () => { await vi.advanceTimersByTimeAsync(9999); });
     expect(container.querySelector('button')).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(container.querySelector('button')?.textContent).toContain('Retry');
-    getConfigMock.mockResolvedValue({ config: { wizard_complete: true } });
+    getStartupConfigMock.mockResolvedValue({ config: { wizard_complete: true } });
     act(() => (container.querySelector('button') as HTMLButtonElement).click());
     await flush();
     expect(onReady).toHaveBeenCalledTimes(1);
@@ -283,12 +299,12 @@ describe('absolute startup deadline', () => {
 
   it('remounting cannot renew the process-launch deadline', async () => {
     window.__PERMAGENT_LAUNCH_EPOCH_MS__ = Date.now() - 1500;
-    getConfigMock.mockReturnValue(new Promise(() => {}));
+    getStartupConfigMock.mockReturnValue(new Promise(() => {}));
     act(() => root.render(<BootScreen key="first" onReady={vi.fn()} onMalformed={vi.fn()} />));
     await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
     act(() => root.render(<BootScreen key="second" onReady={vi.fn()} onMalformed={vi.fn()} />));
     expect(container.textContent).toContain('0.5s remaining');
-    const activeSignal = getConfigMock.mock.calls[getConfigMock.mock.calls.length - 1][0];
+    const activeSignal = getStartupConfigMock.mock.calls[getStartupConfigMock.mock.calls.length - 1][0];
     await act(async () => { await vi.advanceTimersByTimeAsync(499); });
     expect(container.querySelector('button')).toBeNull();
     expect(activeSignal?.aborted).toBe(false);
@@ -299,33 +315,33 @@ describe('absolute startup deadline', () => {
 
   it('aborts hung attempts and offers recovery at exactly 10s, ignoring late success', async () => {
     let answer!: (value: never) => void;
-    getConfigMock.mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+    getStartupConfigMock.mockImplementation(() => new Promise(resolve => { answer = resolve; }));
     const onReady = vi.fn();
     act(() => root.render(<BootScreen onReady={onReady} onMalformed={vi.fn()} />));
     expect(container.textContent).toContain('10s remaining');
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
-    expect(getConfigMock.mock.calls[0][0]?.aborted).toBe(true);
+    expect(getStartupConfigMock.mock.calls[0][0]?.aborted).toBe(true);
     await act(async () => { await vi.advanceTimersByTimeAsync(7999); });
     expect(container.querySelector('button')).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(container.querySelector('button')?.textContent).toContain('Retry');
-    expect(getConfigMock).toHaveBeenCalledTimes(4);
+    expect(getStartupConfigMock).toHaveBeenCalledTimes(4);
     await act(async () => { answer({ config: { wizard_complete: true } } as never); });
     expect(onReady).not.toHaveBeenCalled();
   });
 
   it('changing callbacks cannot renew the deadline, and unmount cancels requests', async () => {
-    getConfigMock.mockReturnValue(new Promise(() => {}));
+    getStartupConfigMock.mockReturnValue(new Promise(() => {}));
     act(() => root.render(<BootScreen onReady={vi.fn()} onMalformed={vi.fn()} />));
     await act(async () => { await vi.advanceTimersByTimeAsync(9500); });
     act(() => root.render(<BootScreen onReady={vi.fn()} onMalformed={vi.fn()} />));
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     expect(container.querySelector('button')?.textContent).toContain('Retry');
-    expect(getConfigMock.mock.calls.every(([signal]) => signal?.aborted)).toBe(true);
+    expect(getStartupConfigMock.mock.calls.every(([signal]) => signal?.aborted)).toBe(true);
   });
 
   it('three healthy returning connections have no minimum wait', async () => {
-    getConfigMock.mockResolvedValue({ config: { wizard_complete: true } });
+    getStartupConfigMock.mockResolvedValue({ config: { wizard_complete: true } });
     for (let i = 0; i < 3; i++) {
       const onReady = vi.fn();
       const started = performance.now();
@@ -345,7 +361,7 @@ describe('daemon-failure detail from the Tauri shell', () => {
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
     eventMock.handlers.length = 0;
     eventMock.unlisten.mockClear();
-    getConfigMock.mockReturnValue(new Promise(() => {}));
+    getStartupConfigMock.mockReturnValue(new Promise(() => {}));
     act(() => root.render(<BootScreen onReady={vi.fn()} onMalformed={vi.fn()} />));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(eventMock.handlers).toHaveLength(1);

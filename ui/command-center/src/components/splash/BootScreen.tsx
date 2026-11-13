@@ -121,7 +121,7 @@ export function BootScreen({ onReady, onMalformed }: Props) {
       const controller = current;
       try {
         const config = await Promise.race([
-          api.getConfig(controller.signal),
+          api.getStartupConfig(controller.signal),
           new Promise<never>((_, reject) => {
             controller.signal.addEventListener('abort', () => reject(new Error('Connection timed out')), { once: true });
             attemptTimer = setTimeout(() => controller.abort(), Math.min(BOOT_ATTEMPT_MS, left));
