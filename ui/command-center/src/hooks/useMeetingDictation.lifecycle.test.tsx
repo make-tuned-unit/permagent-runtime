@@ -210,8 +210,9 @@ beforeEach(() => {
 });
 
 const mountedHookRoots: Array<() => void> = [];
-afterEach(() => {
+afterEach(async () => {
   mountedHookRoots.splice(0).forEach(unmount => unmount());
+  await settle();
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
 });
 
