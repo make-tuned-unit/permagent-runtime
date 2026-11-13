@@ -265,7 +265,10 @@ pub async fn collect_source_evidence(project: &Project) -> SourceEvidenceContext
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 async fn collect_source_evidence_supported(project: &Project) -> SourceEvidenceContext {
-    let Some(root_text) = project.root_path.as_deref().filter(|root| !root.trim().is_empty())
+    let Some(root_text) = project
+        .root_path
+        .as_deref()
+        .filter(|root| !root.trim().is_empty())
     else {
         return SourceEvidenceContext::unavailable("project has no registered root");
     };
@@ -287,15 +290,15 @@ async fn collect_source_evidence_supported(project: &Project) -> SourceEvidenceC
 
     let Some(git_root) = git_output(&canonical_root, &["rev-parse", "--show-toplevel"]).await
     else {
-        return SourceEvidenceContext::unavailable("registered root is not a readable Git worktree");
+        return SourceEvidenceContext::unavailable(
+            "registered root is not a readable Git worktree",
+        );
     };
     let Ok(git_root) = PathBuf::from(git_root).canonicalize() else {
         return SourceEvidenceContext::unavailable("Git worktree root cannot be resolved");
     };
     if git_root != canonical_root {
-        return SourceEvidenceContext::unavailable(
-            "registered root is not the Git worktree root",
-        );
+        return SourceEvidenceContext::unavailable("registered root is not the Git worktree root");
     }
     let Some(commit) = git_output(&canonical_root, &["rev-parse", "HEAD"]).await else {
         return SourceEvidenceContext::unavailable("Git HEAD could not be read");
@@ -361,7 +364,8 @@ async fn collect_source_evidence_supported(project: &Project) -> SourceEvidenceC
         if surface == RouteSurface::Page {
             if let Ok(text) = std::str::from_utf8(&bytes) {
                 let anchor_count = count_anchor_openers(text);
-                let ambiguous_link = text.contains("<Link") || text.contains("href={") || text.contains("href = {");
+                let ambiguous_link =
+                    text.contains("<Link") || text.contains("href={") || text.contains("href = {");
                 let parsed: Vec<_> = text
                     .lines()
                     .enumerate()
@@ -456,9 +460,8 @@ async fn collect_source_evidence_supported(project: &Project) -> SourceEvidenceC
                         if !is_supported_emitter_call(line, &contract.name) {
                             continue;
                         }
-                        let mut matching_routes = routes
-                            .iter()
-                            .filter(|route| route.route == contract.route);
+                        let mut matching_routes =
+                            routes.iter().filter(|route| route.route == contract.route);
                         let Some(route_fact) = matching_routes.next() else {
                             continue;
                         };
@@ -526,7 +529,9 @@ async fn collect_source_evidence_supported(project: &Project) -> SourceEvidenceC
             base_commit: event.base_commit.clone(),
         });
     }
-    copies.sort_by(|a, b| (&a.route, &a.source_path, a.line).cmp(&(&b.route, &b.source_path, b.line)));
+    copies.sort_by(|a, b| {
+        (&a.route, &a.source_path, a.line).cmp(&(&b.route, &b.source_path, b.line))
+    });
 
     SourceEvidenceContext {
         registered_root: Some(canonical_root.to_string_lossy().into_owned()),
@@ -568,25 +573,24 @@ fn valid_contract(contract: &EventContractInput) -> bool {
             contract.journey.as_str(),
             "free_download" | "paid_checkout" | "account_signup" | "other"
         )
-        && matches!(contract.stage.as_str(), "click" | "start" | "complete" | "download")
+        && matches!(
+            contract.stage.as_str(),
+            "click" | "start" | "complete" | "download"
+        )
         && matches!(contract.source_kind.as_str(), "server" | "browser")
         && contract.emitter.line > 0
         && contract.route.starts_with('/')
         && !contract.route.contains("..")
         && !contract.emitter.path.is_empty()
         && !contract.emitter.path.starts_with('/')
-        && !contract
-            .emitter
-            .path
-            .split('/')
-            .any(|part| {
-                part.is_empty()
-                    || part == "."
-                    || part == ".."
-                    || !part.chars().all(|character| {
-                        character.is_ascii_alphanumeric() || "-_.".contains(character)
-                    })
-            })
+        && !contract.emitter.path.split('/').any(|part| {
+            part.is_empty()
+                || part == "."
+                || part == ".."
+                || !part
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || "-_.".contains(character))
+        })
 }
 
 /// The tracked project contract supplies journey and channel meaning; this
@@ -622,7 +626,11 @@ fn is_supported_emitter_call(line: &str, event_name: &str) -> bool {
             continue;
         };
         let rest = after_open.trim_start();
-        let Some(quote) = rest.chars().next().filter(|character| *character == '\'' || *character == '"') else {
+        let Some(quote) = rest
+            .chars()
+            .next()
+            .filter(|character| *character == '\'' || *character == '"')
+        else {
             continue;
         };
         let rest = &rest[quote.len_utf8()..];
@@ -653,7 +661,9 @@ fn parse_static_cta_line(line: &str) -> Option<ParsedStaticCta> {
     let (href, tail) = rest.split_once('"')?;
     if href.len() > 2048
         || !(href.starts_with('/') && !href.starts_with("//") || href.starts_with("https://"))
-        || href.chars().any(|c| c.is_control() || c == '\\' || matches!(c, '{' | '}'))
+        || href
+            .chars()
+            .any(|c| c.is_control() || c == '\\' || matches!(c, '{' | '}'))
     {
         return None;
     }
@@ -670,9 +680,9 @@ fn parse_static_cta_line(line: &str) -> Option<ParsedStaticCta> {
     if text.trim() != text
         || text.is_empty()
         || text.len() > 128
-        || text.chars().any(|character| {
-            character.is_control() || matches!(character, '<' | '>' | '{' | '}')
-        })
+        || text
+            .chars()
+            .any(|character| character.is_control() || matches!(character, '<' | '>' | '{' | '}'))
     {
         return None;
     }
@@ -688,9 +698,12 @@ fn route_from_source_path(
 ) -> Option<(String, &'static str, String, RouteSurface)> {
     let path = Path::new(source_path);
     if path.is_absolute()
-        || path
-            .components()
-            .any(|part| matches!(part, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+        || path.components().any(|part| {
+            matches!(
+                part,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
     {
         return None;
     }
@@ -748,7 +761,12 @@ fn route_from_source_path(
             return None;
         }
         let route = route_from_segments(&segments)?;
-        return Some((source_path.to_string(), framework, route, RouteSurface::Page));
+        return Some((
+            source_path.to_string(),
+            framework,
+            route,
+            RouteSurface::Page,
+        ));
     }
     None
 }
@@ -1078,11 +1096,24 @@ mod tests {
         assert_eq!(count_anchor_openers(supported), 1);
         assert_eq!(count_anchor_openers("<a\thref=\"/other\">x</a>"), 1);
         assert!(parse_static_cta_line("<a\thref=\"/other\">x</a>").is_none());
-        assert_eq!(count_anchor_openers("<a href=\"/ok\">ok</a>\n<a\n href=\"/multiline\">bad</a>"), 2);
+        assert_eq!(
+            count_anchor_openers("<a href=\"/ok\">ok</a>\n<a\n href=\"/multiline\">bad</a>"),
+            2
+        );
         assert!(parse_static_cta_line("{/* <a href=\"/fake\">fake</a> */}").is_none());
         assert!(parse_static_cta_line("<a href={destination} onClick={handler}>x</a>").is_none());
-        assert_eq!(count_anchor_openers(&format!("{supported}\n{{/* <a href=\"/fake\">fake</a> */}}")), 2);
-        assert_eq!(count_anchor_openers(&format!("{supported}\nconst sample = `<a href=\"/fake\">fake</a>`;")), 2);
+        assert_eq!(
+            count_anchor_openers(&format!(
+                "{supported}\n{{/* <a href=\"/fake\">fake</a> */}}"
+            )),
+            2
+        );
+        assert_eq!(
+            count_anchor_openers(&format!(
+                "{supported}\nconst sample = `<a href=\"/fake\">fake</a>`;"
+            )),
+            2
+        );
     }
 
     #[test]
@@ -1144,11 +1175,7 @@ mod tests {
             "trackEvent(\"checkout_started\");\n",
         )
         .unwrap();
-        std::fs::write(
-            root.join(".gitignore"),
-            ".permagent/growth-evidence.json\n",
-        )
-        .unwrap();
+        std::fs::write(root.join(".gitignore"), ".permagent/growth-evidence.json\n").unwrap();
         git(root, &["add", "app", ".gitignore"]);
         git(root, &["commit", "-qm", "tracked endpoint"]);
         std::fs::write(
@@ -1181,8 +1208,11 @@ mod tests {
             "<a href=\"/api/download\" onClick={() => trackEvent(\"download_click\")}>Download guide</a>\ntrackEvent(\"buy_click\");\n",
         )
         .unwrap();
-        std::fs::write(root.join("app/api/download/route.ts"), "trackEvent(\"download\");\n")
-            .unwrap();
+        std::fs::write(
+            root.join("app/api/download/route.ts"),
+            "trackEvent(\"download\");\n",
+        )
+        .unwrap();
         std::fs::write(
             root.join("app/api/checkout/route.ts"),
             "trackEvent(\"checkout_started\");\n",
@@ -1203,7 +1233,11 @@ mod tests {
         git(root, &["commit", "-qm", "fixture source"]);
         let tracked_route = root.join("app/to/candi/page.tsx");
         let committed_route = std::fs::read_to_string(&tracked_route).unwrap();
-        std::fs::write(&tracked_route, format!("{committed_route}// working-tree edit\n")).unwrap();
+        std::fs::write(
+            &tracked_route,
+            format!("{committed_route}// working-tree edit\n"),
+        )
+        .unwrap();
         std::fs::create_dir_all(root.join("app/to/untracked")).unwrap();
         std::fs::write(root.join("app/to/untracked/page.tsx"), "secret;\n").unwrap();
 
@@ -1222,8 +1256,14 @@ mod tests {
             evidence.base_commit.as_deref()
         );
         assert_eq!(evidence.routes.len(), 3);
-        assert!(evidence.routes.iter().any(|route| route.route == "/to/candi"));
-        assert!(!evidence.routes.iter().any(|route| route.route.contains("untracked")));
+        assert!(evidence
+            .routes
+            .iter()
+            .any(|route| route.route == "/to/candi"));
+        assert!(!evidence
+            .routes
+            .iter()
+            .any(|route| route.route.contains("untracked")));
         assert_eq!(evidence.events.len(), 4);
         assert_eq!(evidence.copies.len(), 1);
         assert_eq!(evidence.copies[0].route, "/to/candi");
@@ -1231,7 +1271,10 @@ mod tests {
         assert_eq!(evidence.copies[0].event_name, "download_click");
         assert_eq!(evidence.copies[0].href, "/api/download");
         assert_eq!(evidence.copies[0].current_text, "Download guide");
-        assert!(!evidence.events.iter().any(|event| event.id == "mislinked-completion"));
+        assert!(!evidence
+            .events
+            .iter()
+            .any(|event| event.id == "mislinked-completion"));
         let browser_download = evidence
             .events
             .iter()
@@ -1286,10 +1329,8 @@ mod tests {
             "route":null,"event":null,"journey":null,"outcomeMetric":null,
             "targetMetric":null,"targetDir":null
         }]});
-        let (actions, rejected) = super::super::growth_evidence::admit_reply(
-            &reply.to_string(),
-            &context,
-        );
+        let (actions, rejected) =
+            super::super::growth_evidence::admit_reply(&reply.to_string(), &context);
         assert_eq!(rejected, 0);
         assert_eq!(actions.len(), 1);
         assert_eq!(
@@ -1317,7 +1358,9 @@ mod tests {
             endpoint_actions[0].title,
             "Review source-declared API endpoint /api/checkout"
         );
-        assert!(endpoint_actions[0].evidence.contains("Endpoint request counts"));
+        assert!(endpoint_actions[0]
+            .evidence
+            .contains("Endpoint request counts"));
         assert!(!endpoint_actions[0].evidence.contains("pageviews"));
         let mut missing_route_reference = reply.clone();
         missing_route_reference["actions"][0]["factIds"] =
@@ -1347,12 +1390,11 @@ mod tests {
         let mut mislinked_event = event_reply;
         mislinked_event["actions"][0]["factIds"][1] =
             serde_json::Value::String("analytics.event.1".into());
-        assert!(super::super::growth_evidence::admit_reply(
-            &mislinked_event.to_string(),
-            &context,
-        )
-        .0
-        .is_empty());
+        assert!(
+            super::super::growth_evidence::admit_reply(&mislinked_event.to_string(), &context,)
+                .0
+                .is_empty()
+        );
 
         std::fs::write(
             root.join("app/to/candi/page.tsx"),
@@ -1368,7 +1410,10 @@ mod tests {
         let root = tmp.path().join("repo");
         std::fs::create_dir_all(&root).unwrap();
         git(&root, &["init", "-q", "-b", "main"]);
-        git(&root, &["config", "user.email", "grow-test@example.invalid"]);
+        git(
+            &root,
+            &["config", "user.email", "grow-test@example.invalid"],
+        );
         git(&root, &["config", "user.name", "Grow test"]);
         std::fs::create_dir_all(root.join("app/api/download")).unwrap();
         std::fs::write(root.join("app/api/download/route.ts"), "export {}\n").unwrap();
@@ -1391,9 +1436,11 @@ mod tests {
             .await
             .expect("opened descriptor remains bound to the original file");
         assert_eq!(opened_bytes, b"export {}\n");
-        assert!(read_tracked_source(&canonical_root, "app/api/download/route.ts")
-            .await
-            .is_none());
+        assert!(
+            read_tracked_source(&canonical_root, "app/api/download/route.ts")
+                .await
+                .is_none()
+        );
         let evidence = collect_source_evidence(&project_at(&root)).await;
         assert!(evidence.base_commit.is_some());
         assert!(evidence.routes.is_empty());
@@ -1408,7 +1455,9 @@ mod tests {
         let outside = tmp.path().join("outside.ts");
         std::fs::write(&outside, "secret sentinel\n").unwrap();
         std::os::unix::fs::symlink(&outside, root.join("app/api/linked.ts")).unwrap();
-        assert!(read_tracked_source(&root, "app/api/linked.ts").await.is_none());
+        assert!(read_tracked_source(&root, "app/api/linked.ts")
+            .await
+            .is_none());
 
         let fifo = root.join("app/api/stream.ts");
         let fifo_cstr = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
@@ -1416,7 +1465,9 @@ mod tests {
         // root; mode is restricted to the current test user.
         let status = unsafe { libc::mkfifo(fifo_cstr.as_ptr(), 0o600) };
         assert_eq!(status, 0, "could not create FIFO fixture");
-        assert!(read_tracked_source(&root, "app/api/stream.ts").await.is_none());
+        assert!(read_tracked_source(&root, "app/api/stream.ts")
+            .await
+            .is_none());
     }
 
     #[tokio::test]

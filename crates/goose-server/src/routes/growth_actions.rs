@@ -1869,13 +1869,7 @@ async fn review(pool: &Pool<Sqlite>, project: &Project) {
                         // Exactly one corrective. A second would be a loop, and
                         // a model that ignores a correction naming its own
                         // offending titles will ignore the next one too.
-                        match generate(
-                            &brief,
-                            project,
-                            Some(&retry_correction(&dropped)),
-                        )
-                        .await
-                        {
+                        match generate(&brief, project, Some(&retry_correction(&dropped))).await {
                             Ok(second) => {
                                 let (kept_again, dropped_again) = split_targeted(second);
                                 for (action, why) in &dropped_again {
@@ -1923,9 +1917,7 @@ async fn review(pool: &Pool<Sqlite>, project: &Project) {
     };
 
     if let Some(source_evidence) = source_snapshot.as_ref() {
-        let has_source_bound_actions = actions
-            .iter()
-            .any(growth_evidence::is_source_bound_action);
+        let has_source_bound_actions = actions.iter().any(growth_evidence::is_source_bound_action);
         if has_source_bound_actions && !source_evidence.is_current(project).await {
             let removed = growth_evidence::drop_stale_source_actions(&mut actions, false);
             if removed > 0 {
@@ -3038,23 +3030,36 @@ async fn copy_handoff_check(
     State(state): State<Arc<AppState>>,
     Path((project_id, action_id)): Path<(String, String)>,
 ) -> Result<Json<CopyHandoffResponse>, StatusCode> {
-    let pool = state.session_manager().pool_clone().await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let pool = state
+        .session_manager()
+        .pool_clone()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let project = projects::get_project_by_id_or_slug(&pool, &project_id)
-        .await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::NOT_FOUND)?;
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
     let row = growth_store::get(&pool, &project.id, &action_id)
-        .await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::NOT_FOUND)?;
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
     if row.status != "suggested"
         || row.category.as_deref() != Some("ux")
         || row.artifact_kind.as_deref() != Some("source_text_change")
         || row.recommendation != growth_evidence::COPY_HYPOTHESIS_RECOMMENDATION
-        || row.target_metric.is_some() || row.target_dir.is_some()
+        || row.target_metric.is_some()
+        || row.target_dir.is_some()
         || !cached(&project).prose.iter().any(|entry| {
             entry.fingerprint == row.fingerprint
-                && entry.admission_receipt.as_deref() == Some(growth_evidence::COPY_HYPOTHESIS_RECEIPT)
+                && entry.admission_receipt.as_deref()
+                    == Some(growth_evidence::COPY_HYPOTHESIS_RECEIPT)
         })
-    { return Err(StatusCode::CONFLICT); }
+    {
+        return Err(StatusCode::CONFLICT);
+    }
     let raw = row.artifact.as_deref().ok_or(StatusCode::CONFLICT)?;
-    let payload: growth_evidence::CopyTextChangeOwned = serde_json::from_str(raw).map_err(|_| StatusCode::CONFLICT)?;
+    let payload: growth_evidence::CopyTextChangeOwned =
+        serde_json::from_str(raw).map_err(|_| StatusCode::CONFLICT)?;
     let fresh = growth_source::collect_source_evidence(&project).await;
     if !copy_payload_matches_source(&payload, &project.id, &fresh) {
         return Err(StatusCode::CONFLICT);
@@ -3067,7 +3072,9 @@ fn copy_payload_matches_source(
     project_id: &str,
     fresh: &SourceEvidenceContext,
 ) -> bool {
-    if !growth_evidence::valid_copy_text_change(payload) || payload.project_id != project_id { return false; }
+    if !growth_evidence::valid_copy_text_change(payload) || payload.project_id != project_id {
+        return false;
+    }
     fresh.registered_root.as_deref() == Some(payload.repository_root.as_str())
         && fresh.base_commit.as_deref() == Some(payload.base_commit.as_str())
         && fresh.copies.iter().any(|copy| {
@@ -3085,7 +3092,6 @@ fn copy_payload_matches_source(
                 && copy.contract_sha256 == payload.expected_contract_sha256
         })
 }
-
 
 pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
@@ -3129,30 +3135,56 @@ mod tests {
     #[test]
     fn copy_handoff_requires_exact_project_and_source_snapshot() {
         let fact = growth_source::SourceCopyFact {
-            id: "source-copy:app/page.tsx:4".into(), route_id: "source-route:app/page.tsx".into(),
-            route: "/".into(), source_path: "app/page.tsx".into(), line: 4,
-            href: "/download".into(), current_text: "Download".into(),
-            event_id: "source-event:download".into(), event_name: "download_click".into(),
-            journey: "free_download".into(), stage: "click".into(), source_kind: "browser".into(),
-            source_sha256: "a".repeat(64), contract_path: ".permagent/growth-evidence.json".into(),
-            contract_sha256: "b".repeat(64), base_commit: "c".repeat(40),
+            id: "source-copy:app/page.tsx:4".into(),
+            route_id: "source-route:app/page.tsx".into(),
+            route: "/".into(),
+            source_path: "app/page.tsx".into(),
+            line: 4,
+            href: "/download".into(),
+            current_text: "Download".into(),
+            event_id: "source-event:download".into(),
+            event_name: "download_click".into(),
+            journey: "free_download".into(),
+            stage: "click".into(),
+            source_kind: "browser".into(),
+            source_sha256: "a".repeat(64),
+            contract_path: ".permagent/growth-evidence.json".into(),
+            contract_sha256: "b".repeat(64),
+            base_commit: "c".repeat(40),
         };
         let fresh = SourceEvidenceContext {
-            registered_root: Some("/repo".into()), base_commit: Some("c".repeat(40)),
-            copies: vec![fact], ..Default::default()
+            registered_root: Some("/repo".into()),
+            base_commit: Some("c".repeat(40)),
+            copies: vec![fact],
+            ..Default::default()
         };
         let payload = growth_evidence::CopyTextChangeOwned {
-            schema_version: 1, operation: "replace_cta_text_only".into(), project_id: "p1".into(),
-            repository_root: "/repo".into(), base_commit: "c".repeat(40), route: "/".into(),
-            journey: "free_download".into(), stage: "click".into(), source_kind: "browser".into(),
-            source_path: "app/page.tsx".into(), source_line: 4, expected_source_sha256: "a".repeat(64),
-            expected_text: "Download".into(), replacement_text: "Get the file".into(),
-            preserve_href: "/download".into(), preserve_event: "download_click".into(),
+            schema_version: 1,
+            operation: "replace_cta_text_only".into(),
+            project_id: "p1".into(),
+            repository_root: "/repo".into(),
+            base_commit: "c".repeat(40),
+            route: "/".into(),
+            journey: "free_download".into(),
+            stage: "click".into(),
+            source_kind: "browser".into(),
+            source_path: "app/page.tsx".into(),
+            source_line: 4,
+            expected_source_sha256: "a".repeat(64),
+            expected_text: "Download".into(),
+            replacement_text: "Get the file".into(),
+            preserve_href: "/download".into(),
+            preserve_event: "download_click".into(),
             expected_contract_path: ".permagent/growth-evidence.json".into(),
-            expected_contract_sha256: "b".repeat(64), hypothesis: true,
+            expected_contract_sha256: "b".repeat(64),
+            hypothesis: true,
         };
         assert!(copy_payload_matches_source(&payload, "p1", &fresh));
-        assert!(!copy_payload_matches_source(&payload, "other-project", &fresh));
+        assert!(!copy_payload_matches_source(
+            &payload,
+            "other-project",
+            &fresh
+        ));
         let mut changed = payload.clone();
         changed.expected_source_sha256 = "d".repeat(64);
         assert!(!copy_payload_matches_source(&changed, "p1", &fresh));
