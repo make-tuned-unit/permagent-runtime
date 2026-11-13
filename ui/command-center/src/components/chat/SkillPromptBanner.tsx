@@ -25,8 +25,11 @@ export function SkillPromptBanner() {
 
   return (
     <div
-      className="mx-4 mb-2 rounded-lg px-4 py-3"
-      style={{ border: `1px solid ${colors.cyan}4D`, backgroundColor: `${colors.cyan}0D` }}
+      className="mx-4 mb-2 min-h-0 overflow-y-auto rounded-lg px-4 py-3"
+      style={{
+        border: `1px solid ${colors.cyan}4D`, backgroundColor: `${colors.cyan}0D`,
+        flexShrink: 0, maxHeight: 'min(30vh, 220px)',
+      }}
     >
       <div className="flex items-start gap-3">
         <FiZap size={16} className="shrink-0 mt-0.5" style={{ color: colors.cyan }} />

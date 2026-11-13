@@ -124,7 +124,9 @@ export function ChatView() {
           Approve / Reject / Add note / Discuss buttons; the user asked for
           them out of chat on 2026-09-20. The Decision Inbox on Home is where
           they live, and Henry still raises them in conversation. */}
-      <ChatInput ref={chatInputRef} modelReadiness={modelReadiness} />
+      <div data-testid="chat-composer-slot" style={{ flexShrink: 0 }}>
+        <ChatInput ref={chatInputRef} modelReadiness={modelReadiness} />
+      </div>
 
       {/* The decisions go INSIDE the orb, not over it. They used to be a second
           absolutely-positioned layer (`bottom: space.huge`, `zIndex: 70`) above
