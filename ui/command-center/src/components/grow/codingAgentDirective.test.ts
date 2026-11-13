@@ -94,6 +94,25 @@ describe('codingAgentDirective project slug', () => {
 });
 
 describe('codingAgentDirective evidence admission', () => {
+  it('keeps review-only evidence prompts explicitly read-only', () => {
+    const text = codingAgentDirective({
+      projectName: 'Acme',
+      projectRoot: '/repo',
+      action: {
+        evidenceStatus: 'verified',
+        actionMode: 'review_only',
+        title: 'Review owner-configured event buy_click for paid_checkout',
+        recommendation: 'Confirm the event contract before comparing journey steps.',
+        evidence: 'Owner-configured stage click; visitor linkage is unknown.',
+        steps: ['Compare the cited call site with the owner-configured stage.'],
+      },
+    });
+    expect(text).toContain('Read-only evidence review');
+    expect(text).toContain('Do not create, edit, delete, or deploy files');
+    expect(text).not.toContain('Implement the growth action');
+    expect(text).not.toContain('## Deliverable');
+  });
+
   it('does not turn a legacy card into an executable prompt', () => {
     const text = codingAgentDirective({
       projectName: 'Acme',

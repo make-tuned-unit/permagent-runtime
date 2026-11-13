@@ -889,6 +889,26 @@ describe('the coding-agent prompt', () => {
     expect(maybeButton('Copy')).toBeUndefined();
   });
 
+  it('labels review-only evidence and hides implementation controls', async () => {
+    routeTo(payload({
+      actions: [action({
+        actionMode: 'review_only',
+        evidenceStatus: 'verified',
+        title: 'Review owner-configured event buy_click for paid_checkout',
+        category: 'measurement',
+        recommendation: 'Confirm the owner-configured event before comparing journey steps.',
+      })],
+    }));
+    await render(<GrowActions project={{ ...project, rootPath: '/tmp/project' }} colors={colors} />);
+
+    await act(async () => { button('Measurement (1)').click(); });
+    expect(container.textContent).toContain('Review evidence');
+    expect(container.textContent).toContain('does not recommend a code edit');
+    expect(container.textContent).not.toContain('Prompt for your coding agent');
+    expect(maybeButton('Send')).toBeUndefined();
+    expect(maybeButton('Copy')).toBeUndefined();
+  });
+
   it('starts Cursor with the exact directive and does not queue a duplicate follow-up paste', async () => {
     localStorage.setItem('grow.sendAgent.p1', 'cursor');
     const cursorProject = { ...project, rootPath: '/tmp/project with spaces' };

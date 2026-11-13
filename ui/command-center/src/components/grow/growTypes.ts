@@ -305,6 +305,8 @@ export interface TransferNote {
 export interface GrowthAction {
   /** Only server-authored structured evidence may be sent to a coding harness. */
   evidenceStatus?: 'verified' | 'unverified' | string;
+  /** Server-authored `review_only` actions cannot launch implementation prompts. */
+  actionMode?: 'implementation' | 'review_only' | string;
   title: string;
   /** MAY be the empty string. The durable `growth_actions` row is the truth and
    *  it has no column for evidence, so this comes from the prose cache — which

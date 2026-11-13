@@ -12,6 +12,7 @@ export const GROW_ACTION_DONE_PREFIX = 'GROW_ACTION_DONE';
 
 export interface DirectiveAction {
   evidenceStatus?: string;
+  actionMode?: string;
   title: string;
   recommendation: string;
   evidence?: string;
@@ -42,6 +43,23 @@ export function codingAgentDirective(args: {
       `Unverified Grow action for "${projectName}".`,
       'This legacy suggestion has no structured evidence receipt and must not be implemented automatically.',
       'Review its source data and current repository before acting.',
+    ].join('\n') + '\n';
+  }
+  if (action.actionMode === 'review_only') {
+    return [
+      `Read-only evidence review for "${projectName}".`,
+      'Inspect only the cited analytics facts and current source files described below.',
+      'Do not create, edit, delete, or deploy files. Do not treat event labels as proven semantics, visitor linkage, checkout completion, or causal outcomes.',
+      '',
+      '## Evidence to review',
+      action.title.trim(),
+      action.evidence?.trim() || 'No evidence text was retained.',
+      '',
+      '## Review question',
+      action.recommendation.trim() || 'Confirm what the cited source and analytics facts establish.',
+      ...(action.steps ?? []).map((step, index) => `${index + 1}. ${step.trim()}`),
+      '',
+      'Return a short read-only summary of what the cited evidence supports and what remains unknown.',
     ].join('\n') + '\n';
   }
   const id = action.identity?.id?.trim() || null;

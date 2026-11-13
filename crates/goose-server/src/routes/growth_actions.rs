@@ -299,6 +299,10 @@ pub struct GrowthAction {
     /// legacy or free-form model action is unverified and cannot be launched.
     #[serde(default)]
     pub evidence_status: String,
+    /// Server-controlled execution mode. Review prerequisites must never be
+    /// wrapped as implementation tasks by the UI.
+    #[serde(default = "default_action_mode")]
+    pub action_mode: String,
     /// Short imperative headline.
     pub title: String,
     /// What in the data prompted this. MUST reference a real figure.
@@ -353,6 +357,10 @@ pub struct GrowthAction {
     /// only when the row could not be reached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<ActionIdentity>,
+}
+
+fn default_action_mode() -> String {
+    "implementation".into()
 }
 
 /// The whole panel, assembled from the durable `growth_actions` rows.
@@ -699,6 +707,7 @@ pub fn parse_actions(text: &str) -> Vec<GrowthAction> {
             };
             Some(GrowthAction {
                 evidence_status: "unverified".to_string(),
+                action_mode: default_action_mode(),
                 title: clip_at_word(&title, TITLE_MAX_CHARS),
                 evidence: evidence.chars().take(2000).collect(),
                 recommendation: recommendation.chars().take(2000).collect(),
@@ -1167,6 +1176,11 @@ async fn render_board(
                 "verified".to_string()
             } else {
                 "unverified".to_string()
+            },
+            action_mode: if admitted {
+                growth_evidence::ACTION_MODE_REVIEW_ONLY.to_string()
+            } else {
+                default_action_mode()
             },
             title: row.title.clone(),
             evidence,
@@ -3209,6 +3223,16 @@ mod tests {
     }
 
     #[test]
+    fn model_output_cannot_self_assign_review_only_mode() {
+        let parsed = parse_actions(
+            r#"{"actions":[{"title":"t","evidence":"e","recommendation":"r","actionMode":"review_only"}]}"#,
+        );
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].evidence_status, "unverified");
+        assert_eq!(parsed[0].action_mode, "implementation");
+    }
+
+    #[test]
     fn caps_the_list_so_the_panel_stays_actionable() {
         let items: Vec<String> = (0..12)
             .map(|i| format!(r#"{{"title":"t{i}","evidence":"e","recommendation":"r"}}"#))
@@ -3220,6 +3244,7 @@ mod tests {
     fn action(impact: &str, confidence: &str, category: &str, title: &str) -> GrowthAction {
         GrowthAction {
             evidence_status: "unverified".into(),
+            action_mode: default_action_mode(),
             title: title.into(),
             evidence: "e".into(),
             recommendation: "r".into(),
@@ -3240,6 +3265,7 @@ mod tests {
     fn targeted(title: &str, metric: Option<&str>, dir: Option<&str>) -> GrowthAction {
         GrowthAction {
             evidence_status: "unverified".into(),
+            action_mode: default_action_mode(),
             title: title.into(),
             evidence: "1200 pageviews".into(),
             recommendation: format!("recommendation for {title}"),
@@ -3809,6 +3835,7 @@ mod tests {
             let rendered = render_board(&pool, &project.id, &cache).await;
             assert_eq!(rendered.active.len(), 1);
             assert_eq!(rendered.active[0].evidence_status, "verified");
+            assert_eq!(rendered.active[0].action_mode, "review_only");
             assert!(rendered.active[0].evidence.contains("download"));
             assert_eq!(rendered.active[0].artifact_kind, "none");
             assert!(rendered.active[0].artifact.is_none());
@@ -4119,6 +4146,7 @@ mod tests {
             // coding-agent prompt.
             assert!(stale.evidence.starts_with("Unverified legacy action"));
             assert_eq!(stale.evidence_status, "unverified");
+            assert_eq!(stale.action_mode, "implementation");
             assert_eq!(stale.artifact_kind, "none");
             assert!(stale.artifact.is_none());
         }

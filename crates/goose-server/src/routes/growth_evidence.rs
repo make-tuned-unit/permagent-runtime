@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 const MEASUREMENT_TITLE: &str = "Verify route and event semantics before proposing conversion work";
 const MEASUREMENT_RECOMMENDATION: &str = "Verify current route and analytics event definitions, and document whether events can be linked to the same session, before making a conversion claim.";
 pub const ADMISSION_RECEIPT: &str = "growth-evidence-v1:measurement-prerequisite";
+pub const ACTION_MODE_REVIEW_ONLY: &str = "review_only";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FactKind {
@@ -181,6 +182,7 @@ fn measurement_proposal(context: &EvidenceContext, item: &Value) -> GrowthAction
         .join("; ");
     GrowthAction {
         evidence_status: "verified".into(),
+        action_mode: ACTION_MODE_REVIEW_ONLY.into(),
         title: MEASUREMENT_TITLE.into(),
         evidence,
         recommendation: MEASUREMENT_RECOMMENDATION.into(),
@@ -205,6 +207,7 @@ fn measurement_proposal(context: &EvidenceContext, item: &Value) -> GrowthAction
 /// non-gradeable prerequisite this policy allows.
 pub fn is_measurement_prerequisite(action: &GrowthAction) -> bool {
     action.evidence_status == "verified"
+        && action.action_mode == ACTION_MODE_REVIEW_ONLY
         && action.title == MEASUREMENT_TITLE
         && action.recommendation == MEASUREMENT_RECOMMENDATION
         && action.category == "measurement"
