@@ -67677,8 +67677,8 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             .as_deref(),
             Some(project_root)
         );
-        // A goal worktree on record from an earlier attempt is still a goal
-        // worktree, never the user's checkout: kept as the fallback.
+        // An earlier attempt's worktree is not writable on this worker's
+        // behalf, even though it is not the project's checkout.
         let earlier = "/dev/.permagent-goal-worktrees/20260925_4";
         assert_eq!(
             pick_attempt_worktree(
@@ -67689,7 +67689,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 |_| false
             )
             .as_deref(),
-            Some(earlier)
+            None
         );
     }
 
@@ -87729,10 +87729,19 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let pool = test_pool().await;
         let (card, dir, _head) =
             r20b_setup_goal_with_committed_work(&pool, "g4-stop-first", None).await;
+        // Both engines name the owned worktree after the worker session.
+        // Keep this stop/checkpoint fixture on that same ownership contract.
+        let worker_session = dir.path().file_name().unwrap().to_str().unwrap().to_string();
+        sqlx::query("INSERT INTO sessions(id,working_dir) VALUES(?,?)")
+            .bind(&worker_session).bind(dir.path().to_str().unwrap())
+            .execute(&pool).await.unwrap();
+        persist_card_meta(&pool, &card.id, |meta| {
+            meta.insert("worker_session_id".into(), serde_json::json!(worker_session));
+        }).await.unwrap();
         let token = CancellationToken::new();
         register_goal_worker(
             &card.id,
-            "g4-worker",
+            &worker_session,
             goal_engine::GoalKill::Cancel(token.clone()),
             None,
         );
