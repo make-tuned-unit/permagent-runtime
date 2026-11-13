@@ -594,6 +594,28 @@ pub fn render_discovery_result(all: &[Tool], plan: &TierPlan, query: &str) -> St
     out
 }
 
+/// Recovery advice only, restricted to tools actually visible in this session.
+/// No fuzzy dispatch, extension startup, or change to the error's code.
+pub fn missing_tool_guidance(all: &[Tool], plan: &TierPlan, requested: &str) -> String {
+    let visible: Vec<_> = all.iter().filter(|tool| plan.is_visible(tool)
+        && crate::agents::reply_parts::is_tool_visible_to_model(tool)).collect();
+    let mut suggestions: Vec<_> = visible.iter().filter(|tool| {
+        tool.name.len() <= 256 && tool.name.rsplit_once("__")
+            .is_some_and(|(_, suffix)| suffix == requested)
+    }).map(|tool| tool.name.to_string()).collect();
+    suggestions.sort();
+    suggestions.dedup();
+    suggestions.truncate(8);
+    let mut out = String::from(" No tool was executed. Use an exact name from your current tool list.");
+    if !suggestions.is_empty() {
+        out.push_str(&format!(" Available canonical candidates: {}. Choose the intended tool and use its declared schema; no alias was selected.", suggestions.join(", ")));
+    }
+    if visible.iter().any(|tool| tool.name.as_ref() == "extensionmanager__find_tools") {
+        out.push_str(" Search with extensionmanager__find_tools if needed.");
+    }
+    out
+}
+
 /// What `find_tools` / `enable_tools` answer in a session whose list is whole.
 pub const NOT_TIERED_MESSAGE: &str =
     "All tools are already in your tool list in this session; nothing is deferred.";
@@ -830,6 +852,23 @@ mod tests {
         assert!(full.enabled.is_empty());
         assert_eq!(full.available, vec!["first__search", "second__write"]);
         assert_eq!(full.unknown, vec!["missing"]);
+    }
+
+    #[test]
+    fn discovery_dispatch_guidance_excludes_deferred_and_ui_only_tools() {
+        let mut hidden = tool("ui__search", "Hidden.", 1);
+        hidden.meta = Some(rmcp::model::Meta(serde_json::json!({"ui":{"visibility":["app"]}}).as_object().unwrap().clone()));
+        let catalog = vec![tool("first__search", "Search.", 1), tool("second__search", "Search.", 1), hidden];
+        let mut p = plan();
+        p.enabled.insert("first__search".into());
+        p.enabled.insert("ui__search".into());
+        let text = missing_tool_guidance(&catalog, &p, "search");
+        assert!(text.contains("first__search"));
+        assert!(!text.contains("second__search"));
+        assert!(!text.contains("ui__search"));
+        assert!(!text.contains("extensionmanager__find_tools"));
+        assert!(text.contains("No tool was executed"));
+        assert!(text.contains("no alias was selected"));
     }
 
     #[test]

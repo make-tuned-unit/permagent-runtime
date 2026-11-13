@@ -2232,9 +2232,16 @@ impl ExtensionManager {
             }
         }
 
+        let mut plan = crate::agents::tool_tiering::plan_for(
+            session_id, self, &crate::agents::tool_tiering::TierConfig::from_global(),
+        ).await;
+        if !crate::agents::tool_tiering::is_active(session_id) {
+            plan.allowlist = vec![crate::agents::tool_tiering::ALL_TOOLS_PATTERN.to_string()];
+        }
+        let guidance = crate::agents::tool_tiering::missing_tool_guidance(&tools, &plan, tool_name);
         Err(ErrorData::new(
             ErrorCode::RESOURCE_NOT_FOUND,
-            format!("Tool '{}' not found", tool_name),
+            format!("Tool '{}' not found.{guidance}", tool_name),
             None,
         ))
     }
@@ -3753,6 +3760,8 @@ mod tests {
             .expect("no extensions registered — decompose_roadmap cannot resolve");
         assert_eq!(err.code, ErrorCode::RESOURCE_NOT_FOUND);
         assert!(err.message.contains("decompose_roadmap"), "{}", err.message);
+        assert!(err.message.contains("No tool was executed"));
+        assert!(!err.message.contains("Available canonical candidates:"));
     }
 
     // ── tool_router: retry-once-after-transient-miss (Lane R39a, A35 analysis) ──

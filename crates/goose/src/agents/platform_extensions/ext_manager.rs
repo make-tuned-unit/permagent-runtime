@@ -496,7 +496,7 @@ impl ExtensionManagerClient {
                 FIND_TOOLS_TOOL_NAME.to_string(),
                 "Find a loaded tool by keyword, including tools already available. Your tool list may be a core set; \
                  many more tools exist. Give keywords for what you need and get back matching \
-                 tool names with a one-line description. Then call extensionmanager__enable_tools with the exact canonical name."
+                 tool names with a one-line description. For a deferred tool, call extensionmanager__enable_tools with its exact canonical name; for an already available tool, invoke that canonical name directly."
                     .to_string(),
                 Arc::new(
                     serde_json::to_value(schema_for!(FindToolsParams))
