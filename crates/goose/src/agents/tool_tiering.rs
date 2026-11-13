@@ -510,7 +510,7 @@ pub fn resolve_enable(all: &[Tool], plan: &TierPlan, requested: &[String]) -> En
         }
         let hits: Vec<&Tool> = all
             .iter()
-            .filter(|t| pattern_matches(req, &t.name))
+            .filter(|t| t.name.as_ref() == req || (req.ends_with("__*") && pattern_matches(req, &t.name)))
             .collect();
         if hits.is_empty() {
             result.unknown.push(req.to_string());
@@ -929,7 +929,7 @@ mod tests {
             tool("first__search", "Search.", 1),
             tool("second__write", "Write.", 1),
         ];
-        let mut p = plan();
+        let mut p = TierPlan::default();
         p.enabled.insert("first__search".into());
         let requested = vec![
             "first__search".into(),
@@ -961,7 +961,7 @@ mod tests {
             tool("second__search", "Search.", 1),
             hidden,
         ];
-        let mut p = plan();
+        let mut p = TierPlan::default();
         p.enabled.insert("first__search".into());
         p.enabled.insert("ui__search".into());
         let text = missing_tool_guidance(&catalog, &p, "search");
