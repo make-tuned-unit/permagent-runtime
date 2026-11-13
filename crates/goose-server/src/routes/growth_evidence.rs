@@ -1009,7 +1009,7 @@ mod tests {
 
         let mut mislinked = reply.clone();
         mislinked["actions"][0]["factIds"][1] = Value::String("analytics.event.1".into());
-        assert!(admit_reply(&mislinked.to_string(), &context).0.is_empty());
+        assert!(admit_reply(&mislinked.to_string(), &evidence_context).0.is_empty());
 
         let unconfigured = SourceEvidenceContext::default();
         let unconfigured_context =
@@ -1020,7 +1020,7 @@ mod tests {
 
         let mut target = reply;
         target["actions"][0]["targetMetric"] = Value::String("sessions".into());
-        assert!(admit_reply(&target.to_string(), &context).0.is_empty());
+        assert!(admit_reply(&target.to_string(), &evidence_context).0.is_empty());
     }
 
     #[test]
