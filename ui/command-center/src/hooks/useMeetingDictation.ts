@@ -1524,7 +1524,8 @@ export function useMeetingDictation() {
    *  saved note's identity so callers can deep-link to it, or null. */
   const stop = useCallback(async (): Promise<SavedNoteRef | null> => {
     const currentState = stateRef.current;
-    if ((currentState !== 'recording' && currentState !== 'paused' && currentState !== 'stop-unconfirmed') || !targetRef.current || stoppingRef.current
+    const targetForSave = targetRef.current;
+    if ((currentState !== 'recording' && currentState !== 'paused' && currentState !== 'stop-unconfirmed') || !targetForSave || stoppingRef.current
       || resumingRef.current || pausePromiseRef.current) return null;
     const recordingId = recordingIdRef.current;
     const lifecycleGeneration = ++lifecycleGenerationRef.current;
@@ -1556,8 +1557,6 @@ export function useMeetingDictation() {
       if (!farStopError) farCaptureGenerationRef.current += 1;
       const transcript = composeTranscriptBody(partsRef.current, liveFarParts());
       const composed = meetingNoteBody(transcript, userNotesRef.current);
-      const targetForSave = targetRef.current;
-      if (!targetForSave) return null;
       if (!composed) {
         if (farStopError) {
           setError(`System audio shutdown is unconfirmed: ${farStopError}. No note was saved; retry Stop & save or discard the recording.`);
