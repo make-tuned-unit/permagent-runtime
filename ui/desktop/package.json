@@ -15,8 +15,8 @@
     "build:icons": "cd ../.. && bash scripts/generate_icons.sh",
     "build:all": "npm run build:icons && npm run build:ui && npm run build:daemon && npm run build:sidecar && npm run build:cli && npm run build:cli-sidecar && npm run build:mcp-runtime && npm run build:audiocap && npm run build:whisper-model && npm run build",
     "build:all:local": "npm run build:icons && npm run build:ui && npm run build:daemon && npm run build:sidecar && npm run build:cli && npm run build:cli-sidecar && npm run build:mcp-runtime && npm run build:audiocap && npm run build:whisper-model && npm run build:local",
-    "build": "npm run tauri build && scripts/verify-bundle-loader.py",
-    "build:local": "tauri build --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}' && scripts/verify-bundle-loader.py",
+    "build": "npm run tauri build && python3 scripts/verify-bundle-loader.py",
+    "build:local": "tauri build --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}' && python3 scripts/verify-bundle-loader.py",
     "build:audiocap": "scripts/build-audiocap.sh"
   },
   "devDependencies": {

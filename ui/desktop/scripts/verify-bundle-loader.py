@@ -94,8 +94,12 @@ def resolve_dependency(
     if dependency.startswith("@rpath/"):
         suffix = dependency[len("@rpath/") :]
         for runpath, owner in reversed(runpath_stack):
-            if runpath.startswith("@loader_path/"):
+            if runpath == "@loader_path":
+                base = owner.parent
+            elif runpath.startswith("@loader_path/"):
                 base = owner.parent / runpath[len("@loader_path/") :]
+            elif runpath == "@executable_path":
+                base = executable.parent
             elif runpath.startswith("@executable_path/"):
                 base = executable.parent / runpath[len("@executable_path/") :]
             elif runpath.startswith("/"):
@@ -103,7 +107,9 @@ def resolve_dependency(
             else:
                 raise RuntimeError(f"unsupported LC_RPATH value: {runpath}")
             candidate = base / suffix
-            if candidate.exists():
+            # Recent macOS releases may serve these paths from the dyld shared
+            # cache without a corresponding filesystem node.
+            if candidate.exists() or is_system_path(candidate):
                 return candidate
         return None
     if dependency.startswith("/"):
@@ -149,8 +155,9 @@ def validate_closure(
         if resolved is None:
             raise RuntimeError(f"unresolved @rpath dependency in {loader.name}: {dependency}")
         if is_system_path(resolved):
-            if not resolved.exists():
-                raise RuntimeError(f"missing system dependency in {loader.name}: {dependency}")
+            # System dylibs may be supplied from the dyld shared cache and not
+            # exist as standalone files. The isolated --version smokes below
+            # ask dyld to resolve them on this machine.
             continue
         if not resolved.exists():
             raise RuntimeError(f"unresolved dependency in {loader.name}: {dependency}")
@@ -173,8 +180,30 @@ def main() -> int:
     if len(sys.argv) > 2:
         raise SystemExit("usage: verify-bundle-loader.py [Permagent.app]")
     script_dir = Path(__file__).resolve().parent
-    default_app = script_dir.parent / "src-tauri/target/release/bundle/macos/Permagent.app"
-    requested_app = Path(sys.argv[1]) if len(sys.argv) == 2 else default_app
+    desktop_dir = script_dir.parent
+    repository_root = desktop_dir.parents[1]
+    tauri_dir = desktop_dir / "src-tauri"
+    requested_app = Path(sys.argv[1]) if len(sys.argv) == 2 else None
+    if requested_app is None:
+        target_setting = os.environ.get("CARGO_TARGET_DIR")
+        if target_setting:
+            configured = Path(target_setting)
+            target_candidates = (
+                [configured] if configured.is_absolute()
+                else [repository_root / configured, tauri_dir / configured]
+            )
+        else:
+            target_candidates = [tauri_dir / "target", repository_root / "target"]
+        app_candidates = [
+            target / "release/bundle/macos/Permagent.app"
+            for target in target_candidates
+        ]
+        existing = list(dict.fromkeys(path for path in app_candidates if path.exists()))
+        if len(existing) != 1:
+            raise RuntimeError(
+                "could not identify one built Permagent.app from the active Cargo target directory"
+            )
+        requested_app = existing[0]
     if requested_app.is_symlink() or requested_app.name != "Permagent.app":
         raise RuntimeError("expected the built Permagent.app bundle")
     app = requested_app.resolve(strict=True)
