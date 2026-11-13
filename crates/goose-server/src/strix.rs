@@ -37,6 +37,66 @@ use std::process::Stdio;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+/// Dependency evidence for the separate daemon scan service, not the goal worker.
+#[derive(Clone, serde::Serialize)]
+pub struct PreflightStatus {
+    pub checked_at: String,
+    pub target: String,
+    pub dependencies_ready: bool,
+    pub error: Option<String>,
+}
+static LAST_PREFLIGHT: LazyLock<std::sync::Mutex<Option<PreflightStatus>>> =
+    LazyLock::new(|| std::sync::Mutex::new(None));
+
+fn scan_target() -> String {
+    strix::docker_ssh_target().unwrap_or_else(|| "local".to_string())
+}
+
+fn service_status_for(enabled: bool, target: &str, check: Option<PreflightStatus>) -> serde_json::Value {
+    let check = check.filter(|check| check.target == target);
+    serde_json::json!({
+        "kind": "scheduled_scan_service",
+        "enabled": enabled,
+        "target": target,
+        "goal_worker_dispatchable": false,
+        "goal_worker_pending_is_scan_health": false,
+        "manual_project_rescan_supported": true,
+        "scanner_uses_paid_model": true,
+        "dependency_preflight": check,
+        "preflight_is_completed_scan": false,
+        "health_evidence": "last_observed_dependencies_not_continuous_monitoring",
+    })
+}
+
+pub fn service_status() -> serde_json::Value {
+    let check = LAST_PREFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    service_status_for(strix::is_enabled(), &scan_target(), check)
+}
+
+/// Read-only dependency probe: never starts a sweep or calls a model.
+/// Historical briefings are resolved only by the sweep's successful preflight.
+pub async fn probe_dependencies() -> PreflightStatus {
+    let ssh_target = strix::docker_ssh_target();
+    let target = ssh_target.clone().unwrap_or_else(|| "local".to_string());
+    let result = preflight_for_target(ssh_target.as_deref()).await;
+    let check = PreflightStatus {
+        checked_at: chrono::Utc::now().to_rfc3339(),
+        target,
+        dependencies_ready: result.is_ok(),
+        error: result.err(),
+    };
+    *LAST_PREFLIGHT.lock().unwrap_or_else(|e| e.into_inner()) = Some(check.clone());
+    check
+}
+
+async fn resolve_recovered_preflight_briefings(pool: &Pool<Sqlite>, before: &str) -> Result<u64, String> {
+    // Keep historical records; acknowledge only this service's old dependency
+    // failure notices, never findings or a newer concurrently filed failure.
+    sqlx::query("UPDATE agent_briefings SET acknowledged_at=? WHERE acknowledged_at IS NULL AND from_agent=? AND kind='preflight_failed' AND julianday(created_at)<=julianday(?)")
+        .bind(chrono::Utc::now().to_rfc3339()).bind(strix::STRIX_FEATURE_ID).bind(before)
+        .execute(pool).await.map(|result| result.rows_affected()).map_err(|e| e.to_string())
+}
+
 /// Findings ride `projects.metadata_json.strix_findings` — same
 /// no-migration storage the Watcher's insights use.
 const METADATA_KEY: &str = "strix_findings";
@@ -851,15 +911,18 @@ async fn sweep_once(state: &Arc<AppState>) -> Result<(), String> {
     // a missing scanner or stopped Docker surfaced only as a per-project
     // daemon-log warning: the user who flipped the toggle saw nothing, ever.
     let config = permagent::config::Config::global();
-    match preflight().await {
-        Ok(()) => {
+    let probe_started = chrono::Utc::now().to_rfc3339();
+    let checked = probe_dependencies().await;
+    match checked.error {
+        None => {
+            resolve_recovered_preflight_briefings(&pool, &probe_started).await?;
             // Recovered (or always fine): clear the stamp so a future
             // breakage is news again.
             if config.get_param::<String>(PREFLIGHT_BRIEFED_KEY).is_ok() {
                 let _ = config.delete(PREFLIGHT_BRIEFED_KEY);
             }
         }
-        Err(failure) => {
+        Some(failure) => {
             let prev = config.get_param::<String>(PREFLIGHT_BRIEFED_KEY).ok();
             if report_preflight_failure(&pool, prev.as_deref(), &failure).await {
                 let _ = config.set_param(PREFLIGHT_BRIEFED_KEY, failure.clone());
@@ -1891,9 +1954,9 @@ fn preflight_briefing_detail(remote: Option<&str>) -> String {
 /// AND a running Docker daemon. When `strix_docker_ssh` is set, those live on
 /// the remote host — local `docker info` is the wrong question and was why
 /// overnight sweeps silently skipped on a Mac that has no Docker by design.
-async fn preflight() -> Result<(), String> {
-    if let Some(ssh) = strix::docker_ssh_target() {
-        return preflight_remote(&ssh).await;
+async fn preflight_for_target(ssh_target: Option<&str>) -> Result<(), String> {
+    if let Some(ssh) = ssh_target {
+        return preflight_remote(ssh).await;
     }
     preflight_local().await
 }
@@ -2635,6 +2698,43 @@ Some progress line
         // Never swept: no seed, so the loop's normal first-sweep path runs.
         let none = [serde_json::json!({}), serde_json::json!({ "other": 1 })];
         assert_eq!(time_since_last_sweep(none.iter(), now), None);
+    }
+
+    #[test]
+    fn guard_service_status_is_not_worker_or_scan_success() {
+        let unknown = service_status_for(true, "remote", None);
+        assert_eq!(unknown["kind"], "scheduled_scan_service");
+        assert!(unknown["dependency_preflight"].is_null());
+        assert_eq!(unknown["goal_worker_pending_is_scan_health"], false);
+        assert_eq!(unknown["manual_project_rescan_supported"], true);
+        let check = PreflightStatus { checked_at: "2026-11-13T02:00:00Z".into(),
+            target: "remote".into(), dependencies_ready: true, error: None };
+        let ready = service_status_for(true, "remote", Some(check.clone()));
+        assert_eq!(ready["dependency_preflight"]["checked_at"], check.checked_at);
+        assert_eq!(ready["preflight_is_completed_scan"], false);
+        assert_eq!(ready["scanner_uses_paid_model"], true);
+        assert!(service_status_for(true, "other-host", Some(check))["dependency_preflight"].is_null());
+    }
+
+    #[tokio::test]
+    async fn guard_recovery_resolves_only_older_own_dependency_failures() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1)
+            .connect("sqlite::memory:").await.unwrap();
+        permagent::session::spectral_schema::apply_briefings_schema(&pool).await.unwrap();
+        for (id, agent, kind, at) in [
+            ("old", strix::STRIX_FEATURE_ID, "preflight_failed", "2026-11-13T01:00:00Z"),
+            ("new", strix::STRIX_FEATURE_ID, "preflight_failed", "2026-11-13T03:00:00Z"),
+            ("finding", strix::STRIX_FEATURE_ID, "scan_failed", "2026-11-13T01:00:00Z"),
+            ("other", "other-agent", "preflight_failed", "2026-11-13T01:00:00Z"),
+        ] {
+            sqlx::query("INSERT INTO agent_briefings(id,from_agent,kind,severity,summary,created_at) VALUES(?,?,?,'action_required','fixture',?)")
+                .bind(id).bind(agent).bind(kind).bind(at).execute(&pool).await.unwrap();
+        }
+        assert_eq!(resolve_recovered_preflight_briefings(&pool, "2026-11-13T02:00:00+00:00").await.unwrap(), 1);
+        let remaining: Vec<String> = sqlx::query_scalar("SELECT id FROM agent_briefings WHERE acknowledged_at IS NULL ORDER BY id")
+            .fetch_all(&pool).await.unwrap();
+        assert_eq!(remaining, vec!["finding", "new", "other"]);
+        assert_eq!(resolve_recovered_preflight_briefings(&pool, "2026-11-13T02:00:00Z").await.unwrap(), 0);
     }
 
     /// Preflight failure files ONE briefing, not one per 15-minute tick — and

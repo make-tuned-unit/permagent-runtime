@@ -79,6 +79,17 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
   const [dismissing, setDismissing] = useState<string | null>(null);
   const [reason, setReason] = useState('');
   const [rescanNote, setRescanNote] = useState<string | null>(null);
+  const [probing, setProbing] = useState(false);
+  const [probeError, setProbeError] = useState<string | null>(null);
+  const probeDependencies = async () => {
+    setProbing(true); setProbeError(null);
+    try {
+      const result = await api.probeGuardDependencies();
+      setGuard(current => current ? { ...current, service: result.service } : current);
+    } catch {
+      setProbeError('Could not check Guard dependencies. No scan was started.');
+    } finally { setProbing(false); }
+  };
 
   const setAgentId = (id: string) => {
     setAgentIdState(id);
@@ -389,8 +400,25 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
     );
   };
 
+  const dependencyCheck = guard.service?.dependency_preflight;
+  const dependencyStatus = (
+    <div style={{ fontSize: textSize.micro, color: colors.textMuted, lineHeight: 1.5 }}>
+      {dependencyCheck ? <div role="status">
+        {dependencyCheck.dependencies_ready ? 'Dependencies ready' : 'Dependencies unavailable'} on {dependencyCheck.target}
+        {' · checked '}{new Date(dependencyCheck.checked_at).toLocaleString()}.
+        {dependencyCheck.error ? ` ${dependencyCheck.error}` : ''}
+        {' This checks Docker and the scanner; it does not run a scan.'}
+      </div> : <div>Dependencies have not been checked in this app session.</div>}
+      <Button colors={colors} style={small} disabled={probing} onClick={() => void probeDependencies()}>
+        {probing ? 'Checking dependencies…' : 'Check dependencies'}
+      </Button>
+      {probeError && <div role="alert">{probeError}</div>}
+    </div>
+  );
+
   const fullPanel = (
     <Panel title="Security — from the Guard" action={rescanButton}>
+      {dependencyStatus}
       <div style={{ display: 'flex', flexDirection: 'column', gap: space.xl }}>
         <div data-testid="guard-summary" style={{ fontSize: textSize.micro, color: colors.textDim, lineHeight: 1.5 }}>
           {summary}
@@ -457,6 +485,7 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
         <div style={{ fontSize: textSize.caption, color: urgent ? colors.danger : colors.textMuted }}>
           {counts.active} active findings{urgent > 0 ? ` · ${urgent} high or critical` : ''}
         </div>
+        {dependencyStatus}
         {emptyText && <p style={{ fontSize: textSize.micro, color: colors.textDim, lineHeight: 1.5 }}>{emptyText}</p>}
         {!guard.enabled && active.length > 0 && <p style={{ fontSize: textSize.micro, color: colors.textDim }}>The Guard is off. These findings are from earlier scans.</p>}
         {preview.map(f => <div key={f.id} style={{ marginTop: space.md, fontSize: textSize.caption, ...clampLines(2) }}>

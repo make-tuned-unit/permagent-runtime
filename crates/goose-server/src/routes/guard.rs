@@ -82,7 +82,14 @@ async fn get_guard(
         "last_attempt": stamps.last_attempt,
         "rescan_requested_at": stamps.rescan_requested_at,
         "enabled": permagent::strix::is_enabled(),
+        "service": guard::service_status(),
     })))
+}
+
+/// Read-only, authenticated dependency check; never queues a paid scan.
+async fn preflight_status() -> Json<serde_json::Value> {
+    let check = guard::probe_dependencies().await;
+    Json(serde_json::json!({ "preflight": check, "service": guard::service_status() }))
 }
 
 #[derive(Deserialize)]
@@ -452,6 +459,7 @@ async fn check_fix(project: &Project, finding: &Finding) -> Evidence {
 
 pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
+        .route("/api/guard/preflight", get(preflight_status))
         .route("/api/projects/{project_id}/guard", get(get_guard))
         .route("/api/projects/{project_id}/guard/rescan", post(rescan))
         .route(

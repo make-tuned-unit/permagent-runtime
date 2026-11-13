@@ -1745,7 +1745,19 @@ export interface GuardCounts {
   dismissed: number;
 }
 
+export interface GuardPreflight {
+  checked_at: string;
+  target: string;
+  dependencies_ready: boolean;
+  error: string | null;
+}
+export interface GuardServiceStatus {
+  target: string;
+  dependency_preflight: GuardPreflight | null;
+}
+
 export interface GuardSummary {
+  service?: GuardServiceStatus;
   findings: GuardFinding[];
   counts: GuardCounts;
   last_scan: string | null;
@@ -2584,6 +2596,8 @@ export const api = {
 
   // ── The Guard: per-project findings, fix loop ─────────────────────────────
 
+  probeGuardDependencies: () =>
+    apiFetch<{ preflight: GuardPreflight; service: GuardServiceStatus }>('/api/guard/preflight'),
   getGuard: (projectId: string) =>
     apiFetch<GuardSummary>(guardPath(projectId)),
 

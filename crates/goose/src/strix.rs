@@ -238,7 +238,10 @@ pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescript
             "Continuously probes the user's own projects for security flaws — exposed secrets, \
              vulnerable dependencies, injection and access-control weaknesses, risky \
              configuration — and keeps a living checklist of what to fix, each item carrying \
-             its severity, CWE, location, and remediation. Powered by the Strix pentest engine",
+             its severity, CWE, location, and remediation. Powered by the Strix pentest engine. \
+             This daemon scan service is separate from the goal worker: that worker's \
+             engine-pending label is not scan health. Project Guard supports a requested rescan; \
+             dependency preflight is not a completed scan",
         why_it_matters:
             "Security review that happens on its own cadence instead of when someone remembers \
              to ask. When the user asks what is wrong with a project, the Guard's findings are the \
@@ -257,11 +260,16 @@ pub const SELF_KNOWLEDGE_FEATURE: crate::agents::self_knowledge::FeatureDescript
                 body: "If `strix_docker_ssh` is set in ~/.permagent/config.yaml, Docker and the \
                        scanner live on THAT host (Colima), not this Mac — a forwarded Docker \
                        socket is not enough because Strix bind-mounts the local path. Check with \
-                       `ssh <host> 'PATH=/opt/homebrew/bin:$PATH docker info'` and \
+                       `ssh <host> 'PATH=/opt/homebrew/bin:$PATH \
+                       DOCKER_HOST=unix://$HOME/.colima/default/docker.sock docker info'` and \
                        `ssh <host> ~/.local/bin/strix --version`. After a reboot of that host, \
                        `ssh <host> 'PATH=/opt/homebrew/bin:$PATH colima start'`. If the key is \
                        unset, Docker and Python 3.12+ must be installed and running here. Report \
-                       what you found in one plain sentence before going further.",
+                       what you found in one plain sentence before going further. The read-only \
+                       /api/guard/preflight endpoint checks those exact dependencies and reports a \
+                       timestamp. Project Guard's Rescan action uses \
+                       POST /api/projects/{project_id}/guard/rescan; queued is not completed. \
+                       Scans use the configured paid scanner model and retain all existing gates.",
                 open_surface: None,
                 confirm: None,
             },

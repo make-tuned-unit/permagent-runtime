@@ -16,6 +16,7 @@ vi.mock('../../lib/store', async () => {
 });
 
 const getGuard = vi.fn();
+const probeGuardDependencies = vi.fn();
 const markGuardFindingSent = vi.fn();
 const verifyGuardFinding = vi.fn();
 const setGuardFindingStatus = vi.fn();
@@ -23,6 +24,7 @@ const requestGuardRescan = vi.fn();
 vi.mock('../../lib/api', () => ({
   api: {
     getGuard: (...a: unknown[]) => getGuard(...a),
+    probeGuardDependencies: (...a: unknown[]) => probeGuardDependencies(...a),
     markGuardFindingSent: (...a: unknown[]) => markGuardFindingSent(...a),
     verifyGuardFinding: (...a: unknown[]) => verifyGuardFinding(...a),
     setGuardFindingStatus: (...a: unknown[]) => setGuardFindingStatus(...a),
@@ -232,6 +234,29 @@ describe('compact overview', () => {
     expect(dialog.textContent).toContain('Rescan now');
     expect(dialog.querySelector('select[aria-label="Coding agent"]')).toBeTruthy();
     expect(markGuardFindingSent).not.toHaveBeenCalled();
+    expect(requestGuardRescan).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('Guard dependency checks', () => {
+  it('shows timestamped remote dependencies without claiming or requesting a scan', async () => {
+    await mount(summary([], { last_scan: null, last_attempt: null }));
+    const preflight = { checked_at: '2026-11-13T02:00:00Z', target: 'fixture-remote', dependencies_ready: true, error: null };
+    probeGuardDependencies.mockResolvedValue({ preflight, service: { target: 'fixture-remote', dependency_preflight: preflight } });
+    await click(btn('Check dependencies'));
+    expect(container.textContent).toContain('Dependencies ready on fixture-remote');
+    expect(container.textContent).toContain('checked');
+    expect(container.textContent).toContain('does not run a scan');
+    expect(container.textContent).toContain('Never scanned');
+    expect(requestGuardRescan).not.toHaveBeenCalled();
+  });
+  it('reports failed dependency request without changing scan history', async () => {
+    await mount(summary([], { last_scan: null, last_attempt: null }));
+    probeGuardDependencies.mockRejectedValue(new Error('fixture network error'));
+    await click(btn('Check dependencies'));
+    expect(container.textContent).toContain('No scan was started');
+    expect(container.textContent).toContain('Never scanned');
     expect(requestGuardRescan).not.toHaveBeenCalled();
   });
 });
