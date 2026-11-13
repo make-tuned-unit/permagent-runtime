@@ -70,6 +70,7 @@ let contexts: FakeAudioContext[] = [];
 let failAudioContext = false;
 let contextInitiallySuspended = false;
 let resumeAudioContext = vi.fn(async () => {});
+let failGetUserMediaCount = 0;
 
 class FakeAudioContext {
   sampleRate = RATE;
@@ -110,6 +111,7 @@ let startSystemAudioEntered: (() => void) | null = null;
  *  paths; `undefined` models an older native that returns nothing. Consumed
  *  by the next stop. */
 let stopReturns: Array<string[] | undefined | {unreadPaths: string[]; error: string | null}> = [];
+let failStopSystemAudioCount = 0;
 /** `system_audio_available`. */
 let helperAvailable = true;
 /** `list_system_audio_apps`; 'missing' models a native without the command. */
@@ -140,6 +142,7 @@ beforeEach(() => {
   localStorage.clear();
   tracks = []; proc = null; contexts = []; failAudioContext = false;
   contextInitiallySuspended = false; resumeAudioContext = vi.fn(async () => {});
+  failGetUserMediaCount = 0; failStopSystemAudioCount = 0;
   handlers = {}; invokeLog = []; flushOnStop = []; failStartSystemAudio = false; startSystemAudioGate = null; startSystemAudioEntered = null; stopReturns = []; helperAvailable = true;
   runningApps = [{ bundleId: 'ai.permagent.record-practice-20261007', name: 'Record Practice' }];
   micTexts = []; farTexts.clear();
@@ -150,6 +153,7 @@ beforeEach(() => {
     configurable: true,
     value: {
       getUserMedia: vi.fn(async () => {
+        if (failGetUserMediaCount > 0) { failGetUserMediaCount -= 1; throw new Error('microphone unavailable'); }
         const t = new FakeTrack();
         tracks.push(t);
         return { getTracks: () => [t] };
@@ -174,6 +178,7 @@ beforeEach(() => {
       await new Promise<void>(resolve => { startSystemAudioGate = resolve; });
     }
     if (cmd === 'stop_system_audio') {
+      if (failStopSystemAudioCount > 0) { failStopSystemAudioCount -= 1; throw new Error('capture shutdown failed'); }
       flushOnStop.splice(0).forEach(p => emit('system_audio_chunk', p));
       return stopReturns.shift();
     }
@@ -229,6 +234,97 @@ const sentRecordingId = (call = 0) => createProjectNote.mock.calls[call][1].reco
 const farReads = () => invoke.mock.calls.filter(c => c[0] === 'read_audio_chunk').map(c => c[1].path as string);
 
 // ── Tests ───────────────────────────────────────────────────────────────────
+
+describe('pause, resume, and live transcript preview', () => {
+  it('stops microphone capture before draining the tail, resumes the same recording, and freezes paused time', async () => {
+    const r = mount();
+    await run(() => r.h.start(PROJECT_A));
+    const originalDraft = readDrafts()[0];
+    micTexts = ['before pause', 'after resume'];
+    await act(async () => {
+      r.h.setUserNotes('Keep this punctuation: yes, really!');
+      await new Promise(resolve => setTimeout(resolve, NOTES_STASH_DEBOUNCE_MS + 5));
+    });
+    speak(2);
+
+    expect(await run(() => r.h.pause())).toBe(true);
+    expect(r.h.state).toBe('paused');
+    expect(tracks[0].stopped).toBe(true);
+    expect(contexts[0].state).toBe('closed');
+    expect(readDrafts()[0].recordingId).toBe(originalDraft.recordingId);
+    expect(readDrafts()[0].userNotes).toBe('Keep this punctuation: yes, really!');
+    expect(r.h.liveTranscript).toBe('**You (microphone):** before pause');
+
+    // A stale processor callback after pause must not buffer more audio.
+    const countWhilePaused = transcribeAudio.mock.calls.length;
+    speak(2);
+    await settle();
+    expect(transcribeAudio).toHaveBeenCalledTimes(countWhilePaused);
+    expect(r.h.liveTranscript).toBe('**You (microphone):** before pause');
+
+    const pausedElapsed = r.h.elapsedSeconds;
+    const pauseAt = Date.now();
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(pauseAt + 60_000);
+      expect(r.h.elapsedSeconds).toBe(pausedElapsed);
+      expect(await run(() => r.h.resume())).toBe(true);
+      await act(async () => { vi.advanceTimersByTime(1000); });
+      expect(r.h.elapsedSeconds).toBe(pausedElapsed + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(r.h.state).toBe('recording');
+    expect(readDrafts()[0].recordingId).toBe(originalDraft.recordingId);
+    expect(tracks).toHaveLength(2);
+    speak(2);
+    await run(() => r.h.stop());
+    expect(createProjectNote).toHaveBeenCalledTimes(1);
+    expect(sentRecordingId()).toBe(originalDraft.recordingId);
+    expect(noteBody()).toContain('before pause after resume');
+    expect(noteBody()).toContain('Keep this punctuation: yes, really!');
+    expect(noteBody()).not.toContain(GAP_MARKER);
+  });
+
+  it('keeps failed capture shutdown and failed resume recoverable, then saves while paused', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A));
+    const originalDraft = readDrafts()[0];
+    r.h.setUserNotes('The exact note survives.');
+    await settle();
+    micTexts = ['captured before failure'];
+    speak(2);
+    failStopSystemAudioCount = 1;
+
+    expect(await run(() => r.h.pause())).toBe(false);
+    expect(r.h.state).toBe('paused');
+    expect(tracks[0].stopped).toBe(true);
+    expect(r.h.liveTranscript).toBe('**You (microphone):** captured before failure');
+    expect(r.h.liveTranscript).not.toContain(GAP_MARKER);
+    expect(readDrafts()[0].recordingId).toBe(originalDraft.recordingId);
+
+    failGetUserMediaCount = 1;
+    expect(await run(() => r.h.resume())).toBe(false);
+    expect(r.h.state).toBe('paused');
+    expect(readDrafts()[0].userNotes).toBe('The exact note survives.');
+    expect(await run(() => r.h.stop())).toEqual({ projectId: PROJECT_A.projectId, noteId: 'note-1' });
+    expect(sentRecordingId()).toBe(originalDraft.recordingId);
+    expect(noteBody()).toContain('captured before failure');
+    expect(noteBody()).toContain('The exact note survives.');
+  });
+
+  it('shows only completed 45-second chunks and reports local work still processing', async () => {
+    const r = mount();
+    await run(() => r.h.start(PROJECT_A));
+    micTexts = ['completed local chunk'];
+    speak(MEETING_CHUNK_SECONDS);
+    await settle();
+    expect(r.h.liveTranscript).toBe('**You (microphone):** completed local chunk');
+    expect(r.h.pendingTranscriptions).toBe(0);
+    await run(() => r.h.discard());
+  });
+});
 
 describe('start → stop, mic only', () => {
   it('saves the tail chunk as a kind=meeting note on the chosen project', async () => {

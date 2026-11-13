@@ -3,9 +3,9 @@
  * project note (call-notes MVP 1A).
  *
  * The chunked variant of useDictation: instead of one short clip, it records
- * continuously from THIS machine's microphone (own voice only — never the
- * other side of a call), slices the PCM into fixed-length chunks, and feeds
- * each chunk to `POST /api/dictation/transcribe` — the existing batch endpoint
+ * continuously from the selected microphone and/or system-audio sources,
+ * slices each capture into fixed-length chunks, and feeds them to
+ * `POST /api/dictation/transcribe` — the existing batch endpoint
  * backed by the on-device Whisper model. LOCAL ONLY by construction: the only
  * transcription call in this hook is the local endpoint (sovereignty ruling —
  * no cloud STT is wired, deliberately).
@@ -43,6 +43,8 @@ import { encodeWav } from './useDictation';
 export type MeetingDictationState =
   | 'idle'
   | 'recording'
+  | 'pausing'
+  | 'paused'
   | 'finishing' // stopped; flushing + transcribing the tail, then saving
   | 'error';
 
@@ -55,7 +57,7 @@ export interface SavedNoteRef {
 
 /** Seconds of audio per transcription chunk. Long enough for Whisper context,
  *  short enough that a meeting never nears the 25 MB upload cap (at 16 kHz,
- *  45 s ≈ 1.4 MB) and the transcript stays near-live. Exported for tests. */
+ *  45 s ≈ 1.4 MB) while allowing transcript updates during long calls. */
 export const MEETING_CHUNK_SECONDS = 45;
 
 /** Marker left in the transcript where a chunk's transcription failed. */
@@ -103,6 +105,22 @@ export function composeMeetingTranscript(mine: string[], theirs: string[]): stri
     if (them) out.push(`**Others:** ${them}`);
     if (me) out.push(`**You:** ${me}`);
   }
+  return out.join('\n\n').trim();
+}
+
+/** Live preview labels each enabled capture side even before both sides have
+ *  produced words. These labels describe audio channels, never people. */
+export function composeLiveMeetingPreview(
+  mine: string[],
+  theirs: string[],
+  sources: RecordingSources | null,
+): string {
+  if (!sources) return '';
+  const out: string[] = [];
+  const me = sources.mic ? joinTranscript(mine) : '';
+  const them = sources.system ? joinTranscript(theirs) : '';
+  if (them) out.push(`**Others (system audio):** ${them}`);
+  if (me) out.push(`**You (microphone):** ${me}`);
   return out.join('\n\n').trim();
 }
 
@@ -417,8 +435,13 @@ export function composeTranscriptBody(parts: string[], farParts: string[]): stri
 export function useMeetingDictation() {
   const dictationReadiness = useDictationReadiness();
   const [state, setState] = useState<MeetingDictationState>('idle');
+  const stateRef = useRef<MeetingDictationState>('idle');
+  stateRef.current = state;
+  const captureAcceptingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [pendingTranscriptions, setPendingTranscriptions] = useState(0);
+  const [transcriptRevision, setTranscriptRevision] = useState(0);
   const [failedChunks, setFailedChunks] = useState(0);
   const [target, setTarget] = useState<MeetingTarget | null>(null);
   // Far-side capture (ScreenCaptureKit) — the OTHER participants, which the
@@ -484,6 +507,9 @@ export function useMeetingDictation() {
   const queueRef = useRef<Promise<void>>(Promise.resolve());
   const startedAtRef = useRef<Date>(new Date());
   const timerRef = useRef<ReturnType<typeof setInterval>>();
+  const pausedAtRef = useRef<number | null>(null);
+  const pausedMillisecondsRef = useRef(0);
+  const pausePromiseRef = useRef<Promise<boolean> | null>(null);
   // Retained transcript when the note save failed (retrySave re-attempts).
   const unsavedRef = useRef<{ title: string; body: string; recordingId: string } | null>(null);
   // In-flight guards. `state` is a render-time snapshot, so two clicks inside
@@ -492,8 +518,10 @@ export function useMeetingDictation() {
   const startingRef = useRef(false);
   const stoppingRef = useRef(false);
   const savingRef = useRef(false);
+  const resumingRef = useRef(false);
 
   const teardownAudio = useCallback(() => {
+    captureAcceptingRef.current = false;
     try { procRef.current?.disconnect(); } catch { /* already gone */ }
     streamRef.current?.getTracks().forEach(t => t.stop());
     const ctx = ctxRef.current;
@@ -537,7 +565,7 @@ export function useMeetingDictation() {
   // The panel promises the notepad is "saved as you type". Chunks only land
   // every 45 s, so without this a crash lost up to 45 s of typing.
   useEffect(() => {
-    if (state !== 'recording') return;
+    if (state !== 'recording' && state !== 'paused') return;
     const t = setTimeout(() => stashDraft(), NOTES_STASH_DEBOUNCE_MS);
     return () => clearTimeout(t);
   }, [userNotes, state, stashDraft]);
@@ -550,6 +578,9 @@ export function useMeetingDictation() {
    *  `stop_system_audio` returns both go through it, so a path is only ever
    *  transcribed once. Null between recordings. */
   const farIntakeRef = useRef<((path: string) => void) | null>(null);
+  /** Each capture segment has a generation even though pause/resume share one
+   *  durable recording id. Late helper events from a stopped segment are ignored. */
+  const farCaptureGenerationRef = useRef(0);
   /** Ends a system-audio-only recording whose helper failed after Start.
    *  Assigned below, once the stop machinery it needs exists. */
   const systemOnlyFailRef = useRef<((recordingId: number, message: string) => Promise<void>) | null>(null);
@@ -564,15 +595,18 @@ export function useMeetingDictation() {
    *  treats it as the start failing, because nothing would be recording. */
   const startSystemAudio = useCallback(async (
     recordingId: number,
-    opts: { micLive: boolean; appBundleId: string | null },
+    opts: { micLive: boolean; appBundleId: string | null; resume?: boolean },
   ): Promise<string | null> => {
     const stillRecording = opts.micLive ? ' Your microphone is still being recorded.' : '';
     if (!('__TAURI_INTERNALS__' in window)) {
       return 'System audio capture is only available in the desktop app.';
     }
-    const stash: FarSideStash = { recordingId, parts: [], seen: new Set() };
+    const stash = opts.resume && farStashRef.current.recordingId === recordingId
+      ? farStashRef.current
+      : { recordingId, parts: [], seen: new Set<string>() };
     farStashRef.current = stash;
-    farQueueRef.current = Promise.resolve();
+    const generation = ++farCaptureGenerationRef.current;
+    if (!opts.resume) farQueueRef.current = Promise.resolve();
     // One intake per recording, closed over ITS stash: a stale callback from
     // an earlier recording can only ever write to that recording's stash, and
     // the live-id check stops even that.
@@ -580,26 +614,33 @@ export function useMeetingDictation() {
       // A chunk arriving after this recording ended belongs to nothing. The
       // live id is checked too: a mic-only recording never re-stamps the
       // stash, so the stamp alone still matched the previous call.
-      if (farStashRef.current !== stash || recordingIdRef.current !== recordingId) return;
+      if (farStashRef.current !== stash || recordingIdRef.current !== recordingId
+        || farCaptureGenerationRef.current !== generation) return;
       if (stash.seen!.has(path)) return;
       stash.seen!.add(path);
       const slot = stash.parts.length;
       stash.parts.push('');
-      const isCurrent = () => farStashRef.current === stash && recordingIdRef.current === recordingId;
+      const isCurrent = () => farStashRef.current === stash && recordingIdRef.current === recordingId
+        && farCaptureGenerationRef.current === generation;
+      setPendingTranscriptions(n => n + 1);
       farQueueRef.current = farQueueRef.current.then(async () => {
-        if (!isCurrent()) return;
         try {
+          if (!isCurrent()) return;
           const bytes = await readSystemAudioChunk(path);
           const blob = new Blob([bytes], { type: 'audio/wav' });
           const { text } = await api.transcribeAudio(blob);
           if (!isCurrent()) return;
           stash.parts[slot] = text;
+          setTranscriptRevision(n => n + 1);
           if (text.trim().length > 0) setFarChunksHeard(n => n + 1);
         } catch (e) {
           if (!isCurrent()) return;
           stash.parts[slot] = GAP_MARKER;
+          setTranscriptRevision(n => n + 1);
           setFailedChunks(n => n + 1);
           setError(transcriptionError(e, 'system audio'));
+        } finally {
+          setPendingTranscriptions(n => Math.max(0, n - 1));
         }
         stashDraft();
       });
@@ -773,26 +814,32 @@ export function useMeetingDictation() {
     const slot = parts.length;
     parts.push(''); // reserve a slot in THIS recording, never a future recording's array
 
+    setPendingTranscriptions(n => n + 1);
     queueRef.current = queueRef.current.then(async () => {
-      if (!isCurrent()) return;
       try {
+        if (!isCurrent()) return;
         const wav = encodeWav(merged, rate);
         const { text } = await api.transcribeAudio(new Blob([wav], { type: 'audio/wav' }));
         if (!isCurrent()) return;
         parts[slot] = text;
+        setTranscriptRevision(n => n + 1);
         if (text.trim().length > 0) setNearChunksHeard(n => n + 1);
       } catch (e) {
         if (!isCurrent()) return;
         parts[slot] = GAP_MARKER;
+        setTranscriptRevision(n => n + 1);
         setFailedChunks(n => n + 1);
         setError(transcriptionError(e, 'microphone'));
+      } finally {
+        setPendingTranscriptions(n => Math.max(0, n - 1));
       }
       stashDraft();
     });
   }, [stashDraft]);
 
   const start = useCallback(async (nextTarget: MeetingTarget) => {
-    if (state === 'recording' || state === 'finishing' || startingRef.current || savingRef.current || stoppingRef.current) return;
+    if (state === 'recording' || state === 'pausing' || state === 'paused' || state === 'finishing'
+      || startingRef.current || savingRef.current || stoppingRef.current || resumingRef.current) return;
     if (unsavedRef.current) {
       setError('This meeting still has an unsaved transcript. Retry the save, download its transcript, or explicitly discard it before starting another recording.');
       setState('error');
@@ -825,6 +872,10 @@ export function useMeetingDictation() {
     setError(null);
     setFailedChunks(0);
     setElapsedSeconds(0);
+    pausedAtRef.current = null;
+    pausedMillisecondsRef.current = 0;
+    setPendingTranscriptions(0);
+    setTranscriptRevision(0);
     partsRef.current = [];
     queueRef.current = Promise.resolve();
     setNearChunksHeard(0);
@@ -978,7 +1029,9 @@ export function useMeetingDictation() {
       procRef.current = proc;
       bufferRef.current = [];
       bufferedRef.current = 0;
+      captureAcceptingRef.current = true;
       proc.onaudioprocess = (e: AudioProcessingEvent) => {
+        if (recordingIdRef.current !== recordingId || !captureAcceptingRef.current) return;
         const data = new Float32Array(e.inputBuffer.getChannelData(0));
         bufferRef.current.push(data);
         bufferedRef.current += data.length;
@@ -1002,7 +1055,7 @@ export function useMeetingDictation() {
     // leaves a record of which project the recording was for.
     stashDraft();
     timerRef.current = setInterval(() => {
-      setElapsedSeconds(Math.floor((Date.now() - startedAtRef.current.getTime()) / 1000));
+      setElapsedSeconds(Math.floor((Date.now() - startedAtRef.current.getTime() - pausedMillisecondsRef.current) / 1000));
     }, 1000);
     setActiveSources({ mic: micWanted, system: systemAudio, app });
     // Far side last. With the mic live a failure is reported on the panel and
@@ -1034,11 +1087,142 @@ export function useMeetingDictation() {
       setState('error');
       return;
     }
+    stateRef.current = 'recording';
     setState('recording');
   }, [
     stopSystemAudio, state, flushChunk, teardownAudio, startSystemAudio, systemAudio,
     systemAudioApp, recordMic, stashDraft, clearDraft,
   ]);
+
+  /** Stop capture immediately and preserve the same meeting while its final
+   *  chunks finish local transcription. Intentional pauses are not gap markers. */
+  const pause = useCallback((): Promise<boolean> => {
+    if (pausePromiseRef.current) return pausePromiseRef.current;
+    if (stateRef.current !== 'recording' || !targetRef.current || startingRef.current
+      || stoppingRef.current || resumingRef.current) return Promise.resolve(false);
+    const pauseStartedAt = Date.now();
+    pausedAtRef.current = pauseStartedAt;
+    setElapsedSeconds(Math.floor((pauseStartedAt - startedAtRef.current.getTime() - pausedMillisecondsRef.current) / 1000));
+    stateRef.current = 'pausing';
+    setState('pausing');
+    flushChunk();
+    teardownAudio();
+    // Calling stopSystemAudio starts native shutdown immediately; queue waits
+    // below happen only after both sources have stopped collecting new audio.
+    const stopFar = activeSources?.system ? stopSystemAudio() : Promise.resolve(null);
+    const operation = (async () => {
+      try {
+        const farError = await stopFar;
+        if (farError) setSystemAudioError(`System audio capture stopped with an error while pausing: ${farError}`);
+        await queueRef.current;
+        await farQueueRef.current;
+        farCaptureGenerationRef.current += 1;
+        stashDraft();
+        setTranscriptRevision(n => n + 1);
+        stateRef.current = 'paused';
+        setState('paused');
+        return farError === null;
+      } catch (e) {
+        farCaptureGenerationRef.current += 1;
+        setError(`Couldn't finish pausing the recording: ${(e as Error).message || 'capture stop failed'}. Your current transcript and notes remain available.`);
+        stateRef.current = 'paused';
+        setState('paused');
+        return false;
+      } finally {
+        pausePromiseRef.current = null;
+      }
+    })();
+    pausePromiseRef.current = operation;
+    return operation;
+  }, [activeSources, flushChunk, stopSystemAudio, stashDraft, teardownAudio]);
+
+  /** Resume the selected channels as a new capture segment within the same
+   *  durable recording identity and draft. */
+  const resume = useCallback(async (): Promise<boolean> => {
+    if (stateRef.current !== 'paused' || !targetRef.current || resumingRef.current
+      || stoppingRef.current || savingRef.current || pausePromiseRef.current) return false;
+    resumingRef.current = true;
+    startingRef.current = true;
+    setError(null);
+    const recordingId = recordingIdRef.current;
+    const sources = activeSources;
+    const micWanted = sources?.mic ?? recordMic;
+    let farErrorOnResume: string | null = null;
+    try {
+      if (micWanted) {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (recordingIdRef.current !== recordingId || !resumingRef.current) {
+          stream.getTracks().forEach(track => track.stop());
+          return false;
+        }
+        streamRef.current = stream;
+        let ctx: AudioContext;
+        try { ctx = new AudioContext({ sampleRate: 16000 }); } catch { ctx = new AudioContext(); }
+        ctxRef.current = ctx;
+        if (ctx.state === 'suspended') await ctx.resume();
+        if (recordingIdRef.current !== recordingId || ctx.state !== 'running') {
+          stream.getTracks().forEach(track => track.stop());
+          if (ctx.state !== 'closed') void ctx.close();
+          throw new Error('The microphone could not resume');
+        }
+        rateRef.current = ctx.sampleRate;
+        bufferRef.current = [];
+        bufferedRef.current = 0;
+        const source = ctx.createMediaStreamSource(stream);
+        const proc = ctx.createScriptProcessor(4096, 1, 1);
+        procRef.current = proc;
+        // The capture is live even while the far-side helper is starting.
+        stateRef.current = 'recording';
+        captureAcceptingRef.current = true;
+        proc.onaudioprocess = (e: AudioProcessingEvent) => {
+          if (recordingIdRef.current !== recordingId || !captureAcceptingRef.current) return;
+          const data = new Float32Array(e.inputBuffer.getChannelData(0));
+          bufferRef.current.push(data);
+          bufferedRef.current += data.length;
+          if (shouldFlushChunk(bufferedRef.current, rateRef.current)) flushChunk();
+        };
+        source.connect(proc);
+        proc.connect(ctx.destination);
+      }
+      if (sources?.system) {
+        const farError = await startSystemAudio(recordingId, {
+          micLive: micWanted,
+          appBundleId: sources.app?.bundleId ?? null,
+          resume: true,
+        });
+        farErrorOnResume = farError;
+        if (farError && !micWanted) {
+          teardownAudio();
+          setSystemAudioError(farError);
+          setError(`Couldn't resume system audio capture: ${farError}`);
+          return false;
+        }
+        if (farError) setSystemAudioError(farError);
+      }
+      if (recordingIdRef.current !== recordingId) return false;
+      if (farErrorOnResume === null) setSystemAudioError(null);
+      if (pausedAtRef.current !== null) {
+        pausedMillisecondsRef.current += Date.now() - pausedAtRef.current;
+        pausedAtRef.current = null;
+      }
+      stateRef.current = 'recording';
+      setState('recording');
+      timerRef.current = setInterval(() => {
+        setElapsedSeconds(Math.floor((Date.now() - startedAtRef.current.getTime() - pausedMillisecondsRef.current) / 1000));
+      }, 1000);
+      stashDraft();
+      return true;
+    } catch (e) {
+      teardownAudio();
+      setError(`Couldn't resume recording: ${(e as Error).message || 'capture could not restart'}. Your earlier transcript and notes are still saved as a draft.`);
+      stateRef.current = 'paused';
+      setState('paused');
+      return false;
+    } finally {
+      startingRef.current = false;
+      resumingRef.current = false;
+    }
+  }, [activeSources, recordMic, flushChunk, startSystemAudio, stashDraft, teardownAudio]);
 
   // ── Triage of the last saved meeting ──────────────────────────────────────
   // Saving the note and the Orchestrator triaging it are separate events: the
@@ -1198,16 +1382,22 @@ export function useMeetingDictation() {
   /** Stop recording, transcribe the tail, and save the note. Resolves to the
    *  saved note's identity so callers can deep-link to it, or null. */
   const stop = useCallback(async (): Promise<SavedNoteRef | null> => {
-    if (state !== 'recording' || !target || stoppingRef.current) return null;
+    if ((state !== 'recording' && state !== 'paused') || !target || stoppingRef.current
+      || resumingRef.current || pausePromiseRef.current) return null;
     stoppingRef.current = true;
     try {
       setState('finishing');
-      flushChunk(); // tail
+      stateRef.current = 'finishing';
+      if (state === 'recording') flushChunk(); // paused tail was already flushed
       teardownAudio();
 
+      // A second idempotent stop is intentional when finishing from paused:
+      // it proves the native helper is no longer capturing after a prior
+      // pause-stop reported an error.
       const farStopError = await stopSystemAudio();
       await queueRef.current;      // mic chunks transcribed (or gap-marked)
       await farQueueRef.current;   // far-side chunks likewise
+      farCaptureGenerationRef.current += 1;
       if (farStopError) {
         farStashRef.current.parts.push(GAP_MARKER);
         setFailedChunks(n => n + 1);
@@ -1270,6 +1460,8 @@ export function useMeetingDictation() {
     // Retire this recording's identity: any far-side chunk still in flight is
     // now stamped to a recording that no longer exists and is ignored.
     recordingIdRef.current += 1;
+    farCaptureGenerationRef.current += 1;
+    stateRef.current = 'idle';
     setFarChunksHeard(0);
     setSystemAudioError(null);
     setNearChunksHeard(0);
@@ -1313,6 +1505,11 @@ export function useMeetingDictation() {
     setRecoveredDrafts(list => list.filter(x => x.startedAt !== d.startedAt));
   }, [clearDraft]);
 
+  // `transcriptRevision` makes mutations of the ordered ref-backed chunk
+  // arrays observable without copying or reordering their contents.
+  void transcriptRevision;
+  const liveTranscript = composeLiveMeetingPreview(partsRef.current, liveFarParts(), activeSources);
+
   return {
     dictationReadiness,
     state,
@@ -1324,6 +1521,8 @@ export function useMeetingDictation() {
     hasUnsavedTranscript: unsavedRef.current !== null,
     unsavedRecovery: unsavedRef.current,
     start,
+    pause,
+    resume,
     stop,
     retrySave,
     discard,
@@ -1346,6 +1545,8 @@ export function useMeetingDictation() {
     farChunksHeard,
     /** Mic chunks that transcribed to words — proof the microphone is live. */
     nearChunksHeard,
+    liveTranscript,
+    pendingTranscriptions,
     /** The notepad the user types into while recording. */
     userNotes,
     setUserNotes,

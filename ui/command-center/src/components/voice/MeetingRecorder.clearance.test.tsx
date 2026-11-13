@@ -3,23 +3,27 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('../../lib/api', () => ({ api: {}, apiFetch: async () => [] }));
-vi.mock('../../hooks/useMeetingDictation', async original => ({
-  ...await original<typeof import('../../hooks/useMeetingDictation')>(),
-  useMeetingDictation: () => ({
-    state: 'recording', error: null, elapsedSeconds: 12, failedChunks: 0,
+const { mockDictation } = vi.hoisted(() => ({
+  mockDictation: {
+    state: 'recording' as string, error: null, elapsedSeconds: 12, failedChunks: 0,
     target: { projectId: 'fixture', projectName: 'Synthetic review' }, hasUnsavedTranscript: true,
-    dictationReadiness: { status: 'ready' }, start: vi.fn(), stop: vi.fn(), retrySave: vi.fn(), discard: vi.fn(),
+    dictationReadiness: { status: 'ready' }, start: vi.fn(), pause: vi.fn(), resume: vi.fn(), stop: vi.fn(), retrySave: vi.fn(), discard: vi.fn(),
     systemAudio: false, recordMic: true, systemAudioAvailable: async () => false,
     recoveredDrafts: [], triage: null, userNotes: 'Synthetic notes', setUserNotes: vi.fn(),
     activeSources: { mic: true, system: false, app: null }, nearChunksHeard: 1, farChunksHeard: 0,
-  }),
+    liveTranscript: '', pendingTranscriptions: 0,
+  },
+}));
+vi.mock('../../hooks/useMeetingDictation', async original => ({
+  ...await original<typeof import('../../hooks/useMeetingDictation')>(),
+  useMeetingDictation: () => mockDictation,
 }));
 import { MeetingRecorder } from './MeetingRecorder';
 import { useCommandCenter } from '../../lib/store';
 import { setTheme } from '../../styles/tokens';
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root; let host: HTMLDivElement;
-beforeEach(() => { localStorage.clear(); localStorage.setItem('permagent-reduce-motion', 'true'); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
+beforeEach(() => { mockDictation.state = 'recording'; mockDictation.liveTranscript = ''; mockDictation.pendingTranscriptions = 0; localStorage.clear(); localStorage.setItem('permagent-reduce-motion', 'true'); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
 afterEach(() => { act(() => root.unmount()); host.remove(); act(() => setTheme('dark')); });
 for (const [width, height] of [[1280, 800], [1024, 640]]) for (const theme of ['dark', 'silver'] as const) for (const docked of [false, true]) {
   it(`DOM recorder ${width}x${height} ${theme} dock-${docked ? 'open' : 'closed'}`, async () => {
@@ -32,3 +36,18 @@ for (const [width, height] of [[1280, 800], [1024, 640]]) for (const theme of ['
     expect(panel).toMatchSnapshot();
   });
 }
+
+it('shows a paused transcript with honest channel labels and a processing status', async () => {
+  mockDictation.state = 'paused';
+  mockDictation.liveTranscript = '**Others (system audio):** We will send the agenda.\n\n**You (microphone):** I will share it.';
+  mockDictation.pendingTranscriptions = 1;
+  await act(async () => root.render(<MeetingRecorder open />));
+  expect(host.textContent).toContain('Paused at 0:12');
+  expect(host.textContent).toContain('Resume recording');
+  expect(host.textContent).toContain('Stop & save');
+  expect(host.textContent).toContain('Completed transcript chunks');
+  expect(host.textContent).toContain('Others (system audio): We will send the agenda.');
+  expect(host.textContent).toContain('You (microphone): I will share it.');
+  expect(host.textContent).toContain('Transcribing captured audio locally…');
+  expect(host.textContent).not.toContain('Speaker 1');
+});

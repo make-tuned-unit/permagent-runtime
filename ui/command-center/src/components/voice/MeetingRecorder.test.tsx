@@ -120,6 +120,11 @@ describe('recordButtonTooltip', () => {
     expect(tip).toMatch(/panel/);
   });
 
+  it('points paused and pausing actions at the live meeting panel', () => {
+    expect(recordButtonTooltip('paused')).toBe('Show the paused meeting panel');
+    expect(recordButtonTooltip('pausing')).toBe('Show the paused meeting panel');
+  });
+
   it('describes the idle, error and saving actions plainly', () => {
     expect(recordButtonTooltip('idle')).toBe('Record a meeting to a project note');
     expect(recordButtonTooltip('error')).toBe('Record a meeting to a project note');

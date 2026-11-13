@@ -135,6 +135,7 @@ export function triageStatusLine(view: MeetingTriageView): { text: string; tone:
 
 export function recordButtonTooltip(state: MeetingDictationState): string {
   if (state === 'recording') return 'Show the recording panel — Stop & save is there';
+  if (state === 'pausing' || state === 'paused') return 'Show the paused meeting panel';
   if (state === 'finishing') return 'Transcribing & saving…';
   return 'Record a meeting to a project note';
 }
@@ -146,10 +147,11 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   const floatingGlass = useGlass('glass');
   const {
     state, error, elapsedSeconds, failedChunks, target, hasUnsavedTranscript, unsavedRecovery, dictationReadiness,
-    start, stop, retrySave, discard,
+    start, pause, resume, stop, retrySave, discard,
     systemAudio, setSystemAudio, systemAudioError, systemAudioAvailable,
     recordMic, setRecordMic, systemAudioApp, setSystemAudioApp, listSystemAudioApps, activeSources,
     farChunksHeard, nearChunksHeard,
+    liveTranscript, pendingTranscriptions,
     recoveredDrafts, recoverDraft, dismissDraft, draftPersistenceError,
     userNotes, setUserNotes,
     triage, retryTriage, refreshTriage, dismissTriage,
@@ -165,7 +167,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   useEffect(() => {
     if (!recordOpenRequest) return;
     // Match the rail's navigation behavior. Never call start/stop or acquire media.
-    if (state === 'recording') useCommandCenter.getState().openChatDock();
+    if (state === 'recording' || state === 'pausing' || state === 'paused') useCommandCenter.getState().openChatDock();
     else if (state !== 'finishing') setPickerOpen(true);
     consumeNavigationRequest('recordOpen', recordOpenRequest);
   }, [recordOpenRequest, state]);
@@ -241,7 +243,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   const notepadRef = useRef<HTMLTextAreaElement | null>(null);
   const filterRef = useRef<HTMLInputElement | null>(null);
 
-  const busy = state === 'recording' || state === 'finishing';
+  const busy = state === 'recording' || state === 'pausing' || state === 'paused' || state === 'finishing';
 
   // Dock the live panel into the chat sidebar when it's open: the dock is a
   // flex SIBLING of <main>, so it sits beside the native browser webview
@@ -981,6 +983,8 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             )}
             <span style={{ fontSize: textSize.caption, fontWeight: 600, color: state === 'error' ? colors.danger : colors.text }}>
               {state === 'recording' && `Recording ${formatElapsed(elapsedSeconds)}`}
+              {state === 'pausing' && 'Pausing · finishing captured audio…'}
+              {state === 'paused' && `Paused at ${formatElapsed(elapsedSeconds)}`}
               {state === 'finishing' && 'Transcribing & writing your notes…'}
               {state === 'error' && 'Meeting dictation'}
             </span>
@@ -1011,12 +1015,37 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             )}
           </div>
 
-          {state === 'recording' && (
+          {(state === 'recording' || state === 'paused' || state === 'pausing') && (
             <div style={{ fontSize: 10, color: colors.textDim }}>
               {activeSources && captureLine(activeSources, nearChunksHeard, farChunksHeard)}
               {' · transcribed locally on this device'}
               {failedChunks > 0 && ` · ${failedChunks} segment${failedChunks > 1 ? 's' : ''} failed to transcribe`}
             </div>
+          )}
+
+          {(state === 'recording' || state === 'paused' || state === 'pausing') && (
+            <section aria-label="Live transcript preview" style={{
+              border: `1px solid ${colors.border}`, borderRadius: radius.md,
+              padding: `${space.sm}px ${space.md}px`, maxHeight: 180, overflowY: 'auto',
+            }}>
+              <div style={{ fontSize: 10, color: colors.textDim, marginBottom: space.xs }}>
+                Completed transcript chunks · updates in 45-second audio windows
+              </div>
+              {liveTranscript ? (
+                <div style={{ whiteSpace: 'pre-wrap', fontSize: textSize.micro, color: colors.text, lineHeight: 1.5 }}>
+                  {liveTranscript.replace(/\*\*(Others \(system audio\)|You \(microphone\)):\*\*/g, '$1:')}
+                </div>
+              ) : (
+                <div style={{ fontSize: textSize.micro, color: colors.textDim }}>
+                  Transcript appears after the first audio window is transcribed.
+                </div>
+              )}
+              {pendingTranscriptions > 0 && (
+                <div role="status" style={{ fontSize: 10, color: colors.textDim, marginTop: space.xs }}>
+                  Transcribing captured audio locally…
+                </div>
+              )}
+            </section>
           )}
 
           {state === 'recording' && noSpeechFeedback(activeSources, elapsedSeconds, nearChunksHeard, farChunksHeard) && (
@@ -1029,7 +1058,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
               surface is the user's own cursor, not the machine's output — and
               what they jot STEERS the summary rather than merely bookmarking
               it. Sparse by design; empty is fine and changes nothing. */}
-          {state === 'recording' && (
+          {(state === 'recording' || state === 'paused') && (
             <>
               <textarea
                 ref={notepadRef}
@@ -1061,7 +1090,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
               missing) used to be set only where the closed picker would have
               shown it — the user recorded a whole call believing both sides
               were captured. Surface it here, where they are looking. */}
-          {state === 'recording' && systemAudioError && (
+          {(state === 'recording' || state === 'paused' || state === 'pausing') && systemAudioError && (
             <div style={{ fontSize: textSize.micro, color: colors.danger, lineHeight: 1.4 }}>{systemAudioError}</div>
           )}
 
@@ -1075,10 +1104,35 @@ export function MeetingRecorder({ open }: { open: boolean }) {
           <div style={{ display: 'flex', gap: space.md }}>
             {state === 'recording' && (
               <>
+                <Button colors={colors} onClick={() => { void pause(); }} flashSuccess={false} style={btnVars('quiet')}>
+                  Pause
+                </Button>
                 {/* Stopping is confirmed by the panel changing to "Transcribing
                     & writing your notes…" and then going away — a tick on top
                     of that would be a second, later claim about the same act. */}
                 <Button colors={colors} onClick={handleStop} flashSuccess={false} style={btnVars('primary')}>
+                  Stop &amp; save
+                </Button>
+                <Button
+                  colors={colors}
+                  onClick={() => (confirmDiscard ? discard() : setConfirmDiscard(true))}
+                  style={confirmDiscard ? btnVars('danger') : btnVars('quiet')}
+                >
+                  {confirmDiscard ? 'Discard — sure?' : 'Discard'}
+                </Button>
+              </>
+            )}
+            {state === 'pausing' && (
+              <span role="status" style={{ fontSize: textSize.micro, color: colors.textDim }}>
+                Capture has stopped; finishing the last captured audio before pausing.
+              </span>
+            )}
+            {state === 'paused' && (
+              <>
+                <Button colors={colors} onClick={() => { void resume(); }} flashSuccess={false} style={btnVars('primary')}>
+                  Resume recording
+                </Button>
+                <Button colors={colors} onClick={handleStop} flashSuccess={false} style={btnVars('quiet')}>
                   Stop &amp; save
                 </Button>
                 <Button
