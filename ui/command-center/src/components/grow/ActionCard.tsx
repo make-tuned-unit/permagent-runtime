@@ -350,7 +350,7 @@ export function ActionCard({
       {/* Always a coding-agent prompt, even when the generator stored a bare
           post. Copying the raw artifact is how SEO work landed in chat as a
           blog post with no path and no instruction. */}
-      {lane === 'actions' && (
+      {lane === 'actions' && action.evidenceStatus === 'verified' && (
         <div style={{ marginTop: space.lg }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: space.md, marginBottom: space.xs, flexWrap: 'wrap' }}>
             <span style={growLabel(colors)}>
@@ -401,6 +401,11 @@ export function ActionCard({
             color: colors.textMuted, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
             maxHeight: 200, overflowY: 'auto',
           }}>{directive}</pre>
+        </div>
+      )}
+      {lane === 'actions' && action.evidenceStatus !== 'verified' && (
+        <div role="status" style={{ marginTop: space.lg, color: colors.textDim, fontSize: textSize.caption }}>
+          This legacy suggestion is unverified. Review its source and repository before acting; Grow has disabled its coding prompt.
         </div>
       )}
 

@@ -22,6 +22,7 @@
 use crate::routes::analytics_attribution as attribution;
 use crate::routes::analytics_verify::Check;
 use crate::routes::growth_verify;
+use crate::routes::growth_evidence::{self, EvidenceContext};
 use crate::state::AppState;
 use axum::{
     extract::{Path, Query, State},
@@ -294,6 +295,10 @@ pub struct TransferNote {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GrowthAction {
+    /// verified only for the server-authored structured template; every
+    /// legacy or free-form model action is unverified and cannot be launched.
+    #[serde(default)]
+    pub evidence_status: String,
     /// Short imperative headline.
     pub title: String,
     /// What in the data prompted this. MUST reference a real figure.
@@ -584,62 +589,12 @@ pub fn render_summary(project_name: &str, s: &AnalyticsSummary) -> String {
     out
 }
 
-const SYSTEM: &str = "You are a growth analyst reviewing one product's own first-party web \
-    analytics. Propose concrete moves that would strengthen the product: increase conversion, \
-    reduce churn, improve retention, improve UX, or grow qualified traffic through content, SEO \
-    and AEO (answer-engine optimisation — being cited by ChatGPT, Perplexity, Claude, Copilot).\n\n\
-    HARD RULES:\n\
-    - Ground EVERY action in a figure from the data. Quote the number in `evidence`.\n\
-    - Never invent metrics that are not present. If something cannot be measured, an action \
-      that says so — e.g. instrumenting a missing event — is more valuable than a guess.\n\
-    - Do not treat device signatures as a headcount; they undercount.\n\
-    - Do not explain a number by traffic the bot filter already removed.\n\
-    - Prefer few strong actions over many weak ones. Between two and five.\n\
-    - If the data genuinely does not support any specific action, return an empty list.\n\n\
-    EVERY ACTION MUST BE DOABLE. Give ordered `steps`, and wherever the work is writing code or \
-    writing copy, include a ready-to-use `artifact`:\n\
-    - artifactKind \"prompt\": a complete, self-contained instruction to paste into a coding \
-      agent working in that repo. Name the concrete change — the route, the meta tags, the \
-      schema.org type, the heading structure. Assume the agent cannot see this dashboard, so \
-      restate what it needs.\n\
-    - artifactKind \"post\": still a coding-agent instruction. Include the drafted copy AND name \
-      the file, collection or route to write it to (e.g. content/blog/....md). A bare blog post \
-      with no path and no instruction is not an artifact — the UI will wrap it, but you must \
-      still say where it belongs.\n\
-    - artifactKind \"none\": only when the work is a human decision, not a deliverable.\n\n\
-    Content, SEO and AEO specifics worth acting on when the data shows them: a blog post pulling \
-    disproportionate traffic is worth expanding and interlinking; search referrals concentrated \
-    on one engine suggest the others are unindexed; a referral from an ANSWER ENGINE means the \
-    content is being cited and is worth making more quotable (clear headings, direct answers, \
-    FAQ and structured data); an entry page with high bounce needs its first screen rewritten.\n\n\
-    State what each action should MOVE, and which way, as `targetMetric` and `targetDir`. This \
-    is your prediction and it is how your advice gets graded: the change is measured against \
-    that metric over 7, 14 and 28 days, and the verdict feeds back into how future strategies \
-    are ranked. Pick the one metric the action most directly targets, from exactly \
-    pageviews | sessions | aeo_visits | bounce_rate — nothing else can be measured. Mind the \
-    direction: for bounce_rate an improvement is DOWN. EVERY action must carry both fields. An \
-    action you cannot tie to one of those four metrics is not an action this system can grade, \
-    so propose a different one instead — anything that arrives without both is discarded and \
-    never reaches the user.\n\n\
-    You will be shown the actions already on this project's board. They are live work, not \
-    history. Do NOT restate one — not reworded, not narrowed, not broadened. If the only strong \
-    moves left are already on the board, return fewer actions, or an empty list. Two genuinely \
-    new actions beat five with three restatements: a restatement cannot be measured separately \
-    from the action it copies, and it costs the user the attention they would have spent on the \
-    original.\n\n\
-    You will also be shown this project's git repo as it is right now — recent commits, and any \
-    suggested action the Steward dismissed because the change is already in the tree. Do NOT \
-    propose a change that is already shipped. Rewording \"add FAQPage schema\" when FAQPage is \
-    already in the files is a restatement of work that is done, not a new action. If the only \
-    strong moves left are already in the repo or on the board, return fewer actions, or an empty \
-    list.\n\n\
-    Reply ONLY with JSON:\n\
-    {\"actions\":[{\"title\":\"...\",\"evidence\":\"...\",\"recommendation\":\"...\",\
-    \"steps\":[\"...\"],\"artifactKind\":\"prompt|post|none\",\"artifact\":\"...\",\
-    \"category\":\"conversion|retention|churn|ux|acquisition|measurement|content|seo|aeo\",\
-    \"impact\":\"high|medium|low\",\"confidence\":\"high|medium|low\",\
-    \"targetMetric\":\"pageviews|sessions|aeo_visits|bounce_rate\",\
-    \"targetDir\":\"up|down\"}]}";
+const SYSTEM: &str = "You are a strict Grow evidence selector. The user-facing output is assembled by the server from typed facts; your prose and artifacts are never admitted.\n\n\
+    Select the one fixed measurement prerequisite only when it is useful. Its purpose is to verify current route declarations, event semantics, and cohort linkage before any conversion claim. It is not an implementation task and has no success metric. Cite one or more provided aggregate event fact IDs (or the explicit no-events fact). Do not assert route existence, event meaning, visitor linkage, funnel loss, checkout outcomes, or a metric target. Return an empty actions array when this prerequisite is not useful.\n\n\
+    Reply ONLY with JSON in this schema:\n\
+    {\"actions\":[{\"claimKind\":\"measurement_proposal\",\"factIds\":[\"analytics.event.0\"],\
+    \"operation\":\"verify_event_semantics\",\"route\":null,\"event\":null,\
+    \"journey\":null,\"outcomeMetric\":null,\"targetMetric\":null,\"targetDir\":null}]}";
 
 /// Longest action title kept, in characters. Titles are headlines, but the
 /// model writes full sentences often enough ("…to capture answer-engine traffic
@@ -743,6 +698,7 @@ pub fn parse_actions(text: &str) -> Vec<GrowthAction> {
                 "none".to_string()
             };
             Some(GrowthAction {
+                evidence_status: "unverified".to_string(),
                 title: clip_at_word(&title, TITLE_MAX_CHARS),
                 evidence: evidence.chars().take(2000).collect(),
                 recommendation: recommendation.chars().take(2000).collect(),
@@ -809,6 +765,10 @@ pub fn split_targeted(
     let mut kept = Vec::new();
     let mut dropped = Vec::new();
     for action in actions {
+        if growth_evidence::is_measurement_prerequisite(&action) {
+            kept.push(action);
+            continue;
+        }
         let metric = action
             .target_metric
             .as_deref()
@@ -1192,16 +1152,32 @@ async fn render_board(
         // prose has since been pruned. It sorts last within its bucket rather
         // than being hidden.
         let rank = found.map(|(_, rank)| rank).unwrap_or(usize::MAX);
+        let admitted = prose.and_then(|p| p.admission_receipt.as_deref())
+            == Some(growth_evidence::ADMISSION_RECEIPT);
+        let evidence = match prose {
+            Some(p) if admitted => p.evidence.clone(),
+            Some(p) if !p.evidence.is_empty() => format!(
+                "Unverified legacy evidence; review the cited source before acting. {}",
+                p.evidence
+            ),
+            _ => "Unverified legacy action; its evidence was not retained.".to_string(),
+        };
         let action = GrowthAction {
+            evidence_status: if admitted {
+                "verified".to_string()
+            } else {
+                "unverified".to_string()
+            },
             title: row.title.clone(),
-            evidence: prose.map(|p| p.evidence.clone()).unwrap_or_default(),
+            evidence,
             recommendation: row.recommendation.clone(),
             steps: prose.map(|p| p.steps.clone()).unwrap_or_default(),
-            artifact_kind: row
-                .artifact_kind
-                .clone()
-                .unwrap_or_else(|| "none".to_string()),
-            artifact: row.artifact.clone(),
+            artifact_kind: if admitted {
+                row.artifact_kind.clone().unwrap_or_else(|| "none".to_string())
+            } else {
+                "none".to_string()
+            },
+            artifact: admitted.then(|| row.artifact.clone()).flatten(),
             category: row.category.clone().unwrap_or_else(|| "ux".to_string()),
             impact: prose.map(|p| p.impact.clone()).unwrap_or_default(),
             confidence: prose.map(|p| p.confidence.clone()).unwrap_or_default(),
@@ -1275,6 +1251,8 @@ pub struct GenerationBrief<'a> {
 /// a provider — the same property `render_summary`'s tests already rely on.
 pub fn render_brief(brief: &GenerationBrief<'_>, correction: Option<&str>) -> String {
     let mut out = render_summary(brief.project_name, brief.summary);
+    out.push_str("\n\n");
+    out.push_str(&EvidenceContext::from_summary(brief.summary).render());
     for block in [
         brief.codebase.as_deref(),
         brief.board.as_deref(),
@@ -1323,7 +1301,15 @@ async fn generate(
         .complete_fast("growth-actions", SYSTEM, std::slice::from_ref(&user), &[])
         .await
         .map_err(|e| format!("The model call failed: {e}"))?;
-    Ok(parse_actions(&response.as_concat_text()))
+    let context = EvidenceContext::from_summary(brief.summary);
+    let (actions, rejected) = growth_evidence::admit_reply(&response.as_concat_text(), &context);
+    if rejected > 0 {
+        tracing::warn!(
+            target: "permagentd::growth",
+            "evidence admission rejected {rejected} unsupported generated action(s)"
+        );
+    }
+    Ok(actions)
 }
 
 // ── HTTP ─────────────────────────────────────────────────────────────────────
@@ -1436,10 +1422,26 @@ async fn load_summary(pool: &Pool<Sqlite>, project_id: &str, period_days: u32) -
 pub struct CachedProse {
     pub fingerprint: String,
     pub evidence: String,
+    /// Versioned receipt for the narrow structured admission path. Older cache
+    /// entries have no receipt and are displayed as unverified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission_receipt: Option<String>,
     #[serde(default)]
     pub steps: Vec<String>,
     pub impact: String,
     pub confidence: String,
+}
+
+fn cache_action_prose(action: &GrowthAction, fingerprint: String) -> CachedProse {
+    CachedProse {
+        fingerprint,
+        evidence: action.evidence.clone(),
+        admission_receipt: growth_evidence::is_measurement_prerequisite(action)
+            .then(|| growth_evidence::ADMISSION_RECEIPT.to_string()),
+        steps: action.steps.clone(),
+        impact: action.impact.clone(),
+        confidence: action.confidence.clone(),
+    }
 }
 
 /// What lives in `projects.metadata_json["growth_actions"]` now: prose, and the
@@ -1512,6 +1514,7 @@ impl ActionsCache {
                 .map(|a| CachedProse {
                     fingerprint: growth_store::fingerprint(project_id, &a.title, &a.recommendation),
                     evidence: a.evidence,
+                    admission_receipt: None,
                     steps: a.steps,
                     impact: a.impact,
                     confidence: a.confidence,
@@ -1863,13 +1866,7 @@ async fn review(pool: &Pool<Sqlite>, project: &Project) {
                 persisted
                     .rows
                     .contains_key(&fingerprint)
-                    .then(|| CachedProse {
-                        fingerprint,
-                        evidence: action.evidence.clone(),
-                        steps: action.steps.clone(),
-                        impact: action.impact.clone(),
-                        confidence: action.confidence.clone(),
-                    })
+                    .then(|| cache_action_prose(action, fingerprint))
             })
             .collect(),
         generated_at: Some(now),
@@ -3220,6 +3217,7 @@ mod tests {
 
     fn action(impact: &str, confidence: &str, category: &str, title: &str) -> GrowthAction {
         GrowthAction {
+            evidence_status: "unverified".into(),
             title: title.into(),
             evidence: "e".into(),
             recommendation: "r".into(),
@@ -3239,6 +3237,7 @@ mod tests {
     /// A parsed action carrying whatever prediction the model made.
     fn targeted(title: &str, metric: Option<&str>, dir: Option<&str>) -> GrowthAction {
         GrowthAction {
+            evidence_status: "unverified".into(),
             title: title.into(),
             evidence: "1200 pageviews".into(),
             recommendation: format!("recommendation for {title}"),
@@ -3603,6 +3602,7 @@ mod tests {
             "the prose must find its row again"
         );
         assert_eq!(cache.prose[0].evidence, "8 of 37 pageviews land on it");
+        assert_eq!(cache.prose[0].admission_receipt, None);
         assert_eq!(cache.prose[0].steps.len(), 2);
         assert_eq!(cache.prose[0].impact, "high");
         assert_eq!(cache.prose[0].confidence, "medium");
@@ -3726,17 +3726,81 @@ mod tests {
         }
 
         fn prose_for(project_id: &str, action: &GrowthAction) -> CachedProse {
-            CachedProse {
-                fingerprint: growth_store::fingerprint(
-                    project_id,
-                    &action.title,
-                    &action.recommendation,
-                ),
-                evidence: action.evidence.clone(),
-                steps: action.steps.clone(),
-                impact: action.impact.clone(),
-                confidence: action.confidence.clone(),
-            }
+                cache_action_prose(
+                    action,
+                    growth_store::fingerprint(
+                        project_id,
+                        &action.title,
+                        &action.recommendation,
+                    ),
+                )
+        }
+
+        #[tokio::test]
+        async fn legacy_board_cards_are_unverified_and_have_no_copyable_artifact() {
+            let pool = pool().await;
+            let project = project(&pool, "Legacy Grow card").await;
+            let mut legacy = targeted(
+                "Route /to/candi visitors to checkout",
+                Some("sessions"),
+                Some("up"),
+            );
+            legacy.recommendation = "Send download clicks to /api/checkout".into();
+            legacy.artifact_kind = "prompt".into();
+            legacy.artifact = Some("Edit /to/candi/go and redirect to /api/checkout".into());
+            persist(&pool, &project.id, std::slice::from_ref(&legacy)).await;
+
+            let rendered = render_board(
+                &pool,
+                &project.id,
+                &ActionsCache {
+                    prose: vec![prose_for(&project.id, &legacy)],
+                    ..Default::default()
+                },
+            )
+            .await;
+            let action = &rendered.active[0];
+            assert_eq!(action.evidence_status, "unverified");
+            assert!(action.evidence.starts_with("Unverified legacy evidence"));
+            assert_eq!(action.artifact_kind, "none");
+            assert!(action.artifact.is_none());
+        }
+
+        #[tokio::test]
+        async fn admitted_measurement_prerequisite_renders_with_its_receipt() {
+            let pool = pool().await;
+            let project = project(&pool, "Evidence backed Grow card").await;
+            let summary = AnalyticsSummary {
+                pageviews: 244,
+                sessions: 23,
+                top_events: vec![("download".into(), 67)],
+                ..Default::default()
+            };
+            let context = EvidenceContext::from_summary(&summary);
+            let reply = r#"{"actions":[{"claimKind":"measurement_proposal","factIds":["analytics.event.0"],"operation":"verify_event_semantics","route":null,"event":null,"journey":null,"outcomeMetric":null,"targetMetric":null,"targetDir":null}]}"#;
+            let (actions, rejected) = growth_evidence::admit_reply(reply, &context);
+            assert_eq!(rejected, 0);
+            assert_eq!(actions.len(), 1);
+            persist(&pool, &project.id, &actions).await;
+
+            let action = &actions[0];
+            let cache = ActionsCache {
+                prose: vec![cache_action_prose(
+                    action,
+                    growth_store::fingerprint(
+                        &project.id,
+                        &action.title,
+                        &action.recommendation,
+                    ),
+                )],
+                ..Default::default()
+            };
+            let rendered = render_board(&pool, &project.id, &cache).await;
+            assert_eq!(rendered.active.len(), 1);
+            assert_eq!(rendered.active[0].evidence_status, "verified");
+            assert!(rendered.active[0].evidence.contains("download"));
+            assert_eq!(rendered.active[0].artifact_kind, "none");
+            assert!(rendered.active[0].artifact.is_none());
         }
 
         /// REGRESSION for the wholesale-overwritten bag. `hydrate` walked the
@@ -3816,6 +3880,7 @@ mod tests {
                     CachedProse {
                         fingerprint: "orphaned".into(),
                         evidence: "e".into(),
+                        admission_receipt: None,
                         steps: Vec::new(),
                         impact: "high".into(),
                         confidence: "high".into(),

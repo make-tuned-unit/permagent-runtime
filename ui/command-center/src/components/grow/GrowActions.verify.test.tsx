@@ -57,6 +57,7 @@ function actionsPayload(identity: Partial<Identity> | null) {
   return {
     actions: [{
       title: 'Expand the grocery-stores post',
+      evidenceStatus: 'verified',
       evidence: '8 of 37 pageviews land on it',
       recommendation: 'Expand and structure it',
       steps: [],

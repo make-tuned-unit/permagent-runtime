@@ -11,6 +11,7 @@
 export const GROW_ACTION_DONE_PREFIX = 'GROW_ACTION_DONE';
 
 export interface DirectiveAction {
+  evidenceStatus?: string;
   title: string;
   recommendation: string;
   evidence?: string;
@@ -36,6 +37,13 @@ export function codingAgentDirective(args: {
   action: DirectiveAction;
 }): string {
   const { projectName, projectRoot, projectSlug, action } = args;
+  if (action.evidenceStatus !== 'verified') {
+    return [
+      `Unverified Grow action for "${projectName}".`,
+      'This legacy suggestion has no structured evidence receipt and must not be implemented automatically.',
+      'Review its source data and current repository before acting.',
+    ].join('\n') + '\n';
+  }
   const id = action.identity?.id?.trim() || null;
   const metric =
     action.identity?.targetMetric ?? action.targetMetric ?? null;

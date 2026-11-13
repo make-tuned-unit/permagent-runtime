@@ -57,6 +57,7 @@ type Identity = Record<string, unknown>;
 function action(over: Record<string, unknown> = {}, identity: Identity | null = {}) {
   return {
     title: 'Expand the grocery-stores post',
+    evidenceStatus: 'verified',
     evidence: '8 of 37 pageviews land on it',
     recommendation: 'Expand and structure it',
     steps: [],
@@ -866,6 +867,26 @@ describe('the coding-agent prompt', () => {
     expect(container.querySelector('select[aria-label="Coding agent"]')).toBeTruthy();
     expect(maybeButton('Send')).toBeTruthy();
     expect(maybeButton('Copy')).toBeTruthy();
+  });
+
+  it('does not expose a legacy unverified card to the coding-agent fallback', async () => {
+    routeTo(payload({
+      actions: [action({
+        evidenceStatus: 'unverified',
+        title: 'Route /to/candi visitors to checkout',
+        recommendation: 'Recover the checkout funnel',
+        artifactKind: 'prompt',
+        artifact: 'Edit /api/checkout',
+      })],
+    }));
+    await render(<GrowActions project={{ ...project, rootPath: '/tmp/project' }} colors={colors} />);
+
+    await act(async () => { button('SEO (1)').click(); });
+    expect(container.textContent).toContain('Grow has disabled its coding prompt');
+    expect(container.textContent).not.toContain('Prompt for your coding agent');
+    expect(container.textContent).not.toContain('Edit /api/checkout');
+    expect(maybeButton('Send')).toBeUndefined();
+    expect(maybeButton('Copy')).toBeUndefined();
   });
 
   it('starts Cursor with the exact directive and does not queue a duplicate follow-up paste', async () => {

@@ -17,6 +17,7 @@ describe('codingAgentDirective', () => {
     const text = codingAgentDirective({
       ...base,
       action: {
+        evidenceStatus: 'verified',
         title: 'Publish a comparison post for grocery delivery',
         recommendation: 'Add a post that can rank for the query',
         evidence: '12 of 40 pageviews land on /blog',
@@ -51,6 +52,7 @@ describe('codingAgentDirective', () => {
     const text = codingAgentDirective({
       ...base,
       action: {
+        evidenceStatus: 'verified',
         title: 'Add FAQPage schema to /deals',
         recommendation: 'Put JSON-LD on the deals route',
         artifactKind: 'prompt',
@@ -67,6 +69,7 @@ describe('codingAgentDirective', () => {
     const text = codingAgentDirective({
       projectName: 'GrocerySaver',
       action: {
+        evidenceStatus: 'verified',
         title: 'Decide whether to kill the deals funnel',
         recommendation: 'This is a human call, but record the decision in the repo if you make it.',
         artifactKind: 'none',
@@ -79,7 +82,7 @@ describe('codingAgentDirective', () => {
 });
 
 describe('codingAgentDirective project slug', () => {
-  const action = { title: 'Fix the funnel', recommendation: 'Do it.' };
+  const action = { evidenceStatus: 'verified', title: 'Fix the funnel', recommendation: 'Do it.' };
   it('names the Permagent project slug so project tools get it, not the path', () => {
     const text = codingAgentDirective({ projectName: 'Acme', projectRoot: '/repo', projectSlug: 'evntally', action });
     expect(text).toContain('Permagent project: evntally');
@@ -87,6 +90,25 @@ describe('codingAgentDirective project slug', () => {
   it('omits the line when there is no slug', () => {
     const text = codingAgentDirective({ projectName: 'Acme', projectRoot: '/repo', action });
     expect(text).not.toContain('Permagent project:');
+  });
+});
+
+describe('codingAgentDirective evidence admission', () => {
+  it('does not turn a legacy card into an executable prompt', () => {
+    const text = codingAgentDirective({
+      projectName: 'Acme',
+      projectRoot: '/repo',
+      action: {
+        evidenceStatus: 'unverified',
+        title: 'Route /to/candi visitors to checkout',
+        recommendation: 'Recover the funnel',
+        artifactKind: 'prompt',
+        artifact: 'Edit /api/checkout',
+      },
+    });
+    expect(text).toContain('must not be implemented automatically');
+    expect(text).not.toContain('Edit /api/checkout');
+    expect(text).not.toContain('Implement the growth action');
   });
 });
 
