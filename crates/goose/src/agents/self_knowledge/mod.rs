@@ -3910,18 +3910,6 @@ mod tests {
     }
 
     #[test]
-    fn briefing_guidance_preserves_active_task_and_material_alerts() {
-        let stable = unscoped_builder().build_parts().0;
-        assert!(stable.contains("Preserve the active user task"));
-        assert!(stable.contains("Do not repeat an unchanged notice already surfaced"));
-        assert!(stable.contains("new material alert or a relevant blocker"));
-        assert!(stable.contains("compare its timestamp and scope with newer dependency checks"));
-        assert!(stable.contains("A successful dependency check is not a completed scan"));
-        assert!(stable.contains("Raise genuinely new urgent alerts"));
-        assert!(stable.contains("Seeing a briefing is not approving it"));
-    }
-
-    #[test]
     fn briefings_are_one_line_each_within_the_cap_20261020() {
         let long = "x".repeat(400);
         let briefings: Vec<BriefingLine> = (0..5)

@@ -408,7 +408,7 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
         {' · checked '}{new Date(dependencyCheck.checked_at).toLocaleString()}.
         {dependencyCheck.error ? ` ${dependencyCheck.error}` : ''}
         {' This checks Docker and the scanner; it does not run a scan.'}
-      </div> : <div>Dependencies have not been checked in this app session.</div>}
+      </div> : <div>Dependencies have not been checked since the daemon started.</div>}
       <Button colors={colors} style={small} disabled={probing} onClick={() => void probeDependencies()}>
         {probing ? 'Checking dependencies…' : 'Check dependencies'}
       </Button>
