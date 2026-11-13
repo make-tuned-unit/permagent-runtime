@@ -86,6 +86,7 @@ describe('the verify control', () => {
     expect(verify).toContain("action.evidenceStatus !== 'verified' ? (");
     expect(verify).toContain('unverified-measurement-guard');
     expect(verify).toContain('before starting measurement');
+    expect(verify).toContain("{!result.verified && action.evidenceStatus === 'verified' && (");
     const card = fn('ActionCard');
     expect(card).toContain("action.evidenceStatus === 'verified' && action.impact && action.confidence && (");
   });

@@ -396,7 +396,7 @@ export function ActionVerify({
               {c.label} — {c.detail}
             </div>
           ))}
-          {!result.verified && (
+          {!result.verified && action.evidenceStatus === 'verified' && (
             <Button
               colors={colors}
               onClick={() => verify({ ...targetBody(), selfAttested: true })}

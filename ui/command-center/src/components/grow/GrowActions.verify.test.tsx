@@ -29,6 +29,8 @@ vi.mock('../../lib/api', () => ({
 }));
 
 import { GrowActions } from './GrowActions';
+import { ActionVerify } from './ActionVerify';
+import type { GrowthAction } from './growTypes';
 import { getThemedColors } from '../../styles/tokens';
 import { useCommandCenter } from '../../lib/store';
 import type { Project } from '../projects/types';
@@ -54,7 +56,10 @@ type Identity = {
   outcomes: unknown[];
 };
 
-function actionsPayload(identity: Partial<Identity> | null) {
+function actionsPayload(
+  identity: Partial<Identity> | null,
+  actionOverrides: Record<string, unknown> = {},
+) {
   return {
     actions: [{
       title: 'Expand the grocery-stores post',
@@ -74,6 +79,7 @@ function actionsPayload(identity: Partial<Identity> | null) {
         id: 'act-1', status: 'suggested', targetMetric: null, targetDir: null,
         verifiedBy: null, verifiedAt: null, outcomes: [], ...identity,
       },
+      ...actionOverrides,
     }],
     archived: [],
     dismissed: [],
@@ -201,6 +207,26 @@ function row(identity: Record<string, unknown>) {
   return { ...actionsPayload({}).actions[0], identity };
 }
 
+function standaloneVerifyAction(evidenceStatus: string | undefined): GrowthAction {
+  return {
+    title: 'Legacy route suggestion',
+    evidenceStatus,
+    actionMode: 'review_only',
+    evidence: 'unverified source text',
+    recommendation: 'Change route copy',
+    steps: [],
+    artifactKind: 'none',
+    artifact: null,
+    category: 'ux',
+    impact: 'high',
+    confidence: 'medium',
+    identity: {
+      id: 'act-1', status: 'suggested', targetMetric: 'bounce_rate', targetDir: 'down',
+      verifiedBy: null, verifiedAt: null, outcomes: [],
+    },
+  };
+}
+
 let container: HTMLDivElement;
 let root: Root;
 
@@ -220,6 +246,11 @@ afterEach(() => {
 
 async function render(ui: React.ReactElement) {
   await act(async () => root.render(ui));
+}
+
+function maybeButton(text: string): HTMLButtonElement | undefined {
+  return Array.from(container.querySelectorAll('button'))
+    .find((b) => b.textContent?.includes(text));
 }
 
 function button(text: string): HTMLButtonElement {
@@ -336,6 +367,62 @@ describe('Verify change', () => {
     expect(button('I did this').disabled).toBe(false);
     await act(async () => { button('I did this').click(); });
     expect(container.querySelector('select[aria-label="Target metric"]')).toBeNull();
+  });
+
+  it.each(['unverified', undefined])(
+    'renders no prediction or measurement controls when evidence status is %s',
+    async (evidenceStatus) => {
+      const overrides: Record<string, unknown> = {};
+      if (evidenceStatus !== undefined) overrides.evidenceStatus = evidenceStatus;
+      const data = actionsPayload(
+        { targetMetric: 'bounce_rate', targetDir: 'down' },
+        overrides,
+      );
+      if (evidenceStatus === undefined) {
+        delete (data.actions[0] as Record<string, unknown>).evidenceStatus;
+      }
+      routeTo(data);
+      await render(<GrowActions project={project} colors={colors} />);
+
+      expect(container.textContent).toContain('legacy suggestion is unverified');
+      expect(container.textContent).not.toContain('I expect this to move');
+      expect(container.textContent).not.toContain('I did this — start measuring');
+      expect(container.querySelector('[data-testid="action-impact-confidence"]')).toBeNull();
+      expect(container.querySelector('select[aria-label="Target metric"]')).toBeNull();
+      expect(container.querySelector('select[aria-label="Target direction"]')).toBeNull();
+      expect(maybeButton('I did this')).toBeUndefined();
+      expect(maybeButton('Verify change')).toBeUndefined();
+      expect(button('Not interested')).toBeTruthy();
+    },
+  );
+
+  it('keeps prediction, confidence chip, and measurement available for admitted evidence', async () => {
+    routeTo(actionsPayload({ targetMetric: 'bounce_rate', targetDir: 'down' }));
+    await render(<GrowActions project={project} colors={colors} />);
+    expect(container.textContent).toContain('I expect this to move');
+    expect(container.querySelector('[data-testid="action-impact-confidence"]')).toBeTruthy();
+    expect(button('I did this')).toBeTruthy();
+  });
+
+  it('hides self-attestation if evidence becomes unverified after a failed check', async () => {
+    const supported = standaloneVerifyAction('verified');
+    apiFetch.mockResolvedValue({
+      verified: false,
+      identity: supported.identity,
+      checks: [],
+      reason: 'Nothing could confirm the change landed.',
+    });
+    await render(<ActionVerify
+      projectId="p1" action={supported} colors={colors} onChanged={() => {}}
+    />);
+    await act(async () => { button('I did this').click(); });
+    expect(button('It did land — record my word')).toBeTruthy();
+
+    await render(<ActionVerify
+      projectId="p1" action={standaloneVerifyAction(undefined)} colors={colors} onChanged={() => {}}
+    />);
+    expect(maybeButton('It did land — record my word')).toBeUndefined();
+    expect(container.textContent).toContain('before starting measurement');
   });
 
   it('will not check anything until the claim is pre-registered', async () => {
