@@ -209,7 +209,9 @@ beforeEach(() => {
   createProjectNote.mockImplementation(async () => ({ id: `note-${createProjectNote.mock.calls.length}` }));
 });
 
+const mountedHookRoots: Array<() => void> = [];
 afterEach(() => {
+  mountedHookRoots.splice(0).forEach(unmount => unmount());
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
 });
 
@@ -223,9 +225,16 @@ function mount() {
   const container = document.createElement('div');
   let root: Root;
   act(() => { root = createRoot(container); root.render(<Probe />); });
+  let mounted = true;
+  const unmount = () => {
+    if (!mounted) return;
+    mounted = false;
+    act(() => root.unmount());
+  };
+  mountedHookRoots.push(unmount);
   return {
     get h() { return ref.current!; },
-    unmount: () => act(() => root.unmount()),
+    unmount,
   };
 }
 
@@ -252,7 +261,6 @@ describe('pause, resume, and live transcript preview', () => {
     const r = mount();
     act(() => r.h.setSystemAudio(true));
     await run(() => r.h.start(PROJECT_A));
-    const stopCountBeforePause = invokeLog.filter(cmd => cmd === 'stop_system_audio').length;
     invokeLog = [];
     micTexts = ['slow tail'];
     speak(2);
@@ -362,19 +370,25 @@ describe('pause, resume, and live transcript preview', () => {
     const r = mount();
     act(() => r.h.setSystemAudio(true));
     await run(() => r.h.start(PROJECT_A));
+    const stopCountBeforePause = invokeLog.filter(cmd => cmd === 'stop_system_audio').length;
     let releaseStop!: () => void;
     stopSystemAudioGate = new Promise<void>(resolve => { releaseStop = resolve; });
+    let entered = false;
     const stopEntered = new Promise<void>(resolve => {
-      onStopSystemAudioStarted = resolve;
+      onStopSystemAudioStarted = () => { entered = true; resolve(); };
     });
     let pausePromise!: Promise<boolean>;
-    await act(async () => {
-      pausePromise = r.h.pause();
-      await stopEntered;
-    });
-    act(() => r.h.discard());
-    expect(invokeLog.filter(cmd => cmd === 'stop_system_audio')).toHaveLength(stopCountBeforePause + 1);
-    releaseStop!();
+    try {
+      await act(async () => {
+        pausePromise = r.h.pause();
+        await Promise.race([stopEntered, new Promise(resolve => setTimeout(resolve, 500))]);
+      });
+      expect(entered).toBe(true);
+      act(() => r.h.discard());
+      expect(invokeLog.filter(cmd => cmd === 'stop_system_audio')).toHaveLength(stopCountBeforePause + 1);
+    } finally {
+      releaseStop!();
+    }
     expect(await run(() => pausePromise)).toBe(false);
     await settle();
     expect(r.h.state).toBe('idle');
@@ -398,12 +412,17 @@ describe('pause, resume, and live transcript preview', () => {
     stopSystemAudioGate = new Promise<void>(resolve => { releaseStop = resolve; });
     const stopEntered = new Promise<void>(resolve => { onStopSystemAudioStarted = resolve; });
     let startPromise!: Promise<void>;
-    await act(async () => {
-      startPromise = r.h.start(PROJECT_B);
-      await stopEntered;
-    });
-    act(() => r.h.discard());
-    releaseStop!();
+    let entered = false;
+    try {
+      await act(async () => {
+        startPromise = r.h.start(PROJECT_B);
+        await Promise.race([stopEntered.then(() => { entered = true; }), new Promise(resolve => setTimeout(resolve, 500))]);
+      });
+      expect(entered).toBe(true);
+      act(() => r.h.discard());
+    } finally {
+      releaseStop!();
+    }
     await run(() => startPromise);
     expect(r.h.state).toBe('idle');
     expect(r.h.target).toBeNull();
