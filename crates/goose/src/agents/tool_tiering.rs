@@ -820,6 +820,27 @@ mod tests {
     }
 
     #[test]
+    fn discovery_unprefixed_canonical_tool_remains_exact_and_callable() {
+        let catalog = vec![owned("propose_enrichment", "people", "Propose enrichment.")];
+        let mut p = TierPlan::default();
+        let first = resolve_enable(&catalog, &p, &["propose_enrichment".into()]);
+        assert_eq!(first.enabled, vec!["propose_enrichment"]);
+        assert!(first.unknown.is_empty() && first.suggestions.is_empty());
+        p.enabled.extend(first.enabled);
+        let again = resolve_enable(&catalog, &p, &["propose_enrichment".into()]);
+        assert_eq!(again.available, vec!["propose_enrichment"]);
+        assert!(again.enabled.is_empty() && again.unknown.is_empty());
+        let text = render_enable_result(&again, &catalog);
+        let contract: serde_json::Value = serde_json::from_str(text.lines()
+            .find_map(|line| line.strip_prefix("Tool contract: ")).unwrap()).unwrap();
+        assert_eq!(contract["name"], "propose_enrichment");
+        assert!(!text.contains("people__propose_enrichment"));
+        assert!(render_discovery_result(&catalog, &p, "propose enrichment")
+            .contains("propose_enrichment [already available]"));
+        assert_eq!(names(&p.filter(catalog)), vec!["propose_enrichment"]);
+    }
+
+    #[test]
     fn discovery_bare_aliases_suggest_all_owners_without_enabling_or_dispatching() {
         let catalog = vec![tool("first__search", "Search.", 1), tool("second__search", "Search.", 1)];
         let p = plan();
