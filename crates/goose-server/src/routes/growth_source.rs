@@ -1339,7 +1339,9 @@ mod tests {
         );
         assert_eq!(actions[0].action_mode, "review_only");
         assert!(actions[0].target_metric.is_none());
-        assert!(actions[0].evidence.contains("does not confirm deployment"));
+        assert!(actions[0]
+            .evidence
+            .contains("Deployment and HTTP behavior are unknown."));
         assert!(actions[0].evidence.contains("observed working-tree file"));
         assert!(actions[0].evidence.contains("Git HEAD base"));
         let endpoint_reply = serde_json::json!({"actions":[{
@@ -1473,13 +1475,16 @@ mod tests {
     #[tokio::test]
     async fn collector_rejects_a_registered_root_that_is_a_symlink() {
         let tmp = tempfile::tempdir().unwrap();
-        let real = tmp.path().join("repo");
+        let canonical_tmp = tmp.path().canonicalize().unwrap();
+        let real = canonical_tmp.join("repo");
         std::fs::create_dir_all(&real).unwrap();
         git(&real, &["init", "-q", "-b", "main"]);
-        let alias = tmp.path().join("repo-alias");
+        let alias = canonical_tmp.join("repo-alias");
         std::os::unix::fs::symlink(&real, &alias).unwrap();
 
-        let evidence = collect_source_evidence(&project_at(&alias)).await;
+        let mut project = project_at(&real);
+        project.root_path = Some(alias.display().to_string());
+        let evidence = collect_source_evidence(&project).await;
         assert!(evidence.base_commit.is_none());
         assert!(evidence
             .unavailable_reason
