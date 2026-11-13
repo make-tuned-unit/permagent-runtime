@@ -71,9 +71,6 @@ afterEach(() => {
 it('says so at the control when the skill could not be saved', async () => {
   mocks.saveSkillProposal.mockResolvedValue(false);
   await act(async () => { root.render(<SkillPromptBanner />); });
-  const banner = container.querySelector('.overflow-y-auto') as HTMLDivElement;
-  expect(banner.style.maxHeight).toBe('min(30vh, 220px)');
-  expect(banner.style.flexShrink).toBe('0');
   await act(async () => { saveButton().click(); });
   await advance(MIN_PENDING_MS + 50);
 

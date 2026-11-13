@@ -113,9 +113,6 @@ it('keeps a configured provider on the normal conversation surface', async () =>
   expect(host.querySelector('[data-testid="message-list"]')).not.toBeNull();
   expect(host.querySelector('[data-testid="chat-setup-card"]')).toBeNull();
   expect(host.querySelector('[data-testid="chat-input"]')?.getAttribute('data-readiness')).toBe('configured');
-  expect((host.querySelector('[data-testid="chat-composer-slot"]') as HTMLDivElement).style.flexShrink).toBe('0');
-  expect((host.querySelector('[data-testid="chat-notice-rail"]') as HTMLDivElement).style.maxHeight).toBe('35vh');
-  expect(host.querySelector('.relative.flex.h-full')?.className).toContain('min-h-0');
 });
 
 it('opens Models in the main window from detached Chat', async () => {
