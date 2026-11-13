@@ -37,6 +37,7 @@ export function ProjectOverview({ project, onProjectUpdated }: {
   const [detailCardId, setDetailCardId] = useState<string | null>(null);
   const openGoalDetail = useCommandCenter(s => s.openGoalDetail);
   const growProject = useCommandCenter(s => s.growProject);
+  const projectsRev = useCommandCenter(s => s.projectsRev);
 
   // Swallowing this used to render "No tasks yet." for a board that simply
   // never arrived — the same words as a project that genuinely has none.
@@ -61,6 +62,10 @@ export function ProjectOverview({ project, onProjectUpdated }: {
   const retryBoard = useCallback(() => { setBoardLoading(true); void loadBoard(); }, [loadBoard]);
 
   useEffect(() => { loadBoard(); }, [loadBoard]);
+  // Plain card writes publish project_changed(..., "cards"), which
+  // livenessSync maps to bumpProjects(). Goal events remain subscribed below
+  // for their lifecycle transitions; they do not cover ordinary task cards.
+  useEffect(() => { if (projectsRev > 0) loadBoard(); }, [projectsRev, loadBoard]);
   // Live task status — refetch on any goal create/transition (#473).
   useGoalEvents(loadBoard);
 
