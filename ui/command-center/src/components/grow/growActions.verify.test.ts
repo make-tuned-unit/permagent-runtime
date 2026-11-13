@@ -48,7 +48,7 @@ describe('the verify control', () => {
     // component when the archived shelf started rendering the same card
     // read-only. The assertion is unchanged and still worth pinning.
     const card = fn('ActionCard');
-    const open = card.indexOf("{lane === 'actions' && (");
+    const open = card.indexOf("{lane === 'actions' && action.evidenceStatus === 'verified' && action.actionMode === 'implementation' && (");
     expect(open, 'the coding-agent prompt block moved or was renamed').toBeGreaterThan(-1);
 
     let depth = 0;
@@ -221,7 +221,7 @@ describe('the agent owns the prediction', () => {
     expect(v, 'the override control is back')
       .not.toContain('>Measure something else</button>');
 
-    const head = '{predicted ? (';
+    const head = ': predicted ? (';
     const at = v.indexOf(head);
     expect(at, 'the prediction branch moved or was renamed').toBeGreaterThan(-1);
 
