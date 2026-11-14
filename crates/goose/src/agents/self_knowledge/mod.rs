@@ -463,11 +463,10 @@ pub struct SelfKnowledgeBuilder {
     /// The global inbox remains available through app_perception on demand.
     /// Pre-computed by the async caller.
     ///
-    /// `None` means the briefings could not be read at all (no pool — tests, a
-    /// degraded boot). `Some(vec![])` means they WERE read and nothing is
-    /// pending. The distinction is load-bearing: with a plain `Vec`, a failed
-    /// read is indistinguishable from a clean slate, and Henry would tell the
-    /// user "nothing to report" on the strength of a query that never ran.
+    /// `None` means there is no active goal to scope a briefing to, or the
+    /// scoped read failed. `Some(vec![])` means the active goal was read and
+    /// has no unread linked report. Keep these cases distinct so an unscoped
+    /// turn does not receive an irrelevant global-inbox prompt.
     pub agent_briefings: Option<Vec<BriefingLine>>,
     /// The extensions THIS session actually declared, when it declared an
     /// explicit list at all. `Some(names)` scopes the `## Tools you can call`

@@ -403,7 +403,7 @@ mod tests {
     #[tokio::test]
     async fn scoped_ref_read_filters_before_limit_and_leaves_global_rows_unread() {
         let pool = pool().await;
-        let mut matching = new("steward", Severity::ActionRequired, "current card approval");
+        let mut matching = new("steward", Severity::Info, "current card approval");
         matching.kind = "destructive_proposal".into();
         matching.ref_kind = Some("card".into());
         matching.ref_id = Some("active-card".into());
@@ -421,6 +421,14 @@ mod tests {
             unrelated.ref_id = Some(format!("other-card-{index}"));
             file_briefing(&pool, unrelated).await;
         }
+        let mut wrong_kind = new(
+            "watcher",
+            Severity::ActionRequired,
+            "same id but different reference kind",
+        );
+        wrong_kind.ref_kind = Some("project".into());
+        wrong_kind.ref_id = Some("active-card".into());
+        file_briefing(&pool, wrong_kind).await;
         let mut unrelated_info = new("watcher", Severity::Info, "unrelated routine report");
         unrelated_info.ref_kind = Some("project".into());
         unrelated_info.ref_id = Some("another-project".into());
@@ -431,12 +439,12 @@ mod tests {
             .unwrap();
         assert_eq!(scoped.len(), 1);
         assert_eq!(scoped[0].summary, "current card approval");
-        assert_eq!(scoped[0].severity, Severity::ActionRequired);
+        assert_eq!(scoped[0].severity, Severity::Info);
 
         // A scoped prompt read does not acknowledge or remove unrelated global
         // reports. The Home/Notifications and on-demand readers still see all.
         let global = try_unacknowledged(&pool, 20).await.unwrap();
-        assert_eq!(global.len(), 8);
+        assert_eq!(global.len(), 9);
         assert!(global.iter().any(|briefing| briefing.id == info_id));
         let info_ack: Option<String> = sqlx::query_scalar(
             "SELECT acknowledged_at FROM agent_briefings WHERE id = ?",

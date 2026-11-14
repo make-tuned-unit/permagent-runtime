@@ -90,9 +90,9 @@ async fn current_goal_briefing_lines(
     active_goal_id: Option<&str>,
 ) -> Option<Vec<crate::agents::self_knowledge::BriefingLine>> {
     let Some(goal_id) = active_goal_id.filter(|id| !id.trim().is_empty()) else {
-        // No current goal means there is no safe reference to match. Do not
-        // fall back to the user's global unread queue.
-        return Some(Vec::new());
+        // No current goal means there is no safe reference to match. Omit the
+        // section rather than adding a global-inbox invitation to every turn.
+        return None;
     };
     let Some(pool) = pool else {
         return None;
@@ -3684,10 +3684,10 @@ mod tests {
             .unwrap();
         apply_briefings_schema(&pool).await.unwrap();
 
-        let mut matching = NewBriefing {
+        let matching = NewBriefing {
             from_agent: "steward".into(),
             kind: "destructive_proposal".into(),
-            severity: Severity::ActionRequired,
+            severity: Severity::Info,
             summary: "Current card has a branch deletion proposal; human approval required.".into(),
             detail: Some("Synthetic test detail".into()),
             ref_kind: Some("card".into()),
@@ -3696,36 +3696,37 @@ mod tests {
         file_briefing(&pool, matching.clone()).await.unwrap();
 
         // More urgent unrelated items than the automatic prompt's cap must
-        // not crowd out the active card's safety report.
+        // not crowd out the active card's matching report.
         for index in 0..6 {
             let mut unrelated = matching.clone();
+            unrelated.severity = Severity::ActionRequired;
             unrelated.summary = format!("Unrelated report {index}");
             unrelated.ref_id = Some(format!("other-card-{index}"));
             file_briefing(&pool, unrelated).await.unwrap();
         }
-        let mut info = matching;
-        info.kind = "repo_health".into();
-        info.severity = Severity::Info;
-        info.summary = "Unrelated routine report remains unread".into();
-        info.ref_kind = Some("project".into());
-        info.ref_id = Some("other-project".into());
-        file_briefing(&pool, info).await.unwrap();
+        let mut wrong_kind = matching.clone();
+        wrong_kind.severity = Severity::ActionRequired;
+        wrong_kind.summary = "Same reference id, different reference kind".into();
+        wrong_kind.ref_kind = Some("project".into());
+        file_briefing(&pool, wrong_kind).await.unwrap();
+        let mut unrelated_info = matching;
+        unrelated_info.kind = "repo_health".into();
+        unrelated_info.summary = "Unrelated routine report remains unread".into();
+        unrelated_info.ref_id = Some("other-project".into());
+        file_briefing(&pool, unrelated_info).await.unwrap();
 
         let lines = current_goal_briefing_lines(Some(&pool), Some("active-card"))
             .await
             .expect("scoped database read succeeds");
         assert_eq!(lines.len(), 1);
         assert!(lines[0].summary.contains("human approval required"));
-        assert_eq!(lines[0].severity, "action required");
+        assert_eq!(lines[0].severity, "info");
 
-        // No current goal means no automatic bodies from the global inbox.
-        assert!(current_goal_briefing_lines(Some(&pool), None)
-            .await
-            .unwrap()
-            .is_empty());
+        // No current goal means there is no briefing section at all.
+        assert!(current_goal_briefing_lines(Some(&pool), None).await.is_none());
 
         let global = try_unacknowledged(&pool, 20).await.unwrap();
-        assert_eq!(global.len(), 8);
+        assert_eq!(global.len(), 9);
         assert!(global.iter().any(|row| {
             row.summary == "Unrelated routine report remains unread"
                 && row.acknowledged_at.is_none()
