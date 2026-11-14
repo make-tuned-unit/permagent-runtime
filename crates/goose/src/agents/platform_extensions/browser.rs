@@ -1032,7 +1032,7 @@ impl BrowserClient {
                 session_id,
                 request_generation,
                 returned_identity,
-            );
+            )
         };
 
         if let Some(error) = act_error {
@@ -1493,7 +1493,7 @@ mod tests {
                 status: "ok".into(),
                 generation: "failed-generation".into(),
             }),
-            ..failed.clone()
+            ..failed
         };
         assert!(act_snapshot_identity(&failed_with_snapshot).is_none());
         let mut bindings = HashMap::from([(
