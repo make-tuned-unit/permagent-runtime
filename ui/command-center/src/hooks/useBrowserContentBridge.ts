@@ -119,13 +119,23 @@ export function useBrowserContentBridge(
           // Attempt content extraction via Tauri command
           try {
             const core = await import('@tauri-apps/api/core');
+            if (webviewIdRef.current !== wvId) {
+              await fulfill(requestId, {
+                title: '', url: '',
+                content: 'The active browser tab changed before its content could be read. Retry on the current tab.',
+                status: 'error', truncated: false, webview_id: wvId,
+                navigation_generation: initialLoad?.generation,
+              });
+              return;
+            }
             const result = (await core.invoke('get_page_content', {
               webviewId: wvId,
             })) as PageContentResult;
 
             const finalLoad = pageLoadStatesRef.current.get(wvId);
             if (
-              (initialLoad && (!finalLoad
+              webviewIdRef.current !== wvId
+              || (initialLoad && (!finalLoad
                 || finalLoad.generation !== initialLoad.generation
                 || finalLoad.loading
                 || finalLoad.url !== result.url))
