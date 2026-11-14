@@ -955,7 +955,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
           ? {
               ok: true,
               requested_url: url,
-              webview_id: tab.webviewId,
+              webview_id: tab.webviewId ?? undefined,
               url: loaded?.url,
               navigation_generation: loaded?.generation,
             }
