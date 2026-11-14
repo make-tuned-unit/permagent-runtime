@@ -6,7 +6,7 @@ import { concentric, duration, ease, font, radius, space } from '../../styles/to
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { useGlass } from '../common/Glass';
-import { useBrowserContentBridge } from '../../hooks/useBrowserContentBridge';
+import { acknowledgeNavigation, useBrowserContentBridge } from '../../hooks/useBrowserContentBridge';
 import { useBrowserActBridge } from '../../hooks/useBrowserActBridge';
 import {
   FiRefreshCw,
@@ -28,11 +28,14 @@ import {
 import {
   applyEvent,
   bufferEvent,
+  browserNavigationReady,
   downloadCapturedDecision,
   extractTitle,
   isPlaceholderUrl,
   popupTabDecision,
   replayEvents,
+  updateBrowserPageLoadState,
+  type BrowserPageLoadState,
   type PendingEvent,
 } from './tabIdentity';
 import { CHAT_LAUNCHER_MARGIN, LAUNCHER_FOOTER_ATTR } from '../chat/ChatLauncher';
@@ -121,6 +124,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   const chatLauncherSize = useCommandCenter(s => s.chatLauncherSize);
   const chatDockOpen = useCommandCenter(s => s.chatDockOpen);
   const pendingBrowserUrl = useCommandCenter(s => s.pendingBrowserUrl);
+  const pendingBrowserNavigationRequestId = useCommandCenter(s => s.pendingBrowserNavigationRequestId);
   const clearPendingBrowserUrl = useCommandCenter(s => s.clearPendingBrowserUrl);
 
   const [searchTemplate, setSearchTemplate] = useState(getSearchTemplate);
@@ -180,6 +184,9 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   // The tab then sits on "New Tab" forever, which also blinds the agent: it
   // picks tabs by label (reported 2026-08-04). See tabIdentity.ts.
   const pendingEventsRef = useRef<Map<string, PendingEvent[]>>(new Map());
+  const pageLoadStatesRef = useRef<Map<string, BrowserPageLoadState>>(new Map());
+  const pageLoadListenerReadyRef = useRef<Promise<boolean> | null>(null);
+  const processingNavigationRequestsRef = useRef<Set<string>>(new Set());
 
   /** Apply an event to the tab owning `webviewId`, or buffer it if no tab has
    *  claimed that id yet. The single entry point for every identity update. */
@@ -300,7 +307,10 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   }, [ingest]);
 
   // Bridge: daemon MCP tool → Tauri webview content extraction → daemon fulfillment
-  useBrowserContentBridge(activeTab?.webviewId ?? null);
+  const contentBridgeHasActiveWebview = useBrowserContentBridge(
+    activeTab?.webviewId ?? null,
+    pageLoadStatesRef,
+  );
   // Bridge: daemon MCP tool → Tauri webview snapshot/act (#649) → daemon fulfillment
   // Owned webviews (all tabs), not just the active one: the act event fans out
   // to every client, so ownership decides who performs it (#939).
@@ -661,6 +671,11 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     if (!api) return;
 
     let unlisten: (() => void) | null = null;
+    let resolvePageLoadListenerReady: (ready: boolean) => void = () => {};
+    const pageLoadListenerReady = new Promise<boolean>((resolve) => {
+      resolvePageLoadListenerReady = resolve;
+    });
+    pageLoadListenerReadyRef.current = pageLoadListenerReady;
 
     // MAIN-FRAME page loads. Emitted from Rust's `on_page_load`, which wraps
     // WebKit's didCommit/didFinish — main-frame-only callbacks carrying the
@@ -668,6 +683,14 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     // frame, so an ad iframe could rename the tab and rewrite the address bar.
     api.listen('browser_page_load', (e) => {
       const payload = e.payload as { webview_id: string; url: string; loading: boolean };
+      pageLoadStatesRef.current.set(
+        payload.webview_id,
+        updateBrowserPageLoadState(
+          pageLoadStatesRef.current.get(payload.webview_id),
+          payload.url,
+          payload.loading,
+        ),
+      );
       if (payload.loading) {
         // A commit: this webview's main frame now has real content behind
         // it. Recorded so `browser_download_captured` (below) can tell a
@@ -684,7 +707,8 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
       ingest(payload.webview_id, { kind: 'load', url: payload.url, loading: payload.loading });
     }).then((fn) => {
       unlisten = fn;
-    });
+      resolvePageLoadListenerReady(true);
+    }).catch(() => resolvePageLoadListenerReady(false));
 
     // Listen for page title changes from the native webview.
     let unlistenTitle: (() => void) | null = null;
@@ -838,6 +862,10 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     });
 
     return () => {
+      resolvePageLoadListenerReady(false);
+      if (pageLoadListenerReadyRef.current === pageLoadListenerReady) {
+        pageLoadListenerReadyRef.current = null;
+      }
       unlisten?.();
       unlistenTitle?.();
       unlistenNewWindow?.();
@@ -848,10 +876,27 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   }, [api, ingest, resyncUrl]);
 
   const handleOpenUrl = useCallback(
-    async (url: string, label?: string) => {
-      if (!apiRef.current) return;
-      if (isPlaceholderUrl(url)) return;
-      if (!/^https?:\/\//i.test(url)) return;
+    async (url: string, label?: string, navigationRequestId?: string) => {
+      if (!apiRef.current) {
+        if (navigationRequestId) await acknowledgeNavigation(navigationRequestId, { ok: false, error: 'Browser API unavailable.' });
+        return;
+      }
+      if (isPlaceholderUrl(url) || !/^https?:\/\//i.test(url)) {
+        if (navigationRequestId) await acknowledgeNavigation(navigationRequestId, { ok: false, error: 'Invalid browser URL.' });
+        return;
+      }
+
+      if (navigationRequestId) {
+        const listenerReady = pageLoadListenerReadyRef.current;
+        if (!listenerReady || !(await listenerReady)) {
+          await acknowledgeNavigation(navigationRequestId, {
+            ok: false,
+            requested_url: url,
+            error: 'The browser page-load listener is not ready.',
+          });
+          return;
+        }
+      }
 
       const rect = containerRef.current?.getBoundingClientRect();
       const tab = createTab();
@@ -883,8 +928,41 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
 
       setTabs((prev) => [...prev, tab]);
       setActiveTabId(tab.id);
+
+      if (navigationRequestId) {
+        const deadline = Date.now() + 7000;
+        let selected = false;
+        let loaded: BrowserPageLoadState | undefined;
+        while (Date.now() < deadline) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 25));
+          const active = tabsRef.current.find((candidate) => candidate.id === tab.id);
+          loaded = tab.webviewId ? pageLoadStatesRef.current.get(tab.webviewId) : undefined;
+          if (browserNavigationReady({
+            tabId: tab.id,
+            webviewId: tab.webviewId ?? undefined,
+            activeTabId: activeTabIdRef.current,
+            activeTabWebviewId: active?.webviewId ?? undefined,
+            readBridgeWebviewId: tab.webviewId && contentBridgeHasActiveWebview(tab.webviewId)
+              ? tab.webviewId
+              : undefined,
+            page: loaded,
+          })) {
+            selected = true;
+            break;
+          }
+        }
+        await acknowledgeNavigation(navigationRequestId, selected
+          ? {
+              ok: true,
+              requested_url: url,
+              webview_id: tab.webviewId,
+              url: loaded?.url,
+              navigation_generation: loaded?.generation,
+            }
+          : { ok: false, requested_url: url, error: 'The requested page did not finish loading in the active browser tab.' });
+      }
     },
-    [history, ownerWindowLabel],
+    [history, ownerWindowLabel, contentBridgeHasActiveWebview],
   );
   openUrlRef.current = handleOpenUrl;
 
@@ -894,14 +972,25 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   useEffect(() => {
     if (!pendingBrowserUrl || !api) return;
     let cancelled = false;
+    const requestId = pendingBrowserNavigationRequestId ?? undefined;
+    if (requestId && processingNavigationRequestsRef.current.has(requestId)) return;
+    if (requestId) processingNavigationRequestsRef.current.add(requestId);
     (async () => {
-      await handleOpenUrl(pendingBrowserUrl);
-      if (!cancelled) clearPendingBrowserUrl();
+      try {
+        await handleOpenUrl(pendingBrowserUrl, undefined, requestId);
+      } finally {
+        if (requestId) {
+          processingNavigationRequestsRef.current.delete(requestId);
+          clearPendingBrowserUrl(requestId);
+        } else if (!cancelled) {
+          clearPendingBrowserUrl();
+        }
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, [pendingBrowserUrl, api, handleOpenUrl, clearPendingBrowserUrl]);
+  }, [pendingBrowserUrl, pendingBrowserNavigationRequestId, api, handleOpenUrl, clearPendingBrowserUrl]);
 
   // Resolves whether the navigation actually happened. Both failure paths below
   // swallow into `console.error`, so a caller that awaits this (the quick-link

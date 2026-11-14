@@ -643,6 +643,8 @@ interface CommandCenterStore {
 
   // --- In-app browser navigation (chat links, agent tour #353) ---
   pendingBrowserUrl: string | null;
+  /** Optional daemon request awaiting the new webview becoming the active tab. */
+  pendingBrowserNavigationRequestId: string | null;
   // Grow deep-link (2026-07-11): Projects → 'Grow this project' sets this, the
   // Grow tab reads it to preselect the project. GrowView consumes-then-clears
   // via setOpenGrowForProject(null) (the pendingProjectNavigation pattern) so
@@ -659,8 +661,8 @@ interface CommandCenterStore {
   pendingCardNavigation: { projectId: string; cardId: string } | null;
   openCardOnBoard: (projectId: string, cardId: string) => void;
   clearPendingCardNavigation: () => void;
-  openInBrowser: (url: string) => boolean;
-  clearPendingBrowserUrl: () => void;
+  openInBrowser: (url: string, requestId?: string) => boolean;
+  clearPendingBrowserUrl: (requestId?: string) => void;
 
   // --- Build tab pane visibility (#567-adjacent UX): hide either pane so
   // the other gets the full canvas. Persisted in-session only.
@@ -2554,6 +2556,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   // URL still resolves if the workspace was not yet open. Shared by chat-link
   // clicks and the self-knowledge tour (#353).
   pendingBrowserUrl: null,
+  pendingBrowserNavigationRequestId: null,
   openGrowForProject: null,
   growProject: (projectId) => { set({ openGrowForProject: projectId }); navigateToTool('grow'); },
   setOpenGrowForProject: (id) => set({ openGrowForProject: id }),
@@ -2592,14 +2595,17 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       buildBrowserHidden: !s.buildBrowserHidden,
       buildTerminalHidden: s.buildBrowserHidden ? s.buildTerminalHidden : false,
     })),
-  openInBrowser: (url) => {
+  openInBrowser: (url, requestId) => {
     // Do not leave a queued URL behind when this layout cannot open Build —
     // a later, unrelated Build visit must not inherit a stale deep link.
     if (!navigateToTool('build')) return false;
-    set({ pendingBrowserUrl: url });
+    set({ pendingBrowserUrl: url, pendingBrowserNavigationRequestId: requestId ?? null });
     return true;
   },
-  clearPendingBrowserUrl: () => set({ pendingBrowserUrl: null }),
+  clearPendingBrowserUrl: (requestId) => set((s) => {
+    if ((requestId ?? null) !== s.pendingBrowserNavigationRequestId) return {};
+    return { pendingBrowserUrl: null, pendingBrowserNavigationRequestId: null };
+  }),
 
   // Browser overlay z-order
   overlayBlockingBrowser: 0,
@@ -2609,6 +2615,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     set(s => ({
       overlayBlockingBrowser: 0,
       pendingBrowserUrl: null,
+      pendingBrowserNavigationRequestId: null,
       buildBrowserHidden: true,
       buildTerminalHidden: s.buildTerminalHidden && !s.buildBrowserHidden ? false : s.buildTerminalHidden,
     })),

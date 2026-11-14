@@ -44,6 +44,46 @@ struct PageContent {
     status: String,
     #[serde(default)]
     truncated: bool,
+    #[serde(default)]
+    webview_id: Option<String>,
+    #[serde(default)]
+    navigation_generation: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct BrowserReadExpectation {
+    webview_id: String,
+    navigation_generation: u64,
+    url: String,
+}
+
+fn browser_page_content_result(
+    page: PageContent,
+    expected: Option<&BrowserReadExpectation>,
+) -> Result<Vec<Content>, String> {
+    match page.status.as_str() {
+        "no_tab" => return Err("No browser tab is currently active in Permagent.".to_string()),
+        "error" => return Err(format!("Could not read the browser page: {}", page.content)),
+        "ok" => {}
+        other => return Err(format!("Browser returned an unknown page status: {other}")),
+    }
+    if let Some(expected) = expected {
+        let expected_url = reqwest::Url::parse(&expected.url)
+            .map_err(|_| "The last browser navigation URL is invalid.".to_string())?;
+        let actual = reqwest::Url::parse(&page.url)
+            .map_err(|_| "The browser returned an invalid page URL.".to_string())?;
+        if actual != expected_url
+            || page.webview_id.as_deref() != Some(expected.webview_id.as_str())
+            || page.navigation_generation != Some(expected.navigation_generation)
+        {
+            return Err("The active browser page does not match the loaded navigation opened by this session. The page may have changed or another tab may be active.".to_string());
+        }
+    }
+    let mut text = format!("Page: {}\nURL: {}\n\n{}", page.title, page.url, page.content);
+    if page.truncated {
+        text.push_str("\n\nNote: This page was long and the content above is truncated.");
+    }
+    Ok(vec![Content::text(text)])
 }
 
 // ── Act-on-page (#649 / #622): a11y-ref snapshot + click/type/select ─────────
@@ -158,6 +198,7 @@ fn format_snapshot(snap: &PageSnapshot) -> String {
 pub struct BrowserClient {
     info: InitializeResult,
     snapshot_identities: Mutex<HashMap<String, PageIdentity>>,
+    requested_pages: Mutex<HashMap<String, BrowserReadExpectation>>,
 }
 
 #[derive(Clone)]
@@ -517,23 +558,31 @@ impl BrowserClient {
         Ok(Self {
             info,
             snapshot_identities: Mutex::new(HashMap::new()),
+            requested_pages: Mutex::new(HashMap::new()),
         })
     }
 
-    async fn handle_read_browser_content(&self) -> Result<Vec<Content>, String> {
+    async fn handle_read_browser_content(&self, session_id: &str) -> Result<Vec<Content>, String> {
+        let expected = self
+            .requested_pages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .cloned();
         let client = reqwest::Client::new();
         let resp = client
             .post(control_plane_url("/api/browser/content/read"))
             .timeout(std::time::Duration::from_secs(15))
+            .json(&serde_json::json!({ "expected": expected }))
             .send()
             .await
             .map_err(|e| format!("Failed to request page content: {e}"))?;
 
         if resp.status() == reqwest::StatusCode::GATEWAY_TIMEOUT {
-            return Ok(vec![Content::text(
-                "No browser tab is open, or the page content could not be extracted. \
-                 Make sure a page is loaded in the Permagent browser.",
-            )]);
+            return Err("Timed out waiting for the Permagent browser UI to return page content. The page may still be loading; retry after it finishes.".to_string());
+        }
+        if resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+            return Err("The Permagent desktop browser is not connected. Open the desktop app and a browser tab, then retry.".to_string());
         }
 
         if !resp.status().is_success() {
@@ -548,40 +597,29 @@ impl BrowserClient {
             .await
             .map_err(|e| format!("Failed to parse page content: {e}"))?;
 
-        // Surface distinct failure modes for agent reasoning
-        if page.status == "no_tab" {
-            return Ok(vec![Content::text(
-                "No browser tab is currently open in Permagent. \
-                 The user needs to have a page open in the browser for this tool to work.",
-            )]);
+        let result = browser_page_content_result(page, expected.as_ref());
+        if result.is_ok() && expected.is_some() {
+            self.requested_pages
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(session_id);
         }
-        if page.status == "error" {
-            return Ok(vec![Content::text(format!(
-                "Could not read the page content: {}",
-                page.content
-            ))]);
-        }
-
-        let mut text = format!(
-            "Page: {}\nURL: {}\n\n{}",
-            page.title, page.url, page.content
-        );
-        if page.truncated {
-            text.push_str("\n\nNote: This page was long and the content above is truncated.");
-        }
-
-        Ok(vec![Content::text(text)])
+        result
     }
 
-    /// #567: ask the in-app browser to open a URL. Fire-and-forget via the
-    /// daemon route, which validates the scheme and emits the navigate event
-    /// the frontend bridge listens for.
-    async fn handle_open_website(&self, url: &str) -> Result<Vec<Content>, String> {
+    /// #567: ask the in-app browser to open a URL and wait for the UI to select
+    /// the created tab before returning, so an immediate read targets that tab.
+    async fn handle_open_website(
+        &self,
+        session_id: &str,
+        url: &str,
+    ) -> Result<Vec<Content>, String> {
         let url = guard_webview_url(url)?;
         let client = reqwest::Client::new();
         let resp = client
             .post(control_plane_url("/api/browser/navigate"))
-            .timeout(std::time::Duration::from_secs(5))
+            // The daemon's navigate-ready bridge is bounded to eight seconds.
+            .timeout(std::time::Duration::from_secs(10))
             .json(&serde_json::json!({ "url": url }))
             .send()
             .await
@@ -597,15 +635,45 @@ impl BrowserClient {
             ));
         }
         if !resp.status().is_success() {
+            if resp.status() == reqwest::StatusCode::GATEWAY_TIMEOUT {
+                return Err("Timed out waiting for the Permagent browser to create and select the requested tab.".to_string());
+            }
+            if resp.status() == reqwest::StatusCode::BAD_GATEWAY {
+                return Err("The Permagent browser could not create or select the requested tab.".to_string());
+            }
             return Err(format!("Browser navigate rejected: {}", resp.status()));
         }
-        // read_webpage is a public-web reader that refuses loopback, so only point
-        // the model at it for a public URL — for a local dev server the preview is
-        // simply now visible in the Build tab.
+        let ack: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|_| "The browser returned an invalid navigation acknowledgement.".to_string())?;
+        let webview_id = ack.get("webview_id").and_then(serde_json::Value::as_str);
+        let loaded_url = ack.get("url").and_then(serde_json::Value::as_str);
+        let generation = ack
+            .get("navigation_generation")
+            .and_then(serde_json::Value::as_u64);
+        if ack.get("ok").and_then(serde_json::Value::as_bool) != Some(true)
+            || ack.get("requested_url").and_then(serde_json::Value::as_str) != Some(url.as_str())
+            || webview_id.is_none_or(str::is_empty)
+            || loaded_url.is_none_or(|value| reqwest::Url::parse(value).is_err())
+            || generation.is_none_or(|value| value == 0)
+        {
+            return Err("The browser did not confirm that the requested page finished loading in the active tab.".to_string());
+        }
+        self.requested_pages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session_id.to_string(), BrowserReadExpectation {
+                webview_id: webview_id.unwrap().to_string(),
+                navigation_generation: generation.unwrap(),
+                url: loaded_url.unwrap().to_string(),
+            });
+        // The ack proves a main-frame load finished in the active tab. The
+        // next read still verifies that the page/view/generation stayed stable.
         let hint = if is_local_host(&host_of(&url)) {
-            "Your local dev-server preview is now visible there."
+            "The local preview finished loading; verify its content with read_browser_content."
         } else {
-            "Use read_webpage to read its content."
+            "The page finished loading in the active tab; verify its content with read_browser_content."
         };
         Ok(vec![Content::text(format!(
             "Opened {url} in the Permagent browser (Build tab). {hint}"
@@ -1039,7 +1107,7 @@ impl McpClientTrait for BrowserClient {
                 .to_string()
         };
         match name {
-            "open_website" => match self.handle_open_website(&url_arg()).await {
+            "open_website" => match self.handle_open_website(&ctx.session_id, &url_arg()).await {
                 Ok(content) => Ok(CallToolResult::success(content)),
                 Err(e) => Ok(CallToolResult::error(vec![Content::text(e)])),
             },
@@ -1051,7 +1119,7 @@ impl McpClientTrait for BrowserClient {
                 Ok(content) => Ok(CallToolResult::success(content)),
                 Err(e) => Ok(CallToolResult::error(vec![Content::text(e)])),
             },
-            "read_browser_content" => match self.handle_read_browser_content().await {
+            "read_browser_content" => match self.handle_read_browser_content(&ctx.session_id).await {
                 Ok(content) => Ok(CallToolResult::success(content)),
                 Err(error) => Ok(CallToolResult::error(vec![Content::text(format!(
                     "Error: {error}"
@@ -1190,11 +1258,59 @@ mod annotation_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        append_capped, format_snapshot, guard_fetch_host, guard_webview_url, host_of,
+        append_capped, browser_page_content_result, format_snapshot, guard_fetch_host, guard_webview_url, host_of,
         is_private_ip, parse_control_plane_port, reject_control_plane_on, validate_act_args,
-        validate_content_length, PageSnapshot, SnapshotElement, READ_BYTE_CAP,
+        validate_content_length, PageContent, PageSnapshot, SnapshotElement, READ_BYTE_CAP,
     };
     use std::net::IpAddr;
+
+    #[test]
+    fn browser_read_requires_a_visible_page_and_preserves_failure_semantics() {
+        let no_tab = browser_page_content_result(PageContent {
+            title: String::new(), url: String::new(), content: String::new(),
+            status: "no_tab".into(), truncated: false,
+            webview_id: None, navigation_generation: None,
+        }, None);
+        assert!(no_tab.unwrap_err().contains("No browser tab"));
+
+        let timed_out = browser_page_content_result(PageContent {
+            title: String::new(), url: String::new(), content: "Timed out waiting for page content".into(),
+            status: "error".into(), truncated: false,
+            webview_id: None, navigation_generation: None,
+        }, None);
+        assert!(timed_out.unwrap_err().contains("Timed out waiting"));
+
+        let ok = browser_page_content_result(PageContent {
+            title: "Appointment slots".into(), url: "http://127.0.0.1:18765/shop".into(),
+            content: "November 28".into(), status: "ok".into(), truncated: false,
+            webview_id: Some("view-1".into()), navigation_generation: Some(1),
+        }, Some(&super::BrowserReadExpectation {
+            webview_id: "view-1".into(), navigation_generation: 1,
+            url: "http://127.0.0.1:18765/shop".into(),
+        })).unwrap();
+        assert!(format!("{:?}", ok).contains("November 28"));
+
+        let stale = browser_page_content_result(PageContent {
+            title: "Old tab".into(), url: "http://127.0.0.1:18765/shop?phase=none".into(),
+            content: "No slots".into(), status: "ok".into(), truncated: false,
+            webview_id: Some("view-1".into()), navigation_generation: Some(1),
+        }, Some(&super::BrowserReadExpectation {
+            webview_id: "view-1".into(), navigation_generation: 1,
+            url: "http://127.0.0.1:18765/shop?phase=slot".into(),
+        }));
+        assert!(stale.unwrap_err().contains("does not match the loaded navigation"));
+
+        let redirected = browser_page_content_result(PageContent {
+            title: "Costco tires".into(), url: "https://tires.costco.ca/home?bookappointment=aptsactive&lang=en-ca".into(),
+            content: "Appointment scheduling is temporarily unavailable".into(),
+            status: "ok".into(), truncated: false,
+            webview_id: Some("view-costco".into()), navigation_generation: Some(2),
+        }, Some(&super::BrowserReadExpectation {
+            webview_id: "view-costco".into(), navigation_generation: 2,
+            url: "https://tires.costco.ca/home?bookappointment=aptsactive&lang=en-ca".into(),
+        }));
+        assert!(redirected.is_ok(), "a validated redirect target is read by final URL/view identity");
+    }
 
     #[test]
     fn is_private_ip_flags_dangerous_ranges() {

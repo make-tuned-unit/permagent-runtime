@@ -28,6 +28,9 @@ export interface PageContentResult {
   status: string;
   truncated: boolean;
   content_type?: string | null;
+  /** Transient provenance for the active WebView read; never page content. */
+  webview_id?: string;
+  navigation_generation?: number;
 }
 
 /** What `save_tab_to_inbox` returns on success. */

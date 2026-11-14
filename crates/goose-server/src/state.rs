@@ -93,6 +93,10 @@ pub struct AppState {
     pub context_builder: Option<Arc<permagent::activity::context_builder::ContextBuilder>>,
     /// Bridge for pending browser content extraction requests.
     pub browser_content_bridge: Arc<crate::routes::browser_content::BrowserContentBridge>,
+    /// Bridge for browser navigation acknowledgements, so an agent's next
+    /// read does not race asynchronous tab creation/selection in the UI.
+    pub browser_navigation_bridge:
+        Arc<crate::routes::browser_content::BrowserNavigationBridge>,
     /// Bridge for pending act-on-page snapshot requests (#649).
     pub browser_snapshot_bridge: Arc<crate::routes::browser_act::SnapshotBridge>,
     /// Bridge for pending act-on-page act requests (#649).
@@ -1072,6 +1076,9 @@ impl AppState {
             context_builder,
             browser_content_bridge: Arc::new(
                 crate::routes::browser_content::BrowserContentBridge::new(),
+            ),
+            browser_navigation_bridge: Arc::new(
+                crate::routes::browser_content::BrowserNavigationBridge::new(),
             ),
             browser_snapshot_bridge: Arc::new(crate::routes::browser_act::SnapshotBridge::new()),
             browser_act_bridge: Arc::new(crate::routes::browser_act::ActBridge::new()),

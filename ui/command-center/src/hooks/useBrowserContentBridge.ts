@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useCommandCenter } from '../lib/store';
 import { eventsWsUrl, apiFetch } from '../lib/api';
 import { wireEventType } from '../lib/wireEvent';
@@ -9,6 +9,14 @@ import {
   type InboxCapture,
   type PageContentResult,
 } from '../lib/pageContentAnswer';
+import type { MutableRefObject } from 'react';
+import type { BrowserPageLoadState } from '../components/browser/tabIdentity';
+
+interface BrowserReadExpectation {
+  webview_id: string;
+  navigation_generation: number;
+  url: string;
+}
 
 /**
  * Subscribes to the daemon's global event bus (/events WebSocket).
@@ -17,9 +25,15 @@ import {
  *
  * Reconnects automatically on WebSocket drop (daemon restart, network blip).
  */
-export function useBrowserContentBridge(activeWebviewId: string | null | undefined) {
+export function useBrowserContentBridge(
+  activeWebviewId: string | null | undefined,
+  pageLoadStatesRef: MutableRefObject<Map<string, BrowserPageLoadState>>,
+) {
   const webviewIdRef = useRef(activeWebviewId);
   webviewIdRef.current = activeWebviewId;
+  // Navigation acknowledgements consult the same ref the read bridge uses,
+  // rather than trusting Browser.tsx's separate tab state alone.
+  const isActiveWebview = useCallback((webviewId: string) => webviewIdRef.current === webviewId, []);
 
   useEffect(() => {
     let ws: WebSocket | null = null;
@@ -42,7 +56,24 @@ export function useBrowserContentBridge(activeWebviewId: string | null | undefin
           // #567: the agent asked the in-app browser to open a URL.
           if (eventType === 'browser_navigate_requested') {
             const url = event.payload?.url;
-            if (typeof url === 'string' && /^https?:\/\//.test(url)) {
+            const requestId = event.payload?.request_id;
+            if (typeof requestId === 'string' && requestId.length > 0) {
+              if (typeof url === 'string' && /^https?:\/\//.test(url)) {
+                const accepted = useCommandCenter.getState().openInBrowser(url, requestId);
+                if (!accepted) {
+                  await acknowledgeNavigation(requestId, {
+                    ok: false,
+                    error: 'The Build browser surface could not be opened.',
+                  });
+                }
+              } else {
+                await acknowledgeNavigation(requestId, {
+                  ok: false,
+                  error: 'The navigation event did not contain a valid web URL.',
+                });
+              }
+            } else if (typeof url === 'string' && /^https?:\/\//.test(url)) {
+              // Compatibility with a daemon predating navigate acknowledgments.
               useCommandCenter.getState().openInBrowser(url);
             }
             return;
@@ -52,6 +83,7 @@ export function useBrowserContentBridge(activeWebviewId: string | null | undefin
 
           const requestId = event.payload?.request_id;
           if (!requestId) return;
+          const expected = event.payload?.expected as BrowserReadExpectation | null | undefined;
 
           const wvId = webviewIdRef.current;
 
@@ -67,12 +99,51 @@ export function useBrowserContentBridge(activeWebviewId: string | null | undefin
             return;
           }
 
+          const initialLoad = pageLoadStatesRef.current.get(wvId);
+          if (expected && (
+            expected.webview_id !== wvId
+            || !initialLoad?.committed
+            || initialLoad.loading
+            || initialLoad.generation !== expected.navigation_generation
+            || initialLoad.url !== expected.url
+          )) {
+            await fulfill(requestId, {
+              title: '', url: '',
+              content: 'The requested browser tab is not the active, finished page. Retry after the navigation settles.',
+              status: 'error', truncated: false, webview_id: wvId,
+              navigation_generation: initialLoad?.generation,
+            });
+            return;
+          }
+
           // Attempt content extraction via Tauri command
           try {
             const core = await import('@tauri-apps/api/core');
             const result = (await core.invoke('get_page_content', {
               webviewId: wvId,
             })) as PageContentResult;
+
+            const finalLoad = pageLoadStatesRef.current.get(wvId);
+            if (
+              (initialLoad && (!finalLoad
+                || finalLoad.generation !== initialLoad.generation
+                || finalLoad.loading
+                || finalLoad.url !== result.url))
+              || (expected && (!finalLoad
+                || finalLoad.generation !== expected.navigation_generation
+                || finalLoad.url !== expected.url))
+            ) {
+              await fulfill(requestId, {
+                title: '', url: '',
+                content: 'The page navigated while its content was being read. Retry on the active, finished page.',
+                status: 'error', truncated: false, webview_id: wvId,
+                navigation_generation: finalLoad?.generation,
+              });
+              return;
+            }
+            const identity = { webview_id: wvId, navigation_generation: finalLoad?.generation };
+            result.webview_id = identity.webview_id;
+            result.navigation_generation = identity.navigation_generation;
 
             const answer = pageContentAnswer(result);
 
@@ -81,7 +152,7 @@ export function useBrowserContentBridge(activeWebviewId: string | null | undefin
             // HTML page and wrong for a PDF, where the document is present and
             // simply has no DOM. `pageContentAnswer` tells the two apart.
             if (!answer.capture) {
-              await fulfill(requestId, answer.reply);
+              await fulfill(requestId, { ...answer.reply, ...identity });
               return;
             }
 
@@ -93,9 +164,9 @@ export function useBrowserContentBridge(activeWebviewId: string | null | undefin
                 projectId: null,
                 expectDocument: true,
               })) as InboxCapture;
-              await fulfill(requestId, answerForCapture(result, capture));
+              await fulfill(requestId, { ...answerForCapture(result, capture), ...identity });
             } catch (captureErr) {
-              await fulfill(requestId, answerForFailedCapture(result, String(captureErr)));
+              await fulfill(requestId, { ...answerForFailedCapture(result, String(captureErr)), ...identity });
             }
             return;
           } catch (err) {
@@ -106,6 +177,8 @@ export function useBrowserContentBridge(activeWebviewId: string | null | undefin
               content: `Failed to extract page content: ${err}`,
               status: 'error',
               truncated: false,
+              webview_id: wvId,
+              navigation_generation: initialLoad?.generation,
             });
           }
         } catch {
@@ -132,6 +205,8 @@ export function useBrowserContentBridge(activeWebviewId: string | null | undefin
       ws?.close();
     };
   }, []);
+
+  return isActiveWebview;
 }
 
 async function fulfill(
@@ -142,10 +217,29 @@ async function fulfill(
     content: string;
     status: string;
     truncated: boolean;
+    webview_id?: string;
+    navigation_generation?: number;
   },
 ) {
   await apiFetch<unknown>(`/api/browser/content/${requestId}`, {
     method: 'POST',
     body: JSON.stringify(content),
+  }).catch(() => {});
+}
+
+export async function acknowledgeNavigation(
+  requestId: string,
+  result: {
+    ok: boolean;
+    requested_url?: string;
+    webview_id?: string;
+    url?: string;
+    navigation_generation?: number;
+    error?: string;
+  },
+) {
+  await apiFetch<unknown>(`/api/browser/navigate/${encodeURIComponent(requestId)}/complete`, {
+    method: 'POST',
+    body: JSON.stringify(result),
   }).catch(() => {});
 }

@@ -96,6 +96,59 @@ export type PendingEvent =
   | { kind: 'title'; title: string }
   | { kind: 'url'; url: string };
 
+/** Main-frame state used to bind browser reads to the loaded webview generation. */
+export interface BrowserPageLoadState {
+  generation: number;
+  url: string;
+  committed: boolean;
+  loading: boolean;
+}
+
+export function updateBrowserPageLoadState(
+  previous: BrowserPageLoadState | undefined,
+  url: string,
+  loading: boolean,
+): BrowserPageLoadState {
+  if (loading) {
+    return {
+      generation: (previous?.generation ?? 0) + 1,
+      url,
+      committed: true,
+      loading: true,
+    };
+  }
+  return {
+    generation: previous?.generation ?? 0,
+    url,
+    committed: previous?.committed ?? false,
+    loading: false,
+  };
+}
+
+/**
+ * The agent navigation bridge may acknowledge only after React has committed
+ * the new tab, the read bridge observes that same native webview as active,
+ * and the main frame has both committed and finished loading. The final URL
+ * comes from the native page-load event, so redirects remain valid.
+ */
+export function browserNavigationReady(input: {
+  tabId: string;
+  webviewId: string | undefined;
+  activeTabId: string;
+  activeTabWebviewId: string | undefined;
+  readBridgeWebviewId: string | null | undefined;
+  page: BrowserPageLoadState | undefined;
+}): input is typeof input & { webviewId: string; page: BrowserPageLoadState } {
+  return !!input.webviewId
+    && input.activeTabId === input.tabId
+    && input.activeTabWebviewId === input.webviewId
+    && input.readBridgeWebviewId === input.webviewId
+    && !!input.page?.committed
+    && !input.page.loading
+    && input.page.generation > 0
+    && /^https?:\/\//i.test(input.page.url);
+}
+
 /** Bound on the buffer, so a webview id that is never claimed (a tab whose
  *  creation failed) cannot grow it without limit. */
 export const MAX_PENDING_EVENTS = 32;
