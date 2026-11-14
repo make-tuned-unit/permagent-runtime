@@ -82,6 +82,46 @@ fn finish_model_tool_visibility(tools: &mut Vec<Tool>, headless_coding_coordinat
     }
 }
 
+/// Briefings injected into the model prompt are scoped to the exact active
+/// goal/card. The global queue remains available through Home/Notifications
+/// and app_perception's on-demand `briefings` surface.
+async fn current_goal_briefing_lines(
+    pool: Option<&sqlx::Pool<sqlx::Sqlite>>,
+    active_goal_id: Option<&str>,
+) -> Option<Vec<crate::agents::self_knowledge::BriefingLine>> {
+    let Some(goal_id) = active_goal_id.filter(|id| !id.trim().is_empty()) else {
+        // No current goal means there is no safe reference to match. Do not
+        // fall back to the user's global unread queue.
+        return Some(Vec::new());
+    };
+    let Some(pool) = pool else {
+        return None;
+    };
+    const MAX_BRIEFINGS_IN_PROMPT: i64 = 5;
+    match crate::briefings::try_unacknowledged_for_ref(
+        pool,
+        "card",
+        goal_id,
+        MAX_BRIEFINGS_IN_PROMPT,
+    )
+    .await
+    {
+        Ok(rows) => Some(
+            rows.into_iter()
+                .map(|briefing| crate::agents::self_knowledge::BriefingLine {
+                    from: crate::briefings::display_name_for(&briefing.from_agent),
+                    severity: briefing.severity.render().to_string(),
+                    summary: briefing.summary,
+                })
+                .collect(),
+        ),
+        Err(error) => {
+            tracing::warn!("Could not load current-goal briefings: {error}");
+            None
+        }
+    }
+}
+
 async fn enhance_model_error(error: ProviderError, provider: &Arc<dyn Provider>) -> ProviderError {
     let ProviderError::RequestFailed(ref msg) = error else {
         return error;
@@ -1393,55 +1433,16 @@ impl Agent {
             Vec::new()
         };
 
-        // Unread briefings from the worker agents. NOT gated on the
-        // orchestrator: the agents that file these (Steward, Watcher) run on
-        // their own schedules whether or not orchestration is enabled, so
-        // gating this would silently mute them on the default profile — which
-        // is exactly the profile this machine runs.
-        //
-        // Capped: the brief rides in every turn's system prompt, so an
-        // unbounded list would grow the prompt without bound. `unacknowledged`
-        // orders by severity first, so the cap drops routine chatter rather
-        // than the thing waiting on a decision.
-        const MAX_BRIEFINGS_IN_PROMPT: i64 = 5;
-        let agent_briefings = match self.config.session_manager.pool_clone().await {
-            Ok(pool) => {
-                let unread = crate::briefings::unacknowledged(&pool, MAX_BRIEFINGS_IN_PROMPT).await;
-
-                // Acknowledge the FYI ones now that they have been put in front
-                // of Henry — otherwise they ride in every subsequent prompt
-                // forever and crowd out newer reports.
-                //
-                // Attention/ActionRequired deliberately survive: those are
-                // waiting on something (usually a human decision on a card),
-                // and dropping one because Henry happened to see it once is how
-                // a pending force-push quietly stops being mentioned. They
-                // clear when the underlying thing resolves — see the resolve
-                // path in `crate::briefings`.
-                let fyi: Vec<String> = unread
-                    .iter()
-                    .filter(|b| b.severity == crate::briefings::Severity::Info)
-                    .map(|b| b.id.clone())
-                    .collect();
-                if !fyi.is_empty() {
-                    let _ = crate::briefings::acknowledge(&pool, &fyi).await;
-                }
-
-                Some(
-                    unread
-                        .into_iter()
-                        .map(|b| crate::agents::self_knowledge::BriefingLine {
-                            from: crate::briefings::display_name_for(&b.from_agent),
-                            severity: b.severity.render().to_string(),
-                            summary: b.summary,
-                        })
-                        .collect(),
-                )
-            }
-            // No pool (tests, degraded boot). `None`, NOT an empty list — the
-            // brief must omit the section rather than tell Henry his agents
-            // have nothing pending on the strength of a read that never ran.
-            Err(_) => None,
+        // Only report briefings linked to this exact active goal/card in the
+        // automatic prompt. The global inbox remains readable on demand, and
+        // this prompt read never acknowledges unrelated Info or safety rows.
+        let active_goal_id = goal_id(&session.extension_data);
+        let agent_briefings = match active_goal_id.as_deref() {
+            None => current_goal_briefing_lines(None, None).await,
+            Some(goal_id) => match self.config.session_manager.pool_clone().await {
+                Ok(pool) => current_goal_briefing_lines(Some(&pool), Some(goal_id)).await,
+                Err(_) => None,
+            },
         };
 
         let prompt_manager = self.prompt_manager.lock().await;
@@ -3667,6 +3668,77 @@ pub fn is_tool_visible_to_model(tool: &Tool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn current_goal_briefings_are_scoped_and_never_autoacknowledged() {
+        use crate::briefings::{
+            file_briefing, try_unacknowledged, NewBriefing, Severity,
+        };
+        use crate::session::spectral_schema::apply_briefings_schema;
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        apply_briefings_schema(&pool).await.unwrap();
+
+        let mut matching = NewBriefing {
+            from_agent: "steward".into(),
+            kind: "destructive_proposal".into(),
+            severity: Severity::ActionRequired,
+            summary: "Current card has a branch deletion proposal; human approval required.".into(),
+            detail: Some("Synthetic test detail".into()),
+            ref_kind: Some("card".into()),
+            ref_id: Some("active-card".into()),
+        };
+        file_briefing(&pool, matching.clone()).await.unwrap();
+
+        // More urgent unrelated items than the automatic prompt's cap must
+        // not crowd out the active card's safety report.
+        for index in 0..6 {
+            let mut unrelated = matching.clone();
+            unrelated.summary = format!("Unrelated report {index}");
+            unrelated.ref_id = Some(format!("other-card-{index}"));
+            file_briefing(&pool, unrelated).await.unwrap();
+        }
+        let mut info = matching;
+        info.kind = "repo_health".into();
+        info.severity = Severity::Info;
+        info.summary = "Unrelated routine report remains unread".into();
+        info.ref_kind = Some("project".into());
+        info.ref_id = Some("other-project".into());
+        file_briefing(&pool, info).await.unwrap();
+
+        let lines = current_goal_briefing_lines(Some(&pool), Some("active-card"))
+            .await
+            .expect("scoped database read succeeds");
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].summary.contains("human approval required"));
+        assert_eq!(lines[0].severity, "action required");
+
+        // No current goal means no automatic bodies from the global inbox.
+        assert!(current_goal_briefing_lines(Some(&pool), None)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let global = try_unacknowledged(&pool, 20).await.unwrap();
+        assert_eq!(global.len(), 8);
+        assert!(global.iter().any(|row| {
+            row.summary == "Unrelated routine report remains unread"
+                && row.acknowledged_at.is_none()
+        }));
+        assert!(global.iter().any(|row| {
+            row.summary.contains("human approval required") && row.acknowledged_at.is_none()
+        }));
+
+        // A failed scoped read is not converted into a successful empty read.
+        assert!(current_goal_briefing_lines(None, Some("active-card"))
+            .await
+            .is_none());
+    }
 
     #[test]
     fn shared_spend_stop_is_not_eligible_for_fast_model_fallback() {

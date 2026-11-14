@@ -459,7 +459,8 @@ pub struct SelfKnowledgeBuilder {
     /// snapshot-stable. Empty → the section is omitted (e.g. tests, or when
     /// orchestration is not active).
     pub dispatchable_workers: Vec<DispatchableWorker>,
-    /// Unread reports from the worker agents (see [`crate::briefings`]).
+    /// Unread reports from the worker agents linked to this active goal/card.
+    /// The global inbox remains available through app_perception on demand.
     /// Pre-computed by the async caller.
     ///
     /// `None` means the briefings could not be read at all (no pool — tests, a
@@ -487,7 +488,7 @@ pub struct SelfKnowledgeBuilder {
     pub declared_extensions: Option<Vec<String>>,
 }
 
-/// One unread briefing, flattened for rendering. Deliberately a display-only
+/// One unread current-goal briefing, flattened for rendering. Deliberately a display-only
 /// struct rather than `briefings::Briefing` — the builder must stay pure, and
 /// the brief has no business carrying ids, timestamps or ref links into every
 /// prompt. Henry gets the headline; the detail is a query away.
@@ -871,7 +872,9 @@ impl SelfKnowledgeBuilder {
         // lose it; those are never cut.
         if let Some(briefings) = &self.agent_briefings {
             if briefings.is_empty() {
-                parts.push(VolatilePart::fixed("Briefings: none unread"));
+                parts.push(VolatilePart::fixed(
+                    "No unread briefing is linked to the active goal. Use app_perception(surface=briefings) to check the global inbox.",
+                ));
             } else {
                 // `reply_parts` fetches at most five unread briefings, so no
                 // overflow line is needed here.
@@ -1031,7 +1034,7 @@ Seeing a briefing is not approving it: destructive work still waits on a human. 
 /// The full live-status guide for unscoped sessions.
 const LIVE_STATUS_GUIDE: &str = "\n## Reading the live status\n\
 A \"# Live Status (this turn)\" section follows this prompt. It is re-read every turn and changes on its own; everything above it is fixed for the session.\n\
-- Briefings: Steward and Watcher post updates to boards and brief you. Surface material alerts or blockers without appending unrelated notices to completed answers. Repeat only when asked, materially changed, or newly blocking. Unread items may be historical; compare timestamps and scope with newer dependency checks before claiming an outage. A dependency check is not a completed scan. Raise urgent new alerts without abandoning the task. Briefings are not approval; destructive work requires human authorization. “None unread” confirms an empty queue; no Briefings line means the queue could not be read.\n\
+- Briefings: the automatic prompt includes only unread reports linked to the active goal/card. Use app_perception(surface=briefings) to inspect the global inbox on demand. A missing current-goal briefing line does not mean the global inbox is empty. Surface only material alerts relevant to the current task without appending unrelated notices to completed answers. Unread items may be historical; compare timestamps and scope with newer dependency checks before claiming an outage. A dependency check is not a completed scan. Briefings are not approval; destructive work requires human authorization.\n\
 - Dispatchable workers: \"available\", \"unavailable (reason)\" or \"engine pending\" is each worker's live availability for the goals you dispatch.\n\
 - Background status: the git-health sweep checks one repo per sweep, and merged-branch and worktree cleanups file as Decision-Inbox approvals; when it is off nothing it produces happens (no repo scans, no cleanup approvals, no repo-health or CI briefings), though its scheduled recipe work is unaffected. A missed Docker/strix preflight is a skip, not a clean scan. The weekly Sunday-night debate runs across your connected chat providers: council_status is the live query, council_report the last digest, council_convene runs one; when it is off, flip it in Settings → Features, and council_status still answers seats and the last report. An \"off (key=false)\" state names the config key that switches it on.\n\
 - \"(status truncated)\" closes the per-turn status when its byte budget cut lines: unread briefings return next turn, and search_memory reaches recalled memories.\n";
@@ -2449,17 +2452,19 @@ mod tests {
         };
 
         // Could not read → the section is omitted entirely. Henry says nothing
-        // about briefings rather than something false.
+        // about current-goal briefings rather than something false.
         let unreadable = base(None);
         assert!(
             !unreadable.contains("Briefings (unread):")
-                && !unreadable.contains("Briefings: none unread"),
+                && !unreadable.contains("No unread briefing is linked"),
             "an unreadable briefing store must omit the section, not render it empty"
         );
 
-        // Read, nothing pending → the section renders and says so.
+        // Read, nothing linked to this goal → it explicitly directs the model
+        // to the global inbox instead of claiming that inbox is empty.
         let empty = base(Some(Vec::new()));
-        assert!(empty.contains("Briefings: none unread"));
+        assert!(empty.contains("No unread briefing is linked to the active goal"));
+        assert!(empty.contains("app_perception(surface=briefings)"));
 
         // Present → each briefing is listed with its reporter and severity.
         let present = base(Some(vec![BriefingLine {
@@ -2470,7 +2475,7 @@ mod tests {
         assert!(present.contains("- Steward [action required] — "));
         assert!(present.contains("awaiting approval"));
         assert!(
-            !present.contains("Briefings: none unread"),
+            !present.contains("No unread briefing is linked"),
             "a populated list must not also claim nothing is unread"
         );
 

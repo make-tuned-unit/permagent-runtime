@@ -213,6 +213,41 @@ pub async fn try_unacknowledged(pool: &Pool<Sqlite>, limit: i64) -> Result<Vec<B
     Ok(rows.into_iter().map(row_to_briefing).collect())
 }
 
+/// Unacknowledged briefings linked to one exact current-task reference.
+///
+/// The global queue remains available through [`try_unacknowledged`] and the
+/// Home/Notifications surfaces. Prompt assembly should use this narrower read
+/// so a report for another card cannot steer an unrelated chat turn. Apply the
+/// reference predicate before `LIMIT`, so unrelated high-severity items cannot
+/// crowd out a matching current-task safety report.
+pub async fn try_unacknowledged_for_ref(
+    pool: &Pool<Sqlite>,
+    ref_kind: &str,
+    ref_id: &str,
+    limit: i64,
+) -> Result<Vec<Briefing>> {
+    let rows = sqlx::query(
+        "SELECT id, from_agent, kind, severity, summary, detail, ref_kind, ref_id,
+                created_at, acknowledged_at
+           FROM agent_briefings
+          WHERE acknowledged_at IS NULL AND ref_kind = ? AND ref_id = ?
+          ORDER BY CASE severity
+                     WHEN 'action_required' THEN 0
+                     WHEN 'attention'       THEN 1
+                     ELSE 2
+                   END,
+                   created_at DESC
+          LIMIT ?",
+    )
+    .bind(ref_kind)
+    .bind(ref_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows.into_iter().map(row_to_briefing).collect())
+}
+
 /// How many briefings are waiting, by severity — cheap enough for a HUD poll.
 pub async fn unacknowledged_count(pool: &Pool<Sqlite>) -> i64 {
     try_unacknowledged_count(pool).await.unwrap_or(0)
@@ -363,6 +398,54 @@ mod tests {
             Severity::ActionRequired,
             "a cap of 1 must keep the most urgent briefing, not the newest"
         );
+    }
+
+    #[tokio::test]
+    async fn scoped_ref_read_filters_before_limit_and_leaves_global_rows_unread() {
+        let pool = pool().await;
+        let mut matching = new("steward", Severity::ActionRequired, "current card approval");
+        matching.kind = "destructive_proposal".into();
+        matching.ref_kind = Some("card".into());
+        matching.ref_id = Some("active-card".into());
+        file_briefing(&pool, matching).await;
+
+        // More urgent unrelated reports than the cap prove filtering happens
+        // in SQL before LIMIT, instead of selecting the global top five first.
+        for index in 0..6 {
+            let mut unrelated = new(
+                "steward",
+                Severity::ActionRequired,
+                &format!("unrelated card {index}"),
+            );
+            unrelated.ref_kind = Some("card".into());
+            unrelated.ref_id = Some(format!("other-card-{index}"));
+            file_briefing(&pool, unrelated).await;
+        }
+        let mut unrelated_info = new("watcher", Severity::Info, "unrelated routine report");
+        unrelated_info.ref_kind = Some("project".into());
+        unrelated_info.ref_id = Some("another-project".into());
+        let info_id = file_briefing(&pool, unrelated_info).await.unwrap();
+
+        let scoped = try_unacknowledged_for_ref(&pool, "card", "active-card", 1)
+            .await
+            .unwrap();
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].summary, "current card approval");
+        assert_eq!(scoped[0].severity, Severity::ActionRequired);
+
+        // A scoped prompt read does not acknowledge or remove unrelated global
+        // reports. The Home/Notifications and on-demand readers still see all.
+        let global = try_unacknowledged(&pool, 20).await.unwrap();
+        assert_eq!(global.len(), 8);
+        assert!(global.iter().any(|briefing| briefing.id == info_id));
+        let info_ack: Option<String> = sqlx::query_scalar(
+            "SELECT acknowledged_at FROM agent_briefings WHERE id = ?",
+        )
+        .bind(info_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(info_ack.is_none(), "unrelated Info must remain unread");
     }
 
     /// `from_stored` is the decode for every severity read out of the

@@ -2013,7 +2013,9 @@ mod tests {
             .volatile_suffix()
             .contains("TERMINAL_LAST_COMMAND: git status"));
         assert!(turn1.volatile_suffix().contains("branch delete proposed"));
-        assert!(turn2.volatile_suffix().contains("Briefings: none unread"));
+        assert!(turn2
+            .volatile_suffix()
+            .contains("No unread briefing is linked to the active goal"));
         assert!(turn1.volatile_suffix().contains("2 job(s) scheduled"));
         assert!(turn2.volatile_suffix().contains("9 job(s) scheduled"));
         // The prose the suffix used to carry is gone from it, not just moved.
