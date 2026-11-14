@@ -151,9 +151,19 @@ fn validate_act_args(action: &str, value: Option<&str>) -> Result<(), String> {
 }
 
 fn parse_browser_ref(value: Option<&serde_json::Value>) -> Option<u32> {
-    value
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|number| u32::try_from(number).ok())
+    let value = value?;
+    if let Some(number) = value.as_u64() {
+        return u32::try_from(number).ok();
+    }
+    // Some provider adapters serialize integer tool arguments as decimal
+    // strings despite the MCP integer schema. Accept only an unsigned ASCII
+    // integer representation; keep signs, fractions, whitespace and overflow
+    // fail-closed so a ref can never be truncated or reinterpreted.
+    let text = value.as_str()?;
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u32>().ok()
 }
 
 /// Render a snapshot as a compact, groundable list the model can read and act on.
@@ -1378,7 +1388,7 @@ mod annotation_tests {
 mod tests {
     use super::{
         append_capped, browser_page_content_result, format_snapshot, guard_fetch_host, guard_webview_url, host_of,
-        is_private_ip, parse_control_plane_port, reject_control_plane_on, validate_act_args,
+        is_private_ip, parse_browser_ref, parse_control_plane_port, reject_control_plane_on, validate_act_args,
         validate_content_length, PageContent, PageSnapshot, SnapshotElement, READ_BYTE_CAP,
     };
     use std::net::IpAddr;
@@ -1549,6 +1559,12 @@ mod tests {
         assert_eq!(parse_browser_ref(Some(&serde_json::json!(u32::MAX))), Some(u32::MAX));
         assert_eq!(parse_browser_ref(Some(&serde_json::json!(u64::MAX))), None);
         assert_eq!(parse_browser_ref(Some(&serde_json::json!(-1))), None);
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!("0"))), Some(0));
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!("0042"))), Some(42));
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!("4294967296"))), None);
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!("-1"))), None);
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!("1.0"))), None);
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!(" 1"))), None);
         assert_eq!(parse_browser_ref(None), None);
     }
 
