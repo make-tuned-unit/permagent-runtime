@@ -150,6 +150,12 @@ fn validate_act_args(action: &str, value: Option<&str>) -> Result<(), String> {
     }
 }
 
+fn parse_browser_ref(value: Option<&serde_json::Value>) -> Option<u32> {
+    value
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|number| u32::try_from(number).ok())
+}
+
 /// Render a snapshot as a compact, groundable list the model can read and act on.
 fn format_snapshot(snap: &PageSnapshot) -> String {
     match snap.status.as_str() {
@@ -197,16 +203,111 @@ fn format_snapshot(snap: &PageSnapshot) -> String {
 
 pub struct BrowserClient {
     info: InitializeResult,
-    snapshot_identities: Mutex<HashMap<String, PageIdentity>>,
+    snapshot_bindings: Mutex<HashMap<String, SnapshotBinding>>,
     requested_pages: Mutex<HashMap<String, BrowserReadExpectation>>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct PageIdentity {
     webview_id: String,
     page_url: String,
     /// The snapshot generation this session's refs belong to (#939).
     generation: String,
+}
+
+#[derive(Default)]
+struct SnapshotBinding {
+    request_generation: u64,
+    identity: Option<PageIdentity>,
+}
+
+fn begin_snapshot_request(
+    bindings: &mut HashMap<String, SnapshotBinding>,
+    session_id: &str,
+) -> u64 {
+    let binding = bindings.entry(session_id.to_string()).or_default();
+    binding.request_generation = binding.request_generation.wrapping_add(1);
+    binding.identity = None;
+    binding.request_generation
+}
+
+fn complete_snapshot_request(
+    bindings: &mut HashMap<String, SnapshotBinding>,
+    session_id: &str,
+    request_generation: u64,
+    identity: Option<PageIdentity>,
+) -> bool {
+    let Some(binding) = bindings.get_mut(session_id) else {
+        return false;
+    };
+    if binding.request_generation != request_generation {
+        return false;
+    }
+    binding.identity = identity;
+    true
+}
+
+fn consume_snapshot_identity(
+    bindings: &mut HashMap<String, SnapshotBinding>,
+    session_id: &str,
+) -> Option<(u64, PageIdentity)> {
+    let binding = bindings.entry(session_id.to_string()).or_default();
+    binding.request_generation = binding.request_generation.wrapping_add(1);
+    binding
+        .identity
+        .take()
+        .map(|identity| (binding.request_generation, identity))
+}
+
+fn page_identity_from_snapshot(snapshot: &PageSnapshot) -> Option<PageIdentity> {
+    let webview_id = snapshot.webview_id.as_ref().filter(|id| !id.is_empty())?;
+    if snapshot.status != "ok"
+        || snapshot.generation.is_empty()
+        || !is_allowed_browser_page_url(&snapshot.url)
+    {
+        return None;
+    }
+    Some(PageIdentity {
+        webview_id: webview_id.clone(),
+        page_url: snapshot.url.clone(),
+        generation: snapshot.generation.clone(),
+    })
+}
+
+fn is_allowed_browser_page_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+fn bridge_http_error(operation: &str, status: reqwest::StatusCode) -> String {
+    if status == reqwest::StatusCode::GATEWAY_TIMEOUT {
+        return format!("Timed out waiting for the browser UI to {operation}.");
+    }
+    if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        return "The Permagent desktop browser is not connected. Open the desktop app and retry."
+            .to_string();
+    }
+    format!("Browser {operation} failed with status {status}.")
+}
+
+fn page_snapshot_error(snapshot: &PageSnapshot) -> Option<String> {
+    match snapshot.status.as_str() {
+        "ok" => None,
+        "no_tab" => Some("No browser tab is currently active in Permagent.".to_string()),
+        "refused_scheme" => Some(
+            "This isn't a web page (file:// or a custom scheme), so it can't be acted on. Only http(s) pages are supported."
+                .to_string(),
+        ),
+        "error" => Some("The browser page could not be read for interactive elements.".to_string()),
+        other => Some(format!("Browser returned an unknown snapshot status: {other}")),
+    }
+}
+
+fn act_result_error(result: &ActResult, action: &str, ref_id: u32) -> Option<String> {
+    if result.ok {
+        return None;
+    }
+    let reason = result.error.as_deref().unwrap_or("unknown error");
+    Some(format!("Couldn't {action} on ref {ref_id}: {reason}"))
 }
 
 /// Accept bare domains ("bbc.com") by assuming https; refuse non-web schemes.
@@ -557,7 +658,7 @@ impl BrowserClient {
             );
         Ok(Self {
             info,
-            snapshot_identities: Mutex::new(HashMap::new()),
+            snapshot_bindings: Mutex::new(HashMap::new()),
             requested_pages: Mutex::new(HashMap::new()),
         })
     }
@@ -794,6 +895,15 @@ impl BrowserClient {
     /// #649: snapshot the interactive elements of the open page as stable refs.
     /// Round-trips through the same loopback bridge as read_browser_content.
     async fn handle_get_page_snapshot(&self, session_id: &str) -> Result<Vec<Content>, String> {
+        // Any uncertain snapshot request invalidates older refs. Its result is
+        // installed only if a newer request for this session did not overtake it.
+        let request_generation = {
+            let mut bindings = self
+                .snapshot_bindings
+                .lock()
+                .map_err(|_| "Browser snapshot identity state is unavailable.".to_string())?;
+            begin_snapshot_request(&mut bindings, session_id)
+        };
         let client = reqwest::Client::new();
         let resp = client
             .post(control_plane_url("/api/browser/snapshot/read"))
@@ -802,35 +912,29 @@ impl BrowserClient {
             .await
             .map_err(|e| format!("Failed to request page snapshot: {e}"))?;
 
-        if resp.status() == reqwest::StatusCode::GATEWAY_TIMEOUT {
-            return Ok(vec![Content::text(
-                "No browser tab is open, or the page didn't respond. Make sure a page is loaded \
-                 in the Permagent browser.",
-            )]);
-        }
         if !resp.status().is_success() {
-            return Err(format!("Snapshot failed with status {}", resp.status()));
+            return Err(bridge_http_error("read the page snapshot", resp.status()));
         }
         let snap: PageSnapshot = resp
             .json()
             .await
             .map_err(|e| format!("Failed to parse snapshot: {e}"))?;
-        let identity = snap.webview_id.as_ref().map(|webview_id| PageIdentity {
-            webview_id: webview_id.clone(),
-            page_url: snap.url.clone(),
-            generation: snap.generation.clone(),
-        });
-        let mut identities = self
-            .snapshot_identities
+        if let Some(error) = page_snapshot_error(&snap) {
+            return Err(error);
+        }
+        let identity = page_identity_from_snapshot(&snap)
+            .ok_or_else(|| "Browser returned an incomplete page snapshot identity.".to_string())?;
+        let mut bindings = self
+            .snapshot_bindings
             .lock()
             .map_err(|_| "Browser snapshot identity state is unavailable.".to_string())?;
-        match identity {
-            Some(identity) if snap.status == "ok" => {
-                identities.insert(session_id.to_string(), identity);
-            }
-            _ => {
-                identities.remove(session_id);
-            }
+        if !complete_snapshot_request(
+            &mut bindings,
+            session_id,
+            request_generation,
+            Some(identity),
+        ) {
+            return Err("A newer browser snapshot request replaced this result. Retry the snapshot.".to_string());
         }
         Ok(vec![Content::text(format_snapshot(&snap))])
     }
@@ -845,17 +949,17 @@ impl BrowserClient {
         session_id: &str,
     ) -> Result<Vec<Content>, String> {
         validate_act_args(action, value)?;
-        let identity = self
-            .snapshot_identities
-            .lock()
-            .map_err(|_| "Browser snapshot identity state is unavailable.".to_string())?
-            .get(session_id)
-            .cloned()
-            .ok_or_else(|| {
+        let (request_generation, identity) = {
+            let mut bindings = self
+                .snapshot_bindings
+                .lock()
+                .map_err(|_| "Browser snapshot identity state is unavailable.".to_string())?;
+            consume_snapshot_identity(&mut bindings, session_id).ok_or_else(|| {
                 "No bound browser snapshot is available for this session. Call \
                  get_page_snapshot again before acting."
                     .to_string()
-            })?;
+            })?
+        };
 
         let client = reqwest::Client::new();
         let resp = client
@@ -873,19 +977,13 @@ impl BrowserClient {
             .await
             .map_err(|e| format!("Failed to reach the browser bridge: {e}"))?;
 
-        if resp.status() == reqwest::StatusCode::GATEWAY_TIMEOUT {
-            return Ok(vec![Content::text(
-                "No browser tab is open, or the page didn't respond. Make sure a page is loaded \
-                 in the Permagent browser.",
-            )]);
-        }
         if resp.status() == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
             return Err(format!(
                 "That act was rejected: action '{action}' with value {value:?}."
             ));
         }
         if !resp.status().is_success() {
-            return Err(format!("Act failed with status {}", resp.status()));
+            return Err(bridge_http_error("act on the page", resp.status()));
         }
 
         let result: ActResult = resp
@@ -893,42 +991,32 @@ impl BrowserClient {
             .await
             .map_err(|e| format!("Failed to parse act result: {e}"))?;
 
+        let returned_identity = result
+            .snapshot
+            .as_ref()
+            .and_then(page_identity_from_snapshot);
         {
-            let mut identities = self
-                .snapshot_identities
+            let mut bindings = self
+                .snapshot_bindings
                 .lock()
                 .map_err(|_| "Browser snapshot identity state is unavailable.".to_string())?;
-            match result.snapshot.as_ref() {
-                Some(snapshot) if result.ok => match &snapshot.webview_id {
-                    Some(webview_id) if snapshot.status == "ok" => {
-                        identities.insert(
-                            session_id.to_string(),
-                            PageIdentity {
-                                webview_id: webview_id.clone(),
-                                page_url: snapshot.url.clone(),
-                                generation: snapshot.generation.clone(),
-                            },
-                        );
-                    }
-                    _ => {
-                        identities.remove(session_id);
-                    }
-                },
-                _ => {
-                    identities.remove(session_id);
-                }
-            }
+            complete_snapshot_request(
+                &mut bindings,
+                session_id,
+                request_generation,
+                returned_identity,
+            );
         }
 
-        let mut out = if result.ok {
-            format!("Done: {action} on ref {ref_id}.")
-        } else {
-            let err = result.error.unwrap_or_else(|| "unknown error".to_string());
-            format!("Couldn't {action} on ref {ref_id}: {err}")
-        };
+        if let Some(error) = act_result_error(&result, action, ref_id) {
+            return Err(error);
+        }
+        let mut out = format!("Done: {action} on ref {ref_id}.");
         if let Some(snap) = &result.snapshot {
             out.push_str("\n\n");
             out.push_str(&format_snapshot(snap));
+        } else {
+            out.push_str(" The browser did not return a fresh snapshot; inspect the page before using another ref.");
         }
         Ok(vec![Content::text(out)])
     }
@@ -1136,10 +1224,7 @@ impl McpClientTrait for BrowserClient {
             },
             "act_on_page" => {
                 let args = arguments.as_ref();
-                let ref_id = args
-                    .and_then(|a| a.get("ref"))
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as u32);
+                let ref_id = parse_browser_ref(args.and_then(|a| a.get("ref")));
                 let action = args
                     .and_then(|a| a.get("action"))
                     .and_then(|v| v.as_str())
@@ -1337,6 +1422,93 @@ mod tests {
             url: "http://127.0.0.1:18765/invoice.pdf".into(),
         }));
         assert!(preserved_error.unwrap_err().contains("Timed out waiting"));
+    }
+
+    #[test]
+    fn snapshot_timeout_and_structured_page_errors_are_tool_errors() {
+        assert!(bridge_http_error(
+            "read the page snapshot",
+            reqwest::StatusCode::GATEWAY_TIMEOUT,
+        )
+        .contains("Timed out"));
+        assert!(bridge_http_error(
+            "act on the page",
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        )
+        .contains("desktop browser is not connected"));
+
+        let snapshot = PageSnapshot {
+            url: String::new(), webview_id: None, elements: Vec::new(),
+            truncated: false, status: "no_tab".into(), generation: String::new(),
+        };
+        assert!(page_snapshot_error(&snapshot).unwrap().contains("No browser tab"));
+    }
+
+    #[test]
+    fn failed_act_result_is_not_reported_as_success() {
+        let failed = ActResult {
+            ok: false,
+            error: Some("target became stale".into()),
+            snapshot: None,
+        };
+        assert_eq!(
+            act_result_error(&failed, "click", 7).as_deref(),
+            Some("Couldn't click on ref 7: target became stale"),
+        );
+        let success = ActResult { ok: true, error: None, snapshot: None };
+        assert!(act_result_error(&success, "click", 7).is_none());
+    }
+
+    #[test]
+    fn browser_ref_parser_rejects_values_that_would_truncate() {
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!(7))), Some(7));
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!(u32::MAX))), Some(u32::MAX));
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!(u64::MAX))), None);
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!(-1))), None);
+        assert_eq!(parse_browser_ref(None), None);
+    }
+
+    #[test]
+    fn stale_action_response_cannot_restore_consumed_snapshot_over_newer_read() {
+        let mut bindings = HashMap::new();
+        bindings.insert("session".into(), SnapshotBinding {
+            request_generation: 1,
+            identity: Some(PageIdentity {
+                webview_id: "old-view".into(),
+                page_url: "https://example.test/old".into(),
+                generation: "old-generation".into(),
+            }),
+        });
+        let (act_generation, consumed) =
+            consume_snapshot_identity(&mut bindings, "session").unwrap();
+        assert_eq!(consumed.webview_id, "old-view");
+
+        let newer_read_generation = begin_snapshot_request(&mut bindings, "session");
+        let new_identity = PageIdentity {
+            webview_id: "new-view".into(),
+            page_url: "https://example.test/new".into(),
+            generation: "new-generation".into(),
+        };
+        assert!(!complete_snapshot_request(
+            &mut bindings,
+            "session",
+            act_generation,
+            Some(PageIdentity {
+                webview_id: "stale-act-view".into(),
+                page_url: "https://example.test/stale".into(),
+                generation: "stale-generation".into(),
+            }),
+        ));
+        assert!(complete_snapshot_request(
+            &mut bindings,
+            "session",
+            newer_read_generation,
+            Some(new_identity.clone()),
+        ));
+        assert_eq!(
+            bindings.get("session").and_then(|binding| binding.identity.as_ref()),
+            Some(&new_identity),
+        );
     }
 
     #[test]
