@@ -1564,8 +1564,17 @@ mod tests {
         assert_eq!(parse_browser_ref(Some(&serde_json::json!("4294967296"))), None);
         assert_eq!(parse_browser_ref(Some(&serde_json::json!("-1"))), None);
         assert_eq!(parse_browser_ref(Some(&serde_json::json!("1.0"))), None);
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!("1e0"))), None);
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!(""))), None);
         assert_eq!(parse_browser_ref(Some(&serde_json::json!(" 1"))), None);
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!("٠"))), None);
         assert_eq!(parse_browser_ref(None), None);
+    }
+
+    #[test]
+    fn browser_ref_parser_accepts_the_provider_string_zero_observed_in_qa() {
+        // The installed provider serialized the snapshot's ref 0 as "0".
+        assert_eq!(parse_browser_ref(Some(&serde_json::json!("0"))), Some(0));
     }
 
     #[test]
