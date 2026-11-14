@@ -129,4 +129,25 @@ describe('chat skill proposal scope', () => {
     expect(useCommandCenter.getState().pendingSkillProposal).toBeNull();
     expect(useCommandCenter.getState().proposals).toHaveLength(0);
   });
+
+  it('keeps the newest response when navigation returns to the same session', async () => {
+    useCommandCenter.setState({ chatSessionId: 'session-a' });
+    let resolveOld!: (value: typeof apiProposal[]) => void;
+    let resolveNew!: (value: typeof apiProposal[]) => void;
+    getSkillProposals
+      .mockReturnValueOnce(new Promise<typeof apiProposal[]>(resolve => { resolveOld = resolve; }))
+      .mockReturnValueOnce(new Promise<typeof apiProposal[]>(resolve => { resolveNew = resolve; }));
+
+    const oldLoad = useCommandCenter.getState().loadProposals();
+    useCommandCenter.setState({ chatSessionId: 'session-b' });
+    const newLoad = useCommandCenter.getState().loadProposals();
+    useCommandCenter.setState({ chatSessionId: 'session-a' });
+    resolveNew([{ ...apiProposal, argumentShapeHash: 'new-response', sourceSessionIds: ['session-a'] }]);
+    await newLoad;
+    resolveOld([{ ...apiProposal, argumentShapeHash: 'stale-response', sourceSessionIds: ['session-a'] }]);
+    await oldLoad;
+
+    expect(useCommandCenter.getState().proposals[0]?.argument_shape_hash).toBe('new-response');
+    expect(useCommandCenter.getState().pendingSkillProposal?.argument_shape_hash).toBe('new-response');
+  });
 });

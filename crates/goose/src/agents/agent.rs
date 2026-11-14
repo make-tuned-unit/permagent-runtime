@@ -204,6 +204,17 @@ const EMPTY_TURN_OUTPUT_CAP_CONTINUATION: &str =
      or tool call. Continue: take the next concrete step with a tool call, and keep your \
      reasoning short.";
 
+/// A new human turn may follow an earlier loop-guard or tool failure. Treat
+/// that message as evidence about its own turn, then reassess the current
+/// request against the tools available now. The active turn's safety and loop
+/// protections remain in force.
+const NEW_USER_TURN_REFRESH: &str =
+    "This is a new user turn. Prior-turn tool errors or loop-guard messages describe only \
+     those earlier attempts; reassess the current request using the tools available now. \
+     Do not claim the earlier problem persists unless it is observed again. Current-turn \
+     safety and loop protections still apply, and do not claim a failure is resolved unless \
+     you verify it.";
+
 /// Whether the model actually replied in one loop iteration. An iteration
 /// that re-sent its call after a transient failure (`retried_same_model`),
 /// moved it to another model (`switched_provider`), compacted history to
@@ -3837,6 +3848,7 @@ impl Agent {
                     session,
                     cancel_token,
                     recognition_retrieval_id,
+                    starts_new_turn,
                 )
                 .await?;
             while let Some(event) = reply_stream.next().await {
@@ -3852,15 +3864,27 @@ impl Agent {
         session: Session,
         cancel_token: Option<CancellationToken>,
         recognition_retrieval_id: Option<String>,
+        starts_new_user_turn: bool,
     ) -> Result<BoxStream<'_, Result<AgentEvent>>> {
         // A new message goes to the model the operator chose: a fallback taken
         // for a transient failure on an earlier reply ends here, whatever is
         // left of its time box. Before the prompt is built, which names the
         // live model.
         let restored_for_new_reply = self.end_transient_failover(&session.id, true).await;
-        let context = self
+        if starts_new_user_turn {
+            self.extend_system_prompt(
+                "new_user_turn_refresh".to_string(),
+                NEW_USER_TURN_REFRESH.to_string(),
+            )
+            .await;
+        }
+        let context_result = self
             .prepare_reply_context(&session.id, conversation, session.working_dir.as_path())
-            .await?;
+            .await;
+        if starts_new_user_turn {
+            self.remove_system_prompt_extension("new_user_turn_refresh").await;
+        }
+        let context = context_result?;
         let ReplyContext {
             mut conversation,
             mut tools,
@@ -8113,6 +8137,27 @@ impl Agent {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn new_user_turn_refresh_applies_only_at_human_turn_boundaries() {
+        use crate::session::SessionType;
+
+        assert!(starts_new_budget_task(SessionType::User, "Please add a note"));
+        assert!(starts_new_budget_task(SessionType::Terminal, "Please add a note"));
+        for session_type in [
+            SessionType::SubAgent,
+            SessionType::Scheduled,
+            SessionType::Hidden,
+            SessionType::Gateway,
+            SessionType::Acp,
+        ] {
+            assert!(!starts_new_budget_task(session_type, "Please add a note"));
+        }
+        assert!(!starts_new_budget_task(SessionType::User, "/compact"));
+        assert!(NEW_USER_TURN_REFRESH.contains("Prior-turn tool errors or loop-guard messages"));
+        assert!(NEW_USER_TURN_REFRESH.contains("Current-turn safety and loop protections still apply"));
+    }
 
     #[test]
     fn after_turn_hold_is_hidden_from_the_user_and_announced_by_a_notice() {

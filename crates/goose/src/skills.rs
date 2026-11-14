@@ -1139,6 +1139,42 @@ mod tests {
             .unwrap()
     }
 
+    #[tokio::test]
+    async fn list_proposals_keeps_global_candidate_and_only_recent_completed_sessions() {
+        let pool = test_pool().await;
+        async fn insert_task(
+            pool: &Pool<Sqlite>,
+            id: &str,
+            session: Option<&str>,
+            status: &str,
+            age: &str,
+        ) {
+            sqlx::query(
+                "INSERT INTO tasks (id, user_id, session_id, description, tool_used, argument_shape_hash, status, completed_at)
+                 VALUES (?, 'default', ?, 'Resolve project issue', 'developer__shell', 'shape-global', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?))",
+            )
+            .bind(id)
+            .bind(session)
+            .bind(status)
+            .bind(age)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+
+        insert_task(&pool, "recent-a", Some("session-a"), "completed", "-1 days").await;
+        insert_task(&pool, "recent-b", Some("session-b"), "completed", "-2 days").await;
+        insert_task(&pool, "failed", Some("session-failed"), "failed", "-1 days").await;
+        insert_task(&pool, "old", Some("session-old"), "completed", "-9 days").await;
+        insert_task(&pool, "null-session", None, "completed", "-1 days").await;
+
+        let proposals = list_proposals(&pool, 2).await.unwrap();
+        assert_eq!(proposals.len(), 1, "global proposal remains available");
+        assert_eq!(proposals[0].argument_shape_hash, "shape-global");
+        assert_eq!(proposals[0].occurrence_count, 3, "recent sessions plus null-session task count globally");
+        assert_eq!(proposals[0].source_session_ids, vec!["session-a", "session-b"]);
+    }
+
     async fn now_iso(pool: &Pool<Sqlite>) -> String {
         sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')")
             .fetch_one(pool)

@@ -411,6 +411,12 @@ impl PrimaryPersona {
              IDs supporting each claim.",
         );
         block.push_str(
+            "\nConversation style: for simple, direct requests, skip narration of obvious plans \
+             and routine tool calls; use tools quietly, then confirm the result briefly. Match \
+             the length the user asks for. Include necessary clarification, safety information, \
+             and material caveats.",
+        );
+        block.push_str(
             "\nKeep ordinary replies to 1–2 short sentences (about 20–40 words) when \
              sufficient; give detail when needed or requested. Lead with the result or next \
              step. Keep requested evidence and material blockers; skip repeated recaps/status \
@@ -1598,6 +1604,14 @@ workers:
             "Must not contain hardcoded 'Henry': {}",
             block
         );
+    }
+
+    #[test]
+    fn primary_persona_encourages_quiet_concise_tool_use() {
+        let block = PrimaryPersona::default().system_prompt_block();
+        assert!(block.contains("skip narration of obvious plans and routine tool calls"));
+        assert!(block.contains("Match the length the user asks for"));
+        assert!(block.contains("Include necessary clarification, safety information"));
     }
 
     #[test]

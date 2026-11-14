@@ -15,6 +15,7 @@ import type { Person, PersonAssociation } from '../components/projects/types';
 import type { BrainMemoryTarget } from '../components/brain/brainMemoryFocus';
 
 let sessionsLoadGeneration = 0;
+let proposalsLoadGeneration = 0;
 
 // --- Types ---
 
@@ -1962,6 +1963,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     set({ pendingSkillProposal: null });
   },
   loadProposals: async () => {
+    const requestGeneration = ++proposalsLoadGeneration;
     const sessionAtStart = get().chatSessionId;
     try {
       const data = await api.getSkillProposals();
@@ -1978,7 +1980,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       // banner belongs only to a session that contributed a source task. Drop
       // stale in-flight responses after navigation so an old session's fetch
       // cannot repaint its banner over a newly opened chat.
-      if (get().chatSessionId !== sessionAtStart) return;
+      if (requestGeneration !== proposalsLoadGeneration || get().chatSessionId !== sessionAtStart) return;
       set({ proposals });
       const currentProposal = sessionAtStart
         ? proposals.find(p => p.source_session_ids?.includes(sessionAtStart)) ?? null
