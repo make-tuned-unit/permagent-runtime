@@ -133,17 +133,23 @@ describe('chat skill proposal scope', () => {
   it('keeps the newest response when navigation returns to the same session', async () => {
     useCommandCenter.setState({ chatSessionId: 'session-a' });
     let resolveOld!: (value: typeof apiProposal[]) => void;
-    let resolveNew!: (value: typeof apiProposal[]) => void;
+    let resolveB!: (value: typeof apiProposal[]) => void;
+    let resolveNewA!: (value: typeof apiProposal[]) => void;
     getSkillProposals
       .mockReturnValueOnce(new Promise<typeof apiProposal[]>(resolve => { resolveOld = resolve; }))
-      .mockReturnValueOnce(new Promise<typeof apiProposal[]>(resolve => { resolveNew = resolve; }));
+      .mockReturnValueOnce(new Promise<typeof apiProposal[]>(resolve => { resolveB = resolve; }))
+      .mockReturnValueOnce(new Promise<typeof apiProposal[]>(resolve => { resolveNewA = resolve; }));
 
     const oldLoad = useCommandCenter.getState().loadProposals();
     useCommandCenter.setState({ chatSessionId: 'session-b' });
-    const newLoad = useCommandCenter.getState().loadProposals();
+    const bLoad = useCommandCenter.getState().loadProposals();
+    resolveB([{ ...apiProposal, argumentShapeHash: 'session-b-response', sourceSessionIds: ['session-b'] }]);
+    await bLoad;
+
     useCommandCenter.setState({ chatSessionId: 'session-a' });
-    resolveNew([{ ...apiProposal, argumentShapeHash: 'new-response', sourceSessionIds: ['session-a'] }]);
-    await newLoad;
+    const newALoad = useCommandCenter.getState().loadProposals();
+    resolveNewA([{ ...apiProposal, argumentShapeHash: 'new-response', sourceSessionIds: ['session-a'] }]);
+    await newALoad;
     resolveOld([{ ...apiProposal, argumentShapeHash: 'stale-response', sourceSessionIds: ['session-a'] }]);
     await oldLoad;
 
