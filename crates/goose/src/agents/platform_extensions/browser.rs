@@ -155,8 +155,8 @@ fn parse_browser_ref(value: Option<&serde_json::Value>) -> Option<u32> {
     if let Some(number) = value.as_u64() {
         return u32::try_from(number).ok();
     }
-    // Some provider adapters serialize integer tool arguments as decimal
-    // strings despite the MCP integer schema. Accept only an unsigned ASCII
+    // Observed tool calls can carry integer refs as decimal strings despite
+    // the MCP integer schema. Accept only an unsigned ASCII
     // integer representation; keep signs, fractions, whitespace and overflow
     // fail-closed so a ref can never be truncated or reinterpreted.
     let text = value.as_str()?;
@@ -1387,10 +1387,15 @@ mod annotation_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        append_capped, browser_page_content_result, format_snapshot, guard_fetch_host, guard_webview_url, host_of,
-        is_private_ip, parse_browser_ref, parse_control_plane_port, reject_control_plane_on, validate_act_args,
-        validate_content_length, PageContent, PageSnapshot, SnapshotElement, READ_BYTE_CAP,
+        act_result_error, act_snapshot_identity, append_capped, begin_snapshot_request,
+        browser_page_content_result, bridge_http_error, complete_snapshot_request,
+        consume_snapshot_identity, format_act_success, format_snapshot, guard_fetch_host,
+        guard_webview_url, host_of, is_private_ip, page_snapshot_error, parse_browser_ref,
+        parse_control_plane_port, reject_control_plane_on, validate_act_args,
+        validate_content_length, ActResult, PageContent, PageIdentity, PageSnapshot,
+        SnapshotBinding, SnapshotElement, READ_BYTE_CAP,
     };
+    use std::collections::HashMap;
     use std::net::IpAddr;
 
     #[test]
