@@ -215,6 +215,19 @@ const NEW_USER_TURN_REFRESH: &str =
      safety and loop protections still apply, and do not claim a failure is resolved unless \
      you verify it.";
 
+fn add_new_user_turn_refresh(
+    mut system_prompt: SystemPromptParts,
+    starts_new_user_turn: bool,
+) -> SystemPromptParts {
+    if starts_new_user_turn {
+        system_prompt = SystemPromptParts::new(
+            system_prompt.stable_prefix().to_string(),
+            format!("{}\n\n{}", system_prompt.volatile_suffix(), NEW_USER_TURN_REFRESH),
+        );
+    }
+    system_prompt
+}
+
 /// Whether the model actually replied in one loop iteration. An iteration
 /// that re-sent its call after a transient failure (`retried_same_model`),
 /// moved it to another model (`switched_provider`), compacted history to
@@ -3871,20 +3884,9 @@ impl Agent {
         // left of its time box. Before the prompt is built, which names the
         // live model.
         let restored_for_new_reply = self.end_transient_failover(&session.id, true).await;
-        if starts_new_user_turn {
-            self.extend_system_prompt(
-                "new_user_turn_refresh".to_string(),
-                NEW_USER_TURN_REFRESH.to_string(),
-            )
-            .await;
-        }
-        let context_result = self
+        let context = self
             .prepare_reply_context(&session.id, conversation, session.working_dir.as_path())
-            .await;
-        if starts_new_user_turn {
-            self.remove_system_prompt_extension("new_user_turn_refresh").await;
-        }
-        let context = context_result?;
+            .await?;
         let ReplyContext {
             mut conversation,
             mut tools,
@@ -3894,6 +3896,7 @@ impl Agent {
             goose_mode,
             initial_messages,
         } = context;
+        system_prompt = add_new_user_turn_refresh(system_prompt, starts_new_user_turn);
         self.reset_retry_attempts().await;
 
         // `system_prompt` above was just built. If a skill proposal was waiting
@@ -8155,8 +8158,15 @@ mod tests {
             assert!(!starts_new_budget_task(session_type, "Please add a note"));
         }
         assert!(!starts_new_budget_task(SessionType::User, "/compact"));
-        assert!(NEW_USER_TURN_REFRESH.contains("Prior-turn tool errors or loop-guard messages"));
-        assert!(NEW_USER_TURN_REFRESH.contains("Current-turn safety and loop protections still apply"));
+        let stable = "stable-prefix".to_string();
+        let prompt = SystemPromptParts::new(stable.clone(), "existing turn context".to_string());
+        let new_turn = add_new_user_turn_refresh(prompt.clone(), true);
+        let internal = add_new_user_turn_refresh(prompt.clone(), false);
+        assert_eq!(new_turn.stable_prefix(), stable);
+        assert!(new_turn.volatile_suffix().contains("Prior-turn tool errors or loop-guard messages"));
+        assert!(new_turn.volatile_suffix().contains("Current-turn safety and loop protections still apply"));
+        assert!(!internal.volatile_suffix().contains(NEW_USER_TURN_REFRESH));
+        assert_eq!(internal, prompt, "internal nudges must not receive the new-turn cue");
     }
 
     #[test]
