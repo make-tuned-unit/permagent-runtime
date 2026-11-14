@@ -50,7 +50,7 @@ struct PageContent {
     navigation_generation: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 struct BrowserReadExpectation {
     webview_id: String,
     navigation_generation: u64,
@@ -64,10 +64,10 @@ fn browser_page_content_result(
     match page.status.as_str() {
         "no_tab" => return Err("No browser tab is currently active in Permagent.".to_string()),
         "error" => return Err(format!("Could not read the browser page: {}", page.content)),
-        "ok" => {}
+        "ok" | "non_html_document" => {}
         other => return Err(format!("Browser returned an unknown page status: {other}")),
     }
-    if let Some(expected) = expected {
+    if let Some(expected) = expected.filter(|_| matches!(page.status.as_str(), "ok" | "non_html_document")) {
         let expected_url = reqwest::Url::parse(&expected.url)
             .map_err(|_| "The last browser navigation URL is invalid.".to_string())?;
         let actual = reqwest::Url::parse(&page.url)
@@ -598,11 +598,16 @@ impl BrowserClient {
             .map_err(|e| format!("Failed to parse page content: {e}"))?;
 
         let result = browser_page_content_result(page, expected.as_ref());
-        if result.is_ok() && expected.is_some() {
-            self.requested_pages
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(session_id);
+        if result.is_ok() {
+            if let Some(expected) = expected.as_ref() {
+                let mut requested_pages = self
+                    .requested_pages
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if requested_pages.get(session_id) == Some(expected) {
+                    requested_pages.remove(session_id);
+                }
+            }
         }
         result
     }
@@ -1310,6 +1315,28 @@ mod tests {
             url: "https://tires.costco.ca/home?bookappointment=aptsactive&lang=en-ca".into(),
         }));
         assert!(redirected.is_ok(), "a validated redirect target is read by final URL/view identity");
+
+        let native_document = browser_page_content_result(PageContent {
+            title: "Invoice".into(), url: "http://127.0.0.1:18765/invoice.pdf".into(),
+            content: "Saved document to /tmp/invoice.pdf".into(),
+            status: "non_html_document".into(), truncated: false,
+            webview_id: Some("view-9".into()), navigation_generation: Some(2),
+        }, Some(&super::BrowserReadExpectation {
+            webview_id: "view-9".into(), navigation_generation: 2,
+            url: "http://127.0.0.1:18765/invoice.pdf".into(),
+        })).unwrap();
+        assert!(format!("{native_document:?}").contains("/tmp/invoice.pdf"));
+
+        let preserved_error = browser_page_content_result(PageContent {
+            title: String::new(), url: String::new(),
+            content: "Timed out waiting for page content".into(),
+            status: "error".into(), truncated: false,
+            webview_id: None, navigation_generation: None,
+        }, Some(&super::BrowserReadExpectation {
+            webview_id: "view-9".into(), navigation_generation: 2,
+            url: "http://127.0.0.1:18765/invoice.pdf".into(),
+        }));
+        assert!(preserved_error.unwrap_err().contains("Timed out waiting"));
     }
 
     #[test]

@@ -152,8 +152,13 @@ fn navigation_ack_matches(result: &BrowserNavigationResult, expected_url: &str) 
 }
 
 fn content_matches_expectation(page: &PageContent, expected: &BrowserReadExpectation) -> bool {
-    page.status == "ok"
-        && page.webview_id.as_deref() == Some(expected.webview_id.as_str())
+    // Preserve extraction failures verbatim. Only successful content can be
+    // rejected as stale; replacing an actual error with a generic navigation
+    // mismatch would hide the reason (including native document capture).
+    if !matches!(page.status.as_str(), "ok" | "non_html_document") {
+        return true;
+    }
+    page.webview_id.as_deref() == Some(expected.webview_id.as_str())
         && page.navigation_generation == Some(expected.navigation_generation)
         && page.url == expected.url
 }
@@ -187,8 +192,9 @@ pub fn is_allowed_web_url(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
 }
 
-/// Status distinguishes three failure modes for agent reasoning:
-/// - "ok": content extracted successfully
+/// Status distinguishes extracted content from failure modes for agent reasoning:
+/// - "ok": HTML content extracted successfully
+/// - "non_html_document": native document viewer; frontend captured the file
 /// - "no_tab": no browser tab is open
 /// - "error": tab exists but extraction failed (blank page, JS error, etc.)
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -230,8 +236,9 @@ fn default_status() -> String {
 /// agent), the loopback assumption breaks — add Bearer token auth alongside.
 async fn read_content(
     State(state): State<Arc<AppState>>,
-    Json(req): Json<ReadContentRequest>,
+    req: Option<Json<ReadContentRequest>>,
 ) -> Result<Json<PageContent>, StatusCode> {
+    let req = req.map(|Json(req)| req).unwrap_or_default();
     // A daemon can be running for a phone session while the desktop is closed.
     // Do not wait for a request that no browser UI can answer.
     browser_ui_attached(permagent::events::has_listeners())?;
@@ -386,6 +393,32 @@ mod navigation_result_tests {
         assert!(!content_matches_expectation(
             &PageContent { url: "https://old.test/".into(), ..page }, &expected
         ));
+
+        let document = PageContent {
+            title: "Document viewer".into(),
+            url: expected.url.clone(),
+            content: "Saved document to /tmp/document.pdf".into(),
+            status: "non_html_document".into(),
+            truncated: false,
+            webview_id: Some(expected.webview_id.clone()),
+            navigation_generation: Some(expected.navigation_generation),
+        };
+        assert!(content_matches_expectation(&document, &expected));
+        assert!(!content_matches_expectation(
+            &PageContent { webview_id: Some("other-view".into()), ..document.clone() },
+            &expected
+        ));
+
+        let extraction_error = PageContent {
+            title: String::new(),
+            url: String::new(),
+            content: "Timed out waiting for page content".into(),
+            status: "error".into(),
+            truncated: false,
+            webview_id: None,
+            navigation_generation: None,
+        };
+        assert!(content_matches_expectation(&extraction_error, &expected));
     }
 
     #[test]
