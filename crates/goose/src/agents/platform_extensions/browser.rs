@@ -207,7 +207,7 @@ pub struct BrowserClient {
     requested_pages: Mutex<HashMap<String, BrowserReadExpectation>>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct PageIdentity {
     webview_id: String,
     page_url: String,
@@ -272,6 +272,34 @@ fn page_identity_from_snapshot(snapshot: &PageSnapshot) -> Option<PageIdentity> 
         page_url: snapshot.url.clone(),
         generation: snapshot.generation.clone(),
     })
+}
+
+fn act_snapshot_identity(result: &ActResult) -> Option<PageIdentity> {
+    if !result.ok {
+        return None;
+    }
+    result
+        .snapshot
+        .as_ref()
+        .and_then(page_identity_from_snapshot)
+}
+
+fn format_act_success(
+    action: &str,
+    ref_id: u32,
+    snapshot: Option<&PageSnapshot>,
+    snapshot_binding_current: bool,
+) -> String {
+    let mut out = format!("Done: {action} on ref {ref_id}.");
+    if !snapshot_binding_current {
+        out.push_str(" The action completed, but a newer browser request replaced its snapshot. Call get_page_snapshot before acting again.");
+    } else if let Some(snap) = snapshot {
+        out.push_str("\n\n");
+        out.push_str(&format_snapshot(snap));
+    } else {
+        out.push_str(" The browser did not return a fresh snapshot; inspect the page before using another ref.");
+    }
+    out
 }
 
 fn is_allowed_browser_page_url(url: &str) -> bool {
@@ -991,11 +1019,10 @@ impl BrowserClient {
             .await
             .map_err(|e| format!("Failed to parse act result: {e}"))?;
 
-        let returned_identity = result
-            .snapshot
-            .as_ref()
-            .and_then(page_identity_from_snapshot);
-        {
+        let act_error = act_result_error(&result, action, ref_id);
+        let returned_identity = act_snapshot_identity(&result);
+        let has_valid_snapshot = returned_identity.is_some();
+        let snapshot_binding_current = {
             let mut bindings = self
                 .snapshot_bindings
                 .lock()
@@ -1006,19 +1033,21 @@ impl BrowserClient {
                 request_generation,
                 returned_identity,
             );
-        }
+        };
 
-        if let Some(error) = act_result_error(&result, action, ref_id) {
+        if let Some(error) = act_error {
             return Err(error);
         }
-        let mut out = format!("Done: {action} on ref {ref_id}.");
-        if let Some(snap) = &result.snapshot {
-            out.push_str("\n\n");
-            out.push_str(&format_snapshot(snap));
-        } else {
-            out.push_str(" The browser did not return a fresh snapshot; inspect the page before using another ref.");
-        }
-        Ok(vec![Content::text(out)])
+        Ok(vec![Content::text(format_act_success(
+            action,
+            ref_id,
+            if has_valid_snapshot {
+                result.snapshot.as_ref()
+            } else {
+                None
+            },
+            snapshot_binding_current,
+        ))])
     }
 
     pub(crate) fn get_tools() -> Vec<Tool> {
@@ -1455,8 +1484,63 @@ mod tests {
             act_result_error(&failed, "click", 7).as_deref(),
             Some("Couldn't click on ref 7: target became stale"),
         );
+        let failed_with_snapshot = ActResult {
+            snapshot: Some(PageSnapshot {
+                url: "https://example.test/failed".into(),
+                webview_id: Some("view".into()),
+                elements: Vec::new(),
+                truncated: false,
+                status: "ok".into(),
+                generation: "failed-generation".into(),
+            }),
+            ..failed.clone()
+        };
+        assert!(act_snapshot_identity(&failed_with_snapshot).is_none());
+        let mut bindings = HashMap::from([(
+            "session".to_string(),
+            SnapshotBinding {
+                request_generation: 1,
+                identity: Some(PageIdentity {
+                    webview_id: "view".into(),
+                    page_url: "https://example.test/old".into(),
+                    generation: "old-generation".into(),
+                }),
+            },
+        )]);
+        let (generation, _) = consume_snapshot_identity(&mut bindings, "session").unwrap();
+        assert!(complete_snapshot_request(
+            &mut bindings,
+            "session",
+            generation,
+            act_snapshot_identity(&failed_with_snapshot),
+        ));
+        assert!(bindings["session"].identity.is_none());
         let success = ActResult { ok: true, error: None, snapshot: None };
         assert!(act_result_error(&success, "click", 7).is_none());
+    }
+
+    #[test]
+    fn superseded_action_does_not_return_stale_snapshot_refs() {
+        let stale_snapshot = PageSnapshot {
+            url: "https://example.test/old".into(),
+            webview_id: Some("old-view".into()),
+            elements: vec![SnapshotElement {
+                ref_id: 7,
+                role: "button".into(),
+                name: "Old action".into(),
+                tag: "button".into(),
+                value: None,
+            }],
+            truncated: false,
+            status: "ok".into(),
+            generation: "old-generation".into(),
+        };
+        let output = format_act_success("click", 7, Some(&stale_snapshot), false);
+        assert!(output.starts_with("Done: click on ref 7."));
+        assert!(output.contains("newer browser request replaced its snapshot"));
+        assert!(output.contains("get_page_snapshot"));
+        assert!(!output.contains("Old action"));
+        assert!(!output.contains("old-generation"));
     }
 
     #[test]
