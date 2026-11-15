@@ -2174,7 +2174,7 @@ async fn set_action_status(
     reject_pointless_archive(&action, &body.status)?;
 
     if (body.status == growth_store::STATUS_DONE || target.is_some())
-        && !can_start_measurement(&action, &cached(&project))
+        && !has_current_implementation_admission(&cached(&project), &action)
     {
         return Err((StatusCode::CONFLICT,
             "Only an admitted implementation can register a success metric. Evidence reviews do not predict a traffic change.".to_string()).into());
@@ -4027,6 +4027,8 @@ mod tests {
 
         action.verified_at = Some("2026-08-11T14:00:00Z".into());
         assert!(can_start_measurement(&action, &ActionsCache::default()));
+        assert!(!has_current_implementation_admission(&admitted, &action),
+            "historical read-only recheck eligibility does not permit metric or status writes");
     }
 
     /// Once the baseline is frozen the claim is fixed. Editing it afterwards
