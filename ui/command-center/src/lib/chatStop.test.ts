@@ -37,6 +37,11 @@ vi.mock('./api', () => ({
 
 // Imported AFTER the mock is registered (vi.mock is hoisted above imports).
 import { useCommandCenter } from './store';
+const storeActions = {
+  loadSessionMessages: useCommandCenter.getState().loadSessionMessages,
+  loadProposals: useCommandCenter.getState().loadProposals,
+  loadSkills: useCommandCenter.getState().loadSkills,
+};
 
 function tokenState(): TokenState {
   return {
@@ -57,6 +62,9 @@ beforeEach(() => {
     _explicitStopAttempt: null,
     chatSessionId: null,
     chatMessages: [],
+    loadSessionMessages: storeActions.loadSessionMessages,
+    loadProposals: storeActions.loadProposals,
+    loadSkills: storeActions.loadSkills,
   });
 });
 
