@@ -3417,7 +3417,7 @@ fn build_cli_command(
             "External worker binary `{bin}` was not found in Permagent's configured search paths: {error}"
         )
     })?;
-    let augmented_path = SearchPaths::builder().with_npm().path().map_err(|error| {
+    let augmented_path = search_paths.path().map_err(|error| {
         format!("Could not construct the external worker PATH for `{bin}`: {error}")
     })?;
 
