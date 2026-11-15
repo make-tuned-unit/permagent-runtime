@@ -1141,7 +1141,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             )}
             {(state === 'paused' || state === 'stop-unconfirmed') && (
               <>
-                {!stopRequested && (
+                {!stopRequested && !draftPersistenceError && (
                   <Button colors={colors} onClick={() => { void resume(); }} flashSuccess={false} style={btnVars('primary')}>
                     {state === 'stop-unconfirmed' ? 'Confirm shutdown & resume' : 'Resume recording'}
                   </Button>

@@ -875,6 +875,30 @@ describe('both sides', () => {
     await run(() => r.h.stop());
   });
 
+  it('keeps microphone transcription in memory when the recovery write fails, then allows Stop & save', async () => {
+    const r = mount();
+    await run(() => r.h.start(PROJECT_A));
+    micTexts = ['words retained after quota failure'];
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota exceeded', 'QuotaExceededError');
+    });
+
+    try {
+      speak(MEETING_CHUNK_SECONDS);
+      await settle();
+      expect(transcribeAudio).toHaveBeenCalledTimes(1);
+      expect(r.h.liveTranscript).toBe('**You (microphone):** words retained after quota failure');
+      expect(r.h.state).toBe('paused');
+      expect(readDrafts()[0]?.captureInFlightSources?.mic).toBe(true);
+
+      await run(() => r.h.stop());
+      expect(noteBody()).toContain('words retained after quota failure');
+    } finally {
+      setItem.mockRestore();
+      r.unmount();
+    }
+  });
+
   it('stops before consuming a system WAV when quota blocks the durable gap and preserves the prior draft', async () => {
     const r = mount();
     act(() => r.h.setSystemAudio(true));
@@ -886,19 +910,23 @@ describe('both sides', () => {
       throw new DOMException('quota exceeded', 'QuotaExceededError');
     });
 
-    act(() => emit('system_audio_chunk', '/tmp/sysaudio_quota.wav'));
-    await settle();
+    try {
+      act(() => emit('system_audio_chunk', '/tmp/sysaudio_quota.wav'));
+      await settle();
 
-    expect(invokeLog).toContain('stop_system_audio');
-    expect(invokeLog).not.toContain('read_audio_chunk');
-    expect(r.h.state).toBe('error');
-    expect(r.h.draftPersistenceError).toMatch(/recovery draft could not be updated/);
-    const persisted = readDrafts()[0];
-    expect(persisted.recordingId).toBe(before.recordingId);
-    expect(persisted.userNotes).toBe('manually recorded decision');
-    expect(composeRecoveryDraftBody(persisted)).toContain('system audio capture was active');
-    setItem.mockRestore();
-    r.unmount();
+      expect(invokeLog).toContain('stop_system_audio');
+      expect(invokeLog).not.toContain('read_audio_chunk');
+      expect(r.h.state).toBe('paused');
+      expect(r.h.draftPersistenceError).toMatch(/recovery draft could not be updated/);
+      expect(await run(() => r.h.resume())).toBe(false);
+      const persisted = readDrafts()[0];
+      expect(persisted.recordingId).toBe(before.recordingId);
+      expect(persisted.userNotes).toBe('manually recorded decision');
+      expect(composeRecoveryDraftBody(persisted)).toContain('system audio capture was active');
+    } finally {
+      setItem.mockRestore();
+      r.unmount();
+    }
   });
 
   it('interleaves the far side as "Others", including the chunk flushed at stop', async () => {
@@ -1185,13 +1213,16 @@ describe('save failure, retry and races', () => {
     const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new DOMException('quota exceeded', 'QuotaExceededError');
     });
-    act(() => r.h.setUserNotes('remember the renewal date'));
-    await act(async () => { vi.advanceTimersByTime(NOTES_STASH_DEBOUNCE_MS); });
-    expect(r.h.draftPersistenceError).toMatch(/still in memory/);
-    expect(r.h.state).toBe('recording');
-    setItem.mockRestore();
-    r.unmount();
-    vi.useRealTimers();
+    try {
+      act(() => r.h.setUserNotes('remember the renewal date'));
+      await act(async () => { vi.advanceTimersByTime(NOTES_STASH_DEBOUNCE_MS); });
+      expect(r.h.draftPersistenceError).toMatch(/still in memory/);
+      expect(r.h.state).toBe('recording');
+    } finally {
+      setItem.mockRestore();
+      r.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it('preserves exact in-memory words after quota plus daemon failure and blocks a new start', async () => {
@@ -1203,21 +1234,25 @@ describe('save failure, retry and races', () => {
     });
     createProjectNote.mockRejectedValueOnce(new Error('offline'));
 
-    await run(() => r.h.stop());
-    const frozen = r.h.unsavedRecovery;
-    expect(frozen?.body).toContain('the exact words that must survive');
-    expect(r.h.draftPersistenceError).toMatch(/still in memory/);
-    const openedTracks = tracks.length;
+    try {
+      await run(() => r.h.stop());
+      const frozen = r.h.unsavedRecovery;
+      expect(frozen?.body).toContain('the exact words that must survive');
+      expect(r.h.draftPersistenceError).toMatch(/still in memory/);
+      const openedTracks = tracks.length;
 
-    await run(() => r.h.start(PROJECT_B));
-    expect(tracks).toHaveLength(openedTracks);
-    expect(r.h.unsavedRecovery).toEqual(frozen);
-    expect(r.h.error).toMatch(/Retry the save, download its transcript/);
+      await run(() => r.h.start(PROJECT_B));
+      expect(tracks).toHaveLength(openedTracks);
+      expect(r.h.unsavedRecovery).toEqual(frozen);
+      expect(r.h.error).toMatch(/Retry the save, download its transcript/);
 
-    setItem.mockRestore();
-    await run(() => r.h.retrySave());
-    expect(createProjectNote.mock.calls[createProjectNote.mock.calls.length - 1]?.[1].body).toBe(frozen?.body);
-    r.unmount();
+      setItem.mockRestore();
+      await run(() => r.h.retrySave());
+      expect(createProjectNote.mock.calls[createProjectNote.mock.calls.length - 1]?.[1].body).toBe(frozen?.body);
+    } finally {
+      setItem.mockRestore();
+      r.unmount();
+    }
   });
 
   it('blocks a new start after a failed save and keeps the stranded transcript available', async () => {

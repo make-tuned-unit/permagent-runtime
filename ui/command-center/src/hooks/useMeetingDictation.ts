@@ -387,6 +387,9 @@ function transcriptionError(e: unknown, source: string): string {
 export interface FarSideStash {
   recordingId: number;
   parts: string[];
+  /** Slots whose durable recovery marker is reserved but whose transcription
+   *  is still pending. They stay hidden from the live preview. */
+  pending?: Set<number>;
   /** Chunk paths already taken. A path arrives as an event AND, from newer
    *  natives, in the list `stop_system_audio` returns; each is used once. */
   seen?: Set<string>;
@@ -544,6 +547,7 @@ export function useMeetingDictation() {
   const bufferedRef = useRef(0);
   const rateRef = useRef(16000);
   const partsRef = useRef<string[]>([]);
+  const pendingMicSlotsRef = useRef<Set<number>>(new Set());
   const queueRef = useRef<Promise<void>>(Promise.resolve());
   const startedAtRef = useRef<Date>(new Date());
   const timerRef = useRef<ReturnType<typeof setInterval>>();
@@ -594,8 +598,11 @@ export function useMeetingDictation() {
         projectId: t.projectId,
         projectName: t.projectName,
         startedAt,
-        parts: partsRef.current,
-        farParts: liveFarParts(),
+        parts: partsRef.current.map((part, index) => pendingMicSlotsRef.current.has(index) ? GAP_MARKER : part),
+        farParts: liveFarParts().map((part, index) => {
+          const stash = farStashRef.current;
+          return stash.recordingId === recordingIdRef.current && stash.pending?.has(index) ? GAP_MARKER : part;
+        }),
         userNotes: userNotesRef.current,
         recordingId: meetingIdRef.current,
         captureInFlightSources: { ...captureInFlightRef.current },
@@ -672,7 +679,7 @@ export function useMeetingDictation() {
     }
     const stash = opts.resume && farStashRef.current.recordingId === recordingId
       ? farStashRef.current
-      : { recordingId, parts: [], seen: new Set<string>() };
+      : { recordingId, parts: [], pending: new Set<number>(), seen: new Set<string>() };
     farStashRef.current = stash;
     const generation = ++farCaptureGenerationRef.current;
     if (!opts.resume) farQueueRef.current = Promise.resolve();
@@ -688,11 +695,18 @@ export function useMeetingDictation() {
       if (stash.seen!.has(path)) return;
       stash.seen!.add(path);
       const slot = stash.parts.length;
-      stash.parts.push(GAP_MARKER);
+      stash.parts.push('');
+      stash.pending!.add(slot);
       setTranscriptRevision(n => n + 1);
       // Persist a gap before read_audio_chunk deletes the only WAV. If the
       // write fails, leave this path unread and stop capture fail-closed.
       if (!stashDraft()) {
+        // This segment is now known to be unavailable in the live recording,
+        // even though the older durable draft can only retain active-source
+        // recovery truth. Preserve the explicit gap if the user saves memory.
+        stash.parts[slot] = GAP_MARKER;
+        stash.pending!.delete(slot);
+        setTranscriptRevision(n => n + 1);
         draftWriteFailureRef.current();
         return;
       }
@@ -709,11 +723,13 @@ export function useMeetingDictation() {
           const { text } = await api.transcribeAudio(blob);
           if (!isCurrent()) return;
           stash.parts[slot] = text;
+          stash.pending!.delete(slot);
           setTranscriptRevision(n => n + 1);
           if (text.trim().length > 0) setFarChunksHeard(n => n + 1);
         } catch (e) {
           if (!isCurrent()) return;
           stash.parts[slot] = GAP_MARKER;
+          stash.pending!.delete(slot);
           setTranscriptRevision(n => n + 1);
           setFailedChunks(n => n + 1);
           setError(transcriptionError(e, 'system audio'));
@@ -869,8 +885,11 @@ export function useMeetingDictation() {
     const message = 'Recording stopped because its recovery draft could not be updated on this device. The last saved draft is kept; free storage before recording again.';
     setDraftPersistenceError(message);
     setError(message);
-    stateRef.current = 'error';
-    setState('error');
+    // Capture has stopped, but keep Stop & save available so the user can
+    // explicitly preserve transcript text already held in memory. Resume is
+    // separately blocked while draft writes are failing.
+    stateRef.current = 'paused';
+    setState('paused');
     startingRef.current = false;
   };
 
@@ -962,10 +981,10 @@ export function useMeetingDictation() {
     const parts = partsRef.current;
     const isCurrent = () => recordingIdRef.current === recordingId && partsRef.current === parts;
     const slot = parts.length;
-    parts.push(GAP_MARKER); // durable missing truth until transcription replaces it
+    parts.push(''); // hidden from preview while the durable draft carries a gap
+    pendingMicSlotsRef.current.add(slot);
     if (!stashDraft()) {
       draftWriteFailureRef.current();
-      return;
     }
 
     if (recordingIdRef.current === recordingId) setPendingTranscriptions(n => n + 1);
@@ -976,11 +995,13 @@ export function useMeetingDictation() {
         const { text } = await api.transcribeAudio(new Blob([wav], { type: 'audio/wav' }));
         if (!isCurrent()) return;
         parts[slot] = text;
+        pendingMicSlotsRef.current.delete(slot);
         setTranscriptRevision(n => n + 1);
         if (text.trim().length > 0) setNearChunksHeard(n => n + 1);
       } catch (e) {
         if (!isCurrent()) return;
         parts[slot] = GAP_MARKER;
+        pendingMicSlotsRef.current.delete(slot);
         setTranscriptRevision(n => n + 1);
         setFailedChunks(n => n + 1);
         setError(transcriptionError(e, 'microphone'));
@@ -1055,6 +1076,7 @@ export function useMeetingDictation() {
     setPendingTranscriptions(0);
     setTranscriptRevision(0);
     partsRef.current = [];
+    pendingMicSlotsRef.current = new Set<number>();
     queueRef.current = Promise.resolve();
     setNearChunksHeard(0);
     setFarChunksHeard(0);
@@ -1371,6 +1393,7 @@ export function useMeetingDictation() {
   /** Resume the selected channels as a new capture segment within the same
    *  durable recording identity and draft. */
   const resume = useCallback(async (): Promise<boolean> => {
+    if (draftWriteFailedRef.current) return false;
     if ((stateRef.current !== 'paused' && stateRef.current !== 'stop-unconfirmed') || !targetRef.current || resumingRef.current
       || stoppingRef.current || savingRef.current || pausePromiseRef.current || stopRequestedRef.current) return false;
     const needsStopConfirmation = stateRef.current === 'stop-unconfirmed';
@@ -1697,13 +1720,13 @@ export function useMeetingDictation() {
       // A second idempotent stop is intentional when finishing from paused:
       // it proves the native helper is no longer capturing after a prior
       // pause-stop reported an error.
-      const farStopError = await stopSystemAudio();
+      // A failed pre-read draft write means returned WAVs must remain unread.
+      const farStopError = await stopSystemAudio(!draftWriteFailedRef.current);
       if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration) return null;
       await queueRef.current;      // mic chunks transcribed (or gap-marked)
       if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration) return null;
       await farQueueRef.current;   // far-side chunks likewise
       if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration) return null;
-      if (draftWriteFailedRef.current) return null;
       if (farStopError) {
         if (!stopFailureGapRecordedRef.current) {
           farStashRef.current.parts.push(GAP_MARKER);
@@ -1745,7 +1768,6 @@ export function useMeetingDictation() {
         if (!stashDraft()) draftWriteFailureRef.current();
       } else if (!stashDraft({ title, body: composed })) {
         draftWriteFailureRef.current();
-        return null;
       }
       unsavedRef.current = { title, body: composed, recordingId: noteRecordingId };
       if (farStopError && nativeStopUnresolvedRef.current) {
