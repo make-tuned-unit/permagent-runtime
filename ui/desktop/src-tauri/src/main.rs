@@ -369,7 +369,7 @@ fn main() {
         })
         .manage(terminal::PtySessions::new())
         .manage(browser::BrowserSessions::new())
-        .manage(system_audio::SystemAudioState::default())
+        .manage(system_audio::SystemAudioState::new())
         .invoke_handler(tauri::generate_handler![
             terminal::spawn_pty_session,
             terminal::write_to_pty,
@@ -383,6 +383,7 @@ fn main() {
             system_audio::system_audio_available,
             system_audio::list_system_audio_apps,
             system_audio::read_audio_chunk,
+            system_audio::discard_system_audio_chunks,
             browser::reparent_browser,
             browser::navigate_browser,
             browser::update_browser_bounds,

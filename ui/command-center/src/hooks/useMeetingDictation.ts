@@ -32,6 +32,7 @@ import {
   listSystemAudioApps,
   listenSystemAudio,
   type SystemAudioApp,
+  discardSystemAudioChunks,
   readSystemAudioChunk,
   startSystemAudioCapture,
   stopSystemAudioCapture,
@@ -741,6 +742,16 @@ export function useMeetingDictation() {
         draftWriteFailureRef.current();
         return 'The system-audio capture could not start because its recovery state could not be saved.';
       }
+      const priorUnreadPaths = priorStop.receipt?.unreadPaths ?? [];
+      if (opts.resume) {
+        // Pause may have stopped the helper while its last registered tail is
+        // still queued for this same meeting. Feed it through the existing
+        // deduplicating intake instead of deleting another in-flight read.
+        priorUnreadPaths.forEach(intake);
+      } else if (priorUnreadPaths.length > 0) {
+        // A fresh recording cannot inherit audio from a previous WebView.
+        await discardSystemAudioChunks(priorUnreadPaths);
+      }
 
       const off = await listenSystemAudio(intake, payload => {
         // "permission" is the user's to resolve and must say so plainly;
@@ -817,6 +828,9 @@ export function useMeetingDictation() {
       try {
         const { receipt, error } = await stopNativeCapture();
         if (error) { failure = error; shutdownConfirmed = false; }
+        if (!takeTail && receipt?.shutdownConfirmed && receipt.unreadPaths?.length) {
+          await discardSystemAudioChunks(receipt.unreadPaths);
+        }
         // Let the flushed chunk's event dispatch before the listeners go.
         await new Promise(resolve => setTimeout(resolve, 0));
         if (takeTail && intake && receipt?.unreadPaths) receipt.unreadPaths.forEach(intake);
@@ -1308,7 +1322,13 @@ export function useMeetingDictation() {
         const farError = await stopFar;
         if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
           || stateRef.current !== 'pausing') return false;
-        if (farError) setSystemAudioError(`Could not confirm system audio shutdown while pausing: ${farError}`);
+        if (farError) {
+          if (activeSources?.system && farStashRef.current.recordingId === recordingId) {
+            farStashRef.current.parts.push(GAP_MARKER);
+            setFailedChunks(n => n + 1);
+          }
+          setSystemAudioError(`Could not confirm system audio shutdown while pausing: ${farError}`);
+        }
         if (!nativeStopUnresolvedRef.current) farCaptureGenerationRef.current += 1;
         captureInFlightRef.current = {
           mic: false,

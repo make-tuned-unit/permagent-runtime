@@ -16,8 +16,8 @@
 //! it to `/api/dictation/transcribe` while the meeting is still running, rather
 //! than transcribing an hour of audio after the fact.
 
-use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, Read};
+use std::collections::{BTreeSet, HashMap};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -28,6 +28,8 @@ use tauri::{AppHandle, Emitter, Manager};
 mod lifecycle;
 
 const SCOPED_AUDIO_PROTOCOL: &[u8] = b"PERMAGENT_AUDIOCAP_SCOPED_SOURCE_V1";
+const CAPTURE_OWNER_FILE: &str = ".permagent-capture-owner";
+const CAPTURE_OWNER_PREFIX: &str = "PERMAGENT_AUDIOCAP_OWNER_V1";
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -148,7 +150,297 @@ pub struct SystemAudioState {
     capture: Mutex<Option<CaptureProcess>>,
     // Separate lock: stop holds capture while joining readers, which register paths here.
     chunks: Arc<Mutex<BTreeSet<PathBuf>>>,
+    // Lock files stay open after helper shutdown while unread WAVs still belong
+    // to this process. A second app process therefore cannot reap live chunks.
+    owners: Mutex<HashMap<PathBuf, CaptureDirectoryLease>>,
 }
+
+struct CaptureDirectoryLease {
+    directory: PathBuf,
+    #[cfg(unix)]
+    directory_fd: std::fs::File,
+    #[cfg(unix)]
+    lock_fd: std::fs::File,
+}
+
+impl SystemAudioState {
+    /// Reap only stale directories created by the lock-aware protocol. Legacy
+    /// and unknown directories have no marker and are deliberately untouched.
+    pub fn new() -> Self {
+        cleanup_stale_capture_directories();
+        Self::default()
+    }
+}
+
+#[cfg(unix)]
+mod capture_ownership {
+    use super::{valid_chunk_name, CaptureDirectoryLease, CAPTURE_OWNER_FILE, CAPTURE_OWNER_PREFIX};
+    use std::ffi::CString;
+    use std::fs::{self, File, OpenOptions};
+    use std::io::{Read, Write};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::io::Seek;
+    use std::path::{Path, PathBuf};
+
+    fn expected_marker() -> String {
+        format!("{CAPTURE_OWNER_PREFIX}\nuid={}\n", unsafe { libc::geteuid() })
+    }
+
+    fn open_directory(path: &Path) -> std::io::Result<File> {
+        let mut options = OpenOptions::new();
+        options.read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        options.open(path)
+    }
+
+    fn openat_file(directory: &File, name: &str, flags: i32, mode: u32) -> std::io::Result<File> {
+        let name = CString::new(name).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        let fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags, mode as libc::mode_t) };
+        if fd < 0 { return Err(std::io::Error::last_os_error()); }
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+
+    fn private_owned(metadata: &fs::Metadata) -> bool {
+        metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0
+    }
+
+    fn owned_by_current_user(metadata: &fs::Metadata) -> bool {
+        metadata.uid() == unsafe { libc::geteuid() }
+    }
+
+    fn same_directory(path: &Path, opened: &File) -> bool {
+        let Ok(path_meta) = fs::symlink_metadata(path) else { return false; };
+        let Ok(open_meta) = opened.metadata() else { return false; };
+        path_meta.is_dir()
+            && !path_meta.file_type().is_symlink()
+            && path_meta.dev() == open_meta.dev()
+            && path_meta.ino() == open_meta.ino()
+    }
+
+    fn unlink_at(directory: &File, name: &str, flags: i32) -> std::io::Result<()> {
+        let name = CString::new(name).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        let result = unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), flags) };
+        if result == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    }
+
+    fn marker_matches(file: &mut File) -> bool {
+        let Ok(meta) = file.metadata() else { return false; };
+        if !meta.is_file() || !private_owned(&meta) { return false; }
+        let mut marker = String::new();
+        file.rewind().is_ok() && file.read_to_string(&mut marker).is_ok() && marker == expected_marker()
+    }
+
+    fn safe_contents(directory: &Path, directory_fd: &File) -> Option<Vec<String>> {
+        if !same_directory(directory, directory_fd) { return None; }
+        let entries = fs::read_dir(directory).ok()?;
+        let mut chunks = Vec::new();
+        let mut owner_seen = false;
+        for entry in entries {
+            let entry = entry.ok()?;
+            let name = entry.file_name().into_string().ok()?;
+            let meta = fs::symlink_metadata(entry.path()).ok()?;
+            if !meta.is_file() || meta.file_type().is_symlink() || !owned_by_current_user(&meta) {
+                return None;
+            }
+            if name == CAPTURE_OWNER_FILE {
+                if owner_seen || !private_owned(&meta) { return None; }
+                owner_seen = true;
+            } else if valid_chunk_name(Path::new(&name)) {
+                chunks.push(name);
+            } else {
+                // Never recursively remove unexpected files or nested content.
+                return None;
+            }
+        }
+        owner_seen.then_some(chunks)
+    }
+
+    fn remove_owned_directory(lease: &CaptureDirectoryLease) -> bool {
+        if !same_directory(&lease.directory, &lease.directory_fd) { return false; }
+        let Some(chunks) = safe_contents(&lease.directory, &lease.directory_fd) else { return false; };
+        for name in chunks {
+            let Ok(file) = openat_file(
+                &lease.directory_fd,
+                &name,
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0,
+            ) else { return false; };
+            if !file.metadata().is_ok_and(|meta| meta.is_file() && owned_by_current_user(&meta)) { return false; }
+            if unlink_at(&lease.directory_fd, &name, 0).is_err() { return false; }
+        }
+        if unlink_at(&lease.directory_fd, CAPTURE_OWNER_FILE, 0).is_err() { return false; }
+        let Some(parent) = lease.directory.parent() else { return false; };
+        let Some(name) = lease.directory.file_name().and_then(|value| value.to_str()) else { return false; };
+        let Ok(parent_fd) = open_directory(parent) else { return false; };
+        unlink_at(&parent_fd, name, libc::AT_REMOVEDIR).is_ok()
+    }
+
+    pub(super) fn create_lease(directory: &Path) -> Result<CaptureDirectoryLease, String> {
+        let directory_fd = open_directory(directory).map_err(|e| e.to_string())?;
+        let directory_meta = directory_fd.metadata().map_err(|e| e.to_string())?;
+        if !directory_meta.is_dir() || !private_owned(&directory_meta) {
+            return Err("capture directory is not owned and private".into());
+        }
+        let lock_fd = openat_file(
+            &directory_fd,
+            CAPTURE_OWNER_FILE,
+            libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600,
+        ).map_err(|e| e.to_string())?;
+        if unsafe { libc::flock(lock_fd.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let error = std::io::Error::last_os_error().to_string();
+            let _ = unlink_at(&directory_fd, CAPTURE_OWNER_FILE, 0);
+            return Err(error);
+        }
+        let mut lock_fd = lock_fd;
+        if let Err(error) = lock_fd.write_all(expected_marker().as_bytes()).and_then(|()| lock_fd.sync_all()) {
+            let _ = unlink_at(&directory_fd, CAPTURE_OWNER_FILE, 0);
+            return Err(error.to_string());
+        }
+        Ok(CaptureDirectoryLease { directory: directory.to_path_buf(), directory_fd, lock_fd })
+    }
+
+    fn acquire_existing(directory: PathBuf, directory_fd: File) -> Option<CaptureDirectoryLease> {
+        let meta = directory_fd.metadata().ok()?;
+        if !meta.is_dir() || !private_owned(&meta) || !same_directory(&directory, &directory_fd) { return None; }
+        let lock_fd = openat_file(
+            &directory_fd,
+            CAPTURE_OWNER_FILE,
+            libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0,
+        ).ok()?;
+        let lock_meta = lock_fd.metadata().ok()?;
+        if !lock_meta.is_file() || !private_owned(&lock_meta) { return None; }
+        if unsafe { libc::flock(lock_fd.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 { return None; }
+        let mut lock_fd = lock_fd;
+        if !marker_matches(&mut lock_fd) { return None; }
+        Some(CaptureDirectoryLease { directory, directory_fd, lock_fd })
+    }
+
+    pub(super) fn cleanup_stale_under(parent: &Path) {
+        let Ok(parent) = fs::canonicalize(parent) else { return; };
+        let Ok(parent_fd) = open_directory(&parent) else { return; };
+        let Ok(entries) = fs::read_dir(&parent) else { return; };
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue; };
+            if !name.starts_with("permagent-audiocap-")
+                || name.len() > 100
+                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            { continue; }
+            let Ok(directory_fd) = openat_file(
+                &parent_fd,
+                &name,
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0,
+            ) else { continue; };
+            let directory = parent.join(&name);
+            let Some(lease) = acquire_existing(directory, directory_fd) else { continue; };
+            if safe_contents(&lease.directory, &lease.directory_fd).is_some() {
+                let _ = remove_owned_directory(&lease);
+            }
+        }
+    }
+
+    pub(super) fn cleanup_owned(lease: &CaptureDirectoryLease) -> bool {
+        let Ok(mut lock) = lease.lock_fd.try_clone() else { return false; };
+        if !marker_matches(&mut lock) { return false; }
+        remove_owned_directory(lease)
+    }
+
+    pub(super) fn read_unlink_chunk(lease: &CaptureDirectoryLease, name: &str) -> Result<Vec<u8>, String> {
+        if !valid_chunk_name(Path::new(name)) { return Err("not an owned capture chunk".into()); }
+        let mut file = openat_file(
+            &lease.directory_fd,
+            name,
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0,
+        ).map_err(|e| e.to_string())?;
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+        if !metadata.is_file() || !owned_by_current_user(&metadata) { return Err("capture chunk is not an owned regular file".into()); }
+        if metadata.len() > 10_000_000 { return Err("capture chunk exceeds maximum size".into()); }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        unlink_at(&lease.directory_fd, name, 0).map_err(|e| e.to_string())?;
+        Ok(bytes)
+    }
+
+    pub(super) fn unlink_chunk(lease: &CaptureDirectoryLease, name: &str) -> Result<(), String> {
+        if !valid_chunk_name(Path::new(name)) { return Err("not an owned capture chunk".into()); }
+        let file = openat_file(
+            &lease.directory_fd,
+            name,
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0,
+        ).map_err(|e| e.to_string())?;
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+        if !metadata.is_file() || !owned_by_current_user(&metadata) { return Err("capture chunk is not an owned regular file".into()); }
+        unlink_at(&lease.directory_fd, name, 0).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(unix)]
+fn create_capture_lease(directory: &Path) -> Result<CaptureDirectoryLease, String> {
+    capture_ownership::create_lease(directory)
+}
+
+#[cfg(not(unix))]
+fn create_capture_lease(directory: &Path) -> Result<CaptureDirectoryLease, String> {
+    Ok(CaptureDirectoryLease { directory: directory.to_path_buf() })
+}
+
+#[cfg(unix)]
+fn cleanup_owned_capture(lease: &CaptureDirectoryLease) -> bool {
+    capture_ownership::cleanup_owned(lease)
+}
+
+#[cfg(not(unix))]
+fn cleanup_owned_capture(lease: &CaptureDirectoryLease) -> bool {
+    let Ok(entries) = std::fs::read_dir(&lease.directory) else { return false; };
+    let mut ok = true;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_name().is_some_and(|name| valid_chunk_name(Path::new(name))) {
+            ok &= std::fs::remove_file(path).is_ok();
+        } else {
+            return false;
+        }
+    }
+    ok && std::fs::remove_dir(&lease.directory).is_ok()
+}
+
+#[cfg(unix)]
+fn read_unlink_owned_chunk(lease: &CaptureDirectoryLease, name: &str) -> Result<Vec<u8>, String> {
+    capture_ownership::read_unlink_chunk(lease, name)
+}
+
+#[cfg(not(unix))]
+fn read_unlink_owned_chunk(lease: &CaptureDirectoryLease, name: &str) -> Result<Vec<u8>, String> {
+    let path = lease.directory.join(name);
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
+#[cfg(unix)]
+fn unlink_owned_chunk(lease: &CaptureDirectoryLease, name: &str) -> Result<(), String> {
+    capture_ownership::unlink_chunk(lease, name)
+}
+
+#[cfg(not(unix))]
+fn unlink_owned_chunk(lease: &CaptureDirectoryLease, name: &str) -> Result<(), String> {
+    std::fs::remove_file(lease.directory.join(name)).map_err(|e| e.to_string())
+}
+
+#[cfg(unix)]
+fn cleanup_stale_capture_directories() {
+    let mut roots = vec![std::env::temp_dir(), PathBuf::from("/tmp")];
+    roots.sort();
+    roots.dedup();
+    for root in roots { capture_ownership::cleanup_stale_under(&root); }
+}
+
+#[cfg(not(unix))]
+fn cleanup_stale_capture_directories() {}
 
 struct CaptureProcess {
     child: Child,
@@ -175,7 +467,6 @@ impl Drop for CaptureProcess {
         for reader in self.readers.drain(..) {
             let _ = reader.join();
         }
-        let _ = std::fs::remove_dir(&self.directory); // empty only; pending chunks remain readable
     }
 }
 
@@ -184,12 +475,9 @@ impl Drop for SystemAudioState {
         if let Ok(capture) = self.capture.get_mut() {
             drop(capture.take());
         }
-        if let Ok(chunks) = self.chunks.lock() {
-            for path in chunks.iter() {
-                let _ = std::fs::remove_file(path);
-                if let Some(dir) = path.parent() {
-                    let _ = std::fs::remove_dir(dir);
-                }
+        if let Ok(owners) = self.owners.lock() {
+            for owner in owners.values() {
+                let _ = cleanup_owned_capture(owner);
             }
         }
     }
@@ -316,6 +604,14 @@ pub async fn start_system_audio(
         }
     }
     let directory = create_capture_directory(&out_dir)?;
+    let owner = match create_capture_lease(&directory) {
+        Ok(owner) => owner,
+        Err(error) => {
+            let _ = std::fs::remove_dir(&directory);
+            return Err(format!("cannot establish private capture ownership: {error}"));
+        }
+    };
+    state.owners.lock().map_err(|e| e.to_string())?.insert(directory.clone(), owner);
     let mut command = Command::new(bin);
     command.args([
         "--out",
@@ -337,7 +633,9 @@ pub async fn start_system_audio(
     {
         Ok(child) => child,
         Err(e) => {
-            let _ = std::fs::remove_dir(&directory);
+            if let Ok(mut owners) = state.owners.lock() {
+                if let Some(owner) = owners.remove(&directory) { let _ = cleanup_owned_capture(&owner); }
+            }
             return Err(format!("failed to start system audio capture: {e}"));
         }
     };
@@ -425,23 +723,47 @@ fn retain_capture_until_shutdown(
     }
 }
 
+fn release_drained_capture_directory(state: &SystemAudioState, directory: &Path) {
+    let active = state.capture.lock().ok().is_some_and(|capture| {
+        capture.as_ref().is_some_and(|current| current.directory == directory)
+    });
+    if active { return; }
+    let has_chunks = state.chunks.lock().ok().is_some_and(|chunks| {
+        chunks.iter().any(|path| path.parent() == Some(directory))
+    });
+    if has_chunks { return; }
+    if let Ok(mut owners) = state.owners.lock() {
+        if let Some(owner) = owners.remove(directory) {
+            let _ = cleanup_owned_capture(&owner);
+        }
+    }
+}
+
 /// Flush/join before resolving. Clients deduplicate unread paths against events.
 #[tauri::command]
 pub async fn stop_system_audio(app: AppHandle) -> Result<SystemAudioStopReceipt, String> {
     let state = app.state::<SystemAudioState>();
     let mut guard = state.capture.lock().map_err(|e| e.to_string())?;
     let Some(mut capture) = guard.take() else {
+        let unread_paths = state.chunks.lock().map_err(|e| e.to_string())?
+            .iter().map(|path| path.to_string_lossy().into_owned()).collect();
         return Ok(SystemAudioStopReceipt {
-            unread_paths: Vec::new(),
+            unread_paths,
             shutdown_confirmed: true,
             tail_complete: true,
             error: None,
         });
     };
+    let directory = capture.directory.clone();
     let result = stop_capture_with_receipt(&mut capture, &state.chunks);
     // Keep the owned child when shutdown cannot be established. Dropping it
     // here would silently erase the only owner while it might still record.
-    retain_capture_until_shutdown(&mut guard, capture, result)
+    let result = retain_capture_until_shutdown(&mut guard, capture, result);
+    drop(guard);
+    if result.as_ref().is_ok_and(|receipt| receipt.shutdown_confirmed) {
+        release_drained_capture_directory(&state, &directory);
+    }
+    result
 }
 
 #[tauri::command]
@@ -460,41 +782,164 @@ pub fn read_audio_chunk(app: AppHandle, path: String) -> Result<Vec<u8>, String>
     if !chunks.contains(&p) {
         return Err("not an owned unread capture chunk".into());
     }
-    validate_chunk(&p, p.parent().ok_or("missing capture directory")?)?;
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let mut file = options.open(&p).map_err(|e| e.to_string())?;
-    // A maximum-length (300s) 16kHz PCM chunk is below 10 MB.
-    if file.metadata().map_err(|e| e.to_string())?.len() > 10_000_000 {
-        return Err("capture chunk exceeds maximum size".into());
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    std::fs::remove_file(&p).map_err(|e| e.to_string())?;
+    let directory = p.parent().ok_or("missing capture directory")?;
+    validate_chunk(&p, directory)?;
+    let name = p.file_name().and_then(|value| value.to_str()).ok_or("invalid capture chunk name")?;
+    let owners = state.owners.lock().map_err(|e| e.to_string())?;
+    let owner = owners.get(directory).ok_or("capture directory ownership is unavailable")?;
+    let bytes = read_unlink_owned_chunk(owner, name)?;
+    drop(owners);
     chunks.remove(&p);
     drop(chunks);
     // Do not remove an active helper's directory between chunks. Acquire locks
     // in separate scopes so stop's capture -> chunks order cannot deadlock.
     if let Some(dir) = p.parent() {
-        let active = state.capture.lock().map_err(|e| e.to_string())?;
-        if !active
-            .as_ref()
-            .is_some_and(|capture| capture.directory == dir)
-        {
-            let _ = std::fs::remove_dir(dir);
-        }
+        release_drained_capture_directory(&state, dir);
     }
     Ok(bytes)
+}
+
+/// Discard only unread chunks already registered to an owned helper. Used
+/// when the renderer disappears: stop the helper, then remove its exact tail
+/// instead of leaving it in `/tmp` until process exit.
+#[tauri::command]
+pub fn discard_system_audio_chunks(app: AppHandle, paths: Vec<String>) -> Result<(), String> {
+    let state = app.state::<SystemAudioState>();
+    let supplied = paths.into_iter().map(PathBuf::from).collect::<Vec<_>>();
+    let paths = supplied.iter().cloned().collect::<BTreeSet<_>>();
+    if supplied.is_empty() { return Ok(()); }
+    if paths.len() != supplied.len() { return Err("duplicate capture chunk path".into()); }
+    let capture = state.capture.lock().map_err(|e| e.to_string())?;
+    if paths.iter().any(|path| capture.as_ref().is_some_and(|active| path.parent() == Some(active.directory.as_path()))) {
+        return Err("cannot discard chunks while their capture helper is active".into());
+    }
+    let mut chunks = state.chunks.lock().map_err(|e| e.to_string())?;
+    if paths.iter().any(|path| !chunks.contains(path)) {
+        return Err("one or more paths are not owned unread capture chunks".into());
+    }
+    for path in &paths {
+        validate_chunk(path, path.parent().ok_or("missing capture directory")?)?;
+    }
+    let owners = state.owners.lock().map_err(|e| e.to_string())?;
+    for path in &paths {
+        let directory = path.parent().ok_or("missing capture directory")?;
+        let name = path.file_name().and_then(|value| value.to_str()).ok_or("invalid capture chunk name")?;
+        let owner = owners.get(directory).ok_or("capture directory ownership is unavailable")?;
+        unlink_owned_chunk(owner, name)?;
+        chunks.remove(path);
+    }
+    let directories = paths.iter().filter_map(|path| path.parent().map(Path::to_path_buf)).collect::<BTreeSet<_>>();
+    drop(chunks);
+    drop(capture);
+    drop(owners);
+    for directory in directories { release_drained_capture_directory(&state, &directory); }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn private_test_dir(path: &Path) {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700).create(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn capture_test_root() -> PathBuf {
+        let root = std::env::temp_dir().join(format!("permagent-cleanup-test-{}", uuid::Uuid::new_v4()));
+        private_test_dir(&root);
+        root
+    }
+
+    #[cfg(unix)]
+    fn marked_test_capture(root: &Path) -> (PathBuf, CaptureDirectoryLease) {
+        let directory = root.join(format!("permagent-audiocap-{}", uuid::Uuid::new_v4()));
+        private_test_dir(&directory);
+        let lease = create_capture_lease(&directory).unwrap();
+        (directory, lease)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn startup_cleanup_reaps_only_unlocked_marked_direct_chunk_files() {
+        let root = capture_test_root();
+        let (directory, lease) = marked_test_capture(&root);
+        let chunk = directory.join("sysaudio_0001.wav");
+        std::fs::write(&chunk, b"synthetic wav").unwrap();
+
+        capture_ownership::cleanup_stale_under(&root);
+        assert!(chunk.exists(), "an active process lock protects its directory");
+        drop(lease);
+        capture_ownership::cleanup_stale_under(&root);
+        assert!(!directory.exists(), "the unlocked, marked capture directory is removed");
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn startup_cleanup_preserves_legacy_symlink_and_unexpected_nested_entries() {
+        use std::os::unix::fs::symlink;
+
+        let root = capture_test_root();
+        let legacy = root.join(format!("permagent-audiocap-legacy-{}", uuid::Uuid::new_v4()));
+        private_test_dir(&legacy);
+        let legacy_chunk = legacy.join("sysaudio_0001.wav");
+        std::fs::write(&legacy_chunk, b"legacy").unwrap();
+
+        let target = root.join("target");
+        private_test_dir(&target);
+        let target_chunk = target.join("sysaudio_0002.wav");
+        std::fs::write(&target_chunk, b"target").unwrap();
+        let link = root.join(format!("permagent-audiocap-link-{}", uuid::Uuid::new_v4()));
+        symlink(&target, &link).unwrap();
+
+        let (unexpected, lease) = marked_test_capture(&root);
+        let nested = unexpected.join("nested");
+        private_test_dir(&nested);
+        std::fs::write(nested.join("keep.wav"), b"unknown").unwrap();
+        drop(lease);
+
+        capture_ownership::cleanup_stale_under(&root);
+        assert!(legacy_chunk.exists(), "unmarked legacy data is never swept");
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(nested.join("keep.wav").exists(), "unexpected nested content is preserved");
+
+        std::fs::remove_file(link).unwrap();
+        std::fs::remove_file(legacy_chunk).unwrap();
+        std::fs::remove_dir(legacy).unwrap();
+        std::fs::remove_file(target_chunk).unwrap();
+        std::fs::remove_dir(target).unwrap();
+        std::fs::remove_file(nested.join("keep.wav")).unwrap();
+        std::fs::remove_dir(nested).unwrap();
+        std::fs::remove_file(unexpected.join(CAPTURE_OWNER_FILE)).unwrap();
+        std::fs::remove_dir(unexpected).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chunk_reads_and_deletes_are_relative_to_the_owned_directory_and_no_follow() {
+        use std::os::unix::fs::symlink;
+
+        let root = capture_test_root();
+        let (directory, lease) = marked_test_capture(&root);
+        let outside = root.join("outside.wav");
+        std::fs::write(&outside, b"do not read through link").unwrap();
+        let linked = directory.join("sysaudio_0009.wav");
+        symlink(&outside, &linked).unwrap();
+        assert!(read_unlink_owned_chunk(&lease, "sysaudio_0009.wav").is_err());
+        assert!(outside.exists());
+        assert!(linked.symlink_metadata().unwrap().file_type().is_symlink());
+
+        std::fs::remove_file(linked).unwrap();
+        std::fs::remove_file(outside).unwrap();
+        drop(lease);
+        assert!(std::fs::remove_dir(directory).is_ok());
+        std::fs::remove_dir(root).unwrap();
+    }
 
     #[cfg(unix)]
     #[test]
@@ -506,6 +951,7 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
+        let owner = create_capture_lease(&directory).unwrap();
         let capture = CaptureProcess {
             child: std::process::Command::new("/bin/sh")
                 .args(["-c", "exec sleep 30"])
@@ -528,6 +974,7 @@ mod tests {
         let mut retry = slot.take().unwrap();
         let stopped = retry.stop().unwrap();
         assert!(stopped.shutdown_confirmed);
+        assert!(cleanup_owned_capture(&owner));
     }
 
     #[test]

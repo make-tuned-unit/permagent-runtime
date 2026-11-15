@@ -109,6 +109,7 @@ function speak(seconds: number) {
 
 let handlers: Record<string, Array<(e: { payload: unknown }) => void>> = {};
 let invokeLog: string[] = [];
+let discardedSystemAudioPaths: string[][] = [];
 /** Paths the helper flushes as its final chunk when told to stop. */
 let flushOnStop: string[] = [];
 let failStartSystemAudio = false;
@@ -159,6 +160,7 @@ beforeEach(() => {
   contextInitiallySuspended = false; resumeAudioContext = vi.fn(async () => {});
   failGetUserMediaCount = 0; failStopSystemAudioCount = 0; stopSystemAudioGate = null; onStopSystemAudioStarted = null;
   handlers = {}; invokeLog = []; flushOnStop = []; failStartSystemAudio = false; startSystemAudioGate = null; startSystemAudioEntered = null; stopReturns = []; helperAvailable = true;
+  discardedSystemAudioPaths = [];
   runningApps = [{ bundleId: 'ai.permagent.record-practice-20261007', name: 'Record Practice' }];
   micTexts = []; farTexts.clear();
   farTranscriptionGate = null; onFarTranscriptionStarted = null;
@@ -207,6 +209,10 @@ beforeEach(() => {
     if (cmd === 'read_audio_chunk') {
       inspectDraftBeforeSystemChunkRead?.();
       return Array.from(new TextEncoder().encode(`far:${args!.path as string}`));
+    }
+    if (cmd === 'discard_system_audio_chunks') {
+      discardedSystemAudioPaths.push(args!.paths as string[]);
+      return undefined;
     }
     return undefined;
   });
@@ -977,6 +983,50 @@ describe('both sides', () => {
     await settle();
     expect(invokeLog).toContain('stop_system_audio');
     expect(tracks[0].stopped).toBe(true);
+  });
+
+  it('discards only the unread tail after unmount confirms helper shutdown', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A));
+    const unread = '/tmp/permagent-audiocap-123/sysaudio_0007.wav';
+    stopReturns = [{ unreadPaths: [unread], shutdownConfirmed: true, tailComplete: true, error: null }];
+    r.unmount();
+    await settle();
+    expect(discardedSystemAudioPaths).toEqual([[unread]]);
+    expect(invokeLog).not.toContain('read_audio_chunk');
+  });
+
+  it('records a final-tail gap when native confirms shutdown but reports incomplete audio', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A));
+    stopReturns = [{ unreadPaths: [], shutdownConfirmed: true, tailComplete: false, error: 'final helper output was incomplete' }];
+    expect(await run(() => r.h.pause())).toBe(true);
+    expect(readDrafts()[0]?.farParts).toContain(GAP_MARKER);
+    expect(readDrafts()[0]?.captureInFlightSources).toEqual({ mic: false, system: false });
+    act(() => r.h.discard());
+  });
+
+  it('reuses a paused meeting tail through the same deduplicating queue on resume', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A));
+    const tail = '/tmp/permagent-audiocap-124/sysaudio_0003.wav';
+    farTexts.set(tail, 'the paused meeting tail');
+    stopReturns = [{ unreadPaths: [tail], shutdownConfirmed: true, tailComplete: true, error: null }];
+    expect(await run(() => r.h.pause())).toBe(true);
+    await settle();
+
+    // Simulate the native ownership registry still returning the same path to
+    // resume; the recording's seen set must keep it on its transcription path.
+    stopReturns = [{ unreadPaths: [tail], shutdownConfirmed: true, tailComplete: true, error: null }];
+    expect(await run(() => r.h.resume())).toBe(true);
+    await settle();
+    expect(farReads().filter(path => path === tail)).toHaveLength(1);
+    expect(discardedSystemAudioPaths).toEqual([]);
+    expect(await run(() => r.h.stop())).not.toBeNull();
+    expect(noteBody()).toContain('the paused meeting tail');
   });
 
   it('keeps a far-side chunk received during a canceled helper start', async () => {

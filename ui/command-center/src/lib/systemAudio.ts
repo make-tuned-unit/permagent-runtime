@@ -163,6 +163,14 @@ export async function readSystemAudioChunk(path: string): Promise<Uint8Array<Arr
   return new Uint8Array(await invoke<number[]>('read_audio_chunk', { path }));
 }
 
+/** Discard exact helper-owned unread paths after confirmed shutdown (reload or
+ * user discard). Native code validates ownership and removes them via the
+ * capture-directory descriptor; arbitrary paths are refused. */
+export async function discardSystemAudioChunks(paths: string[]): Promise<void> {
+  if (!inDesktopApp() || paths.length === 0) return;
+  await invoke('discard_system_audio_chunks', { paths });
+}
+
 /** Subscribe to chunk paths and capture errors. Resolves to one unsubscribe. */
 export async function listenSystemAudio(
   onChunk: (path: string) => void,
