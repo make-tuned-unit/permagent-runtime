@@ -49,6 +49,7 @@ import {
   NO_SPEECH_MARKER,
   TRIAGE_POLL_DELAYS_MS,
   draftKey,
+  composeRecoveryDraftBody,
   micStartErrorWithDeviceCheck,
   readDrafts,
   useMeetingDictation,
@@ -135,6 +136,7 @@ let micTexts: Array<string | Error> = [];
 const farTexts = new Map<string, string>();
 let farTranscriptionGate: Promise<void> | null = null;
 let onFarTranscriptionStarted: (() => void) | null = null;
+let inspectDraftBeforeSystemChunkRead: (() => void) | null = null;
 let micTranscriptionGate: Promise<void> | null = null;
 let onMicTranscriptionStarted: (() => void) | null = null;
 
@@ -159,6 +161,7 @@ beforeEach(() => {
   runningApps = [{ bundleId: 'ai.permagent.record-practice-20261007', name: 'Record Practice' }];
   micTexts = []; farTexts.clear();
   farTranscriptionGate = null; onFarTranscriptionStarted = null;
+  inspectDraftBeforeSystemChunkRead = null;
   micTranscriptionGate = null; onMicTranscriptionStarted = null;
 
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
@@ -200,6 +203,7 @@ beforeEach(() => {
       return stopReturns.shift();
     }
     if (cmd === 'read_audio_chunk') {
+      inspectDraftBeforeSystemChunkRead?.();
       return Array.from(new TextEncoder().encode(`far:${args!.path as string}`));
     }
     return undefined;
@@ -829,6 +833,23 @@ describe('notes', () => {
 });
 
 describe('both sides', () => {
+  it('persists a system-audio gap before native read can consume the WAV', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A));
+    expect(readDrafts()[0]?.captureInFlightSources).toEqual({ mic: true, system: true });
+    farTexts.set('/tmp/sysaudio_preflight.wav', 'words after the durable gap');
+    let beforeRead: ReturnType<typeof readDrafts>[number] | undefined;
+    inspectDraftBeforeSystemChunkRead = () => { beforeRead = readDrafts()[0]; };
+
+    act(() => emit('system_audio_chunk', '/tmp/sysaudio_preflight.wav'));
+    await settle();
+
+    expect(beforeRead?.farParts).toEqual([GAP_MARKER]);
+    expect(readDrafts()[0]?.farParts).toEqual(['words after the durable gap']);
+    await run(() => r.h.stop());
+  });
+
   it('interleaves the far side as "Others", including the chunk flushed at stop', async () => {
     const r = mount();
     act(() => r.h.setSystemAudio(true));
@@ -941,6 +962,47 @@ describe('both sides', () => {
   });
 });
 
+describe('interrupted recovery truth', () => {
+  it('keeps recognized words and user notes while naming every source interrupted in flight', () => {
+    const body = composeRecoveryDraftBody({
+      projectId: PROJECT_A.projectId,
+      projectName: PROJECT_A.projectName,
+      startedAt: '2026-11-15T02:00:00.000Z',
+      parts: ['already recognized'],
+      farParts: [],
+      userNotes: 'follow up with finance',
+      recordingId: 'stable-meeting-id',
+      captureInFlightSources: { mic: true, system: true },
+    });
+    expect(body).toContain('already recognized');
+    expect(body).toContain('follow up with finance');
+    expect(body).toContain('microphone and system audio');
+    expect(body).toContain('may be missing');
+  });
+
+  it('offers an interrupted empty capture as a recoverable gap instead of hiding it', async () => {
+    const startedAt = '2026-11-15T02:05:00.000Z';
+    localStorage.setItem(draftKey(startedAt), JSON.stringify({
+      projectId: PROJECT_B.projectId,
+      projectName: PROJECT_B.projectName,
+      startedAt,
+      parts: [],
+      farParts: [],
+      userNotes: 'retain this manually typed note',
+      recordingId: 'interrupted-id',
+      captureInFlightSources: { mic: false, system: true },
+    }));
+    const r = mount();
+    expect(r.h.recoveredDrafts).toHaveLength(1);
+    await run(() => r.h.recoverDraft(r.h.recoveredDrafts[0]));
+    expect(createProjectNote.mock.calls[0][0]).toBe(PROJECT_B.projectId);
+    expect(createProjectNote.mock.calls[0][1].recordingId).toBe('interrupted-id');
+    expect(createProjectNote.mock.calls[0][1].body).toContain('retain this manually typed note');
+    expect(createProjectNote.mock.calls[0][1].body).toContain('system audio capture was active');
+    expect(createProjectNote.mock.calls[0][1].body).toContain('may be missing');
+  });
+});
+
 describe('save failure, retry and races', () => {
   it('keeps the transcript and notes on a failed save, and retry saves the same body once', async () => {
     const r = mount();
@@ -959,6 +1021,8 @@ describe('save failure, retry and races', () => {
     const [draft] = readDrafts();
     expect(draft.parts).toEqual(['legal needs the contract']);
     expect(draft.userNotes).toBe('follow up with legal');
+    expect(draft.captureInFlightSources).toEqual({ mic: false, system: false });
+    expect(draft.body).not.toContain('ended unexpectedly');
 
     const [a, b] = await run(() => Promise.all([r.h.retrySave(), r.h.retrySave()]));
     expect([a, b].filter(Boolean)).toHaveLength(1);

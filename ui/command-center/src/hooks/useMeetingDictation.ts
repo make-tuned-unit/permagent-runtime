@@ -228,6 +228,10 @@ export interface MeetingDraft {
    *  recognised as the same note rather than a conflicting one. */
   title?: string;
   body?: string;
+  /** Sources that were still accepting capture when this draft was last
+   * durably written. A crash can interrupt audio before a transcription
+   * result exists, so recovery must say that coverage is incomplete. */
+  captureInFlightSources?: { mic: boolean; system: boolean };
 }
 
 /** A fresh recording identity. */
@@ -393,8 +397,21 @@ export function farPartsFor(recordingId: number, stash: FarSideStash): string[] 
 }
 
 /** A draft's full body, notes included — used by the recovery path. */
+export function composeRecoveryDraftBody(d: MeetingDraft): string {
+  if (d.body !== undefined) return d.body;
+  const transcript = composeDraftBody(d);
+  const active = [
+    d.captureInFlightSources?.mic === true ? 'microphone' : '',
+    d.captureInFlightSources?.system === true ? 'system audio' : '',
+  ].filter(Boolean);
+  const interruption = active.length > 0
+    ? `[Recording ended unexpectedly while ${active.join(' and ')} capture was active; audio or transcript segments may be missing.]`
+    : '';
+  return meetingNoteBody([transcript, interruption].filter(Boolean).join('\n\n'), d.userNotes ?? '');
+}
+
 function draftBody(d: MeetingDraft): string {
-  return d.body ?? meetingNoteBody(composeDraftBody(d), d.userNotes ?? '');
+  return composeRecoveryDraftBody(d);
 }
 
 function parseDraft(raw: string | null): MeetingDraft | null {
@@ -545,6 +562,8 @@ export function useMeetingDictation() {
   const nativeStopUnresolvedRef = useRef(false);
   const stopRequestedRef = useRef(false);
   const stopFailureGapRecordedRef = useRef(false);
+  const draftWriteFailureRef = useRef<() => void>(() => {});
+  const draftWriteFailedRef = useRef(false);
 
   const teardownAudio = useCallback(() => {
     captureAcceptingRef.current = false;
@@ -564,9 +583,10 @@ export function useMeetingDictation() {
   const targetRef = useRef<MeetingTarget | null>(null);
   /** The live recording's stable identity (see `MeetingDraft.recordingId`). */
   const meetingIdRef = useRef('');
-  const stashDraft = useCallback((final?: { title: string; body: string }) => {
+  const captureInFlightRef = useRef({ mic: false, system: false });
+  const stashDraft = useCallback((final?: { title: string; body: string }): boolean => {
     const t = targetRef.current;
-    if (!t) return;
+    if (!t) return false;
     const startedAt = startedAtRef.current.toISOString();
     try {
       localStorage.setItem(draftKey(startedAt), JSON.stringify({
@@ -577,12 +597,15 @@ export function useMeetingDictation() {
         farParts: liveFarParts(),
         userNotes: userNotesRef.current,
         recordingId: meetingIdRef.current,
+        captureInFlightSources: { ...captureInFlightRef.current },
         ...final,
       } satisfies MeetingDraft));
       setDraftPersistenceError(null);
+      return true;
     } catch {
       const message = 'This recording is still in memory, but its latest transcript and notes could not be saved on this device. Stop and save it now, or keep this window open while you free storage.';
       setDraftPersistenceError(message);
+      return false;
     }
   }, []);
   const clearDraft = useCallback((startedAt: string) => {
@@ -664,7 +687,14 @@ export function useMeetingDictation() {
       if (stash.seen!.has(path)) return;
       stash.seen!.add(path);
       const slot = stash.parts.length;
-      stash.parts.push('');
+      stash.parts.push(GAP_MARKER);
+      setTranscriptRevision(n => n + 1);
+      // Persist a gap before read_audio_chunk deletes the only WAV. If the
+      // write fails, leave this path unread and stop capture fail-closed.
+      if (!stashDraft()) {
+        draftWriteFailureRef.current();
+        return;
+      }
       // Generation fences late events entering after this capture segment
       // stopped. Once a chunk was accepted into this recording's queue, let
       // its transcription finish across pause/resume generation changes.
@@ -691,7 +721,7 @@ export function useMeetingDictation() {
             setPendingTranscriptions(n => Math.max(0, n - 1));
           }
         }
-        stashDraft();
+        if (!stashDraft()) draftWriteFailureRef.current();
       });
     };
     try {
@@ -705,6 +735,12 @@ export function useMeetingDictation() {
         return `System audio could not be confirmed stopped: ${priorStop.error || priorStop.receipt?.error}.`;
       }
       if (priorStop.receipt?.error) setSystemAudioError(priorStop.receipt.error);
+
+      captureInFlightRef.current = { ...captureInFlightRef.current, system: true };
+      if (!stashDraft()) {
+        draftWriteFailureRef.current();
+        return 'The system-audio capture could not start because its recovery state could not be saved.';
+      }
 
       const off = await listenSystemAudio(intake, payload => {
         // "permission" is the user's to resolve and must say so plainly;
@@ -723,7 +759,7 @@ export function useMeetingDictation() {
         // that missing segment in the durable note, not just a transient alert.
         stash.parts.push(GAP_MARKER);
         setFailedChunks(n => n + 1);
-        stashDraft();
+        if (!stashDraft()) draftWriteFailureRef.current();
         setSystemAudioError(
           payload.kind === 'permission'
             ? 'Screen Recording permission is off, so the other participants are not being recorded. Grant it to Permagent in System Settings → Privacy & Security → Screen Recording, then restart the recording.'
@@ -739,6 +775,8 @@ export function useMeetingDictation() {
       return null;
     } catch (e) {
       farIntakeRef.current = null;
+      captureInFlightRef.current = { ...captureInFlightRef.current, system: false };
+      if (!stashDraft()) draftWriteFailureRef.current();
       // Listeners registered before the start failed would otherwise outlive
       // it and keep accepting chunks into a capture that never began.
       unlistenRef.current.forEach(fn => { try { fn(); } catch { /* already gone */ } });
@@ -803,6 +841,25 @@ export function useMeetingDictation() {
     return failure;
   }, [stopNativeCapture]);
 
+  // The latest durable draft still records active sources, so recovery remains
+  // honest even when storage stops accepting larger updates mid-meeting.
+  // Stop capture now; in particular, do not read/delete a WAV whose gap could
+  // not be persisted first.
+  draftWriteFailureRef.current = () => {
+    draftWriteFailedRef.current = true;
+    captureAcceptingRef.current = false;
+    teardownAudio();
+    clearInterval(timerRef.current);
+    farIntakeRef.current = null;
+    void stopSystemAudio(false);
+    const message = 'Recording stopped because its recovery draft could not be updated on this device. The last saved draft is kept; free storage before recording again.';
+    setDraftPersistenceError(message);
+    setError(message);
+    stateRef.current = 'error';
+    setState('error');
+    startingRef.current = false;
+  };
+
   /**
    * The helper failed mid-recording and it was the only source. Stop
    * everything — helper, listeners, timer — keep whatever it had already
@@ -825,7 +882,14 @@ export function useMeetingDictation() {
         farStashRef.current.parts.push(GAP_MARKER);
         setFailedChunks(n => n + 1);
       }
-      stashDraft();
+      captureInFlightRef.current = {
+        mic: false,
+        system: Boolean(captureInFlightRef.current.system && nativeStopUnresolvedRef.current),
+      };
+      if (!stashDraft()) {
+        draftWriteFailureRef.current();
+        return;
+      }
       const startedAt = startedAtRef.current.toISOString();
       const kept = readDrafts().find(d => d.startedAt === startedAt);
       const recoverable = kept !== undefined && draftBody(kept).length > 0;
@@ -884,7 +948,11 @@ export function useMeetingDictation() {
     const parts = partsRef.current;
     const isCurrent = () => recordingIdRef.current === recordingId && partsRef.current === parts;
     const slot = parts.length;
-    parts.push(''); // reserve a slot in THIS recording, never a future recording's array
+    parts.push(GAP_MARKER); // durable missing truth until transcription replaces it
+    if (!stashDraft()) {
+      draftWriteFailureRef.current();
+      return;
+    }
 
     if (recordingIdRef.current === recordingId) setPendingTranscriptions(n => n + 1);
     queueRef.current = queueRef.current.then(async () => {
@@ -907,7 +975,7 @@ export function useMeetingDictation() {
           setPendingTranscriptions(n => Math.max(0, n - 1));
         }
       }
-      stashDraft();
+      if (!stashDraft()) draftWriteFailureRef.current();
     });
   }, [stashDraft]);
 
@@ -962,6 +1030,7 @@ export function useMeetingDictation() {
       if (stopError) setSystemAudioError(stopError);
     }
     draftKeptRef.current = false;
+    draftWriteFailedRef.current = false;
     setError(null);
     setFailedChunks(0);
     setElapsedSeconds(0);
@@ -978,6 +1047,7 @@ export function useMeetingDictation() {
     setSystemAudioError(null);
     setUserNotes('');
     userNotesRef.current = '';
+    captureInFlightRef.current = { mic: false, system: false };
     setDraftPersistenceError(null);
     // A new identity for this recording. Any far-side parts still stamped with
     // the previous one stop being visible the instant this line runs, so a
@@ -1004,6 +1074,7 @@ export function useMeetingDictation() {
         farParts: [],
         userNotes: '',
         recordingId: meetingIdRef.current,
+        captureInFlightSources: { mic: false, system: false },
       } satisfies MeetingDraft));
     } catch {
       targetRef.current = null;
@@ -1035,6 +1106,7 @@ export function useMeetingDictation() {
             farParts,
             userNotes: notes,
             recordingId: persisted?.recordingId ?? meetingIdRef.current,
+            captureInFlightSources: { ...captureInFlightRef.current },
             ...(persisted?.title ? { title: persisted.title } : {}),
             ...(persisted?.body ? { body: persisted.body } : {}),
           } satisfies MeetingDraft));
@@ -1124,6 +1196,12 @@ export function useMeetingDictation() {
       procRef.current = proc;
       bufferRef.current = [];
       bufferedRef.current = 0;
+      captureInFlightRef.current = { ...captureInFlightRef.current, mic: true };
+      if (!stashDraft()) {
+        draftWriteFailureRef.current();
+        startingRef.current = false;
+        return;
+      }
       captureAcceptingRef.current = true;
       const micGeneration = ++micCaptureGenerationRef.current;
       proc.onaudioprocess = (e: AudioProcessingEvent) => {
@@ -1158,7 +1236,10 @@ export function useMeetingDictation() {
     setTarget(nextTarget);
     // Seed the stash immediately: even a crash before the first chunk
     // leaves a record of which project the recording was for.
-    stashDraft();
+    if (!stashDraft()) {
+      draftWriteFailureRef.current();
+      return;
+    }
     timerRef.current = setInterval(() => {
       setElapsedSeconds(Math.floor((Date.now() - startedAtRef.current.getTime() - pausedMillisecondsRef.current) / 1000));
     }, 1000);
@@ -1169,6 +1250,7 @@ export function useMeetingDictation() {
       ? await startSystemAudio(recordingId, { micLive: micWanted, appBundleId: app?.bundleId ?? null })
       : null;
     startingRef.current = false;
+    if (draftWriteFailedRef.current) return;
     if (recordingIdRef.current !== recordingId) {
       // Unmounted while the helper was starting: neither source may outlive us.
       teardownAudio();
@@ -1224,7 +1306,14 @@ export function useMeetingDictation() {
           || stateRef.current !== 'pausing') return false;
         if (farError) setSystemAudioError(`Could not confirm system audio shutdown while pausing: ${farError}`);
         if (!nativeStopUnresolvedRef.current) farCaptureGenerationRef.current += 1;
-        stashDraft();
+        captureInFlightRef.current = {
+          mic: false,
+          system: Boolean(activeSources?.system && nativeStopUnresolvedRef.current),
+        };
+        if (!stashDraft()) {
+          draftWriteFailureRef.current();
+          return false;
+        }
         setTranscriptRevision(n => n + 1);
         const nextState = nativeStopUnresolvedRef.current ? 'stop-unconfirmed' : 'paused';
         stateRef.current = nextState;
@@ -1234,6 +1323,14 @@ export function useMeetingDictation() {
         if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
           || stateRef.current !== 'pausing') return false;
         if (!nativeStopUnresolvedRef.current) farCaptureGenerationRef.current += 1;
+        captureInFlightRef.current = {
+          mic: false,
+          system: Boolean(activeSources?.system && nativeStopUnresolvedRef.current),
+        };
+        if (!stashDraft()) {
+          draftWriteFailureRef.current();
+          return false;
+        }
         setError(`Couldn't finish pausing the recording: ${(e as Error).message || 'capture stop failed'}. Your current transcript and notes remain available.`);
         const nextState = nativeStopUnresolvedRef.current ? 'stop-unconfirmed' : 'paused';
         stateRef.current = nextState;
@@ -1311,6 +1408,11 @@ export function useMeetingDictation() {
         const source = ctx.createMediaStreamSource(stream);
         const proc = ctx.createScriptProcessor(4096, 1, 1);
         procRef.current = proc;
+        captureInFlightRef.current = { ...captureInFlightRef.current, mic: true };
+        if (!stashDraft()) {
+          draftWriteFailureRef.current();
+          return false;
+        }
         // Keep lifecycle actions gated as `resuming` until all selected
         // sources have either started or failed. The mic itself is already
         // accepting audio, and elapsed time begins at this exact point.
@@ -1363,12 +1465,16 @@ export function useMeetingDictation() {
       if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
         || !resumingRef.current) return false;
       if (farErrorOnResume === null) setSystemAudioError(null);
+      if (draftWriteFailedRef.current) return false;
       stateRef.current = 'recording';
       setState('recording');
       timerRef.current = setInterval(() => {
         setElapsedSeconds(Math.floor((Date.now() - startedAtRef.current.getTime() - pausedMillisecondsRef.current) / 1000));
       }, 1000);
-      stashDraft();
+      if (!stashDraft()) {
+        draftWriteFailureRef.current();
+        return false;
+      }
       return true;
     } catch (e) {
       if (recordingIdRef.current === recordingId && lifecycleGenerationRef.current === lifecycleGeneration) {
@@ -1573,6 +1679,7 @@ export function useMeetingDictation() {
       if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration) return null;
       await farQueueRef.current;   // far-side chunks likewise
       if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration) return null;
+      if (draftWriteFailedRef.current) return null;
       if (farStopError) {
         if (!stopFailureGapRecordedRef.current) {
           farStashRef.current.parts.push(GAP_MARKER);
@@ -1604,7 +1711,18 @@ export function useMeetingDictation() {
       // BEFORE the save can fail or its response be lost: a recovery then
       // re-sends the same bytes under the same id, which the daemon treats as
       // the same note.
-      stashDraft({ title, body: composed });
+      captureInFlightRef.current = {
+        mic: false,
+        system: Boolean(activeSources?.system && nativeStopUnresolvedRef.current),
+      };
+      if (nativeStopUnresolvedRef.current) {
+        // Keep the draft composable with its interruption notice until native
+        // shutdown is confirmed; a frozen body would hide uncertain coverage.
+        if (!stashDraft()) draftWriteFailureRef.current();
+      } else if (!stashDraft({ title, body: composed })) {
+        draftWriteFailureRef.current();
+        return null;
+      }
       unsavedRef.current = { title, body: composed, recordingId: noteRecordingId };
       if (farStopError && nativeStopUnresolvedRef.current) {
         setError(`System audio shutdown is unconfirmed (${farStopError}). Your captured transcript and notes are kept; retry Stop & save or discard the recording.`);
