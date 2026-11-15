@@ -242,6 +242,7 @@ export async function acknowledgeNavigation(
   result: {
     ok: boolean;
     requested_url?: string;
+    navigation_started?: boolean;
     webview_id?: string;
     url?: string;
     navigation_generation?: number;

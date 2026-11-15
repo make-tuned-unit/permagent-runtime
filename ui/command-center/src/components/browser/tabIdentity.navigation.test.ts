@@ -64,6 +64,7 @@ describe('browser navigation readiness', () => {
     const base = {
       tabId: 'new-tab',
       webviewId: 'native-7',
+      minimumGeneration: 0,
       activeTabId: 'new-tab',
       activeTabWebviewId: 'native-7',
       readBridgeWebviewId: 'native-7',
@@ -74,6 +75,7 @@ describe('browser navigation readiness', () => {
     expect(browserNavigationReady({ ...base, readBridgeWebviewId: 'old-view' })).toBe(false);
     expect(browserNavigationReady({ ...base, page: redirected })).toBe(false);
     expect(browserNavigationReady({ ...base, page: { ...finished, committed: false } })).toBe(false);
+    expect(browserNavigationReady({ ...base, minimumGeneration: finished.generation })).toBe(false);
     expect(browserNavigationReady({ ...base, webviewId: 'different-view' })).toBe(false);
     expect(browserNavigationReady(base)).toBe(true);
   });

@@ -134,6 +134,7 @@ export function updateBrowserPageLoadState(
 export function browserNavigationReady(input: {
   tabId: string;
   webviewId: string | undefined;
+  minimumGeneration: number;
   activeTabId: string;
   activeTabWebviewId: string | undefined;
   readBridgeWebviewId: string | null | undefined;
@@ -145,7 +146,10 @@ export function browserNavigationReady(input: {
     && input.readBridgeWebviewId === input.webviewId
     && !!input.page?.committed
     && !input.page.loading
-    && input.page.generation > 0
+    // The same native webview identifier can be reused. Require a commit
+    // newer than the state observed before create_browser_webview began, so
+    // an old finished page cannot acknowledge a new URL as a redirect.
+    && input.page.generation > input.minimumGeneration
     && /^https?:\/\//i.test(input.page.url);
 }
 

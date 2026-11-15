@@ -116,6 +116,11 @@ pub type BrowserContentBridge = PendingBridge<PageContent>;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserNavigationResult {
     pub ok: bool,
+    /// True only when the UI observed a main-frame commit from this request's
+    /// newly started navigation. This distinguishes a real redirect from a
+    /// stale finished page that happens to be active in the same webview.
+    #[serde(default)]
+    pub navigation_started: bool,
     #[serde(default)]
     pub requested_url: Option<String>,
     #[serde(default)]
@@ -145,6 +150,7 @@ struct ReadContentRequest {
 
 fn navigation_ack_matches(result: &BrowserNavigationResult, expected_url: &str) -> bool {
     result.ok
+        && result.navigation_started
         && result.requested_url.as_deref() == Some(expected_url)
         && result.webview_id.as_deref().is_some_and(|id| !id.is_empty())
         && result.url.as_deref().is_some_and(is_allowed_web_url)
@@ -304,6 +310,7 @@ mod navigation_result_tests {
             &request_id,
             BrowserNavigationResult {
                 ok: true,
+                navigation_started: true,
                 requested_url: Some("https://example.test/".into()),
                 webview_id: Some("view-1".into()),
                 url: Some("https://example.test/".into()),
@@ -322,6 +329,7 @@ mod navigation_result_tests {
             &stale_id,
             BrowserNavigationResult {
                 ok: true,
+                navigation_started: true,
                 requested_url: Some("https://example.test/".into()),
                 webview_id: Some("view-other".into()),
                 url: Some("https://example.test/".into()),
@@ -333,6 +341,7 @@ mod navigation_result_tests {
             slot.id(),
             BrowserNavigationResult {
                 ok: true,
+                navigation_started: true,
                 requested_url: Some("https://example.test/".into()),
                 webview_id: Some("view-1".into()),
                 url: Some("https://example.test/".into()),
@@ -347,6 +356,7 @@ mod navigation_result_tests {
     fn navigate_ready_requires_expected_request_and_finished_active_webview() {
         let result = BrowserNavigationResult {
             ok: true,
+            navigation_started: true,
             requested_url: Some("https://appointments.test/".into()),
             webview_id: Some("view-1".into()),
             // Redirects are valid: the active webview reports the actual final URL.
@@ -356,6 +366,10 @@ mod navigation_result_tests {
         };
         assert!(navigation_ack_matches(&result, "https://appointments.test/"));
         assert!(!navigation_ack_matches(&result, "https://different.test/"));
+        assert!(!navigation_ack_matches(
+            &BrowserNavigationResult { navigation_started: false, ..result.clone() },
+            "https://appointments.test/"
+        ));
         assert!(!navigation_ack_matches(
             &BrowserNavigationResult { webview_id: None, ..result.clone() },
             "https://appointments.test/"
@@ -446,6 +460,7 @@ mod navigation_result_tests {
             &request_id,
             BrowserNavigationResult {
                 ok: true,
+                navigation_started: true,
                 requested_url: Some("https://example.test/".into()),
                 webview_id: Some("view-1".into()),
                 url: Some("https://example.test/".into()),
@@ -460,6 +475,7 @@ mod navigation_result_tests {
         let (tx, rx) = oneshot::channel();
         tx.send(BrowserNavigationResult {
             ok: true,
+            navigation_started: false,
             requested_url: Some("https://new.test/".into()),
             webview_id: Some("view-1".into()),
             url: Some("https://old.test/".into()),

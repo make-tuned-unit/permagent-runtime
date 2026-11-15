@@ -903,6 +903,14 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
       tab.url = url;
       tab.label = label || extractTitle(url);
       tab.loading = true;
+      // Snapshot before creating the native view. Page-load events can arrive
+      // before create_browser_webview returns its identifier, and native view
+      // IDs may be reused; both cases are handled by comparing the resulting
+      // generation against this pre-request baseline.
+      const pageLoadGenerationsBeforeOpen = new Map<string, number>();
+      pageLoadStatesRef.current.forEach((state, id) => {
+        pageLoadGenerationsBeforeOpen.set(id, state.generation);
+      });
 
       try {
         const webviewId = (await apiRef.current.invoke('create_browser_webview', {
@@ -940,6 +948,9 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
           if (browserNavigationReady({
             tabId: tab.id,
             webviewId: tab.webviewId ?? undefined,
+            minimumGeneration: tab.webviewId
+              ? (pageLoadGenerationsBeforeOpen.get(tab.webviewId) ?? 0)
+              : 0,
             activeTabId: activeTabIdRef.current,
             activeTabWebviewId: active?.webviewId ?? undefined,
             readBridgeWebviewId: tab.webviewId && contentBridgeHasActiveWebview(tab.webviewId)
@@ -955,6 +966,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
           ? {
               ok: true,
               requested_url: url,
+              navigation_started: true,
               webview_id: tab.webviewId ?? undefined,
               url: loaded?.url,
               navigation_generation: loaded?.generation,
