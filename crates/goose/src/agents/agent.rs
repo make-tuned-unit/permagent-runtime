@@ -1006,6 +1006,20 @@ fn tool_call_history_message(
     )
 }
 
+/// Build the history inspectors should see for a tool request in the current
+/// provider stream. Earlier messages from this stream are already in
+/// `messages_to_add`, but are not yet part of the committed conversation.
+/// Include them so progress monitors do not assess a new call against stale
+/// pre-stream history. The current request batch is intentionally not an input:
+/// unexecuted siblings are not progress.
+fn tool_inspection_history(committed: &[Message], pending: &[Message]) -> Vec<Message> {
+    committed
+        .iter()
+        .chain(pending.iter())
+        .cloned()
+        .collect()
+}
+
 /// What a tool-calling `response` adds to history, given `pending`, the turn's
 /// unsaved messages (`messages_to_add`).
 ///
@@ -4874,11 +4888,15 @@ impl Agent {
                                     }
                                 } else {
                                     // Run all tool inspectors
+                                    let inspection_history = tool_inspection_history(
+                                        conversation.messages(),
+                                        messages_to_add.messages(),
+                                    );
                                     let inspection_results = self.tool_inspection_manager
                                         .inspect_tools(
                                             &session_config.id,
                                             &remaining_requests,
-                                            conversation.messages(),
+                                            &inspection_history,
                                             goose_mode,
                                         )
                                         .await?;
@@ -11041,5 +11059,128 @@ mod tests {
             );
             assert_eq!(DEFAULT_MID_TURN_DISPATCH_SUSPEND_CAP_SECS, 240);
         }
+    }
+}
+
+#[cfg(test)]
+mod tool_inspection_history_tests {
+    use super::tool_inspection_history;
+    use crate::conversation::message::Message;
+    use crate::tool_monitor::{assess_tool_call, reconstruct_window, LoopAction, Signal};
+    use rmcp::model::{CallToolRequestParams, CallToolResult, Content};
+    use serde_json::{json, Value};
+
+    fn completed_tool_call(
+        id: &str,
+        name: &str,
+        args: Value,
+        result: &str,
+    ) -> [Message; 2] {
+        let args = args.as_object().expect("fixture args are objects").clone();
+        [
+            Message::assistant().with_tool_request(
+                id,
+                Ok(CallToolRequestParams::new(name).with_arguments(args)),
+            ),
+            Message::user().with_tool_response(
+                id,
+                Ok(CallToolResult::success(vec![Content::text(result)])),
+            ),
+        ]
+    }
+
+    fn incomplete_tool_call(id: &str, name: &str, args: Value) -> Message {
+        let args = args.as_object().expect("fixture args are objects").clone();
+        Message::assistant().with_tool_request(
+            id,
+            Ok(CallToolRequestParams::new(name).with_arguments(args)),
+        )
+    }
+
+    #[test]
+    fn completed_streamed_mutation_is_visible_but_unexecuted_sibling_is_not_progress() {
+        let get_args = json!({"person_id": "fixture-1"});
+        let get_before_edit = completed_tool_call(
+            "get-before-edit",
+            "get_person",
+            get_args.clone(),
+            "Role: old",
+        );
+        let committed = get_before_edit.to_vec();
+
+        // The mutation request has been emitted in the stream but has not yet
+        // completed. It must not make a repeated read look like progress.
+        let unexecuted_sibling = incomplete_tool_call(
+            "set-not-yet-complete",
+            "set_person_fields",
+            json!({"person_id": "fixture-1", "role": "Synthetic QA contact"}),
+        );
+        let history = tool_inspection_history(
+            &committed,
+            std::slice::from_ref(&unexecuted_sibling),
+        );
+        assert_eq!(
+            reconstruct_window(&history).len(),
+            1,
+            "the incomplete sibling must not be reconstructed as a completed event"
+        );
+        assert_eq!(
+            assess_tool_call(
+                &reconstruct_window(&history),
+                "get_person",
+                &get_args
+            ),
+            LoopAction::Nudge(Signal::RepeatedCall),
+            "an uncompleted sibling is not evidence of progress"
+        );
+
+        // Now include a completed Set pair accumulated in messages_to_add
+        // during this provider stream. The production history builder must
+        // expose it to the monitor before the following Get is inspected.
+        let set_completed = completed_tool_call(
+            "set-completed",
+            "set_person_fields",
+            json!({"person_id": "fixture-1", "role": "Synthetic QA contact"}),
+            "updated",
+        );
+        let history = tool_inspection_history(&committed, &set_completed);
+        let window = reconstruct_window(&history);
+        assert_eq!(window.len(), 2);
+        assert_eq!(window[0].name, "get_person");
+        assert_eq!(window[1].name, "set_person_fields");
+        assert_eq!(
+            assess_tool_call(&window, "get_person", &get_args),
+            LoopAction::Pass,
+            "a completed intervening mutation breaks the repeated-read run"
+        );
+    }
+
+    #[test]
+    fn unchanged_read_still_nudges_and_escalates_at_existing_thresholds() {
+        let args = json!({"person_id": "fixture-1"});
+        let read = completed_tool_call("get-1", "get_person", args.clone(), "Role: old");
+        let committed = read.to_vec();
+        let pending = completed_tool_call("get-2", "get_person", args.clone(), "Role: old");
+        let history = tool_inspection_history(&committed, &pending);
+        assert_eq!(
+            assess_tool_call(
+                &reconstruct_window(&history),
+                "get_person",
+                &args
+            ),
+            LoopAction::Escalate(Signal::RepeatedCall),
+            "the existing third-identical-call escalation remains active"
+        );
+
+        let history = tool_inspection_history(&committed, &[]);
+        assert_eq!(
+            assess_tool_call(
+                &reconstruct_window(&history),
+                "get_person",
+                &args
+            ),
+            LoopAction::Nudge(Signal::RepeatedCall),
+            "the existing second-identical-call nudge remains active"
+        );
     }
 }
