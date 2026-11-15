@@ -1345,10 +1345,9 @@ export function useMeetingDictation() {
         if (recordingIdRef.current !== recordingId || lifecycleGenerationRef.current !== lifecycleGeneration
           || stateRef.current !== 'pausing') return false;
         if (farError) {
-          if (activeSources?.system && farStashRef.current.recordingId === recordingId) {
-            farStashRef.current.parts.push(GAP_MARKER);
-            setFailedChunks(n => n + 1);
-          }
+          // Shutdown uncertainty is represented by the durable active-source
+          // flag and recovery warning. No specific received chunk is known to
+          // be missing, so do not invent a segment gap in the live preview.
           setSystemAudioError(`Could not confirm system audio shutdown while pausing: ${farError}`);
         }
         if (!nativeStopUnresolvedRef.current) farCaptureGenerationRef.current += 1;

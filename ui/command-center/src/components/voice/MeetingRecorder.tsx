@@ -415,6 +415,13 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   });
 
   const newestDraft = recoveredDrafts[0];
+  const interruptedSources = [
+    newestDraft?.captureInFlightSources?.mic ? 'microphone' : '',
+    newestDraft?.captureInFlightSources?.system ? 'system audio' : '',
+  ].filter(Boolean);
+  const recoveryInterruptionNotice = interruptedSources.length > 0
+    ? `Capture was still active for ${interruptedSources.join(' and ')} when the recording ended. Audio or transcript segments may be missing.`
+    : 'This recording ended before it was saved.';
 
   return (
     <>
@@ -835,9 +842,8 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             )}
           </div>
           <div style={{ fontSize: textSize.micro, color: colors.textDim, lineHeight: 1.5 }}>
-            A recording for "{newestDraft.projectName}" ended before it was saved.
-            The draft may contain transcript segments, your notes, or capture-gap
-            details. Save it as a meeting note, or discard it.
+            A recording for "{newestDraft.projectName}" was interrupted before it was saved.
+            {' '}{recoveryInterruptionNotice} Save it as a meeting note, or discard it.
           </div>
           {/* A failed recovery save used to set an error that nothing on screen
               could render: the button simply sprang back to "Save the

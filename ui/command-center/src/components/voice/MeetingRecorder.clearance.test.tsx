@@ -9,7 +9,8 @@ const { mockDictation } = vi.hoisted(() => ({
     target: { projectId: 'fixture', projectName: 'Synthetic review' }, hasUnsavedTranscript: true, stopRequested: false,
     dictationReadiness: { status: 'ready' }, start: vi.fn(), pause: vi.fn(), resume: vi.fn(), stop: vi.fn(), retrySave: vi.fn(), discard: vi.fn(),
     systemAudio: false, systemAudioError: null as string | null, recordMic: true, systemAudioAvailable: async () => false,
-    recoveredDrafts: [], triage: null, userNotes: 'Synthetic notes', setUserNotes: vi.fn(),
+    recoveredDrafts: [] as Array<{ projectId: string; projectName: string; startedAt: string; parts: string[]; farParts: string[]; captureInFlightSources?: { mic: boolean; system: boolean } }>,
+    triage: null, userNotes: 'Synthetic notes', setUserNotes: vi.fn(),
     activeSources: { mic: true, system: false, app: null }, nearChunksHeard: 1, farChunksHeard: 0,
     liveTranscript: '', pendingTranscriptions: 0,
   },
@@ -23,7 +24,7 @@ import { useCommandCenter } from '../../lib/store';
 import { setTheme } from '../../styles/tokens';
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root; let host: HTMLDivElement;
-beforeEach(() => { mockDictation.state = 'recording'; mockDictation.stopRequested = false; mockDictation.systemAudioError = null; mockDictation.liveTranscript = ''; mockDictation.pendingTranscriptions = 0; localStorage.clear(); localStorage.setItem('permagent-reduce-motion', 'true'); act(() => useCommandCenter.setState({ chatDockOpen: false })); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
+beforeEach(() => { mockDictation.state = 'recording'; mockDictation.stopRequested = false; mockDictation.systemAudioError = null; mockDictation.liveTranscript = ''; mockDictation.pendingTranscriptions = 0; mockDictation.recoveredDrafts = []; localStorage.clear(); localStorage.setItem('permagent-reduce-motion', 'true'); act(() => useCommandCenter.setState({ chatDockOpen: false })); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
 afterEach(() => { act(() => root.unmount()); host.remove(); act(() => setTheme('dark')); });
 for (const [width, height] of [[1280, 800], [1024, 640]]) for (const theme of ['dark', 'silver'] as const) for (const docked of [false, true]) {
   it(`DOM recorder ${width}x${height} ${theme} dock-${docked ? 'open' : 'closed'}`, async () => {
@@ -73,4 +74,16 @@ it('does not claim capture stopped after a failed native shutdown', async () => 
   expect(document.body.textContent).toContain('Retry stop & save');
   expect(document.body.textContent).not.toContain('Confirm shutdown & resume');
   expect(document.body.textContent).not.toContain('Paused at');
+});
+
+it('warns that recovered audio may be incomplete when capture was still active', async () => {
+  mockDictation.state = 'idle';
+  mockDictation.recoveredDrafts = [{
+    projectId: 'fixture', projectName: 'Synthetic review', startedAt: '2026-11-15T03:00:00.000Z',
+    parts: ['typed and transcribed content'], farParts: [], captureInFlightSources: { mic: true, system: false },
+  }];
+  await act(async () => root.render(<MeetingRecorder open />));
+  expect(document.body.textContent).toContain('Capture was still active for microphone when the recording ended.');
+  expect(document.body.textContent).toContain('Audio or transcript segments may be missing.');
+  expect(document.body.textContent).toContain('Save recovered note');
 });
