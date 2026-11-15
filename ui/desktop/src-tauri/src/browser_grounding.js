@@ -190,6 +190,19 @@ function __permagentOptionText(value) {
   };
 }
 
+function __permagentOptionValue(value) {
+  // Values are opaque identifiers submitted back to the native control. Do
+  // not trim or normalize their whitespace; only cap their length for the
+  // snapshot payload.
+  var text = '' + (value == null ? '' : value);
+  return {
+    text: text.length > __PERMAGENT_SELECT_OPTION_TEXT_CHARS
+      ? text.slice(0, __PERMAGENT_SELECT_OPTION_TEXT_CHARS)
+      : text,
+    truncated: text.length > __PERMAGENT_SELECT_OPTION_TEXT_CHARS,
+  };
+}
+
 function __permagentSelectOptionData(el, remaining) {
   if (el.tagName.toLowerCase() !== 'select') return { options: [], truncated: false };
   var options = el.options || [];
@@ -198,7 +211,7 @@ function __permagentSelectOptionData(el, remaining) {
   for (var i = 0; i < limit; i++) {
     var option = options[i];
     var label = __permagentOptionText(option.label || option.textContent || '');
-    var value = __permagentOptionText(option.value || '');
+    var value = __permagentOptionValue(option.value);
     var parent = option.parentElement;
     var disabledByGroup = !!(parent && parent.tagName && parent.tagName.toLowerCase() === 'optgroup' && parent.disabled);
     result.push({

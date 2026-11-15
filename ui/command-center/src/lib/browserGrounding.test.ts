@@ -191,6 +191,32 @@ describe('snapshot walker', () => {
     expect(element.options_truncated).toBe(true);
   });
 
+  it('preserves opaque option values exactly while normalizing display labels', () => {
+    document.body.innerHTML = '<label for="location">Location</label><select id="location"></select>';
+    const select = document.querySelector('select') as HTMLSelectElement;
+    const first = document.createElement('option');
+    first.value = ' 551 ';
+    first.textContent = 'North  Dartmouth';
+    const second = document.createElement('option');
+    second.value = ' 551\nEast ';
+    second.textContent = 'North\nEast';
+    select.append(first, second);
+
+    const snapshot = grounding.snapshot();
+    const element = snapshot.elements.find((item) => item.tag === 'select')!;
+    expect(element.options?.map((option) => option.value)).toEqual([' 551 ', ' 551\nEast ']);
+    expect(element.options?.map((option) => option.label)).toEqual(['North Dartmouth', 'North East']);
+
+    const result = grounding.act(
+      { ref: element.ref, action: 'select', value: ' 551\nEast ' },
+      150,
+      snapshot.generation,
+      'after-value-select',
+    );
+    expect(result.ok).toBe(true);
+    expect(select.value).toBe(' 551\nEast ');
+  });
+
   it('caps option data across the whole page', () => {
     document.body.innerHTML = Array.from({ length: 8 }, (_, select) =>
       `<select aria-label="Select ${select}">${Array.from({ length: 20 }, (_, option) =>
