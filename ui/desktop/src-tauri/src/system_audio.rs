@@ -197,7 +197,7 @@ mod capture_ownership {
 
     fn openat_file(directory: &File, name: &str, flags: i32, mode: u32) -> std::io::Result<File> {
         let name = CString::new(name).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-        let fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags, mode as libc::mode_t) };
+        let fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags, mode as libc::c_uint) };
         if fd < 0 { return Err(std::io::Error::last_os_error()); }
         Ok(unsafe { File::from_raw_fd(fd) })
     }
@@ -869,6 +869,7 @@ pub fn discard_system_audio_chunks(app: AppHandle, paths: Vec<String>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
 
     #[cfg(unix)]
     fn private_test_dir(path: &Path) {
