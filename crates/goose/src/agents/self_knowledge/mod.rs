@@ -2478,12 +2478,14 @@ mod tests {
             "a populated list must not also claim nothing is unread"
         );
 
-        // The standing guide explains that Steward and Watcher brief Henry;
-        // the volatile section itself only carries unread items.
+        // The standing guide scopes automatic notices to this task and keeps
+        // the global inbox available through an explicit read.
         assert!(
-            LIVE_STATUS_GUIDE.contains("Steward and Watcher post updates to boards and brief you"),
-            "the guide must say Steward and Watcher brief the user"
+            LIVE_STATUS_GUIDE.contains("only unread reports linked to the active goal/card"),
+            "automatic notices must stay scoped to the active goal"
         );
+        assert!(LIVE_STATUS_GUIDE.contains("app_perception(surface=briefings)"));
+        assert!(LIVE_STATUS_GUIDE.contains("without appending unrelated notices to completed answers"));
     }
 
     #[test]
