@@ -25,6 +25,7 @@ use std::path::Path;
 
 const MAX_EXTENSIONS: usize = 5;
 const MAX_TOOLS: usize = 50;
+const PRIMARY_REPLY_GUIDANCE: &str = "Answer the user's request first. Keep routine results and blockers concise; for a blocker, state the cause and next useful step without recapping the attempt log. Don't repeat tool calls or transcript details unless requested. Keep evidence needed to explain the result and follow the user's requested length and detail. Verify saved fields with their authoritative tool, not chat recall. Live notes are background unless relevant.";
 
 /// One resolution of "who is this agent", shared by the system prompt and the
 /// public accessors so they can never disagree.
@@ -519,13 +520,11 @@ impl<'a> SystemPromptBuilder<'a, PromptManager> {
             }
         }
         // Dynamic briefings and activity facts can otherwise outvote the
-        // concise default above them, especially in a fresh desktop chat.
-        // Keep this short instruction after every per-turn note so those
-        // notes stay background context instead of replacing the user's task.
+        // primary's reply guidance, especially in a fresh desktop chat. Keep
+        // it after every per-turn note so those notes stay background context
+        // instead of replacing the user's task.
         if self.declared_extensions.is_none() {
-            volatile_parts.push(VolatilePart::fixed(
-                "Answer the user's request first; verify saved fields with their authoritative tool, not chat recall. For broad help, stay brief. Live notes are background unless relevant.",
-            ));
+            volatile_parts.push(VolatilePart::fixed(PRIMARY_REPLY_GUIDANCE));
         }
         let max_bytes = self.volatile_max_bytes.unwrap_or_else(|| {
             Config::global()
@@ -1029,15 +1028,17 @@ mod tests {
         assert!(turn1.volatile_suffix().contains("branch delete proposed"));
         assert!(turn1.volatile_suffix().contains("2 job(s) scheduled"));
         assert!(turn2.volatile_suffix().contains("9 job(s) scheduled"));
-        assert!(turn1.volatile_suffix().trim_end().ends_with("Live notes are background unless relevant."));
+        assert!(turn1.volatile_suffix().trim_end().ends_with(PRIMARY_REPLY_GUIDANCE));
+        assert!(turn1.volatile_suffix().contains("for a blocker, state the cause and next useful step"));
+        assert!(turn1.volatile_suffix().contains("follow the user's requested length and detail"));
         assert!(turn1.volatile_suffix().find("branch delete proposed").unwrap()
-            < turn1.volatile_suffix().find("Answer the user's request first;").unwrap());
+            < turn1.volatile_suffix().find("Answer the user's request first.").unwrap());
         let assembled = format!("{}{}", turn1.stable_prefix(), turn1.volatile_suffix());
         assert!(assembled.contains("get_person"), "assembled desktop prompt keeps the saved-field reader");
         assert!(assembled.contains("read exact saved fields with search_people and get_person"), "the saved-field tools remain authoritative");
         assert!(assembled.contains("branch delete proposed"), "the ambient briefing is present as background");
         assert!(assembled.find("branch delete proposed").unwrap()
-            < assembled.find("Answer the user's request first;").unwrap());
+            < assembled.find("Answer the user's request first.").unwrap());
         assert!(turn2
             .volatile_suffix()
             .contains("unavailable (not signed in)"));
@@ -2086,7 +2087,7 @@ mod tests {
         };
 
         let full = render(Some(usize::MAX));
-        let reply_focus = "Answer the user's request first; verify saved fields with their authoritative tool, not chat recall. For broad help, stay brief. Live notes are background unless relevant.";
+        let reply_focus = PRIMARY_REPLY_GUIDANCE;
         assert!(full.trim_end().ends_with(reply_focus));
         assert!(!full.contains("(status truncated)"));
         assert!(
