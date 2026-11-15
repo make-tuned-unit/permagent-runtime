@@ -324,7 +324,7 @@ export function NotesPanel({ project }: { project: Project }) {
                     type="button"
                     aria-expanded={isOpen}
                     aria-label={`${isOpen ? 'Collapse' : 'Expand'} note: ${note.title || firstLine(note.body)}`}
-                    aria-controls={`note-body-${note.id}`}
+                    aria-controls={isOpen ? `note-body-${note.id}` : undefined}
                     onClick={() => toggleExpanded(note.id)}
                     style={{
                       appearance: 'none', background: 'transparent', border: 0, color: 'inherit',
@@ -387,7 +387,7 @@ export function NotesPanel({ project }: { project: Project }) {
                   </Tooltip>
                 </div>
                 {isOpen && (
-                  <div style={{ padding: '0 10px 8px 29px' }}>
+                  <div id={`note-body-${note.id}`} style={{ padding: '0 10px 8px 29px' }}>
                     <div style={{
                       fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5, whiteSpace: 'pre-wrap',
                       overflowWrap: 'anywhere',

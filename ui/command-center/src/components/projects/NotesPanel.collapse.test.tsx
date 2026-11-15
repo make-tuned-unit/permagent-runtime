@@ -86,9 +86,13 @@ describe('NotesPanel collapsed notes', () => {
 
     await act(async () => { titleRow('Design decisions').click(); });
     expect(container.textContent).toContain(note.body);
+    const expandedDisclosure = titleRow('Design decisions');
+    expect(expandedDisclosure.getAttribute('aria-controls')).toBe('note-body-n1');
+    expect(document.getElementById('note-body-n1')?.textContent).toContain(note.body);
 
-    await act(async () => { titleRow('Design decisions').click(); });
+    await act(async () => { expandedDisclosure.click(); });
     expect(container.textContent).not.toContain(note.body);
+    expect(titleRow('Design decisions').hasAttribute('aria-controls')).toBe(false);
   });
 
   it('labels an untitled note with its first line', async () => {
