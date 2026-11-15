@@ -20,6 +20,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager};
@@ -542,6 +544,30 @@ fn create_capture_directory(requested: &str) -> Result<PathBuf, String> {
     Ok(directory)
 }
 
+/// Keep the capture directory's advisory lock alive in the helper process.
+/// The parent descriptor remains close-on-exec; only this child clears the
+/// flag after fork, so unrelated commands cannot inherit capture ownership.
+#[cfg(unix)]
+fn inherit_capture_owner_lock(command: &mut Command, lock_fd: std::os::fd::RawFd) {
+    use std::os::unix::process::CommandExt;
+
+    // SAFETY: the child hook only changes FD_CLOEXEC on the already-open lock
+    // descriptor. fcntl is async-signal-safe, and the lock's lifetime is held
+    // by SystemAudioState in the parent.
+    unsafe {
+        command.pre_exec(move || {
+            let flags = libc::fcntl(lock_fd, libc::F_GETFD);
+            if flags < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::fcntl(lock_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
 /// Locate the sidecar. Bundled next to the executable in a packaged app; in a
 /// dev run it sits in the source tree where `build-audiocap.sh` compiled it.
 fn sidecar_path(app: &AppHandle) -> Option<std::path::PathBuf> {
@@ -611,8 +637,12 @@ pub async fn start_system_audio(
             return Err(format!("cannot establish private capture ownership: {error}"));
         }
     };
+    #[cfg(unix)]
+    let owner_lock_fd = owner.lock_fd.as_raw_fd();
     state.owners.lock().map_err(|e| e.to_string())?.insert(directory.clone(), owner);
     let mut command = Command::new(bin);
+    #[cfg(unix)]
+    inherit_capture_owner_lock(&mut command, owner_lock_fd);
     command.args([
         "--out",
         &directory.to_string_lossy(),
@@ -880,6 +910,49 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn helper_inherited_lock_blocks_startup_reaper_until_child_exits() {
+        let root = capture_test_root();
+        let (directory, lease) = marked_test_capture(&root);
+        let chunk = directory.join("sysaudio_0001.wav");
+        std::fs::write(&chunk, b"synthetic wav").unwrap();
+
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exec sleep 30"]);
+        inherit_capture_owner_lock(&mut command, lease.lock_fd.as_raw_fd());
+        let mut child = command.spawn().unwrap();
+        let parent_kept_cloexec = unsafe {
+            let flags = libc::fcntl(lease.lock_fd.as_raw_fd(), libc::F_GETFD);
+            flags >= 0 && flags & libc::FD_CLOEXEC != 0
+        };
+
+        // The app's descriptor may disappear in a crash, but the capture
+        // helper keeps the same flock until it exits.
+        drop(lease);
+        capture_ownership::cleanup_stale_under(&root);
+        let survived_while_child_held_lock = directory.exists() && chunk.exists();
+
+        child.kill().unwrap();
+        child.wait().unwrap();
+        capture_ownership::cleanup_stale_under(&root);
+        let removed_after_child_exit = !directory.exists();
+
+        assert!(
+            survived_while_child_held_lock,
+            "startup cleanup must preserve a directory locked by the helper"
+        );
+        assert!(
+            removed_after_child_exit,
+            "the marked directory becomes reapable after the helper exits"
+        );
+        assert!(
+            parent_kept_cloexec,
+            "the parent descriptor remains close-on-exec for unrelated children"
+        );
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn startup_cleanup_preserves_legacy_symlink_and_unexpected_nested_entries() {
         use std::os::unix::fs::symlink;
 
@@ -936,8 +1009,9 @@ mod tests {
 
         std::fs::remove_file(linked).unwrap();
         std::fs::remove_file(outside).unwrap();
+        assert!(cleanup_owned_capture(&lease));
         drop(lease);
-        assert!(std::fs::remove_dir(directory).is_ok());
+        assert!(!directory.exists());
         std::fs::remove_dir(root).unwrap();
     }
 
