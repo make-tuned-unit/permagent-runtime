@@ -66,7 +66,7 @@ export function ActionVerify({
   const identity = result?.identity ?? action.identity ?? null;
 
   const verify = useCallback((body: Record<string, unknown>) => {
-    if (!identity) return;
+    if (!identity || (!identity.verifiedAt && action.actionMode !== 'implementation')) return;
     setBusy(true);
     apiFetch<GrowthVerifyResponse>(
       `/api/projects/${encodeURIComponent(projectId)}/growth-actions/`
@@ -94,7 +94,7 @@ export function ActionVerify({
         reason: `Could not run the check: ${e instanceof Error ? e.message : String(e)}`,
       }))
       .finally(() => setBusy(false));
-  }, [projectId, identity, onChanged]);
+  }, [projectId, identity, action.actionMode, onChanged]);
 
   const rule: CSSProperties = {
     marginTop: space.lg, paddingTop: space.md, borderTop: `1px solid ${colors.border}`,
@@ -287,6 +287,12 @@ export function ActionVerify({
               This legacy suggestion has no current evidence validation. Review the source in a
               fresh Grow review before starting measurement. You can dismiss this suggestion.
             </span>
+          ) : action.actionMode !== 'implementation' ? (
+            <span role="status" data-testid="review-only-measurement-guard"
+              style={{ fontSize: textSize.micro, color: colors.textDim }}>
+              This is an evidence review, with no predicted traffic change to measure.
+              Complete the review before proposing an implementation and its success metric.
+            </span>
           ) : predicted ? (
             <>
               <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
@@ -396,7 +402,7 @@ export function ActionVerify({
               {c.label} — {c.detail}
             </div>
           ))}
-          {!result.verified && action.evidenceStatus === 'verified' && (
+          {!result.verified && action.evidenceStatus === 'verified' && action.actionMode === 'implementation' && (
             <Button
               colors={colors}
               onClick={() => verify({ ...targetBody(), selfAttested: true })}

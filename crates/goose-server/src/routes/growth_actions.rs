@@ -2094,10 +2094,10 @@ fn verify_mode(action: &growth_store::GrowthActionRow) -> VerifyMode {
     }
 }
 
-/// A new measurement needs a receipt from the current evidence-admission path.
+/// A new measurement needs an implementation admission, not a review prerequisite.
 /// Previously verified rows remain eligible for read-only re-checks even when
 /// their prose cache has been pruned.
-fn has_current_evidence_admission(
+fn has_current_implementation_admission(
     cache: &ActionsCache,
     action: &growth_store::GrowthActionRow,
 ) -> bool {
@@ -2106,8 +2106,7 @@ fn has_current_evidence_admission(
             return false;
         }
         let receipt = prose.admission_receipt.as_deref();
-        receipt == Some(growth_evidence::ADMISSION_RECEIPT)
-            || receipt == Some(growth_evidence::COPY_HYPOTHESIS_RECEIPT)
+        receipt == Some(growth_evidence::COPY_HYPOTHESIS_RECEIPT)
     })
 }
 
@@ -2115,7 +2114,7 @@ fn can_start_measurement(
     action: &growth_store::GrowthActionRow,
     cache: &ActionsCache,
 ) -> bool {
-    verify_mode(action) == VerifyMode::Recheck || has_current_evidence_admission(cache, action)
+    verify_mode(action) == VerifyMode::Recheck || has_current_implementation_admission(cache, action)
 }
 
 /// Refuse to archive something nothing has happened to.
@@ -2173,6 +2172,13 @@ async fn set_action_status(
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     reject_late_reregistration(&action, target)?;
     reject_pointless_archive(&action, &body.status)?;
+
+    if (body.status == growth_store::STATUS_DONE || target.is_some())
+        && !can_start_measurement(&action, &cached(&project))
+    {
+        return Err((StatusCode::CONFLICT,
+            "Only an admitted implementation can register a success metric. Evidence reviews do not predict a traffic change.".to_string()).into());
+    }
 
     let will_have_target =
         target.is_some() || (action.target_metric.is_some() && action.target_dir.is_some());
@@ -2321,8 +2327,8 @@ async fn verify_action(
     if !can_start_measurement(&action, &cached(&project)) {
         return Err((
             StatusCode::CONFLICT,
-            "This legacy suggestion has no current evidence validation, so it cannot start \
-             measurement. Run a fresh Grow review to validate its source first."
+            "This suggestion has no current implementation admission, so it cannot start \
+             measurement. Evidence reviews do not predict a traffic change."
                 .to_string(),
         )
         .into());
@@ -3994,7 +4000,7 @@ mod tests {
         let wrong_action = ActionsCache {
             prose: vec![CachedProse {
                 fingerprint: "different-action".into(),
-                admission_receipt: Some(growth_evidence::ADMISSION_RECEIPT.into()),
+                admission_receipt: Some(growth_evidence::COPY_HYPOTHESIS_RECEIPT.into()),
                 ..legacy.prose[0].clone()
             }],
             ..Default::default()
@@ -4008,7 +4014,8 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(can_start_measurement(&action, &admitted));
+        assert!(!can_start_measurement(&action, &admitted),
+            "a review prerequisite is not an implementation, even with a supplied metric");
         let copy_hypothesis = ActionsCache {
             prose: vec![CachedProse {
                 admission_receipt: Some(growth_evidence::COPY_HYPOTHESIS_RECEIPT.into()),

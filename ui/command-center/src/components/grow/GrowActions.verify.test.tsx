@@ -211,7 +211,7 @@ function standaloneVerifyAction(evidenceStatus: string | undefined): GrowthActio
   return {
     title: 'Legacy route suggestion',
     evidenceStatus,
-    actionMode: 'review_only',
+    actionMode: 'implementation',
     evidence: 'unverified source text',
     recommendation: 'Change route copy',
     steps: [],
@@ -403,6 +403,22 @@ describe('Verify change', () => {
     expect(container.querySelector('[data-testid="action-impact-confidence"]')).toBeTruthy();
     expect(button('I did this')).toBeTruthy();
   });
+
+  it.each([null, { targetMetric: 'sessions', targetDir: 'up' }])(
+    'does not turn an evidence review into a measured traffic change (%s)',
+    async (target) => {
+      routeTo(actionsPayload(target ?? {}, { actionMode: 'review_only', category: 'measurement' }));
+      await render(<GrowActions project={project} colors={colors} />);
+      expect(container.textContent).toContain('no predicted traffic change to measure');
+      expect(container.querySelector('select[aria-label="Target metric"]')).toBeNull();
+      expect(container.querySelector('select[aria-label="Target direction"]')).toBeNull();
+      expect(maybeButton('Verify change')).toBeUndefined();
+      expect(maybeButton('I did this')).toBeUndefined();
+      expect(maybeButton('It did land')).toBeUndefined();
+      expect(button('Not interested')).toBeTruthy();
+      expect(apiFetch.mock.calls.some(([url]) => String(url).endsWith('/verify'))).toBe(false);
+    },
+  );
 
   it('hides self-attestation if evidence becomes unverified after a failed check', async () => {
     const supported = standaloneVerifyAction('verified');
