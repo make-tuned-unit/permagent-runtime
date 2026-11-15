@@ -138,6 +138,53 @@ it('acceptance 8: missing September 22 ledger retains September 15 report with i
   }
 });
 
+it('loads cleanup findings only for storage runs while generic and model-review reports keep their own views', async () => {
+  vi.mocked(apiFetch).mockImplementation(async path => {
+    const url = String(path);
+    if (url === '/api/sessions/generic-run') return {
+      conversation: [{ role: 'assistant', content: [{ type: 'text', text: 'Synthetic automation completed.' }] }],
+    };
+    if (url === '/api/sessions/storage-run' || url === '/api/sessions/model-run') return { conversation: [] };
+    if (url === '/automation/run/storage-run/findings') return { ledger_state: 'missing', findings: [] };
+    if (url === '/automation/recovery/total') return { total_recovered_bytes: 0, runs_with_recovery: 0, items_trashed: 0 };
+    if (url === '/schedule/storage-insights/sessions?limit=100') return [];
+    if (url === '/api/model-review/findings') return [];
+    throw new Error(`Unexpected API request: ${url}`);
+  });
+
+  await act(async () => root.render(<RunDetail run={{
+    id: 'generic-run', jobId: 'synthetic-digest', name: 'Synthetic digest', createdAt: '2026-11-15T02:00:00Z',
+    workingDir: '/', scheduleId: 'synthetic-digest', messageCount: 2, totalTokens: 10,
+    inputTokens: 5, outputTokens: 5,
+  }} displayName="Synthetic digest" />));
+  expect(container.textContent).toContain('Synthetic automation completed.');
+  expect(container.textContent).not.toContain('cleanup findings could not be saved');
+  expect(vi.mocked(apiFetch).mock.calls.map(([url]) => String(url))).toEqual(['/api/sessions/generic-run']);
+
+  vi.mocked(apiFetch).mockClear();
+  await act(async () => root.render(<RunDetail run={{
+    id: 'storage-run', jobId: 'storage-insights', name: 'Storage Insights', createdAt: '2026-11-15T02:00:00Z',
+    workingDir: '/', scheduleId: 'storage-insights', messageCount: 2, totalTokens: 10,
+    inputTokens: 5, outputTokens: 5,
+  }} displayName="Storage Insights" starterId="storage_insights" />));
+  expect(container.textContent).toContain('Report incomplete — cleanup findings could not be saved.');
+  expect(vi.mocked(apiFetch).mock.calls.some(([url]) => url === '/automation/run/storage-run/findings')).toBe(true);
+
+  vi.mocked(apiFetch).mockClear();
+  await act(async () => root.render(<RunDetail run={{
+    id: 'model-run', jobId: 'model-review', name: 'Model Review', createdAt: '2026-11-15T02:00:00Z',
+    workingDir: '/', scheduleId: 'model-review', messageCount: 2, totalTokens: 10,
+    inputTokens: 5, outputTokens: 5,
+  }} displayName="Model Review" starterId="model_review" />));
+  expect(container.querySelector('[data-testid="model-review-findings"]')).not.toBeNull();
+  expect(container.textContent).not.toContain('cleanup findings could not be saved');
+  const modelReviewCalls = vi.mocked(apiFetch).mock.calls.map(([url]) => String(url));
+  expect(modelReviewCalls).toHaveLength(2);
+  expect(modelReviewCalls).toEqual(expect.arrayContaining([
+    '/api/sessions/model-run', '/api/model-review/findings',
+  ]));
+});
+
 it('acceptance 2 and 7: confirms exact idle profile paths and excludes busy and unsupported bytes', async () => {
   const target: Finding = { ...rows('regenerable_costly', 1, 30 * gb)[0], path: '/fixture/target' };
   const profiles = [

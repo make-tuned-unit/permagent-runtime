@@ -1775,6 +1775,13 @@ export function RunDetail({ run, displayName, lastStatus, starterId }: {
         if (!cancelled) { setLoadError(false); setLoading(false); }
         return;
       }
+      // The run findings endpoint is the storage-cleanup ledger. A generic
+      // automation has only its conversation report; asking it for cleanup
+      // findings turns an ordinary successful run into a false failure notice.
+      if (!isStorageCleanup) {
+        if (!cancelled) { setLoadError(!reportOk); setLoading(false); }
+        return;
+      }
       try {
         const data = await apiFetch<RunFindings>(`/automation/run/${encodeURIComponent(run.id)}/findings`);
         notice = findingsReportNotice(data, lastStatus);
@@ -1817,9 +1824,9 @@ export function RunDetail({ run, displayName, lastStatus, starterId }: {
       // Only an error if we got nothing at all — a partial load still shows a report.
       if (!cancelled) { setLoadError(!reportOk && !findingsOk); setLoading(false); }
     })();
-    void refreshLifetime();
+    if (isStorageCleanup) void refreshLifetime();
     return () => { cancelled = true; ++recoveryGeneration.current; };
-  }, [run.id, run.jobId, run.createdAt, lastStatus, reloadTick, refreshLifetime, isModelReview]);
+  }, [run.id, run.jobId, run.createdAt, lastStatus, reloadTick, refreshLifetime, isModelReview, isStorageCleanup]);
 
   const recoverSavedScan = useCallback(async () => {
     const generation = recoveryGeneration.current;
@@ -1847,7 +1854,7 @@ export function RunDetail({ run, displayName, lastStatus, starterId }: {
       });
       setFindings(prev => prev.map(f => f.id === findingId ? { ...f, action_taken: result.action_taken, actioned_at: result.timestamp, size_recovered_bytes: result.size_recovered_bytes ?? null } : f));
       // The persisted ledger just changed — keep the all-time total live.
-      void refreshLifetime();
+      if (isStorageCleanup) void refreshLifetime();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.error(`[cleanup] Action "${action}" failed for ${findingId}: ${msg}`);
