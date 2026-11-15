@@ -129,7 +129,7 @@ it('acceptance 8: missing September 22 ledger retains September 15 report with i
       id: '09-22', jobId: 'storage', name: 'Storage Insights', createdAt: '2026-09-22T09:00:00Z',
       workingDir: '/', scheduleId: 'storage', messageCount: 2, totalTokens: 10,
       inputTokens: 5, outputTokens: 5,
-    }} displayName="Storage Insights" lastStatus={lastStatus} />));
+    }} displayName="Storage Insights" starterId="storage_insights" lastStatus={lastStatus} />));
     expect(container.textContent).toContain('Report incomplete — cleanup findings could not be saved.');
     expect(container.textContent).not.toContain('Scan complete — no cleanup candidates found.');
     expect(container.textContent).toContain('Previous storage report');
@@ -262,7 +262,7 @@ it('a prose report with a saved ledger renders selectable cleanup and keeps prot
   await act(async () => root.render(<RunDetail run={{
     id: 'saved', jobId: 'storage', name: 'Storage Insights', createdAt: '2026-09-27T12:00:00Z',
     workingDir: '/', scheduleId: 'storage', messageCount: 2, totalTokens: 10, inputTokens: 5, outputTokens: 5,
-  }} displayName="Storage Insights" lastStatus="ok" />));
+  }} displayName="Storage Insights" starterId="storage_insights" lastStatus="ok" />));
   expect(container.textContent).not.toContain('Report incomplete — cleanup findings could not be saved.');
   expect(container.textContent).not.toContain('6.9 GB of cleanup opportunities');
   expect(container.textContent).toContain('Not saved — /fixture/not-a-cache: Path is outside the scanner cleanup scope');
@@ -294,7 +294,7 @@ it('saved findings stay selectable when the run status is an error', async () =>
   await act(async () => root.render(<RunDetail run={{
     id: 'saved', jobId: 'storage', name: 'Storage Insights', createdAt: '2026-09-27T12:00:00Z',
     workingDir: '/', scheduleId: 'storage', messageCount: 2, totalTokens: 10, inputTokens: 5, outputTokens: 5,
-  }} displayName="Storage Insights" lastStatus="error" />));
+  }} displayName="Storage Insights" starterId="storage_insights" lastStatus="error" />));
   expect(container.textContent).not.toContain('Report incomplete — cleanup findings could not be saved.');
   const open = [...container.querySelectorAll('button')].find(b => b.textContent?.startsWith('Review cleanup'));
   await act(async () => open!.click());
@@ -378,7 +378,7 @@ it('an all-rejected validated scan shows reasons without empty-success or Trash 
     await act(async () => root.render(<RunDetail key={lastStatus} run={{
       id: 'rejected', jobId: 'storage', name: 'Storage Insights', createdAt: '2026-09-27T12:00:00Z',
       workingDir: '/', scheduleId: 'storage', messageCount: 0, totalTokens: 0, inputTokens: 0, outputTokens: 0,
-    }} displayName="Storage Insights" lastStatus={lastStatus} />));
+    }} displayName="Storage Insights" starterId="storage_insights" lastStatus={lastStatus} />));
     expect(container.textContent).toContain('No actionable cleanup findings — scanned items were rejected.');
     expect(container.textContent).toContain('Not saved — /fixture/outside: Outside cleanup scope');
     expect(container.textContent).toContain('Not saved — invalid: Invalid path');
