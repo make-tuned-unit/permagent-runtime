@@ -5,7 +5,7 @@ import { copyText } from '../lib/clipboard';
 import { wireEventType } from '../lib/wireEvent';
 import { appendTraceRecord, claimTraceEventId, globalFrameToRecord } from '../lib/traceEvents';
 import { useCommandCenter, navigateToTool } from '../lib/store';
-import { requestProjectLens, requestWorldPlace, requestRecordOpen, requestHomeFocus, isHomeSection, PROJECT_LENSES, WORLD_PLACE_IDS } from '../lib/appNavigationRequests';
+import { requestProjectLens, requestWorldPlace, requestRecordOpen, requestHomeFocus, isHomeSection, PROJECT_LENSES, WORLD_PLACE_IDS, requestFinanceArea, FINANCE_AREAS, useAppNavigationRequests } from '../lib/appNavigationRequests';
 import { panelForSection } from '../components/settings/sections';
 import type { ActivePanel } from '../lib/store';
 import { createChatWindow } from '../lib/chatWindow';
@@ -159,16 +159,22 @@ export function dispatchNavigate(payload: NavigatePayload): boolean {
   if (panel_type === 'overlay') {
     const legacySection = LEGACY_OVERLAY_SECTIONS[tool_type];
     const target = section ?? legacySection;
+    const targetPanel = legacySection || (tool_type === 'settings' && target)
+      ? panelForSection(target) : tool_type as ActivePanel;
     if (target) s.setPendingSettingsSection(target);
     s.dismissInAppBrowser();
-    s.setActivePanel(legacySection || (tool_type === 'settings' && target)
-      ? panelForSection(target) : tool_type as ActivePanel);
+    s.setActivePanel(targetPanel);
+    const observed = useCommandCenter.getState();
+    if (observed.activePanel !== targetPanel || (target && observed.pendingSettingsSection !== target)) return false;
   } else if (VALID_TOOL_TYPES.has(tool_type)) {
-    // Reject an unsupported section before changing views. No invented deep links.
+    // Reject unsupported sections before changing views. A navigation ACK is
+    // only valid when the requested target has a concrete state recipient.
     if (section && tool_type === 'projects' &&
       (!state?.project_id || !(PROJECT_LENSES as readonly string[]).includes(section))) return false;
     if (section && tool_type === 'world' && !(WORLD_PLACE_IDS as readonly string[]).includes(section)) return false;
     if (section && tool_type === 'dashboard' && !isHomeSection(section)) return false;
+    if (section && tool_type === 'finance' && !(FINANCE_AREAS as readonly string[]).includes(section)) return false;
+    if (section && !['projects', 'world', 'dashboard', 'finance'].includes(tool_type)) return false;
     const ws = s.workspaces.find(w => hasToolType(w.layoutJson, tool_type));
     if (!ws) return false;
     if (tool_type !== 'build') s.dismissInAppBrowser();
@@ -176,12 +182,29 @@ export function dispatchNavigate(payload: NavigatePayload): boolean {
     s.switchWorkspace(ws.id);
     if (tool_type === 'projects' && state?.project_id) {
       s.setPendingProjectNavigation(state.project_id);
-      if (section) requestProjectLens(state.project_id, section);
+      if (section && !requestProjectLens(state.project_id, section)) return false;
     }
-    if (tool_type === 'world' && section) requestWorldPlace(section);
-    if (tool_type === 'dashboard' && section) requestHomeFocus(section);
+    if (tool_type === 'world' && section && !requestWorldPlace(section)) return false;
+    if (tool_type === 'dashboard' && section && !requestHomeFocus(section)) return false;
+    if (tool_type === 'finance' && section && !requestFinanceArea(section)) return false;
     if (tool_type === 'people' && (state?.entity_uuid || state?.person)) {
       s.setPendingPersonNavigation({ entity_uuid: state.entity_uuid, person: state.person });
+    }
+    const observed = useCommandCenter.getState();
+    if (observed.activePanel !== 'chat' || observed.activeWorkspaceId !== ws.id) return false;
+    if (tool_type === 'projects' && state?.project_id) {
+      if (observed.pendingProjectNavigation !== state.project_id) return false;
+      if (section) {
+        const req = useAppNavigationRequests.getState().projectLens;
+        if (req?.projectId !== state.project_id || req.lens !== section) return false;
+      }
+    }
+    if (tool_type === 'world' && section && useAppNavigationRequests.getState().worldPlace?.placeId !== section) return false;
+    if (tool_type === 'dashboard' && section && useAppNavigationRequests.getState().homeFocus?.section !== section) return false;
+    if (tool_type === 'finance' && section && useAppNavigationRequests.getState().financeArea?.area !== section) return false;
+    if (tool_type === 'people' && (state?.entity_uuid || state?.person)) {
+      const pending = observed.pendingPersonNavigation;
+      if (pending?.entity_uuid !== state.entity_uuid || pending?.person !== state.person) return false;
     }
   } else return false;
   if (reason) showNavigationCue(reason);
@@ -260,7 +283,8 @@ export function routeGlobalFrame(
   event: unknown,
   connectionEpoch: number,
   handlers: {
-    navigate: (payload: NavigatePayload) => void;
+    navigate: (payload: NavigatePayload) => boolean | void;
+    acknowledgeNavigation?: (eventId: string, accepted: boolean) => void;
     launch: (payload: LaunchPayload) => void;
     browserNavigate?: (payload: BrowserNavigationPayload) => void;
     theme: ReturnType<typeof useTheme>['theme'];
@@ -287,9 +311,13 @@ export function routeGlobalFrame(
     case 'app_open_item':
       dispatchOpenItem(payload as Parameters<typeof dispatchOpenItem>[0]);
       break;
-    case 'app_navigate':
-      handlers.navigate(payload as NavigatePayload);
+    case 'app_navigate': {
+      const eventId = event && typeof event === 'object' && typeof (event as { id?: unknown }).id === 'string'
+        ? (event as { id: string }).id : undefined;
+      const accepted = handlers.navigate(payload as NavigatePayload) === true;
+      if (eventId) handlers.acknowledgeNavigation?.(eventId, accepted);
       break;
+    }
     case 'app_clipboard':
       dispatchClipboard(payload as { text?: string; reason?: string });
       break;
@@ -387,6 +415,11 @@ export function useAppNavigate() {
         try {
           routeGlobalFrame(JSON.parse(ev.data), connectionEpoch, {
             navigate: (p) => navigateRef.current(p),
+            acknowledgeNavigation: (eventId, accepted) => {
+              if (ws?.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ navigation_ack: { event_id: eventId, accepted } }));
+              }
+            },
             launch: (p) => launchRef.current(p),
             browserNavigate: (p) => { void browserNavigationDispatcherRef.current?.dispatch(p); },
             theme: themeRef.current,

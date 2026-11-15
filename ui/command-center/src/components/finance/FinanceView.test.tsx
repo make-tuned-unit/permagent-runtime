@@ -31,6 +31,7 @@ vi.mock('../../lib/store', () => ({
 }));
 
 import { FinanceView } from './FinanceView';
+import { requestFinanceArea, useAppNavigationRequests } from '../../lib/appNavigationRequests';
 import { POLYBOT_DISCLAIMER } from './financeLabs';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -78,6 +79,7 @@ function board(over: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  useAppNavigationRequests.setState({ financeArea: null });
   apiFetch.mockReset();
   focusWorldAgent.mockReset().mockReturnValue(true);
   apiFetch.mockResolvedValue(board());
@@ -100,6 +102,18 @@ it('hides Polybot and Picker cards until the user turns them on', async () => {
   expect(container.querySelector('[data-testid="finance-enable-polybot"]')).toBeTruthy();
   expect(container.querySelector('[data-testid="finance-enable-picker"]')).toBeTruthy();
   expect(container.textContent).not.toMatch(/POLYBOT/);
+});
+
+
+it('applies a requested Finance research area before acknowledging app navigation', async () => {
+  await act(async () => { root.render(<FinanceView />); });
+  await flush();
+  expect((container.querySelector('button[aria-controls="finance-view-household"]') as HTMLButtonElement).getAttribute('aria-pressed')).toBe('true');
+  act(() => { expect(requestFinanceArea('research')).toBe(true); });
+  await flush();
+  expect((container.querySelector('button[aria-controls="finance-view-research"]') as HTMLButtonElement).getAttribute('aria-pressed')).toBe('true');
+  expect(container.querySelector('#finance-view-research')?.hasAttribute('hidden')).toBe(false);
+  expect(useAppNavigationRequests.getState().financeArea).toBeNull();
 });
 
 it('requires the risk checkbox before Polybot can turn on', async () => {

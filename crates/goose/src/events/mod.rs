@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, oneshot};
+use std::time::Duration;
 use uuid::Uuid;
 
 /// Self-knowledge descriptor for the World View surface — the live 3D
@@ -91,6 +92,60 @@ pub fn emit(event: PermagentEvent) {
 /// Subscribe to the live event stream.
 pub fn subscribe() -> broadcast::Receiver<PermagentEvent> {
     EVENT_BUS.tx.subscribe()
+}
+
+/// One-shot acknowledgement for an app navigation delivered over `/events`.
+/// The acknowledgement means the frontend selected the requested route in its
+/// store; it does not claim the browser painted or the user saw the view.
+static APP_NAVIGATION_ACKS: LazyLock<Mutex<HashMap<String, oneshot::Sender<bool>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub struct AppNavigationAckWaiter {
+    event_id: String,
+    receiver: oneshot::Receiver<bool>,
+}
+
+impl AppNavigationAckWaiter {
+    /// Wait a bounded interval for the matching UI route-selection response.
+    /// Dropping/timing out removes the correlation entry so late or duplicate
+    /// messages cannot acknowledge a later request.
+    pub async fn wait(mut self, timeout: Duration) -> Option<bool> {
+        let result = tokio::time::timeout(timeout, &mut self.receiver)
+            .await
+            .ok()
+            .and_then(Result::ok);
+        cancel_app_navigation_ack(&self.event_id);
+        result
+    }
+}
+
+impl Drop for AppNavigationAckWaiter {
+    fn drop(&mut self) {
+        cancel_app_navigation_ack(&self.event_id);
+    }
+}
+
+pub fn register_app_navigation_ack(event_id: &str) -> Option<AppNavigationAckWaiter> {
+    let (sender, receiver) = oneshot::channel();
+    let mut pending = APP_NAVIGATION_ACKS.lock().ok()?;
+    if pending.contains_key(event_id) {
+        return None;
+    }
+    pending.insert(event_id.to_string(), sender);
+    Some(AppNavigationAckWaiter { event_id: event_id.to_string(), receiver })
+}
+
+/// Accept only the first acknowledgement for a currently pending event id.
+/// Unknown, stale, duplicated or fabricated ids are ignored.
+pub fn acknowledge_app_navigation(event_id: &str, accepted: bool) -> bool {
+    let sender = APP_NAVIGATION_ACKS.lock().ok().and_then(|mut pending| pending.remove(event_id));
+    sender.is_some_and(|sender| sender.send(accepted).is_ok())
+}
+
+fn cancel_app_navigation_ack(event_id: &str) {
+    if let Ok(mut pending) = APP_NAVIGATION_ACKS.lock() {
+        pending.remove(event_id);
+    }
 }
 
 /// Is anything listening to the event stream right now?
@@ -1351,6 +1406,26 @@ pub fn finance_changed(kind: &str, change: &str) -> PermagentEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn app_navigation_ack_is_bound_to_one_pending_event_and_first_response() {
+        let event_id = Uuid::now_v7().to_string();
+        let waiter = register_app_navigation_ack(&event_id).expect("unique request id");
+        assert!(!acknowledge_app_navigation("stale-or-wrong-id", true));
+        assert!(acknowledge_app_navigation(&event_id, true));
+        assert!(!acknowledge_app_navigation(&event_id, true));
+        assert_eq!(waiter.wait(Duration::from_millis(5)).await, Some(true));
+    }
+
+    #[tokio::test]
+    async fn app_navigation_ack_timeout_discards_late_responses() {
+        let event_id = Uuid::now_v7().to_string();
+        let waiter = register_app_navigation_ack(&event_id).expect("unique request id");
+        assert_eq!(waiter.wait(Duration::from_millis(1)).await, None);
+        assert!(!acknowledge_app_navigation(&event_id, true));
+        assert!(register_app_navigation_ack(&event_id).is_some());
+        cancel_app_navigation_ack(&event_id);
+    }
 
     /// A news nudge must deliver the link, on the key the client reads.
     ///

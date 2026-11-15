@@ -21,6 +21,7 @@ use rmcp::model::{
 };
 use schemars::{schema_for, JsonSchema};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 pub static EXTENSION_NAME: &str = "app_conductor";
@@ -173,6 +174,7 @@ const ITEM_CATALOG: &[(&str, &str)] = &[
 ];
 
 const PROJECT_SECTIONS: &[&str] = &["overview", "details", "kanban"];
+const FINANCE_SECTIONS: &[&str] = &["household", "holdings", "research"];
 const HOME_CARD_TYPES: &[&str] = &[
     "decisions",
     "stats",
@@ -248,6 +250,9 @@ fn validate_navigation_section(
     if tool == "dashboard" && section != "overview" && !HOME_CARD_TYPES.contains(&section) {
         return Err(format!("Home sections: overview (collapse focus), {}. A card must already be visible in the current layout.", HOME_CARD_TYPES.join(", ")));
     }
+    if tool == "finance" && !FINANCE_SECTIONS.contains(&section) {
+        return Err(format!("Finance sections: {}.", FINANCE_SECTIONS.join(", ")));
+    }
     if tool == "world" && !WORLD_SECTIONS.contains(&section) {
         return Err(format!(
             "World sections (compact places): {}.",
@@ -257,8 +262,38 @@ fn validate_navigation_section(
     Ok(())
 }
 
-fn navigation_result(target: &str, reason: &str) -> String {
-    format!("Sent the navigation request for {target} to the app. Screen delivery is not confirmed; the app must be connected and host that view. {reason}")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NavigationDelivery {
+    VoiceQueued,
+    NoConnectedApp,
+    Accepted,
+    Rejected,
+    Unconfirmed,
+    TrackingUnavailable,
+}
+
+fn navigation_result(target: &str, reason: &str, delivery: NavigationDelivery) -> String {
+    let status = match delivery {
+        NavigationDelivery::VoiceQueued => format!(
+            "The navigation request for {target} is queued until the voice response finishes."
+        ),
+        NavigationDelivery::NoConnectedApp => format!(
+            "No app window is connected, so the navigation request for {target} was not sent."
+        ),
+        NavigationDelivery::Accepted => format!(
+            "The app accepted the requested {target} route into its navigation state. This confirms request handling only; it does not confirm that the requested view finished rendering."
+        ),
+        NavigationDelivery::Rejected => format!(
+            "The app received the navigation request for {target}, but could not select that route in its current layout."
+        ),
+        NavigationDelivery::Unconfirmed => format!(
+            "The navigation request for {target} was sent, but the app did not acknowledge selecting the route before the deadline."
+        ),
+        NavigationDelivery::TrackingUnavailable => format!(
+            "The navigation request for {target} was not sent because its acknowledgement could not be tracked."
+        ),
+    };
+    format!("{status} {reason}")
 }
 
 fn item_kinds_list() -> String {
@@ -392,20 +427,36 @@ impl AppConductorClient {
             state: args.state.clone(),
             reason: args.reason.clone(),
         };
-        if !crate::events::nav_intercept::capture(session_id, intent) {
-            crate::events::emit(crate::events::app_navigate(
+        let delivery = if crate::events::nav_intercept::capture(session_id, intent) {
+            NavigationDelivery::VoiceQueued
+        } else if !crate::events::has_listeners() {
+            NavigationDelivery::NoConnectedApp
+        } else {
+            let event = crate::events::app_navigate(
                 &entry.name,
                 &entry.tool_type,
                 &entry.panel_type,
                 section.as_deref(),
                 args.state.as_ref(),
                 &args.reason,
-            ));
-        }
+            );
+            if let Some(waiter) = crate::events::register_app_navigation_ack(&event.id) {
+                crate::events::emit(event);
+                match waiter.wait(Duration::from_millis(1200)).await {
+                    Some(true) => NavigationDelivery::Accepted,
+                    Some(false) => NavigationDelivery::Rejected,
+                    None => NavigationDelivery::Unconfirmed,
+                }
+            } else {
+                NavigationDelivery::TrackingUnavailable
+            }
+        };
 
-        Ok(CallToolResult::success(vec![Content::text(
-            navigation_result(&args.tab, &args.reason),
-        )]))
+        Ok(CallToolResult::success(vec![Content::text(navigation_result(
+            &args.tab,
+            &args.reason,
+            delivery,
+        ))]))
     }
 
     async fn handle_action(
@@ -690,6 +741,10 @@ mod tests {
             assert!(validate_navigation_section("world", Some(place), None).is_ok());
         }
         assert!(validate_navigation_section("world", Some("teleport-anywhere"), None).is_err());
+        for area in FINANCE_SECTIONS {
+            assert!(validate_navigation_section("finance", Some(area), None).is_ok());
+        }
+        assert!(validate_navigation_section("finance", Some("trade"), None).is_err());
     }
 
     #[test]
@@ -703,14 +758,18 @@ mod tests {
     }
 
     #[test]
-    fn record_is_open_only_and_navigation_is_not_a_receipt() {
+    fn record_is_open_only_and_navigation_ack_claims_only_observed_route_state() {
         assert!(action_is_valid("record", "open"));
         for action in ["start", "stop", "save", "discard", "enable_microphone"] {
             assert!(!action_is_valid("record", action));
         }
-        let result = navigation_result("Home", "Review your work.");
-        assert!(result.starts_with("Sent the navigation request"));
-        assert!(result.contains("not confirmed"));
+        let accepted = navigation_result("Finance / research", "Read-only QA.", NavigationDelivery::Accepted);
+        assert!(accepted.contains("accepted the requested Finance / research route into its navigation state"));
+        assert!(accepted.contains("does not confirm that the requested view finished rendering"));
+        let timed_out = navigation_result("Finance", "Read-only QA.", NavigationDelivery::Unconfirmed);
+        assert!(timed_out.contains("did not acknowledge selecting the route"));
+        let voice = navigation_result("Finance", "Read-only QA.", NavigationDelivery::VoiceQueued);
+        assert!(voice.contains("queued until the voice response finishes"));
         assert!(item_is_valid("card"));
     }
 

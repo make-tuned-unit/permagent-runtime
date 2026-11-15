@@ -19,6 +19,7 @@ import { Chip } from '../common/Chip';
 import { JobProgress } from '../common/JobProgress';
 import { useLongRunningJob, pollingRunner, type LongRunningJob } from '../../hooks/useLongRunningJob';
 import { useCommandCenter } from '../../lib/store';
+import { consumeNavigationRequest, useAppNavigationRequests } from '../../lib/appNavigationRequests';
 import { GLOSSARY } from '../../lib/vocabulary';
 import { AGENT_TRIM } from '../world/shared/palette';
 import { PolybotKeys } from './PolybotKeys';
@@ -409,6 +410,12 @@ export function FinanceView() {
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState<TradeDraft>(emptyDraft);
   const [area, setArea] = useState<'household' | 'holdings' | 'research'>('household');
+  const requestedArea = useAppNavigationRequests(s => s.financeArea);
+  useEffect(() => {
+    if (!requestedArea) return;
+    setArea(requestedArea.area);
+    consumeNavigationRequest('financeArea', requestedArea);
+  }, [requestedArea]);
   const [optIn, setOptIn] = useState({ polybot: false, picker: false });
   const [currency, setCurrency] = useDisplayCurrency();
   const fx = useFxRates(currency);

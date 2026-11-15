@@ -40,6 +40,8 @@ export function isHomeSection(section: string): section is HomeFocusRequest['sec
 }
 export type ProjectLensRequest = { projectId: string; lens: typeof PROJECT_LENSES[number] };
 export type WorldPlaceRequest = { placeId: typeof WORLD_PLACE_IDS[number] };
+export const FINANCE_AREAS = ['household', 'holdings', 'research'] as const;
+export type FinanceAreaRequest = { area: typeof FINANCE_AREAS[number] };
 type RecordOpenRequest = object;
 
 export const useAppNavigationRequests = create<{
@@ -47,7 +49,8 @@ export const useAppNavigationRequests = create<{
   worldPlace: WorldPlaceRequest | null;
   recordOpen: RecordOpenRequest | null;
   homeFocus: HomeFocusRequest | null;
-}>(() => ({ projectLens: null, worldPlace: null, recordOpen: null, homeFocus: null }));
+  financeArea: FinanceAreaRequest | null;
+}>(() => ({ projectLens: null, worldPlace: null, recordOpen: null, homeFocus: null, financeArea: null }));
 
 export function requestProjectLens(projectId: string, lens: string): boolean {
   if (!projectId.trim() || !(PROJECT_LENSES as readonly string[]).includes(lens)) return false;
@@ -64,11 +67,16 @@ export function requestHomeFocus(section: string): boolean {
   useAppNavigationRequests.setState({ homeFocus: { section } });
   return true;
 }
+export function requestFinanceArea(area: string): boolean {
+  if (!(FINANCE_AREAS as readonly string[]).includes(area)) return false;
+  useAppNavigationRequests.setState({ financeArea: { area: area as FinanceAreaRequest['area'] } });
+  return true;
+}
 export function requestRecordOpen(): void {
   useAppNavigationRequests.setState({ recordOpen: {} });
 }
 /** Consume only the request this render handled; never clear a newer request. */
-export function consumeNavigationRequest<K extends 'projectLens' | 'worldPlace' | 'recordOpen' | 'homeFocus'>(
+export function consumeNavigationRequest<K extends 'projectLens' | 'worldPlace' | 'recordOpen' | 'homeFocus' | 'financeArea'>(
   key: K, request: ReturnType<typeof useAppNavigationRequests.getState>[K],
 ): void {
   useAppNavigationRequests.setState(s => s[key] === request ? { [key]: null } : {});

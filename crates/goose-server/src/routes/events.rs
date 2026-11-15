@@ -51,6 +51,22 @@ async fn ws_handler(
     Ok(ws.on_upgrade(handle_socket))
 }
 
+fn handle_client_control_message(text: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return false;
+    };
+    let Some(ack) = value.get("navigation_ack") else {
+        return false;
+    };
+    let (Some(event_id), Some(accepted)) = (
+        ack.get("event_id").and_then(serde_json::Value::as_str),
+        ack.get("accepted").and_then(serde_json::Value::as_bool),
+    ) else {
+        return false;
+    };
+    events::acknowledge_app_navigation(event_id, accepted)
+}
+
 async fn handle_socket(socket: WebSocket) {
     // Marks a real UI as attached for as long as this socket lives, so the
     // browser/terminal bridges can refuse honestly when nothing is listening.
@@ -62,18 +78,31 @@ async fn handle_socket(socket: WebSocket) {
 
     // Wait briefly for an optional resume_from message from client.
     // If the client sends {"resume_from": "<id>"} within 500ms, replay from that point.
-    let resume_from = tokio::time::timeout(std::time::Duration::from_millis(500), async {
-        if let Some(Ok(Message::Text(text))) = receiver.next().await {
+    let first_message = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        receiver.next(),
+    )
+    .await
+    .ok()
+    .flatten();
+    let resume_from = match first_message {
+        Some(Ok(Message::Text(text))) => {
             if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) {
                 if let Some(id) = parsed.get("resume_from").and_then(|v| v.as_str()) {
-                    return Some(id.to_string());
+                    Some(id.to_string())
+                } else {
+                    // A fast app-navigation acknowledgement may be the first
+                    // client frame after connection. Consume it here instead
+                    // of silently dropping it during the resume handshake.
+                    handle_client_control_message(&text);
+                    None
                 }
+            } else {
+                None
             }
         }
-        None
-    })
-    .await
-    .unwrap_or(None);
+        _ => None,
+    };
 
     // Handle replay
     if let Some(ref resume_id) = resume_from {
@@ -149,11 +178,31 @@ async fn handle_socket(socket: WebSocket) {
                     Some(Ok(Message::Ping(data))) => {
                         let _ = sender.send(Message::Pong(data)).await;
                     }
-                    _ => {} // Ignore other messages
+                    Some(Ok(Message::Text(text))) => {
+                        handle_client_control_message(&text);
+                    }
+                    _ => {} // Ignore unrecognized control messages
                 }
             }
         }
     }
 
     debug!("WebSocket client disconnected from /events");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn navigation_ack_control_requires_exact_pending_id_and_boolean_result() {
+        let event_id = uuid::Uuid::now_v7().to_string();
+        let waiter = events::register_app_navigation_ack(&event_id).expect("unique request id");
+        assert!(!handle_client_control_message(r#"{"navigation_ack":{"event_id":"wrong","accepted":true}}"#));
+        assert!(!handle_client_control_message(&format!(r#"{{"navigation_ack":{{"event_id":"{event_id}","accepted":"yes"}}}}"#)));
+        assert!(handle_client_control_message(&format!(r#"{{"navigation_ack":{{"event_id":"{event_id}","accepted":true}}}}"#)));
+        assert!(!handle_client_control_message(&format!(r#"{{"navigation_ack":{{"event_id":"{event_id}","accepted":true}}}}"#)));
+        assert_eq!(waiter.wait(std::time::Duration::from_millis(5)).await, Some(true));
+        assert!(!handle_client_control_message(&format!(r#"{{"navigation_ack":{{"event_id":"{event_id}","accepted":true}}}}"#)));
+    }
 }

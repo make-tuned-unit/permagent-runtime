@@ -28,9 +28,10 @@ vi.mock('../lib/api', () => ({
 }));
 
 // Imported AFTER the mock is registered (vi.mock is hoisted above imports).
-import { hydrateHarnessOnGlobalConnection, shouldActOnFrame, routeGlobalFrame } from './useAppNavigate';
+import { dispatchNavigate, hydrateHarnessOnGlobalConnection, shouldActOnFrame, routeGlobalFrame } from './useAppNavigate';
 import { useCommandCenter } from '../lib/store';
 import { _resetTraceDedupe } from '../lib/traceEvents';
+import { useAppNavigationRequests } from '../lib/appNavigationRequests';
 
 /** Connection opened at noon; the daemon's replay burst predates it. */
 const EPOCH = Date.parse('2026-07-18T12:00:00Z');
@@ -50,7 +51,8 @@ function handlers() {
 
 beforeEach(() => {
   _resetTraceDedupe();
-  useCommandCenter.setState({ events: [], goalDetail: null, chatDockOpen: false, workspaces: [] });
+  useCommandCenter.setState({ events: [], goalDetail: null, chatDockOpen: false, workspaces: [], activePanel: 'chat', activeWorkspaceId: null, pendingProjectNavigation: null, pendingPersonNavigation: null });
+  useAppNavigationRequests.setState({ projectLens: null, worldPlace: null, recordOpen: null, homeFocus: null, financeArea: null });
 });
 
 describe('shouldActOnFrame — per-connection replay gate', () => {
@@ -149,6 +151,50 @@ describe('routeGlobalFrame — replayed frames are recorded, never acted on', ()
     routeGlobalFrame(f, EPOCH, h);
     expect(useCommandCenter.getState().events.map(e => e.event_type)).toEqual(['app_navigate']);
     expect(h.navigate).not.toHaveBeenCalled();
+  });
+
+  it('acknowledges the exact live navigation envelope only after its handler accepts the route', () => {
+    const ack = vi.fn();
+    const accepted = { ...frame('app_navigate', { tool_type: 'finance', section: 'research' }, LIVE_TS) as object, id: 'nav-live-accept' };
+    routeGlobalFrame(accepted, EPOCH, {
+      navigate: vi.fn(() => true), acknowledgeNavigation: ack, launch: vi.fn(), theme: 'dark',
+    });
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(ack).toHaveBeenCalledWith('nav-live-accept', true);
+
+    const rejected = { ...frame('app_navigate', { tool_type: 'finance', section: 'unsupported' }, LIVE_TS) as object, id: 'nav-live-reject' };
+    routeGlobalFrame(rejected, EPOCH, {
+      navigate: vi.fn(() => false), acknowledgeNavigation: ack, launch: vi.fn(), theme: 'dark',
+    });
+    expect(ack).toHaveBeenLastCalledWith('nav-live-reject', false);
+
+    const replay = { ...frame('app_navigate', { tool_type: 'finance' }, LIVE_TS) as object, replayed: true, id: 'nav-replay' };
+    routeGlobalFrame(replay, EPOCH, {
+      navigate: vi.fn(() => true), acknowledgeNavigation: ack, launch: vi.fn(), theme: 'dark',
+    });
+    expect(ack).not.toHaveBeenCalledWith('nav-replay', true);
+  });
+
+  it('acknowledges only after the exact Finance target is accepted into hosted UI state', () => {
+    useCommandCenter.setState({
+      workspaces: [{ id: 'finance-workspace', layoutJson: { type: 'panel', tool: 'finance' } }] as never,
+      switchWorkspace: (id: string) => useCommandCenter.setState({ activeWorkspaceId: id }),
+    });
+    const ack = vi.fn();
+    const accepted = { ...frame('app_navigate', { tool_type: 'finance', section: 'research' }, LIVE_TS) as object, id: 'nav-finance-research' };
+    routeGlobalFrame(accepted, EPOCH, {
+      navigate: dispatchNavigate, acknowledgeNavigation: ack, launch: vi.fn(), theme: 'dark',
+    });
+    expect(ack).toHaveBeenCalledWith('nav-finance-research', true);
+    expect(useCommandCenter.getState().activeWorkspaceId).toBe('finance-workspace');
+    expect(useAppNavigationRequests.getState().financeArea).toEqual({ area: 'research' });
+
+    const rejected = { ...frame('app_navigate', { tool_type: 'finance', section: 'unsupported' }, LIVE_TS) as object, id: 'nav-finance-invalid' };
+    routeGlobalFrame(rejected, EPOCH, {
+      navigate: dispatchNavigate, acknowledgeNavigation: ack, launch: vi.fn(), theme: 'dark',
+    });
+    expect(ack).toHaveBeenLastCalledWith('nav-finance-invalid', false);
+    expect(useAppNavigationRequests.getState().financeArea).toEqual({ area: 'research' });
   });
 
   it('records AND navigates on a live app_navigate', () => {
