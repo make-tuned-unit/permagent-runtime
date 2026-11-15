@@ -889,6 +889,7 @@ describe('both sides', () => {
       expect(transcribeAudio).toHaveBeenCalledTimes(1);
       expect(r.h.liveTranscript).toBe('**You (microphone):** words retained after quota failure');
       expect(r.h.state).toBe('paused');
+      expect(r.h.captureRecoveryWriteFailed).toBe(true);
       expect(readDrafts()[0]?.captureInFlightSources?.mic).toBe(true);
 
       await run(() => r.h.stop());

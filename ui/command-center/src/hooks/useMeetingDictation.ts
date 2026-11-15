@@ -1909,6 +1909,8 @@ export function useMeetingDictation() {
      *  earlier one that was not recovered. */
     recoveredDrafts,
     draftPersistenceError,
+    /** This recording must not resume after a failed recovery write. */
+    captureRecoveryWriteFailed: draftWriteFailedRef.current,
     recoverDraft,
     dismissDraft,
     /** The last saved meeting and where its Orchestrator triage stands —

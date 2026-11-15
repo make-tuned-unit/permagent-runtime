@@ -152,7 +152,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
     recordMic, setRecordMic, systemAudioApp, setSystemAudioApp, listSystemAudioApps, activeSources,
     farChunksHeard, nearChunksHeard,
     liveTranscript, pendingTranscriptions,
-    recoveredDrafts, recoverDraft, dismissDraft, draftPersistenceError,
+    recoveredDrafts, recoverDraft, dismissDraft, draftPersistenceError, captureRecoveryWriteFailed,
     userNotes, setUserNotes,
     triage, retryTriage, refreshTriage, dismissTriage,
   } = useMeetingDictation();
@@ -1141,7 +1141,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             )}
             {(state === 'paused' || state === 'stop-unconfirmed') && (
               <>
-                {!stopRequested && !draftPersistenceError && (
+                {!stopRequested && !draftPersistenceError && !captureRecoveryWriteFailed && (
                   <Button colors={colors} onClick={() => { void resume(); }} flashSuccess={false} style={btnVars('primary')}>
                     {state === 'stop-unconfirmed' ? 'Confirm shutdown & resume' : 'Resume recording'}
                   </Button>
