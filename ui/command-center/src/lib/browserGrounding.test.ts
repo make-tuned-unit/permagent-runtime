@@ -18,6 +18,15 @@ interface SnapshotElement {
   name: string;
   tag: string;
   value?: string;
+  options?: Array<{
+    label: string;
+    value: string;
+    label_truncated: boolean;
+    value_truncated: boolean;
+    disabled: boolean;
+    selected: boolean;
+  }>;
+  options_truncated?: boolean;
 }
 interface Snapshot {
   url: string;
@@ -164,6 +173,35 @@ describe('snapshot walker', () => {
     expect(val('pw')).toBe('••••'); // never the real password
   });
 
+  it('snapshots bounded native select labels, values, selected and disabled state', () => {
+    document.body.innerHTML = `
+      <label for="location">Location</label>
+      <select id="location">
+        <option value="551" selected>Costco Dartmouth, Nova Scotia</option>
+        <optgroup label="Unavailable" disabled><option value="old">Old location</option></optgroup>
+        ${Array.from({ length: 15 }, (_, i) => `<option value="extra-${i}">Extra ${i}</option>`).join('')}
+      </select>`;
+    const element = grounding.snapshot().elements.find((item) => item.tag === 'select')!;
+    expect(element.name).toBe('Location');
+    expect(element.options?.[0]).toMatchObject({
+      label: 'Costco Dartmouth, Nova Scotia', value: '551', selected: true, disabled: false,
+    });
+    expect(element.options?.[1]).toMatchObject({ label: 'Old location', disabled: true });
+    expect(element.options).toHaveLength(12);
+    expect(element.options_truncated).toBe(true);
+  });
+
+  it('caps option data across the whole page', () => {
+    document.body.innerHTML = Array.from({ length: 8 }, (_, select) =>
+      `<select aria-label="Select ${select}">${Array.from({ length: 20 }, (_, option) =>
+        `<option value="${select}-${option}">Option ${select}-${option}</option>`).join('')}</select>`,
+    ).join('');
+    const snapshot = grounding.snapshot();
+    const count = snapshot.elements.reduce((sum, element) => sum + (element.options?.length || 0), 0);
+    expect(count).toBeLessThanOrEqual(60);
+    expect(snapshot.elements[snapshot.elements.length - 1]?.options_truncated).toBe(true);
+  });
+
   it('excludes hidden / aria-hidden / disabled elements', () => {
     document.body.innerHTML = `
       <button>visible</button>
@@ -256,6 +294,47 @@ describe('act dispatcher', () => {
     expect(grounding.act({ ref, action: 'select', value: 'United States' }).ok).toBe(true);
     expect(select.value).toBe('us');
     expect(changes).toBe(2);
+  });
+
+  it('refuses ambiguous and disabled native options without changing the select', () => {
+    document.body.innerHTML = `
+      <select aria-label="Location">
+        <option value="one">Dartmouth</option>
+        <option value="two">Dartmouth</option>
+        <optgroup label="Unavailable" disabled><option value="closed">Closed Site</option></optgroup>
+      </select>`;
+    const select = document.querySelector('select') as HTMLSelectElement;
+    const first = grounding.snapshot();
+    const ref = refOf(first, (element) => element.tag === 'select');
+    const ambiguous = grounding.act({ ref, action: 'select', value: 'Dartmouth' }, 150, first.generation, 'after-ambiguous');
+    expect(ambiguous.ok).toBe(false);
+    expect(ambiguous.error).toMatch(/ambiguous/);
+    expect(select.value).toBe('one'); // no silent first-match selection
+    expect(ambiguous.snapshot?.generation).toBe('after-ambiguous');
+
+    const second = grounding.snapshot(150, 'before-disabled');
+    const disabled = grounding.act({ ref: refOf(second, (element) => element.tag === 'select'), action: 'select', value: 'Closed Site' }, 150, second.generation, 'after-disabled');
+    expect(disabled.ok).toBe(false);
+    expect(disabled.error).toMatch(/disabled/);
+    expect(select.value).toBe('one');
+    expect(disabled.snapshot?.elements.find((element) => element.tag === 'select')?.options?.[2]?.disabled).toBe(true);
+  });
+
+  it('quotes hostile unmatched values and returns a fresh bounded snapshot after refusal', () => {
+    document.body.innerHTML = `<select aria-label="Location"><option value="551">Dartmouth</option></select>`;
+    const before = grounding.snapshot(150, 'before-refusal');
+    const ref = refOf(before, (element) => element.tag === 'select');
+    const rejected = grounding.act(
+      { ref, action: 'select', value: 'Missing "quote"\\nchoice' },
+      150,
+      before.generation,
+      'after-refusal',
+    );
+    expect(rejected.ok).toBe(false);
+    expect(rejected.error).toContain('"Missing');
+    expect(rejected.snapshot?.generation).toBe('after-refusal');
+    expect(rejected.snapshot?.elements.find((element) => element.tag === 'select')?.options?.[0])
+      .toMatchObject({ label: 'Dartmouth', value: '551' });
   });
 
   // Reported 2026-09-21: `type` was the one action that ignored its own

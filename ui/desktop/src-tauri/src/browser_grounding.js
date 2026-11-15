@@ -173,6 +173,46 @@ function __permagentValue(el) {
   return undefined;
 }
 
+// Native-select option data is useful for grounding but can be very large on
+// real forms. Bound both per-control and per-page counts, and bound each
+// rendered string before it crosses the Rust/agent boundary.
+var __PERMAGENT_SELECT_OPTIONS_PER_ELEMENT = 12;
+var __PERMAGENT_SELECT_OPTIONS_PER_SNAPSHOT = 60;
+var __PERMAGENT_SELECT_OPTION_TEXT_CHARS = 120;
+
+function __permagentOptionText(value) {
+  var text = ('' + (value == null ? '' : value)).replace(/\s+/g, ' ').trim();
+  return {
+    text: text.length > __PERMAGENT_SELECT_OPTION_TEXT_CHARS
+      ? text.slice(0, __PERMAGENT_SELECT_OPTION_TEXT_CHARS)
+      : text,
+    truncated: text.length > __PERMAGENT_SELECT_OPTION_TEXT_CHARS,
+  };
+}
+
+function __permagentSelectOptionData(el, remaining) {
+  if (el.tagName.toLowerCase() !== 'select') return { options: [], truncated: false };
+  var options = el.options || [];
+  var limit = Math.min(options.length, __PERMAGENT_SELECT_OPTIONS_PER_ELEMENT, Math.max(0, remaining));
+  var result = [];
+  for (var i = 0; i < limit; i++) {
+    var option = options[i];
+    var label = __permagentOptionText(option.label || option.textContent || '');
+    var value = __permagentOptionText(option.value || '');
+    var parent = option.parentElement;
+    var disabledByGroup = !!(parent && parent.tagName && parent.tagName.toLowerCase() === 'optgroup' && parent.disabled);
+    result.push({
+      label: label.text,
+      value: value.text,
+      label_truncated: label.truncated,
+      value_truncated: value.truncated,
+      disabled: !!option.disabled || disabledByGroup || !!el.disabled,
+      selected: !!option.selected,
+    });
+  }
+  return { options: result, truncated: limit < options.length };
+}
+
 // The snapshot GENERATION currently stamped on the document.
 //
 // Refs are only meaningful within one generation. The webview is shared, but
@@ -216,6 +256,7 @@ function __permagentSnapshot(maxEls, gen) {
   var nodes = document.querySelectorAll(__PERMAGENT_INTERACTIVE_SELECTOR);
   var elements = [];
   var truncated = false;
+  var remainingOptions = __PERMAGENT_SELECT_OPTIONS_PER_SNAPSHOT;
   var n = 0;
   for (var i = 0; i < nodes.length; i++) {
     var el = nodes[i];
@@ -228,6 +269,12 @@ function __permagentSnapshot(maxEls, gen) {
     var entry = { ref: n, role: __permagentRole(el), name: __permagentName(el), tag: el.tagName.toLowerCase() };
     var val = __permagentValue(el);
     if (val !== undefined && val !== null) entry.value = val;
+    if (entry.tag === 'select') {
+      var optionData = __permagentSelectOptionData(el, remainingOptions);
+      entry.options = optionData.options;
+      entry.options_truncated = optionData.truncated;
+      remainingOptions = Math.max(0, remainingOptions - optionData.options.length);
+    }
     elements.push(entry);
     n++;
   }
@@ -309,24 +356,31 @@ function __permagentSelect(el, value) {
     if ('value' in el) {
       el.value = value;
       el.dispatchEvent(new window.Event('change', { bubbles: true }));
-      return true;
+      return { ok: true };
     }
-    return false;
+    return { ok: false, error: 'element does not expose a selectable value' };
   }
   var options = el.options || [];
-  var matched = false;
+  var matches = [];
   for (var i = 0; i < options.length; i++) {
     var o = options[i];
-    if (o.value === value || (o.textContent || '').trim() === value) {
-      el.selectedIndex = i;
-      matched = true;
-      break;
+    var label = (o.label || o.textContent || '').replace(/\s+/g, ' ').trim();
+    if (o.value === value || label === value) {
+      var parent = o.parentElement;
+      var disabledByGroup = !!(parent && parent.tagName && parent.tagName.toLowerCase() === 'optgroup' && parent.disabled);
+      matches.push({ option: o, index: i, disabled: !!o.disabled || disabledByGroup || !!el.disabled,
+        truncated: (o.value === value && o.value.length > __PERMAGENT_SELECT_OPTION_TEXT_CHARS)
+          || (label === value && label.length > __PERMAGENT_SELECT_OPTION_TEXT_CHARS) });
     }
   }
-  if (!matched) return false;
+  if (matches.length === 0) return { ok: false, error: 'no option matched' };
+  if (matches.length > 1) return { ok: false, error: 'option label or value is ambiguous' };
+  if (matches[0].disabled) return { ok: false, error: 'matching option is disabled' };
+  if (matches[0].truncated) return { ok: false, error: 'matching option exceeds the snapshot text limit' };
+  el.selectedIndex = matches[0].index;
   el.dispatchEvent(new window.Event('input', { bubbles: true }));
   el.dispatchEvent(new window.Event('change', { bubbles: true }));
-  return true;
+  return { ok: true };
 }
 
 // Find a ref and act on it. Always returns a FRESH snapshot on success so the
@@ -377,11 +431,12 @@ function __permagentAct(args, maxEls, expectedGen, nextGen) {
         };
       }
     } else if (action === 'select') {
-      var ok = __permagentSelect(el, value == null ? '' : String(value));
-      if (!ok) {
+      var selected = __permagentSelect(el, value == null ? '' : String(value));
+      if (!selected.ok) {
+        var quotedValue = JSON.stringify(String(value == null ? '' : value).slice(0, 120));
         return {
           ok: false,
-          error: 'no option matched "' + value + '"',
+          error: selected.error + ' for ' + quotedValue,
           snapshot: __permagentSnapshot(maxEls, nextGen),
         };
       }

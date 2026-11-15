@@ -91,6 +91,22 @@ fn browser_page_content_result(
 // loopback bridge the read path uses and formats the JSON for the model.
 
 #[derive(Debug, Serialize, Deserialize)]
+struct SnapshotOption {
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    value: String,
+    #[serde(default)]
+    label_truncated: bool,
+    #[serde(default)]
+    value_truncated: bool,
+    #[serde(default)]
+    disabled: bool,
+    #[serde(default)]
+    selected: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 struct SnapshotElement {
     #[serde(rename = "ref")]
     ref_id: u32,
@@ -100,6 +116,10 @@ struct SnapshotElement {
     tag: String,
     #[serde(default)]
     value: Option<String>,
+    #[serde(default)]
+    options: Vec<SnapshotOption>,
+    #[serde(default)]
+    options_truncated: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -194,13 +214,34 @@ fn format_snapshot(snap: &PageSnapshot) -> String {
         snap.elements.len()
     );
     for el in &snap.elements {
-        out.push_str(&format!("[{}] {} \"{}\"", el.ref_id, el.role, el.name));
+        out.push_str(&format!(
+            "[{}] {} {}",
+            el.ref_id,
+            el.role,
+            serde_json::to_string(&el.name).unwrap_or_else(|_| "\"\"".to_string())
+        ));
         if let Some(v) = &el.value {
             if !v.is_empty() {
-                out.push_str(&format!(" = \"{v}\""));
+                out.push_str(&format!(
+                    " = {}",
+                    serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_string())
+                ));
             }
         }
         out.push('\n');
+        for option in &el.options {
+            out.push_str("    option label=");
+            out.push_str(&serde_json::to_string(&option.label).unwrap_or_else(|_| "\"\"".to_string()));
+            out.push_str(" value=");
+            out.push_str(&serde_json::to_string(&option.value).unwrap_or_else(|_| "\"\"".to_string()));
+            if option.disabled { out.push_str(" [disabled]"); }
+            if option.selected { out.push_str(" [selected]"); }
+            if option.label_truncated || option.value_truncated { out.push_str(" [text truncated]"); }
+            out.push('\n');
+        }
+        if el.options_truncated {
+            out.push_str("    (more options omitted by snapshot limit)\n");
+        }
     }
     if snap.truncated {
         out.push_str(
@@ -285,9 +326,6 @@ fn page_identity_from_snapshot(snapshot: &PageSnapshot) -> Option<PageIdentity> 
 }
 
 fn act_snapshot_identity(result: &ActResult) -> Option<PageIdentity> {
-    if !result.ok {
-        return None;
-    }
     result
         .snapshot
         .as_ref()
@@ -308,6 +346,23 @@ fn format_act_success(
         out.push_str(&format_snapshot(snap));
     } else {
         out.push_str(" The browser did not return a fresh snapshot; inspect the page before using another ref.");
+    }
+    out
+}
+
+fn format_act_failure(
+    error: &str,
+    snapshot: Option<&PageSnapshot>,
+    snapshot_binding_current: bool,
+) -> String {
+    let mut out = error.to_string();
+    if !snapshot_binding_current {
+        out.push_str(" A newer browser request replaced this result; call get_page_snapshot before acting again.");
+    } else if let Some(snap) = snapshot {
+        out.push_str("\n\nFresh browser snapshot after the rejected action:\n");
+        out.push_str(&format_snapshot(snap));
+    } else {
+        out.push_str(" The browser did not return a fresh snapshot; call get_page_snapshot before acting again.");
     }
     out
 }
@@ -1046,7 +1101,11 @@ impl BrowserClient {
         };
 
         if let Some(error) = act_error {
-            return Err(error);
+            return Err(format_act_failure(
+                &error,
+                if has_valid_snapshot { result.snapshot.as_ref() } else { None },
+                snapshot_binding_current,
+            ));
         }
         Ok(vec![Content::text(format_act_success(
             action,
@@ -1389,7 +1448,7 @@ mod tests {
     use super::{
         act_result_error, act_snapshot_identity, append_capped, begin_snapshot_request,
         browser_page_content_result, bridge_http_error, complete_snapshot_request,
-        consume_snapshot_identity, format_act_success, format_snapshot, guard_fetch_host,
+        consume_snapshot_identity, format_act_failure, format_act_success, format_snapshot, guard_fetch_host,
         guard_webview_url, host_of, is_private_ip, page_snapshot_error, parse_browser_ref,
         parse_control_plane_port, reject_control_plane_on, validate_act_args,
         validate_content_length, ActResult, PageContent, PageIdentity, PageSnapshot,
@@ -1503,14 +1562,30 @@ mod tests {
             snapshot: Some(PageSnapshot {
                 url: "https://example.test/failed".into(),
                 webview_id: Some("view".into()),
-                elements: Vec::new(),
+                elements: vec![SnapshotElement {
+                    ref_id: 8,
+                    role: "combobox".into(),
+                    name: "Location".into(),
+                    tag: "select".into(),
+                    value: Some("551".into()),
+                    options: vec![super::SnapshotOption {
+                        label: "Costco Dartmouth, Nova Scotia".into(),
+                        value: "551".into(),
+                        label_truncated: false,
+                        value_truncated: false,
+                        disabled: false,
+                        selected: true,
+                    }],
+                    options_truncated: false,
+                }],
                 truncated: false,
                 status: "ok".into(),
                 generation: "failed-generation".into(),
             }),
             ..failed
         };
-        assert!(act_snapshot_identity(&failed_with_snapshot).is_none());
+        let fresh_identity = act_snapshot_identity(&failed_with_snapshot).unwrap();
+        assert_eq!(fresh_identity.page_url, "https://example.test/failed");
         let mut bindings = HashMap::from([(
             "session".to_string(),
             SnapshotBinding {
@@ -1527,9 +1602,28 @@ mod tests {
             &mut bindings,
             "session",
             generation,
-            act_snapshot_identity(&failed_with_snapshot),
+            Some(fresh_identity),
         ));
-        assert!(bindings["session"].identity.is_none());
+        assert_eq!(
+            bindings["session"].identity.as_ref().map(|identity| identity.generation.as_str()),
+            Some("failed-generation")
+        );
+        let error = act_result_error(&failed_with_snapshot, "select", 7).unwrap();
+        let failure = format_act_failure(
+            &error,
+            failed_with_snapshot.snapshot.as_ref(),
+            true,
+        );
+        assert!(failure.contains("Fresh browser snapshot after the rejected action"));
+        assert!(failure.contains("target became stale"));
+        assert!(failure.contains("Costco Dartmouth, Nova Scotia"));
+        let superseded = format_act_failure(
+            &error,
+            failed_with_snapshot.snapshot.as_ref(),
+            false,
+        );
+        assert!(superseded.contains("newer browser request replaced this result"));
+        assert!(!superseded.contains("failed-generation"));
         let success = ActResult { ok: true, error: None, snapshot: None };
         assert!(act_result_error(&success, "click", 7).is_none());
     }
@@ -1545,6 +1639,8 @@ mod tests {
                 name: "Old action".into(),
                 tag: "button".into(),
                 value: None,
+                options: vec![],
+                options_truncated: false,
             }],
             truncated: false,
             status: "ok".into(),
@@ -1822,6 +1918,8 @@ mod tests {
                     name: "Home".into(),
                     tag: "a".into(),
                     value: None,
+                    options: vec![],
+                    options_truncated: false,
                 },
                 SnapshotElement {
                     ref_id: 1,
@@ -1829,6 +1927,15 @@ mod tests {
                     name: "Email".into(),
                     tag: "input".into(),
                     value: Some("me@x.com".into()),
+                    options: vec![super::SnapshotOption {
+                        label: "North \"quoted\"\nlocation".into(),
+                        value: "551\nwest".into(),
+                        label_truncated: false,
+                        value_truncated: false,
+                        disabled: true,
+                        selected: true,
+                    }],
+                    options_truncated: true,
                 },
             ],
             truncated: false,
@@ -1838,6 +1945,8 @@ mod tests {
         let out = format_snapshot(&snap);
         assert!(out.contains("[0] link \"Home\""));
         assert!(out.contains("[1] textbox \"Email\" = \"me@x.com\""));
+        assert!(out.contains("option label=\"North \\\"quoted\\\"\\nlocation\" value=\"551\\nwest\" [disabled] [selected]"));
+        assert!(out.contains("more options omitted by snapshot limit"));
         assert!(out.contains("act_on_page"));
 
         // A non-web page is reported, not listed.

@@ -23,6 +23,21 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// One bounded native `<select>` choice.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnapshotOption {
+    pub label: String,
+    pub value: String,
+    #[serde(default)]
+    pub label_truncated: bool,
+    #[serde(default)]
+    pub value_truncated: bool,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub selected: bool,
+}
+
 /// One interactive element, grounded on a stable `data-permagent-ref`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotElement {
@@ -33,6 +48,10 @@ pub struct SnapshotElement {
     pub tag: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<SnapshotOption>,
+    #[serde(default)]
+    pub options_truncated: bool,
 }
 
 /// The compact interactive-element list for the open page.
@@ -235,11 +254,23 @@ mod tests {
             name: "Home".into(),
             tag: "a".into(),
             value: None,
+            options: vec![SnapshotOption {
+                label: "Dartmouth".into(),
+                value: "551".into(),
+                label_truncated: false,
+                value_truncated: false,
+                disabled: false,
+                selected: true,
+            }],
+            options_truncated: false,
         };
         let v = serde_json::to_value(&el).unwrap();
         assert_eq!(v["ref"], 3);
         assert_eq!(v["role"], "link");
         assert!(v.get("value").is_none(), "absent value must be omitted");
+        assert_eq!(v["options"][0]["label"], "Dartmouth");
+        assert_eq!(v["options"][0]["value"], "551");
+        assert_eq!(v["options"][0]["selected"], true);
     }
 
     #[test]

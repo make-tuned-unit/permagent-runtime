@@ -1565,6 +1565,20 @@ const GROUNDING_JS: &str = include_str!("browser_grounding.js");
 const MAX_SNAPSHOT_ELEMENTS: usize = 150;
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct SnapshotOption {
+    pub label: String,
+    pub value: String,
+    #[serde(default)]
+    pub label_truncated: bool,
+    #[serde(default)]
+    pub value_truncated: bool,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub selected: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SnapshotElement {
     #[serde(rename = "ref")]
     pub ref_id: u32,
@@ -1573,6 +1587,11 @@ pub struct SnapshotElement {
     pub tag: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    /// Bounded native `<select>` choices, omitted for other controls.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<SnapshotOption>,
+    #[serde(default)]
+    pub options_truncated: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
