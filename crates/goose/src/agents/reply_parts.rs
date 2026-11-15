@@ -1168,12 +1168,16 @@ impl Agent {
         // scheduled jobs, recipe sessions and the CLI are untouched unless
         // configured. Dispatch is not gated, so a deferred tool called by name
         // still runs. Fails open: an unreadable session means no tiering.
-        match self
+        let session = self
             .config
             .session_manager
             .get_session(session_id, false)
-            .await
-        {
+            .await;
+        let active_goal_id = session
+            .as_ref()
+            .ok()
+            .and_then(|session| goal_id(&session.extension_data));
+        match session {
             Ok(session) => {
                 let has_recipe =
                     session.recipe.is_some() || self.final_output_tool.lock().await.is_some();
@@ -1436,7 +1440,6 @@ impl Agent {
         // Only report briefings linked to this exact active goal/card in the
         // automatic prompt. The global inbox remains readable on demand, and
         // this prompt read never acknowledges unrelated Info or safety rows.
-        let active_goal_id = goal_id(&session.extension_data);
         let agent_briefings = match active_goal_id.as_deref() {
             None => current_goal_briefing_lines(None, None).await,
             Some(goal_id) => match self.config.session_manager.pool_clone().await {
