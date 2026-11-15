@@ -12,12 +12,13 @@ import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
-const { listProjectNotes } = vi.hoisted(() => ({
+const { listProjectNotes, deleteProjectNote } = vi.hoisted(() => ({
   listProjectNotes: vi.fn(),
+  deleteProjectNote: vi.fn(),
 }));
 
 vi.mock('../../lib/api', () => ({
-  api: { listProjectNotes },
+  api: { listProjectNotes, deleteProjectNote },
   apiFetch: vi.fn(),
   getApiBaseUrl: vi.fn(() => 'http://localhost:1234'),
 }));
@@ -52,6 +53,7 @@ let root: Root;
 
 beforeEach(() => {
   listProjectNotes.mockReset().mockResolvedValue([note, untitled]);
+  deleteProjectNote.mockReset().mockResolvedValue({ ok: true });
   useCommandCenter.setState({ projectsRev: 0 });
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -68,7 +70,7 @@ async function render(ui: React.ReactElement) {
 }
 
 function titleRow(text: string): HTMLElement {
-  const row = Array.from(container.querySelectorAll<HTMLElement>('[role="button"]'))
+  const row = Array.from(container.querySelectorAll<HTMLElement>('button[aria-expanded]'))
     .find(el => el.textContent?.includes(text));
   if (!row) throw new Error(`no title row containing "${text}"`);
   return row;
@@ -105,5 +107,33 @@ describe('NotesPanel collapsed notes', () => {
 
     expect(writeText).toHaveBeenCalledWith(`Design decisions\n\n${note.body}`);
     expect(container.textContent).not.toContain(note.body); // still collapsed
+    expect(titleRow('Design decisions').getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('exposes disclosure, copy, and delete as separate native buttons', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+
+    await render(<NotesPanel project={project} />);
+    const disclosure = titleRow('Design decisions');
+    const copy = container.querySelector<HTMLElement>('[aria-label="Copy note"]');
+    const remove = container.querySelector<HTMLElement>('[aria-label="Delete note"]');
+
+    expect(disclosure.tagName).toBe('BUTTON');
+    expect((disclosure as HTMLButtonElement).type).toBe('button');
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
+    expect(copy?.tagName).toBe('BUTTON');
+    expect(remove?.tagName).toBe('BUTTON');
+    expect(disclosure.contains(copy)).toBe(false);
+    expect(disclosure.contains(remove)).toBe(false);
+    expect(copy?.closest('[role="button"]')).toBeNull();
+    expect(remove?.closest('[role="button"]')).toBeNull();
+
+    await act(async () => { copy?.click(); });
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
+
+    await act(async () => { remove?.click(); });
+    expect(deleteProjectNote).toHaveBeenCalledWith('p1', 'n1');
+    expect(container.querySelector('[aria-label="Expand note: Design decisions"]')).toBeNull();
   });
 });

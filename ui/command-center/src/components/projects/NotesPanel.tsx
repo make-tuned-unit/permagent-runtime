@@ -318,32 +318,36 @@ export function NotesPanel({ project }: { project: Project }) {
                 onMouseEnter={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.borderHi; }}
                 onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = highlightId === note.id ? colors.cyan : colors.border; }}
               >
-                {/* Title row — the whole row toggles; icon buttons stop propagation. */}
-                <div
-                  role="button"
-                  aria-expanded={isOpen}
-                  onClick={() => toggleExpanded(note.id)}
-                  onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleExpanded(note.id); } }}
-                  tabIndex={0}
-                  style={{
-                    display: 'flex', alignItems: 'center', gap: space.sm, padding: `${space.md}px ${space.lg}px`,
-                    cursor: 'pointer', userSelect: 'none',
-                  }}
-                >
-                  <FiChevronRight
-                    size={12}
+                {/* Keep the disclosure control separate from copy/delete actions. */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, padding: `${space.md}px ${space.lg}px` }}>
+                  <button
+                    type="button"
+                    aria-expanded={isOpen}
+                    aria-label={`${isOpen ? 'Collapse' : 'Expand'} note: ${note.title || firstLine(note.body)}`}
+                    aria-controls={`note-body-${note.id}`}
+                    onClick={() => toggleExpanded(note.id)}
                     style={{
-                      color: colors.textDim, flexShrink: 0,
-                      transform: isOpen ? 'rotate(90deg)' : 'none', transition: 'transform 150ms',
+                      appearance: 'none', background: 'transparent', border: 0, color: 'inherit',
+                      font: 'inherit', textAlign: 'left', padding: 0,
+                      display: 'flex', alignItems: 'center', gap: space.sm,
+                      flex: 1, minWidth: 0, cursor: 'pointer', userSelect: 'none',
                     }}
-                  />
-                  <div style={{
-                    flex: 1, minWidth: 0, fontSize: textSize.caption, fontWeight: 600, color: colors.text,
-                    whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-                  }}>
-                    {note.title || firstLine(note.body)}
-                  </div>
-                  <span style={{ fontSize: 10, color: colors.textDim, flexShrink: 0 }}>{relativeTime(note.created_at)}</span>
+                  >
+                    <FiChevronRight
+                      size={12}
+                      style={{
+                        color: colors.textDim, flexShrink: 0,
+                        transform: isOpen ? 'rotate(90deg)' : 'none', transition: 'transform 150ms',
+                      }}
+                    />
+                    <span style={{
+                      flex: 1, minWidth: 0, fontSize: textSize.caption, fontWeight: 600, color: colors.text,
+                      whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                    }}>
+                      {note.title || firstLine(note.body)}
+                    </span>
+                    <span style={{ fontSize: 10, color: colors.textDim, flexShrink: 0 }}>{relativeTime(note.created_at)}</span>
+                  </button>
                   <Tooltip content="Copy note">
                     <Button
                       colors={colors}
@@ -351,7 +355,7 @@ export function NotesPanel({ project }: { project: Project }) {
                       // Deliberately does not hand the promise back: this button
                       // already answers with its own ✓/copy icon swap, so a
                       // spinner and a tick over the top would say it twice.
-                      onClick={e => { e.stopPropagation(); copyNote(note); }}
+                      onClick={() => { copyNote(note); }}
                       aria-label="Copy note"
                       style={{
                         '--pa-btn-fg': copiedId === note.id ? colors.cyan : colors.textDim,
@@ -368,7 +372,7 @@ export function NotesPanel({ project }: { project: Project }) {
                     <Button
                       colors={colors}
                       variant="bare"
-                      onClick={e => { e.stopPropagation(); return remove(note); }}
+                      onClick={() => { return remove(note); }}
                       aria-label="Delete note"
                       style={{
                         '--pa-btn-fg': colors.textDim,
