@@ -1096,7 +1096,11 @@ export function useMeetingDictation() {
         const capturedSomething = nearParts.some(part => part.length > 0)
           || farParts.some(part => part.length > 0)
           || notes.trim().length > 0
-          || Boolean(persisted?.body?.length);
+          || Boolean(persisted?.body?.length)
+          || persisted?.captureInFlightSources?.mic === true
+          || persisted?.captureInFlightSources?.system === true
+          || captureInFlightRef.current.mic
+          || captureInFlightRef.current.system;
         if (capturedSomething) {
           localStorage.setItem(key, JSON.stringify({
             projectId: nextTarget.projectId,

@@ -137,6 +137,7 @@ const farTexts = new Map<string, string>();
 let farTranscriptionGate: Promise<void> | null = null;
 let onFarTranscriptionStarted: (() => void) | null = null;
 let inspectDraftBeforeSystemChunkRead: (() => void) | null = null;
+let inspectDraftBeforeMicTranscription: (() => void) | null = null;
 let micTranscriptionGate: Promise<void> | null = null;
 let onMicTranscriptionStarted: (() => void) | null = null;
 
@@ -162,6 +163,7 @@ beforeEach(() => {
   micTexts = []; farTexts.clear();
   farTranscriptionGate = null; onFarTranscriptionStarted = null;
   inspectDraftBeforeSystemChunkRead = null;
+  inspectDraftBeforeMicTranscription = null;
   micTranscriptionGate = null; onMicTranscriptionStarted = null;
 
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
@@ -217,6 +219,7 @@ beforeEach(() => {
     }
     // Bind a fixture response to this request before awaiting a gate. Queued
     // older requests must not consume text intended for a newer recording.
+    inspectDraftBeforeMicTranscription?.();
     const next = micTexts.shift();
     onMicTranscriptionStarted?.();
     if (micTranscriptionGate) await micTranscriptionGate;
@@ -419,6 +422,7 @@ describe('pause, resume, and live transcript preview', () => {
     });
     expect(await run(() => pausing)).toBe(false);
     expect(r.h.state).toBe('stop-unconfirmed');
+    expect(readDrafts()[0]?.captureInFlightSources).toEqual({ mic: false, system: true });
     expect(r.h.pendingTranscriptions).toBeGreaterThan(0);
 
     const startsBeforeRetry = invokeLog.filter(cmd => cmd === 'start_system_audio').length;
@@ -848,6 +852,47 @@ describe('both sides', () => {
     expect(beforeRead?.farParts).toEqual([GAP_MARKER]);
     expect(readDrafts()[0]?.farParts).toEqual(['words after the durable gap']);
     await run(() => r.h.stop());
+  });
+
+  it('persists a microphone gap before transcription and clears the active flag on pause', async () => {
+    const r = mount();
+    await run(() => r.h.start(PROJECT_A));
+    micTexts = ['recognized microphone words'];
+    let beforeTranscription: ReturnType<typeof readDrafts>[number] | undefined;
+    inspectDraftBeforeMicTranscription = () => { beforeTranscription = readDrafts()[0]; };
+    speak(1);
+    await settle();
+    expect(beforeTranscription?.parts).toEqual([GAP_MARKER]);
+    expect(readDrafts()[0]?.parts).toEqual(['recognized microphone words']);
+    expect(await run(() => r.h.pause())).toBe(true);
+    expect(readDrafts()[0]?.captureInFlightSources).toEqual({ mic: false, system: false });
+    await run(() => r.h.stop());
+  });
+
+  it('stops before consuming a system WAV when quota blocks the durable gap and preserves the prior draft', async () => {
+    const r = mount();
+    act(() => r.h.setSystemAudio(true));
+    await run(() => r.h.start(PROJECT_A));
+    act(() => r.h.setUserNotes('manually recorded decision'));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, NOTES_STASH_DEBOUNCE_MS + 20)); });
+    const before = readDrafts()[0];
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota exceeded', 'QuotaExceededError');
+    });
+
+    act(() => emit('system_audio_chunk', '/tmp/sysaudio_quota.wav'));
+    await settle();
+
+    expect(invokeLog).toContain('stop_system_audio');
+    expect(invokeLog).not.toContain('read_audio_chunk');
+    expect(r.h.state).toBe('error');
+    expect(r.h.draftPersistenceError).toMatch(/recovery draft could not be updated/);
+    const persisted = readDrafts()[0];
+    expect(persisted.recordingId).toBe(before.recordingId);
+    expect(persisted.userNotes).toBe('manually recorded decision');
+    expect(composeRecoveryDraftBody(persisted)).toContain('system audio capture was active');
+    setItem.mockRestore();
+    r.unmount();
   });
 
   it('interleaves the far side as "Others", including the chunk flushed at stop', async () => {
