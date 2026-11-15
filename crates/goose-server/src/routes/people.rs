@@ -620,6 +620,9 @@ struct CreateMeetingRequest {
     project_id: Option<String>,
     follow_up_at: Option<String>,
     follow_up_note: Option<String>,
+    /// Write through to Apple Calendar only when the user explicitly opts in.
+    #[serde(default)]
+    sync_calendar: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -684,7 +687,7 @@ async fn create_meeting_handler(
             follow_up_at: req.follow_up_at,
             follow_up_note: req.follow_up_note,
             calendar_uid: None,
-            sync_calendar: true,
+            sync_calendar: req.sync_calendar,
         },
     )
     .await
@@ -990,6 +993,22 @@ mod tests {
     fn escapes_like_metacharacters() {
         assert_eq!(escape_like(r"100%_safe\name"), r"100\%\_safe\\name");
         assert_eq!(escape_like("ordinary chars"), "ordinary chars");
+    }
+
+    #[test]
+    fn meeting_calendar_write_requires_explicit_api_opt_in() {
+        let request: CreateMeetingRequest = serde_json::from_value(serde_json::json!({
+            "starts_at": "2026-11-15T12:00:00Z"
+        }))
+        .unwrap();
+        assert!(!request.sync_calendar);
+
+        let opted_in: CreateMeetingRequest = serde_json::from_value(serde_json::json!({
+            "starts_at": "2026-11-15T12:00:00Z",
+            "sync_calendar": true
+        }))
+        .unwrap();
+        assert!(opted_in.sync_calendar);
     }
 
     #[test]

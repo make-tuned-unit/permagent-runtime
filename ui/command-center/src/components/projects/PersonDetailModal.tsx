@@ -270,6 +270,7 @@ export function PersonDetailModal({
   const [meetingStarts, setMeetingStarts] = useState(localDateTimeValue);
   const [meetingNotes, setMeetingNotes] = useState('');
   const [meetingProjectId, setMeetingProjectId] = useState(projectId ?? '');
+  const [syncCalendar, setSyncCalendar] = useState(false);
   const [followUp, setFollowUp] = useState(true);
   const [followUpAt, setFollowUpAt] = useState(() => plusDaysLocal(localDateTimeValue(), 7));
   const [followUpNote, setFollowUpNote] = useState('');
@@ -400,12 +401,14 @@ export function PersonDetailModal({
           project_id: meetingProjectId || undefined,
           follow_up_at: followUp ? localToRfc3339(followUpAt) : undefined,
           follow_up_note: followUp && followUpNote.trim() ? followUpNote.trim() : undefined,
+          sync_calendar: syncCalendar,
         }),
       });
       setAddingMeeting(false);
       setMeetingTitle('');
       setMeetingNotes('');
       setMeetingProjectId('');
+      setSyncCalendar(false);
       setFollowUp(true);
       setFollowUpNote('');
       setMeetingStarts(localDateTimeValue());
@@ -750,15 +753,17 @@ export function PersonDetailModal({
                     starts={meetingStarts}
                     notes={meetingNotes}
                     projectId={meetingProjectId}
+                    syncCalendar={syncCalendar}
                     followUp={followUp}
                     followUpAt={followUpAt}
                     followUpNote={followUpNote}
                     saving={savingMeeting}
                     onStart={() => {
                       setAddingMeeting(true);
+                      setSyncCalendar(false);
                       setFollowUpAt(plusDaysLocal(meetingStarts || localDateTimeValue(), 7));
                     }}
-                    onCancel={() => setAddingMeeting(false)}
+                    onCancel={() => { setAddingMeeting(false); setSyncCalendar(false); }}
                     onTitle={setMeetingTitle}
                     onStarts={v => {
                       setMeetingStarts(v);
@@ -766,6 +771,7 @@ export function PersonDetailModal({
                     }}
                     onNotes={setMeetingNotes}
                     onProject={setMeetingProjectId}
+                    onSyncCalendar={setSyncCalendar}
                     onFollowUp={setFollowUp}
                     onFollowUpAt={setFollowUpAt}
                     onFollowUpNote={setFollowUpNote}
@@ -1021,13 +1027,14 @@ function RelatedPeople({ colors, rows, people, status, adding, targetId, predica
   </section>;
 }
 
-function MeetingsSection({ colors, personName, rows, projects, status, adding, title, starts, notes, projectId, followUp, followUpAt, followUpNote, saving, onStart, onCancel, onTitle, onStarts, onNotes, onProject, onFollowUp, onFollowUpAt, onFollowUpNote, onAdd, onRetry, onFollowUpDone }: {
+function MeetingsSection({ colors, personName, rows, projects, status, adding, title, starts, notes, projectId, syncCalendar, followUp, followUpAt, followUpNote, saving, onStart, onCancel, onTitle, onStarts, onNotes, onProject, onSyncCalendar, onFollowUp, onFollowUpAt, onFollowUpNote, onAdd, onRetry, onFollowUpDone }: {
   colors: ReturnType<typeof useTheme>['colors']; personName: string; rows: PersonMeeting[];
   projects: PersonProject[];
   status: 'loading' | 'ready' | 'error'; adding: boolean; title: string; starts: string; notes: string;
-  projectId: string; followUp: boolean; followUpAt: string; followUpNote: string; saving: boolean;
+  projectId: string; syncCalendar: boolean;
+  followUp: boolean; followUpAt: string; followUpNote: string; saving: boolean;
   onStart: () => void; onCancel: () => void; onTitle: (v: string) => void; onStarts: (v: string) => void;
-  onNotes: (v: string) => void; onProject: (v: string) => void; onFollowUp: (v: boolean) => void;
+  onNotes: (v: string) => void; onProject: (v: string) => void; onSyncCalendar: (v: boolean) => void; onFollowUp: (v: boolean) => void;
   onFollowUpAt: (v: string) => void; onFollowUpNote: (v: string) => void;
   onAdd: () => void; onRetry: () => void; onFollowUpDone: (m: PersonMeeting) => void;
 }) {
@@ -1038,7 +1045,7 @@ function MeetingsSection({ colors, personName, rows, projects, status, adding, t
     </div>
     {status === 'loading' && <Small colors={colors}>Loading meetings…</Small>}
     {status === 'error' && <Small colors={colors}>Couldn't load meetings. <Button colors={colors} variant="bare" className="hover:underline" onClick={onRetry} style={linkVars(colors)}>Retry</Button></Small>}
-    {status === 'ready' && rows.length === 0 && !adding && <Small colors={colors}>No meetings logged yet. Add one to put it on their profile and Apple Calendar.</Small>}
+    {status === 'ready' && rows.length === 0 && !adding && <Small colors={colors}>No meetings logged yet. Add one to their profile; calendar is optional.</Small>}
     {rows.map(row => <div key={row.id} style={{ display: 'flex', gap: space.md, padding: '7px 0', borderBottom: `1px solid ${colors.border}` }}>
       <span style={{ color: colors.cyan, marginTop: space.xxs }}><FiCalendar size={12} /></span>
       <div style={{ minWidth: 0, flex: 1 }}>
@@ -1063,6 +1070,10 @@ function MeetingsSection({ colors, personName, rows, projects, status, adding, t
         </select>
       )}
       <textarea aria-label="Meeting notes" value={notes} onChange={e => onNotes(e.target.value)} placeholder="What you covered" rows={3} style={{ ...control(colors), resize: 'vertical' }} />
+      <label style={{ display: 'flex', alignItems: 'center', gap: space.md, fontSize: textSize.caption, color: colors.text }}>
+        <input aria-label="Also add to Apple Calendar" type="checkbox" checked={syncCalendar} onChange={e => onSyncCalendar(e.target.checked)} />
+        Also add this meeting to Apple Calendar
+      </label>
       <label style={{ display: 'flex', alignItems: 'center', gap: space.md, fontSize: textSize.caption, color: colors.text }}>
         <input aria-label="Schedule a follow-up" type="checkbox" checked={followUp} onChange={e => onFollowUp(e.target.checked)} />
         Follow up in a week

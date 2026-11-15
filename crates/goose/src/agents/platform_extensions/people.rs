@@ -29,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 use std::collections::HashMap;
 
 pub static EXTENSION_NAME: &str = "people";
+const RECENT_PERSON_MEETINGS_LIMIT: usize = 10;
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 struct CreatePersonParams {
@@ -142,6 +143,8 @@ struct LogPersonMeetingParams {
     follow_up_at: Option<String>,
     /// What the follow-up is, e.g. "Send recap" or "Check in on the graph".
     follow_up_note: Option<String>,
+    /// Set true only when the user explicitly asks to also write this event to Apple Calendar.
+    sync_calendar: Option<bool>,
 }
 
 /// Result of resolving a name to a directory person.
@@ -190,9 +193,9 @@ impl PeopleClient {
                 is written to a profile until the user approves.
 
                 Use `log_person_meeting` when the user had a meeting with someone
-                in the directory — it lands on that person's profile and best-effort
-                writes the event into Apple Calendar so the Home tab Calendar card
-                shows it. Pass starts_at as RFC-3339. When they should follow up,
+                in the directory — it lands on that person's profile. Apple Calendar
+                is unchanged unless the user explicitly asks for the calendar write
+                and you set sync_calendar=true. Pass starts_at as RFC-3339. When they should follow up,
                 pass follow_up_at (RFC-3339 or YYYY-MM-DD) and an optional
                 follow_up_note ("send recap", "check in in 7 days"). Pass project
                 to also show the 1:1 on that project's People panel.
@@ -356,8 +359,15 @@ impl PeopleClient {
         let params: ReadPersonParams = serde_json::from_value(serde_json::Value::Object(arguments.ok_or("Missing arguments")?)).map_err(|e| e.to_string())?;
         let pool = self.pool().await?;
         let brain = get_global_brain();
-        let person = crate::people_profiles::read_person(&pool, brain.as_ref(), &params.entity_uuid).await.map_err(|(_, message)| message)?;
-        Ok(vec![Content::text(serde_json::to_string(&person).map_err(|e| e.to_string())?)])
+        let mut person = crate::people_profiles::read_person(&pool, brain.as_ref(), &params.entity_uuid).await.map_err(|(_, message)| message)?;
+        let (recent_meetings, total_meetings) = crate::person_meetings::list_recent_summaries_for_person(
+            &pool,
+            &params.entity_uuid,
+            RECENT_PERSON_MEETINGS_LIMIT,
+        )
+        .await?;
+        let response = person_response_with_meetings(&mut person, recent_meetings, total_meetings)?;
+        Ok(vec![Content::text(response.to_string())])
     }
 
     async fn handle_set_person_fields(&self, arguments: Option<JsonObject>) -> Result<Vec<Content>, String> {
@@ -599,7 +609,7 @@ impl PeopleClient {
                 follow_up_at: params.follow_up_at,
                 follow_up_note: params.follow_up_note,
                 calendar_uid: None,
-                sync_calendar: true,
+                sync_calendar: params.sync_calendar.unwrap_or(false),
             },
         )
         .await?;
@@ -609,9 +619,11 @@ impl PeopleClient {
             "meeting",
         ));
         let calendar_line = if meeting.calendar_synced {
-            " Wrote it to Apple Calendar — it will show on the Home tab Calendar card."
+            " Added it to Apple Calendar as requested."
+        } else if params.sync_calendar == Some(true) {
+            " Saved on their profile, but Apple Calendar did not accept the requested write."
         } else {
-            " Saved on their profile. Apple Calendar did not accept the write (grant Calendar access, or add the Home Calendar card to see Permagent-logged meetings)."
+            " Saved on their profile. Apple Calendar was not changed."
         };
         let follow_line = match meeting.follow_up_at.as_deref() {
             Some(at) => format!(
@@ -901,7 +913,7 @@ impl PeopleClient {
         vec![
             Tool::new("search_people".to_string(), "Search the CRM directory before creating a person. Returns identity matches with exact UUIDs and explicit truncation; use get_person for authoritative profile fields; absence from an app preview is not a directory search.".to_string(), serde_json::to_value(schema_for!(SearchPeopleParams)).unwrap().as_object().unwrap().clone())
                 .annotate(ToolAnnotations::from_raw(Some("Search People".into()), Some(true), Some(false), Some(true), Some(false))),
-            Tool::new("get_person".to_string(), "Read one CRM person by exact entity_uuid, including authoritative manual notes. Does not research or contact anyone.".to_string(), serde_json::to_value(schema_for!(ReadPersonParams)).unwrap().as_object().unwrap().clone())
+            Tool::new("get_person".to_string(), "Read one CRM person by exact entity_uuid, including authoritative manual notes and up to 10 recent logged meetings with a total_meetings count and meetings_truncated flag. Does not research or contact anyone.".to_string(), serde_json::to_value(schema_for!(ReadPersonParams)).unwrap().as_object().unwrap().clone())
                 .annotate(ToolAnnotations::from_raw(Some("Read Person".into()), Some(true), Some(false), Some(true), Some(false))),
             Tool::new("set_person_fields".to_string(), "Write only user-supplied or explicitly user-directed CRM fields with manual provenance, by exact entity_uuid. Use for an authorized note/profile edit, subject to the existing tool permission policy. Never insert researched or inferred facts here: use propose_enrichment and await its approval instead.".to_string(), serde_json::to_value(schema_for!(SetPersonFieldsParams)).unwrap().as_object().unwrap().clone())
                 .annotate(ToolAnnotations::from_raw(Some("Edit Person Fields".into()), Some(false), Some(true), Some(true), Some(false))),
@@ -1049,8 +1061,8 @@ impl PeopleClient {
                 "log_person_meeting".to_string(),
                 indoc! {r#"
                 Log a meeting against a CRM person's profile. It shows on their
-                People-tab detail timeline and best-effort writes an event into
-                Apple Calendar so the Home tab Calendar card can show it. Use
+                People-tab detail timeline. Apple Calendar is unchanged unless
+                the user explicitly asks for that write and sync_calendar is true. Use
                 when the user says they met with someone, had a call, or wants
                 a meeting recorded. starts_at must be RFC-3339. Optional
                 follow_up_at (RFC-3339 or YYYY-MM-DD) plus follow_up_note puts a
@@ -1081,6 +1093,35 @@ fn project_list(all: &[projects::Project]) -> String {
         .map(|p| format!("{} (slug: {})", p.name, p.slug))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Keep the existing top-level person fields stable while adding bounded,
+/// authoritative meeting history for agent lookups. The latest meeting is
+/// merged after the graph overlay using the same max-of-sources rule as HTTP.
+fn person_response_with_meetings(
+    person: &mut Person,
+    recent_meetings: Vec<crate::person_meetings::PersonMeetingSummary>,
+    total_meetings: usize,
+) -> Result<serde_json::Value, String> {
+    if let Some(latest) = recent_meetings.first() {
+        let latest_by_person = HashMap::from([(
+            person.entity_uuid.clone(),
+            latest.starts_at.clone(),
+        )]);
+        crate::person_meetings::merge_last_contact(
+            std::slice::from_mut(person),
+            &latest_by_person,
+        );
+    }
+    let recent_count = recent_meetings.len();
+    let mut value = serde_json::to_value(&*person).map_err(|e| e.to_string())?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| "Serialized person response was not an object".to_string())?;
+    object.insert("recent_meetings".into(), serde_json::json!(recent_meetings));
+    object.insert("total_meetings".into(), serde_json::json!(total_meetings));
+    object.insert("meetings_truncated".into(), serde_json::json!(total_meetings > recent_count));
+    Ok(value)
 }
 
 #[async_trait]
@@ -1150,5 +1191,78 @@ mod profile_tool_tests {
         assert!(old.fields.is_empty());
         let proposal = tools.iter().find(|t| t.name.as_ref() == "propose_enrichment").unwrap();
         assert!(proposal.description.as_deref().unwrap().contains("approves"));
+    }
+
+    #[test]
+    fn agent_calendar_write_is_an_optional_explicit_parameter() {
+        let tool = PeopleClient::get_tools()
+            .into_iter()
+            .find(|tool| tool.name.as_ref() == "log_person_meeting")
+            .unwrap();
+        assert!(tool.input_schema["properties"].get("sync_calendar").is_some());
+        assert!(!tool.input_schema["required"].as_array().unwrap().iter().any(|value| value == "sync_calendar"));
+        let implicit: LogPersonMeetingParams = serde_json::from_value(serde_json::json!({
+            "person": "fixture-person-uuid",
+            "starts_at": "2026-11-15T12:00:00Z"
+        })).unwrap();
+        assert_eq!(implicit.sync_calendar, None);
+        let explicit: LogPersonMeetingParams = serde_json::from_value(serde_json::json!({
+            "person": "fixture-person-uuid",
+            "starts_at": "2026-11-15T12:00:00Z",
+            "sync_calendar": true
+        })).unwrap();
+        assert_eq!(explicit.sync_calendar, Some(true));
+    }
+
+    #[test]
+    fn get_person_keeps_profile_fields_and_reports_bounded_meeting_history() {
+        let mut person = Person {
+            entity_uuid: "fixture-person-uuid".into(),
+            canonical_id: "person:fixture".into(),
+            display_name: "Synthetic Fixture".into(),
+            role: None,
+            company: None,
+            email: None,
+            phone: None,
+            notes: Some("manual profile note".into()),
+            last_contact_at: None,
+            birthday: None,
+            relationship_strength: None,
+            how_met: None,
+            linkedin: None,
+            x_handle: None,
+            facebook: None,
+            instagram: None,
+            personal_site: None,
+            photo_url: None,
+            find_online_hints: None,
+            graph_entity_id: None,
+            kind: "person".into(),
+            is_self: false,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        };
+        let meeting = crate::person_meetings::PersonMeetingSummary {
+            id: "fixture-meeting-id".into(),
+            title: "Synthetic planning meeting".into(),
+            title_truncated: false,
+            starts_at: "2026-11-14T15:00:00Z".into(),
+            ends_at: None,
+            calendar_synced: false,
+            project_id: None,
+            follow_up_at: Some("2026-11-20T09:00:00Z".into()),
+            follow_up_note: "send a recap".into(),
+            follow_up_note_truncated: false,
+            follow_up_done: false,
+        };
+
+        let value = person_response_with_meetings(&mut person, vec![meeting], 12).unwrap();
+        assert_eq!(value["display_name"], "Synthetic Fixture");
+        assert_eq!(value["notes"], "manual profile note");
+        assert_eq!(value["last_contact_at"], "2026-11-14T15:00:00Z");
+        assert_eq!(value["recent_meetings"][0]["title"], "Synthetic planning meeting");
+        assert_eq!(value["recent_meetings"][0]["follow_up_note"], "send a recap");
+        assert_eq!(value["total_meetings"], 12);
+        assert_eq!(value["meetings_truncated"], true);
     }
 }

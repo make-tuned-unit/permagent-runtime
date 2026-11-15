@@ -38,6 +38,23 @@ pub struct PersonMeeting {
     pub updated_at: String,
 }
 
+/// Small agent-facing view of a recent meeting. Notes are intentionally
+/// excluded; titles and follow-up notes are bounded at query time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PersonMeetingSummary {
+    pub id: String,
+    pub title: String,
+    pub title_truncated: bool,
+    pub starts_at: String,
+    pub ends_at: Option<String>,
+    pub calendar_synced: bool,
+    pub project_id: Option<String>,
+    pub follow_up_at: Option<String>,
+    pub follow_up_note: String,
+    pub follow_up_note_truncated: bool,
+    pub follow_up_done: bool,
+}
+
 /// A meeting plus the person's display name — Home calendar and project lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PersonMeetingWithName {
@@ -82,7 +99,7 @@ impl Default for NewMeeting {
             follow_up_at: None,
             follow_up_note: None,
             calendar_uid: None,
-            sync_calendar: true,
+            sync_calendar: false,
         }
     }
 }
@@ -171,6 +188,52 @@ pub async fn list_for_person(
     .await
     .map_err(|e| e.to_string())?;
     Ok(rows.iter().map(row_to_meeting).collect())
+}
+
+/// A bounded meeting history for one person. `total` covers all rows while
+/// `meetings` contains only the newest `limit` rows, so callers can report
+/// truncation without loading unbounded notes into an agent context.
+pub async fn list_recent_summaries_for_person(
+    pool: &Pool<Sqlite>,
+    entity_uuid: &str,
+    limit: usize,
+) -> Result<(Vec<PersonMeetingSummary>, usize), String> {
+    let limit = limit.clamp(1, 50) as i64;
+    let rows = sqlx::query(&format!(
+        "SELECT id, substr(title, 1, 300) AS title, length(title) > 300 AS title_truncated, \
+         starts_at, ends_at, calendar_synced, project_id, follow_up_at, \
+         substr(follow_up_note, 1, 300) AS follow_up_note, \
+         length(follow_up_note) > 300 AS follow_up_note_truncated, follow_up_done, \
+         COUNT(*) OVER() AS total_count \
+         FROM person_meetings WHERE entity_uuid = ? \
+         ORDER BY starts_at DESC, created_at DESC, id DESC LIMIT ?"
+    ))
+    .bind(entity_uuid)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let total = rows
+        .first()
+        .map(|row| row.get::<i64, _>("total_count").max(0) as usize)
+        .unwrap_or(0);
+    let summaries = rows
+        .iter()
+        .map(|row| PersonMeetingSummary {
+            id: row.get("id"),
+            title: row.get("title"),
+            title_truncated: row.get::<i64, _>("title_truncated") != 0,
+            starts_at: row.get("starts_at"),
+            ends_at: row.get("ends_at"),
+            calendar_synced: row.get::<i64, _>("calendar_synced") != 0,
+            project_id: row.get("project_id"),
+            follow_up_at: row.get("follow_up_at"),
+            follow_up_note: row.get("follow_up_note"),
+            follow_up_note_truncated: row.get::<i64, _>("follow_up_note_truncated") != 0,
+            follow_up_done: row.get::<i64, _>("follow_up_done") != 0,
+        })
+        .collect();
+    Ok((summaries, total))
 }
 
 pub async fn list_for_project(
@@ -299,7 +362,7 @@ pub fn merge_last_contact(people: &mut [crate::people::Person], latest: &HashMap
         let current_dt = person
             .last_contact_at
             .as_deref()
-            .and_then(|s| parse_rfc3339(s).ok());
+            .and_then(|s| parse_rfc3339_or_date(s).ok());
         let take_meeting = match (current_dt, meeting_dt) {
             (None, Some(_)) => true,
             (Some(cur), Some(meet)) => meet >= cur,
@@ -833,6 +896,11 @@ mod tests {
     }
 
     #[test]
+    fn calendar_write_defaults_to_opted_out() {
+        assert!(!NewMeeting::default().sync_calendar);
+    }
+
+    #[test]
     fn unique_match_skips_ambiguous_names() {
         let people = vec![
             ("u-ada".into(), "Ada Lovelace".into()),
@@ -892,6 +960,83 @@ mod tests {
                 .await
                 .unwrap();
         assert!(row.unwrap().starts_with("2026-08-20T15:00:00"));
+    }
+
+    #[tokio::test]
+    async fn recent_person_history_is_bounded_newest_first_and_reports_total() {
+        let pool = fresh().await;
+        let person = ada(&pool).await;
+        for day in 1..=12 {
+            create_meeting(
+                &pool,
+                NewMeeting {
+                    entity_uuid: person.entity_uuid.clone(),
+                    title: format!("Fixture meeting {day}"),
+                    starts_at: format!("2026-08-{day:02}T15:00:00Z"),
+                    notes: "synthetic meeting fixture".into(),
+                    sync_calendar: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        let (recent, total) = list_recent_summaries_for_person(&pool, &person.entity_uuid, 10)
+            .await
+            .unwrap();
+        assert_eq!(total, 12);
+        assert_eq!(recent.len(), 10);
+        assert_eq!(recent.first().unwrap().title, "Fixture meeting 12");
+        assert_eq!(recent.last().unwrap().title, "Fixture meeting 3");
+        assert!(recent.windows(2).all(|pair| pair[0].starts_at > pair[1].starts_at));
+    }
+
+    #[tokio::test]
+    async fn recent_person_summary_bounds_titles_and_follow_up_text_without_loading_notes() {
+        let pool = fresh().await;
+        let person = ada(&pool).await;
+        create_meeting(
+            &pool,
+            NewMeeting {
+                entity_uuid: person.entity_uuid.clone(),
+                title: "t".repeat(301),
+                starts_at: "2026-08-20T15:00:00Z".into(),
+                notes: "x".repeat(1_000_000),
+                follow_up_at: Some("2026-08-27".into()),
+                follow_up_note: Some("f".repeat(301)),
+                sync_calendar: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let (summaries, total) = list_recent_summaries_for_person(&pool, &person.entity_uuid, 10)
+            .await
+            .unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].title.len(), 300);
+        assert!(summaries[0].title_truncated);
+        assert_eq!(summaries[0].follow_up_note.len(), 300);
+        assert!(summaries[0].follow_up_note_truncated);
+        let serialized = serde_json::to_value(&summaries[0]).unwrap();
+        assert!(serialized.get("notes").is_none());
+    }
+
+    #[tokio::test]
+    async fn meeting_contact_overlay_preserves_a_newer_manual_graph_date() {
+        let pool = fresh().await;
+        let mut person = ada(&pool).await;
+        person.last_contact_at = Some("2026-08-20".into());
+        let earlier = HashMap::from([(person.entity_uuid.clone(), "2026-08-19T15:00:00Z".into())]);
+        merge_last_contact(std::slice::from_mut(&mut person), &earlier);
+        assert_eq!(person.last_contact_at.as_deref(), Some("2026-08-20"));
+
+        let later = HashMap::from([(person.entity_uuid.clone(), "2026-08-21T15:00:00Z".into())]);
+        merge_last_contact(std::slice::from_mut(&mut person), &later);
+        assert_eq!(person.last_contact_at.as_deref(), Some("2026-08-21T15:00:00Z"));
     }
 
     #[tokio::test]
