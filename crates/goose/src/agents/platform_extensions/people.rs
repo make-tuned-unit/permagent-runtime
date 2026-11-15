@@ -356,9 +356,16 @@ impl PeopleClient {
     }
 
     async fn handle_get_person(&self, arguments: Option<JsonObject>) -> Result<Vec<Content>, String> {
+        self.handle_get_person_with_brain(arguments, get_global_brain()).await
+    }
+
+    async fn handle_get_person_with_brain(
+        &self,
+        arguments: Option<JsonObject>,
+        brain: Option<crate::brain_handle::SafeBrain>,
+    ) -> Result<Vec<Content>, String> {
         let params: ReadPersonParams = serde_json::from_value(serde_json::Value::Object(arguments.ok_or("Missing arguments")?)).map_err(|e| e.to_string())?;
         let pool = self.pool().await?;
-        let brain = get_global_brain();
         let mut person = crate::people_profiles::read_person(&pool, brain.as_ref(), &params.entity_uuid).await.map_err(|(_, message)| message)?;
         let (recent_meetings, total_meetings) = crate::person_meetings::list_recent_summaries_for_person(
             &pool,
@@ -1212,6 +1219,87 @@ mod profile_tool_tests {
             "sync_calendar": true
         })).unwrap();
         assert_eq!(explicit.sync_calendar, Some(true));
+    }
+
+    #[tokio::test]
+    async fn get_person_handler_reads_the_graph_profile_and_recent_meeting() {
+        let root = tempfile::tempdir().unwrap();
+        let ontology = root.path().join("ontology.toml");
+        std::fs::write(
+            &ontology,
+            include_str!("../../../tests/fixtures/ontology.sample.toml"),
+        )
+        .unwrap();
+        let brain_data = root.path().join("brain");
+        let brain = tokio::task::spawn_blocking(move || {
+            crate::brain_handle::SafeBrain::new(
+                spectral::Brain::builder()
+                    .data_dir(brain_data)
+                    .ontology_path(&ontology)
+                    .device_id(spectral::DeviceId::from_descriptor("people-tool-meeting-fixture"))
+                    .build()
+                    .unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+
+        let manager = std::sync::Arc::new(crate::session::SessionManager::new(
+            root.path().join("sessions"),
+        ));
+        let pool = manager.pool_clone().await.unwrap();
+        let fields = HashMap::from([
+            ("notes".to_string(), "Synthetic profile note".to_string()),
+            ("last_contact_at".to_string(), "2026-11-20".to_string()),
+        ]);
+        let (person, created) = crate::people_profiles::create_with_fields(
+            &pool,
+            Some(&brain),
+            "Synthetic People Tool Meeting Fixture",
+            fields,
+        )
+        .await
+        .unwrap();
+        assert!(created);
+        crate::person_meetings::create_meeting(
+            &pool,
+            crate::person_meetings::NewMeeting {
+                entity_uuid: person.entity_uuid.clone(),
+                title: "Latest synthetic planning call".into(),
+                starts_at: "2026-11-15T12:00:00Z".into(),
+                follow_up_at: Some("2026-11-22".into()),
+                follow_up_note: Some("send the fixture recap".into()),
+                sync_calendar: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let client = PeopleClient::new(crate::agents::platform_extensions::PlatformExtensionContext {
+            extension_manager: None,
+            session_manager: manager,
+            session: None,
+        })
+        .unwrap();
+        let arguments = serde_json::json!({ "entity_uuid": person.entity_uuid })
+            .as_object()
+            .unwrap()
+            .clone();
+        let content = client
+            .handle_get_person_with_brain(Some(arguments), Some(brain))
+            .await
+            .unwrap();
+        let value: serde_json::Value =
+            serde_json::from_str(&content[0].as_text().unwrap().text).unwrap();
+        assert_eq!(value["display_name"], "Synthetic People Tool Meeting Fixture");
+        assert_eq!(value["notes"], "Synthetic profile note");
+        assert_eq!(value["last_contact_at"], "2026-11-20");
+        assert_eq!(value["recent_meetings"][0]["title"], "Latest synthetic planning call");
+        assert_eq!(value["recent_meetings"][0]["follow_up_note"], "send the fixture recap");
+        assert_eq!(value["total_meetings"], 1);
+        assert_eq!(value["meetings_truncated"], false);
+        assert!(value["recent_meetings"][0].get("notes").is_none());
     }
 
     #[test]

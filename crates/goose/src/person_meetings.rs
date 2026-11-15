@@ -199,7 +199,7 @@ pub async fn list_recent_summaries_for_person(
     limit: usize,
 ) -> Result<(Vec<PersonMeetingSummary>, usize), String> {
     let limit = limit.clamp(1, 50) as i64;
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(
         "SELECT id, substr(title, 1, 300) AS title, length(title) > 300 AS title_truncated, \
          starts_at, ends_at, calendar_synced, project_id, follow_up_at, \
          substr(follow_up_note, 1, 300) AS follow_up_note, \
@@ -207,7 +207,7 @@ pub async fn list_recent_summaries_for_person(
          COUNT(*) OVER() AS total_count \
          FROM person_meetings WHERE entity_uuid = ? \
          ORDER BY starts_at DESC, created_at DESC, id DESC LIMIT ?"
-    ))
+    )
     .bind(entity_uuid)
     .bind(limit)
     .fetch_all(pool)
