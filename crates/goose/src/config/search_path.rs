@@ -23,20 +23,6 @@ impl SearchPaths {
             .map(|path| PathBuf::from(&*shellexpand::tilde(&path)))
             .collect::<Vec<_>>();
 
-        let mise_data_dir = env::var_os("MISE_DATA_DIR");
-        let xdg_data_home = env::var_os("XDG_DATA_HOME");
-        let home = dirs::home_dir();
-        if let Some(shims) = mise_shims_directory(
-            mise_data_dir.as_deref(),
-            xdg_data_home.as_deref(),
-            home.as_deref(),
-        ) {
-            // mise exposes installed tool shims here. Adding only this stable
-            // entry point lets both executable probes and spawned children use
-            // the same launcher without scanning versioned install trees.
-            paths.push(shims);
-        }
-
         paths.push(PathBuf::from(&*shellexpand::tilde("~/.local/bin")));
 
         #[cfg(unix)]
@@ -47,6 +33,19 @@ impl SearchPaths {
         if cfg!(target_os = "macos") {
             paths.push("/opt/homebrew/bin".into());
             paths.push("/opt/local/bin".into());
+        }
+
+        #[cfg(unix)]
+        {
+            let mise_data_dir = env::var_os("MISE_DATA_DIR");
+            let xdg_data_home = env::var_os("XDG_DATA_HOME");
+            let home = dirs::home_dir();
+            append_mise_shims(
+                &mut paths,
+                mise_data_dir.as_deref(),
+                xdg_data_home.as_deref(),
+                home.as_deref(),
+            );
         }
 
         Self { paths }
@@ -91,6 +90,7 @@ impl SearchPaths {
     }
 }
 
+#[cfg(unix)]
 fn mise_shims_directory(
     mise_data_dir: Option<&OsStr>,
     xdg_data_home: Option<&OsStr>,
@@ -110,10 +110,26 @@ fn mise_shims_directory(
     home.map(|home| home.join(".local").join("share").join("mise").join("shims"))
 }
 
+#[cfg(unix)]
+fn append_mise_shims(
+    paths: &mut Vec<PathBuf>,
+    mise_data_dir: Option<&OsStr>,
+    xdg_data_home: Option<&OsStr>,
+    home: Option<&std::path::Path>,
+) {
+    if let Some(shims) = mise_shims_directory(mise_data_dir, xdg_data_home, home) {
+        // Keep existing explicit and standard paths first. Adding only this
+        // stable entry point still lets both executable probes and spawned
+        // children use mise without scanning versioned install trees.
+        paths.push(shims);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn mise_shims_directory_prefers_mise_data_dir() {
         let path = mise_shims_directory(
@@ -125,6 +141,7 @@ mod tests {
         assert_eq!(path, Some(PathBuf::from("/custom/mise-data/shims")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn mise_shims_directory_uses_xdg_data_home_before_the_home_default() {
         let path = mise_shims_directory(
@@ -136,6 +153,7 @@ mod tests {
         assert_eq!(path, Some(PathBuf::from("/custom/xdg-data/mise/shims")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn mise_shims_directory_falls_back_to_home_and_ignores_empty_or_relative_overrides() {
         let path = mise_shims_directory(
@@ -163,21 +181,41 @@ mod tests {
         let shims = data_dir.join("shims");
         std::fs::create_dir_all(&shims).unwrap();
 
-        for name in ["codex", "node"] {
+        for (name, script) in [
+            ("codex", "#!/bin/sh\ncommand -v node\n"),
+            ("node", "#!/bin/sh\nexit 0\n"),
+        ] {
             let fixture = shims.join(name);
-            std::fs::write(&fixture, b"#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::write(&fixture, script).unwrap();
             std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
 
+        let configured_path = root.join("configured");
+        let standard_path = root.join("standard");
+        std::fs::create_dir_all(&configured_path).unwrap();
+        std::fs::create_dir_all(&standard_path).unwrap();
+        let mut paths = vec![configured_path.clone(), standard_path.clone()];
         let shims = mise_shims_directory(Some(data_dir.as_os_str()), None, None).unwrap();
+        append_mise_shims(&mut paths, Some(data_dir.as_os_str()), None, None);
+        assert_eq!(paths, vec![configured_path, standard_path, shims.clone()]);
         let search_paths = SearchPaths {
-            paths: vec![shims.clone()],
+            paths,
         };
-        assert_eq!(search_paths.resolve("codex").unwrap(), shims.join("codex"));
+        let codex = search_paths.resolve("codex").unwrap();
+        assert_eq!(codex, shims.join("codex"));
         assert_eq!(search_paths.resolve("node").unwrap(), shims.join("node"));
 
         let child_path = search_paths.path().unwrap();
         assert!(env::split_paths(&child_path).any(|path| path == shims));
+        let child = std::process::Command::new(codex)
+            .env("PATH", &child_path)
+            .output()
+            .unwrap();
+        assert!(child.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&child.stdout).trim(),
+            shims.join("node").to_string_lossy()
+        );
 
         std::fs::remove_dir_all(root).unwrap();
     }
