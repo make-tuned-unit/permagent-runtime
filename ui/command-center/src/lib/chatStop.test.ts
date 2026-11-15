@@ -51,6 +51,7 @@ beforeEach(() => {
     isStreaming: false,
     _activeRequestId: null,
     _streamingMessageId: null,
+    _explicitStopAttempt: null,
     chatSessionId: null,
     chatMessages: [],
   });
@@ -101,7 +102,7 @@ describe('active request tracking', () => {
     expect(s._streamingMessageId).toBe('msg-y');
   });
 
-  it('clears the active request_id and streaming flag when the turn finishes', () => {
+  it('treats Finish reason stop as an ordinary paced completion without a confirmed Stop', () => {
     useCommandCenter.setState({
       isStreaming: true,
       _activeRequestId: 'req-1',
@@ -120,7 +121,106 @@ describe('active request tracking', () => {
     const s = useCommandCenter.getState();
     expect(s.isStreaming).toBe(false);
     expect(s._activeRequestId).toBeNull();
-    expect(s.chatMessages[0].paceInitialVisibleChars).toBe('visible reply'.length);
+    expect(s.chatMessages[0].paceInitialVisibleChars).toBeUndefined();
+    expect(s.loadSessionMessages).toHaveBeenCalledWith('s1', {
+      retainMessageId: 'live-stop', paceSegments: true,
+    });
+  });
+
+  it('reveals only after the matching cancel is confirmed and its Finish arrives', async () => {
+    const loadSessionMessages = vi.fn(() => Promise.resolve());
+    useCommandCenter.setState({
+      isStreaming: true,
+      _activeRequestId: 'req-9',
+      _streamingMessageId: 'live-stop',
+      chatSessionId: 'sess-1',
+      chatMessages: [{ id: 'live-stop', role: 'assistant', content: 'partial answer', timestamp: new Date(1).toISOString() }],
+      loadProposals: vi.fn(), loadSkills: vi.fn(), loadSessionMessages,
+    });
+    expect(await useCommandCenter.getState().stopStreaming()).toBe(true);
+    useCommandCenter.getState().handleSessionEvent({ type: 'Finish', reason: 'stop', token_state: tokenState() });
+    const state = useCommandCenter.getState();
+    expect(state.chatMessages[0].paceInitialVisibleChars).toBe('partial answer'.length);
+    expect(loadSessionMessages).toHaveBeenCalledWith('sess-1', {
+      retainMessageId: 'live-stop', paceSegments: false,
+    });
+  });
+
+  it('keeps a Finish paced when it beats the cancel response, then reveals on confirmed cancel', async () => {
+    let resolveCancel!: (value: { cancelled: boolean }) => void;
+    cancelReply.mockImplementationOnce(() => new Promise(resolve => { resolveCancel = resolve; }));
+    const loadSessionMessages = vi.fn(() => Promise.resolve());
+    useCommandCenter.setState({
+      isStreaming: true,
+      _activeRequestId: 'req-race',
+      _streamingMessageId: 'live-race',
+      chatSessionId: 'sess-1',
+      chatMessages: [{ id: 'live-race', role: 'assistant', content: 'race answer', timestamp: new Date(1).toISOString() }],
+      loadProposals: vi.fn(), loadSkills: vi.fn(), loadSessionMessages,
+    });
+    const stopping = useCommandCenter.getState().stopStreaming();
+    useCommandCenter.getState().handleSessionEvent({ type: 'Finish', reason: 'stop', token_state: tokenState() });
+    expect(useCommandCenter.getState().chatMessages[0].paceInitialVisibleChars).toBeUndefined();
+    expect(loadSessionMessages).toHaveBeenLastCalledWith('sess-1', {
+      retainMessageId: 'live-race', paceSegments: true,
+    });
+    resolveCancel({ cancelled: true });
+    expect(await stopping).toBe(true);
+    expect(useCommandCenter.getState().chatMessages[0].paceInitialVisibleChars).toBe('race answer'.length);
+    expect(loadSessionMessages).toHaveBeenLastCalledWith('sess-1', {
+      retainMessageId: 'live-race', paceSegments: false,
+    });
+  });
+
+  it('does not reveal a completed turn when a late cancel says it was not cancelled', async () => {
+    let resolveCancel!: (value: { cancelled: boolean }) => void;
+    cancelReply.mockImplementationOnce(() => new Promise(resolve => { resolveCancel = resolve; }));
+    const loadSessionMessages = vi.fn(() => Promise.resolve());
+    useCommandCenter.setState({
+      isStreaming: true,
+      _activeRequestId: 'req-race',
+      _streamingMessageId: 'live-race',
+      chatSessionId: 'sess-1',
+      chatMessages: [{ id: 'live-race', role: 'assistant', content: 'normal answer', timestamp: new Date(1).toISOString() }],
+      loadProposals: vi.fn(), loadSkills: vi.fn(), loadSessionMessages,
+    });
+    const stopping = useCommandCenter.getState().stopStreaming();
+    useCommandCenter.getState().handleSessionEvent({ type: 'Finish', reason: 'stop', token_state: tokenState() });
+    resolveCancel({ cancelled: false });
+    expect(await stopping).toBe(false);
+    expect(useCommandCenter.getState().chatMessages[0].paceInitialVisibleChars).toBeUndefined();
+    expect(loadSessionMessages).toHaveBeenLastCalledWith('sess-1', {
+      retainMessageId: 'live-race', paceSegments: true,
+    });
+  });
+
+  it('ignores a late cancel response after switching sessions and starting another turn', async () => {
+    let resolveCancel!: (value: { cancelled: boolean }) => void;
+    cancelReply.mockImplementationOnce(() => new Promise(resolve => { resolveCancel = resolve; }));
+    const stoppingState = {
+      isStreaming: true,
+      _activeRequestId: 'req-old',
+      _streamingMessageId: 'old-stream',
+      chatSessionId: 'sess-old',
+      chatMessages: [{ id: 'old-stream', role: 'assistant' as const, content: 'old answer', timestamp: new Date(1).toISOString() }],
+    };
+    useCommandCenter.setState(stoppingState);
+    const stopping = useCommandCenter.getState().stopStreaming();
+    useCommandCenter.setState({
+      chatSessionId: 'sess-new',
+      isStreaming: true,
+      _activeRequestId: 'req-new',
+      _streamingMessageId: 'new-stream',
+      _explicitStopAttempt: null,
+      chatMessages: [{ id: 'new-stream', role: 'assistant', content: 'new answer', timestamp: new Date(2).toISOString() }],
+    });
+    resolveCancel({ cancelled: false });
+    expect(await stopping).toBe(false);
+    const current = useCommandCenter.getState();
+    expect(current.chatSessionId).toBe('sess-new');
+    expect(current._activeRequestId).toBe('req-new');
+    expect(current.isStreaming).toBe(true);
+    expect(current.chatMessages[0].paceInitialVisibleChars).toBeUndefined();
   });
 
   it('clears the active request_id on an Error frame', () => {

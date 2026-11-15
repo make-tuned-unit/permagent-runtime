@@ -349,6 +349,11 @@ interface CommandCenterStore {
    *  re-adopted from the daemon's ActiveRequests SSE event on reconnect). The
    *  Stop button's cancel target; null when idle. */
   _activeRequestId: string | null;
+  /** Explicit Stop intent, correlated to the session/request/placeholder that
+   *  was active when the user clicked Stop. A Finish reason of `stop` also
+   *  occurs on ordinary successful replies, so it is only treated as a user
+   *  stop after the matching cancel POST is confirmed. */
+  _explicitStopAttempt: ExplicitStopAttempt | null;
   _pendingContext: { probed_memories: ProbedMemoryRef[]; recalled_memories: RecalledMemoryRef[] } | null;
 
   // --- SSE streaming ---
@@ -789,6 +794,17 @@ interface CommandCenterStore {
 const MAX_EVENTS_BUFFER = 1000;
 const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 30000;
+
+type ExplicitStopAttempt = {
+  id: number;
+  sessionId: string;
+  requestId: string;
+  streamMessageId: string | null;
+  turnEpoch: number;
+  cancelConfirmed: boolean | null;
+  finishObserved: boolean;
+};
+let _explicitStopAttemptId = 0;
 
 /** Guards the async gap in connectSession (awaiting the daemon token before
  *  constructing the EventSource): a newer connect/disconnect bumps the epoch,
@@ -1473,6 +1489,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     }
   },
   _activeRequestId: null,
+  _explicitStopAttempt: null,
 
   /**
    * Ensure a session exists. Creates one via POST /api/sessions if needed.
@@ -1509,6 +1526,9 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
     ++_sessionMessagesTurnEpoch;
     ++_quietSessionMessagesLoadEpoch;
     _nonQuietSessionLoadInFlight = false;
+    // A Stop response from the previous completed turn must not affect this
+    // new turn if its POST reply arrives late.
+    set({ _explicitStopAttempt: null });
 
     const sessionId = await get().ensureSession();
     // Sending is what commits to a conversation: opening an old chat from
@@ -1751,23 +1771,86 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
    * come back yet — so the caller can drop its "stopping" affordance.
    */
   stopStreaming: async () => {
-    const { chatSessionId, _activeRequestId, isStreaming } = get();
+    const state = get();
+    const { chatSessionId, _activeRequestId, isStreaming } = state;
     if (!isStreaming || !chatSessionId || !_activeRequestId) return false;
-    const { cancelled } = await api.cancelReply(chatSessionId, _activeRequestId);
+    const attempt: ExplicitStopAttempt = {
+      id: ++_explicitStopAttemptId,
+      sessionId: chatSessionId,
+      requestId: _activeRequestId,
+      streamMessageId: state._streamingMessageId,
+      turnEpoch: _sessionMessagesTurnEpoch,
+      cancelConfirmed: null,
+      finishObserved: false,
+    };
+    set({ _explicitStopAttempt: attempt });
+
+    let cancelled: boolean;
+    try {
+      ({ cancelled } = await api.cancelReply(chatSessionId, _activeRequestId));
+    } catch (error) {
+      if (get()._explicitStopAttempt?.id === attempt.id) set({ _explicitStopAttempt: null });
+      throw error;
+    }
+
+    const current = get();
+    const currentAttempt = current._explicitStopAttempt;
+    if (currentAttempt?.id !== attempt.id) return cancelled;
+
     if (!cancelled) {
-      const streamId = get()._streamingMessageId;
-      set(s => ({
-        isStreaming: false,
-        _streamingMessageId: null,
-        _activeRequestId: null,
-        ...(streamId ? {
-          chatMessages: s.chatMessages.map(m => m.id === streamId
-            ? { ...m, paceInitialVisibleChars: Array.from(m.content).length }
-            : m),
-        } : {}),
-      }));
+      // The daemon says this request is already gone. Preserve the existing
+      // recovery for the same still-current turn, but a delayed response must
+      // never clear or reveal a newer session/turn.
+      const stillCurrent = current.chatSessionId === attempt.sessionId
+        && current._activeRequestId === attempt.requestId
+        && current.isStreaming
+        && current._streamingMessageId === attempt.streamMessageId
+        && _sessionMessagesTurnEpoch === attempt.turnEpoch;
+      if (stillCurrent) {
+        set(s => ({
+          isStreaming: false,
+          _streamingMessageId: null,
+          _activeRequestId: null,
+          _explicitStopAttempt: null,
+          ...(attempt.streamMessageId ? {
+            chatMessages: s.chatMessages.map(m => m.id === attempt.streamMessageId
+              ? { ...m, paceInitialVisibleChars: Array.from(m.content).length }
+              : m),
+          } : {}),
+        }));
+      } else {
+        set({ _explicitStopAttempt: null });
+      }
       return false;
     }
+
+    const confirmed = { ...currentAttempt, cancelConfirmed: true };
+    if (confirmed.finishObserved) {
+      const stillCurrentTurn = current.chatSessionId === attempt.sessionId
+        && !current.isStreaming
+        && current._activeRequestId === null
+        && current._streamingMessageId === null
+        && _sessionMessagesTurnEpoch === attempt.turnEpoch;
+      set({ _explicitStopAttempt: null });
+      if (stillCurrentTurn) {
+        if (attempt.streamMessageId) {
+          set(s => ({
+            chatMessages: s.chatMessages.map(m => m.id === attempt.streamMessageId
+              ? { ...m, paceInitialVisibleChars: Array.from(m.content).length }
+              : m),
+          }));
+        }
+        // Finish may beat the cancel response. Reconcile again only after the
+        // daemon confirms cancellation and only while this turn still owns the
+        // view; this cannot overwrite a later send/session switch.
+        void get().loadSessionMessages(attempt.sessionId, {
+          retainMessageId: attempt.streamMessageId ?? undefined,
+          paceSegments: false,
+        });
+      }
+      return true;
+    }
+    set({ _explicitStopAttempt: confirmed });
     return true;
   },
 
@@ -1810,7 +1893,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       });
     }
     get().disconnectSession();
-    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null });
+    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null });
     try { localStorage.setItem('permagent-chat-session-id', sessionId); } catch { /* */ }
     get().connectSession(sessionId);
     get().setActivePanel('chat');
@@ -1831,7 +1914,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
 
   switchToSession: async (sessionId: string) => {
     get().disconnectSession();
-    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null });
+    set({ chatSessionId: sessionId, chatSessionRouteEvidence: false, chatMessages: [], pendingSkillProposal: null, isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null });
     try { localStorage.setItem('permagent-chat-session-id', sessionId); } catch { /* */ }
     await get().loadSessionMessages(sessionId);
     // A 404 inside loadSessionMessages disowns the id (the session is gone);
@@ -2253,12 +2336,17 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         // racing reconnect kill a turn that is being born.
         const ids = (data as { type: string; request_ids?: string[] }).request_ids;
         if (ids && ids.length > 0) {
-          set({ _activeRequestId: ids[0], isStreaming: true });
+          const currentStop = get()._explicitStopAttempt;
+          set({
+            _activeRequestId: ids[0],
+            isStreaming: true,
+            ...(currentStop && currentStop.requestId !== ids[0] ? { _explicitStopAttempt: null } : {}),
+          });
         } else {
           const { isStreaming, _activeRequestId } = get();
           const replyPostInFlight = isStreaming && !_activeRequestId;
           if (!replyPostInFlight) {
-            set({ isStreaming: false, _streamingMessageId: null, _activeRequestId: null });
+            set({ isStreaming: false, _streamingMessageId: null, _activeRequestId: null, _explicitStopAttempt: null });
           }
         }
         break;
@@ -2341,6 +2429,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           isStreaming: false,
           _streamingMessageId: null,
           _activeRequestId: null,
+          _explicitStopAttempt: null,
           chatMessages: [...s.chatMessages, {
             id: `msg-${Date.now()}-err`,
             role: 'system' as const,
@@ -2352,7 +2441,26 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       }
       case 'Finish': {
         const finishedMessageId = get()._streamingMessageId;
-        const stoppedByUser = (data as { reason?: string }).reason === 'stop';
+        const currentSessionId = get().chatSessionId;
+        const stopAttempt = get()._explicitStopAttempt;
+        const stopMatchesCurrentTurn = !!stopAttempt
+          && stopAttempt.sessionId === currentSessionId
+          && stopAttempt.requestId === get()._activeRequestId
+          && stopAttempt.streamMessageId === finishedMessageId
+          && stopAttempt.turnEpoch === _sessionMessagesTurnEpoch;
+        const stopWasConfirmed = stopMatchesCurrentTurn && stopAttempt.cancelConfirmed === true;
+        const finishReasonIsStop = (data as { reason?: string }).reason === 'stop';
+        // `stop` is also the normal successful SSE finish reason. A user stop
+        // requires a matching explicit cancel request confirmed by the daemon.
+        const stoppedByUser = finishReasonIsStop && stopWasConfirmed;
+        if (stopMatchesCurrentTurn && stopAttempt && !stopWasConfirmed) {
+          // Finish and the cancel response can cross in flight. Keep the intent
+          // until the POST answers, but handle this Finish as ordinary unless
+          // cancellation has already been confirmed.
+          set({ _explicitStopAttempt: { ...stopAttempt, finishObserved: true } });
+        } else if (stopMatchesCurrentTurn) {
+          set({ _explicitStopAttempt: null });
+        }
         // Speak-replies (#18): voice the completed reply when enabled — after
         // the state settles, never blocking the text path.
         {
@@ -2402,6 +2510,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           isStreaming: false,
           _streamingMessageId: null,
           _activeRequestId: null,
+          ...(!stopMatchesCurrentTurn || stoppedByUser ? { _explicitStopAttempt: null } : {}),
           ...(stoppedByUser && finishedMessageId ? {
             chatMessages: s.chatMessages.map(m => m.id === finishedMessageId
               ? { ...m, paceInitialVisibleChars: Array.from(m.content).length }
@@ -2424,7 +2533,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
           const sid = get().chatSessionId;
           if (sid) void get().loadSessionMessages(sid, {
             retainMessageId: finishedMessageId,
-            paceSegments: (data as { reason?: string }).reason !== 'stop',
+            paceSegments: !stoppedByUser,
           });
         }
         break;

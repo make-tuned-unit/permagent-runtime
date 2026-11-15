@@ -220,7 +220,7 @@ describe('live answer pacing', () => {
     expect(content().slice(0, 42)).toBe('a'.repeat(42));
   });
 
-  it('reveals the current row immediately when a Stop Finish arrives', async () => {
+  it('reveals immediately only when the store marks a confirmed Stop Finish', async () => {
     vi.useFakeTimers();
     commandState._streamingMessageId = 'm1';
     const body = 'a'.repeat(300);
