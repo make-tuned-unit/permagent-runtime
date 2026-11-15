@@ -384,6 +384,34 @@ mod navigation_result_tests {
         ));
     }
 
+    #[tokio::test]
+    async fn legacy_navigation_ack_without_freshness_proof_is_bad_gateway() {
+        // Older UIs do not send navigation_started. The serde default must be
+        // fail-closed so a stale final URL cannot be accepted as a redirect.
+        let result: BrowserNavigationResult = serde_json::from_value(serde_json::json!({
+            "ok": true,
+            "requested_url": "https://appointments.test/",
+            "webview_id": "view-1",
+            "url": "https://checkout.example.test/session",
+            "navigation_generation": 2
+        }))
+        .unwrap();
+        assert!(!result.navigation_started);
+
+        let (tx, rx) = oneshot::channel();
+        tx.send(result).unwrap();
+        assert_eq!(
+            wait_for_navigation_ack(
+                rx,
+                "https://appointments.test/",
+                std::time::Duration::from_secs(1),
+            )
+            .await
+            .unwrap_err(),
+            StatusCode::BAD_GATEWAY
+        );
+    }
+
     #[test]
     fn read_must_match_loaded_view_generation_and_redirected_final_url() {
         let expected = BrowserReadExpectation {

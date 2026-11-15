@@ -79,4 +79,53 @@ describe('browser navigation readiness', () => {
     expect(browserNavigationReady({ ...base, webviewId: 'different-view' })).toBe(false);
     expect(browserNavigationReady(base)).toBe(true);
   });
+
+  it('rejects a reused webview stale finish, then accepts its fresh redirected navigation', () => {
+    const oldCommit = updateBrowserPageLoadState(
+      undefined,
+      'https://old.test/page',
+      true,
+    );
+    const oldFinished = updateBrowserPageLoadState(
+      oldCommit,
+      'https://old.test/page',
+      false,
+    );
+    const base = {
+      tabId: 'new-tab',
+      webviewId: 'reused-native-view',
+      minimumGeneration: oldFinished.generation,
+      activeTabId: 'new-tab',
+      activeTabWebviewId: 'reused-native-view',
+      readBridgeWebviewId: 'reused-native-view',
+    };
+
+    // A delayed finish callback does not advance the generation and must not
+    // let the prior page satisfy this request.
+    const lateFinish = updateBrowserPageLoadState(
+      oldFinished,
+      'https://old.test/page',
+      false,
+    );
+    expect(lateFinish.generation).toBe(oldFinished.generation);
+    expect(browserNavigationReady({ ...base, page: lateFinish })).toBe(false);
+
+    const freshStart = updateBrowserPageLoadState(
+      lateFinish,
+      'https://appointments.test/new',
+      true,
+    );
+    const redirectedStart = updateBrowserPageLoadState(
+      freshStart,
+      'https://checkout.example.test/session',
+      true,
+    );
+    const redirectedFinish = updateBrowserPageLoadState(
+      redirectedStart,
+      'https://checkout.example.test/session',
+      false,
+    );
+    expect(redirectedFinish.generation).toBeGreaterThan(oldFinished.generation);
+    expect(browserNavigationReady({ ...base, page: redirectedFinish })).toBe(true);
+  });
 });
