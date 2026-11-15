@@ -2098,7 +2098,7 @@ describe('retired recording and final capture errors', () => {
     expect(recoveredBody).toContain('confirmed before stop');
     expect(recoveredBody).toContain('keep the typed commitment');
     expect(recoveredBody).toContain(GAP_MARKER);
-    expect(recoveredBody).toContain('ended unexpectedly while microphone and system audio capture was active');
+    expect(recoveredBody).toContain('ended unexpectedly while system audio capture was active');
     const stableId = draft.recordingId;
     expect(await run(() => r.h.stop())).toEqual({ projectId: PROJECT_A.projectId, noteId: 'note-1' });
     expect(sentRecordingId()).toBe(stableId);
