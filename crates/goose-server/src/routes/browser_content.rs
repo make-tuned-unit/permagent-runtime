@@ -98,6 +98,13 @@ impl<T> PendingBridge<T> {
         }
     }
 
+    /// Whether a request is still live. Browser clients check this immediately
+    /// before starting a delayed native-webview side effect; buffered/replayed
+    /// events must not create a tab after their route has timed out.
+    pub fn is_pending(&self, request_id: &str) -> bool {
+        self.lock().contains_key(request_id)
+    }
+
     /// How many requests are currently outstanding — the leak signal. Test-only
     /// for now: nothing in production reads it, and shipping unused API surface
     /// is how a dead-code warning becomes a red lint.
@@ -559,14 +566,25 @@ async fn navigate(
         );
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
+    const NAVIGATION_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+    let deadline = tokio::time::Instant::now() + NAVIGATION_ACK_TIMEOUT;
+    let deadline_unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .saturating_add(NAVIGATION_ACK_TIMEOUT.as_millis()) as u64;
     let (slot, rx) = state.browser_navigation_bridge.request();
     let request_id = slot.id().to_string();
     tracing::info!(target: "permagentd::browser", %url, request_id, "agent navigate request");
     permagent::events::emit(permagent::events::PermagentEvent::new(
         permagent::events::PermagentEventType::BrowserNavigateRequested,
-        serde_json::json!({ "url": url, "request_id": request_id }),
+        serde_json::json!({ "url": url, "request_id": request_id, "deadline_unix_ms": deadline_unix_ms }),
     ));
-    wait_for_navigation_ack(rx, url, std::time::Duration::from_secs(8))
+    wait_for_navigation_ack(
+        rx,
+        url,
+        deadline.saturating_duration_since(tokio::time::Instant::now()),
+    )
         .await
         .map(Json)
 }
@@ -588,12 +606,29 @@ async fn complete_navigation(
     }
 }
 
+/// A replayed or delayed navigate event may outlive its HTTP caller. Confirm
+/// the UUID is still owned by an active route before the UI creates a tab.
+async fn navigation_pending(
+    State(state): State<Arc<AppState>>,
+    Path(request_id): Path<String>,
+) -> StatusCode {
+    if state.browser_navigation_bridge.is_pending(&request_id) {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::NOT_FOUND
+    }
+}
+
 pub fn routes(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/browser/navigate", axum::routing::post(navigate))
         .route(
             "/api/browser/navigate/{request_id}/complete",
             post(complete_navigation),
+        )
+        .route(
+            "/api/browser/navigate/{request_id}/pending",
+            post(navigation_pending),
         )
         .route("/api/browser/content/read", post(read_content))
         .route("/api/browser/content/{request_id}", post(fulfill_content))
@@ -627,6 +662,16 @@ mod tests {
             0,
             "an abandoned request must not leak its slot"
         );
+    }
+
+    #[test]
+    fn navigation_pending_check_tracks_request_slot_lifetime() {
+        let bridge: Arc<PendingBridge<u32>> = Arc::new(PendingBridge::new());
+        let (slot, _rx) = bridge.request();
+        let id = slot.id().to_string();
+        assert!(bridge.is_pending(&id));
+        drop(slot);
+        assert!(!bridge.is_pending(&id), "expired requests cannot start a tab");
     }
 
     #[test]

@@ -19,6 +19,8 @@ import { frameReplayed } from '../components/world/shared/worldEvents';
 // identity/session _changed) to the store refreshes that keep a second open
 // client's surfaces current. Does its own replay gating + per-kind debounce.
 import { applyLivenessFrame } from '../lib/livenessSync';
+import { BrowserNavigationDispatcher, type BrowserNavigationPayload } from '../lib/browserNavigationRequest';
+import { acknowledgeNavigation, isNavigationPending } from './useBrowserContentBridge';
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -207,7 +209,7 @@ export function recordGlobalTraceFrame(frame: unknown): void {
  * the replay gate below cannot drift out of sync with the routing.
  */
 const ACTION_FRAME_TYPES = new Set([
-  'app_navigate', 'app_action', 'app_open_item', 'project_launch', 'app_clipboard',
+  'app_navigate', 'app_action', 'app_open_item', 'project_launch', 'app_clipboard', 'browser_navigate_requested',
 ]);
 
 /**
@@ -260,6 +262,7 @@ export function routeGlobalFrame(
   handlers: {
     navigate: (payload: NavigatePayload) => void;
     launch: (payload: LaunchPayload) => void;
+    browserNavigate?: (payload: BrowserNavigationPayload) => void;
     theme: ReturnType<typeof useTheme>['theme'];
   },
 ): void {
@@ -290,6 +293,9 @@ export function routeGlobalFrame(
     case 'app_clipboard':
       dispatchClipboard(payload as { text?: string; reason?: string });
       break;
+    case 'browser_navigate_requested':
+      handlers.browserNavigate?.(payload as BrowserNavigationPayload);
+      break;
   }
 }
 
@@ -318,6 +324,18 @@ export function useAppNavigate() {
   themeRef.current = theme;
   const setPendingTerminalLaunchRef = useRef(setPendingTerminalLaunch);
   setPendingTerminalLaunchRef.current = setPendingTerminalLaunch;
+  const browserNavigationDispatcherRef = useRef<BrowserNavigationDispatcher | null>(null);
+  if (!browserNavigationDispatcherRef.current) {
+    browserNavigationDispatcherRef.current = new BrowserNavigationDispatcher({
+      now: () => Date.now(),
+      isPending: isNavigationPending,
+      open: (url, requestId, deadlineUnixMs) =>
+        useCommandCenter.getState().openInBrowser(url, requestId, deadlineUnixMs),
+      reject: async (requestId, reason) => {
+        await acknowledgeNavigation(requestId, { ok: false, error: reason });
+      },
+    });
+  }
 
   const navigate = dispatchNavigate;
   const navigateRef = useRef(navigate);
@@ -370,6 +388,7 @@ export function useAppNavigate() {
           routeGlobalFrame(JSON.parse(ev.data), connectionEpoch, {
             navigate: (p) => navigateRef.current(p),
             launch: (p) => launchRef.current(p),
+            browserNavigate: (p) => { void browserNavigationDispatcherRef.current?.dispatch(p); },
             theme: themeRef.current,
           });
         } catch {

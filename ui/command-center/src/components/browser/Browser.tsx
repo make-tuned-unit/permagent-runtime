@@ -6,7 +6,7 @@ import { concentric, duration, ease, font, radius, space } from '../../styles/to
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { useGlass } from '../common/Glass';
-import { acknowledgeNavigation, useBrowserContentBridge } from '../../hooks/useBrowserContentBridge';
+import { acknowledgeNavigation, isNavigationPending, useBrowserContentBridge } from '../../hooks/useBrowserContentBridge';
 import { useBrowserActBridge } from '../../hooks/useBrowserActBridge';
 import {
   FiRefreshCw,
@@ -43,6 +43,7 @@ import { nextPaneTabId, usePaneTabCycling } from '../build/paneTabCycling';
 import { createBoundsPump } from './boundsPump';
 import { api as browserApi, type BrowserHistoryEntry } from '../../lib/api';
 import { historySuggestions, recordHistory } from './historyLogic';
+import { canStartBrowserNavigation, isCurrentBrowserNavigation } from '../../lib/browserNavigationRequest';
 
 import { Tooltip } from '../common/Tooltip';
 // ── Tauri API loader (cached, no module-level mutation) ──
@@ -125,6 +126,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   const chatDockOpen = useCommandCenter(s => s.chatDockOpen);
   const pendingBrowserUrl = useCommandCenter(s => s.pendingBrowserUrl);
   const pendingBrowserNavigationRequestId = useCommandCenter(s => s.pendingBrowserNavigationRequestId);
+  const pendingBrowserNavigationDeadlineUnixMs = useCommandCenter(s => s.pendingBrowserNavigationDeadlineUnixMs);
   const clearPendingBrowserUrl = useCommandCenter(s => s.clearPendingBrowserUrl);
 
   const [searchTemplate, setSearchTemplate] = useState(getSearchTemplate);
@@ -876,7 +878,19 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   }, [api, ingest, resyncUrl]);
 
   const handleOpenUrl = useCallback(
-    async (url: string, label?: string, navigationRequestId?: string) => {
+    async (url: string, label?: string, navigationRequestId?: string, navigationDeadlineUnixMs?: number) => {
+      const navigationIsCurrent = () => {
+        if (!navigationRequestId || navigationDeadlineUnixMs === undefined) return false;
+        const state = useCommandCenter.getState();
+        return isCurrentBrowserNavigation(
+          navigationRequestId,
+          navigationDeadlineUnixMs,
+          state.pendingBrowserNavigationRequestId,
+          state.pendingBrowserNavigationDeadlineUnixMs,
+          Date.now(),
+        ) && !state.buildBrowserHidden;
+      };
+
       if (!apiRef.current) {
         if (navigationRequestId) await acknowledgeNavigation(navigationRequestId, { ok: false, error: 'Browser API unavailable.' });
         return;
@@ -887,6 +901,15 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
       }
 
       if (navigationRequestId) {
+        if (!(await canStartBrowserNavigation(
+          navigationRequestId,
+          navigationDeadlineUnixMs ?? 0,
+          () => Date.now(),
+          navigationIsCurrent,
+          isNavigationPending,
+        ))) {
+          return;
+        }
         const listenerReady = pageLoadListenerReadyRef.current;
         if (!listenerReady || !(await listenerReady)) {
           await acknowledgeNavigation(navigationRequestId, {
@@ -900,6 +923,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
 
       const rect = containerRef.current?.getBoundingClientRect();
       const tab = createTab();
+      const previousActiveTabId = activeTabIdRef.current;
       tab.url = url;
       tab.label = label || extractTitle(url);
       tab.loading = true;
@@ -913,6 +937,13 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
       });
 
       try {
+        if (navigationRequestId && !(await canStartBrowserNavigation(
+          navigationRequestId,
+          navigationDeadlineUnixMs ?? 0,
+          () => Date.now(),
+          navigationIsCurrent,
+          isNavigationPending,
+        ))) return;
         const webviewId = (await apiRef.current.invoke('create_browser_webview', {
           url,
           windowLabel: ownerWindowLabel,
@@ -924,8 +955,26 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
         tab.webviewId = webviewId;
         tab.loading = false;
       } catch (err) {
+        if (navigationRequestId) {
+          await acknowledgeNavigation(navigationRequestId, {
+            ok: false,
+            requested_url: url,
+            error: `Could not create browser tab: ${err}`,
+          });
+          return;
+        }
         tab.label = `Error: ${err}`;
         tab.loading = false;
+      }
+
+      if (navigationRequestId) {
+        const pending = await isNavigationPending(navigationRequestId);
+        if (!pending || !navigationIsCurrent()) {
+          if (tab.webviewId) {
+            await apiRef.current.invoke('close_browser', { webviewId: tab.webviewId }).catch(() => {});
+          }
+          return;
+        }
       }
 
       if (tab.webviewId) {
@@ -938,10 +987,10 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
       setActiveTabId(tab.id);
 
       if (navigationRequestId) {
-        const deadline = Date.now() + 7000;
+        const deadline = navigationDeadlineUnixMs ?? 0;
         let selected = false;
         let loaded: BrowserPageLoadState | undefined;
-        while (Date.now() < deadline) {
+        while (Date.now() < deadline && navigationIsCurrent()) {
           await new Promise<void>((resolve) => setTimeout(resolve, 25));
           const active = tabsRef.current.find((candidate) => candidate.id === tab.id);
           loaded = tab.webviewId ? pageLoadStatesRef.current.get(tab.webviewId) : undefined;
@@ -962,7 +1011,8 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
             break;
           }
         }
-        await acknowledgeNavigation(navigationRequestId, selected
+        if (selected && !navigationIsCurrent()) selected = false;
+        const acknowledged = await acknowledgeNavigation(navigationRequestId, selected
           ? {
               ok: true,
               requested_url: url,
@@ -972,6 +1022,27 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               navigation_generation: loaded?.generation,
             }
           : { ok: false, requested_url: url, error: 'The requested page did not finish loading in the active browser tab.' });
+        if (!selected || !acknowledged) {
+          if (tab.webviewId) {
+            await apiRef.current.invoke('close_browser', { webviewId: tab.webviewId }).catch(() => {});
+          }
+          setTabs((prev) => {
+            const next = prev.filter((candidate) => candidate.id !== tab.id);
+            if (activeTabIdRef.current === tab.id) {
+              const fallback = next.some((candidate) => candidate.id === previousActiveTabId)
+                ? previousActiveTabId
+                : next[0]?.id;
+              if (fallback) {
+                setActiveTabId(fallback);
+              } else {
+                const replacement = createTab();
+                next.push(replacement);
+                setActiveTabId(replacement.id);
+              }
+            }
+            return next;
+          });
+        }
       }
     },
     [history, ownerWindowLabel, contentBridgeHasActiveWebview],
@@ -986,10 +1057,19 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     let cancelled = false;
     const requestId = pendingBrowserNavigationRequestId ?? undefined;
     if (requestId && processingNavigationRequestsRef.current.has(requestId)) return;
+    if (requestId && (pendingBrowserNavigationDeadlineUnixMs === null || Date.now() >= pendingBrowserNavigationDeadlineUnixMs)) {
+      clearPendingBrowserUrl(requestId);
+      return;
+    }
     if (requestId) processingNavigationRequestsRef.current.add(requestId);
     (async () => {
       try {
-        await handleOpenUrl(pendingBrowserUrl, undefined, requestId);
+        await handleOpenUrl(
+          pendingBrowserUrl,
+          undefined,
+          requestId,
+          pendingBrowserNavigationDeadlineUnixMs ?? undefined,
+        );
       } finally {
         if (requestId) {
           processingNavigationRequestsRef.current.delete(requestId);
@@ -1002,7 +1082,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     return () => {
       cancelled = true;
     };
-  }, [pendingBrowserUrl, pendingBrowserNavigationRequestId, api, handleOpenUrl, clearPendingBrowserUrl]);
+  }, [pendingBrowserUrl, pendingBrowserNavigationRequestId, pendingBrowserNavigationDeadlineUnixMs, api, handleOpenUrl, clearPendingBrowserUrl]);
 
   // Resolves whether the navigation actually happened. Both failure paths below
   // swallow into `console.error`, so a caller that awaits this (the quick-link

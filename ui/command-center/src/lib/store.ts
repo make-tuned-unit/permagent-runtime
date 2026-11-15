@@ -645,6 +645,8 @@ interface CommandCenterStore {
   pendingBrowserUrl: string | null;
   /** Optional daemon request awaiting the new webview becoming the active tab. */
   pendingBrowserNavigationRequestId: string | null;
+  /** Shared daemon deadline for an agent-requested navigation. */
+  pendingBrowserNavigationDeadlineUnixMs: number | null;
   // Grow deep-link (2026-07-11): Projects → 'Grow this project' sets this, the
   // Grow tab reads it to preselect the project. GrowView consumes-then-clears
   // via setOpenGrowForProject(null) (the pendingProjectNavigation pattern) so
@@ -661,7 +663,7 @@ interface CommandCenterStore {
   pendingCardNavigation: { projectId: string; cardId: string } | null;
   openCardOnBoard: (projectId: string, cardId: string) => void;
   clearPendingCardNavigation: () => void;
-  openInBrowser: (url: string, requestId?: string) => boolean;
+  openInBrowser: (url: string, requestId?: string, deadlineUnixMs?: number) => boolean;
   clearPendingBrowserUrl: (requestId?: string) => void;
 
   // --- Build tab pane visibility (#567-adjacent UX): hide either pane so
@@ -2551,12 +2553,12 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
   openGrowLens: null,
   setOpenGrowLens: (lens) => set({ openGrowLens: lens }),
 
-  // In-app browser navigation: post a URL + focus the Build workspace (which
-  // hosts the browser). The Browser consumes pendingBrowserUrl on mount, so the
-  // URL still resolves if the workspace was not yet open. Shared by chat-link
-  // clicks and the self-knowledge tour (#353).
+  // In-app browser navigation: focus Build and ensure its Browser pane is
+  // visible before queuing the URL. Agent requests also carry their server
+  // deadline/request id so a delayed mount cannot replay an expired tab.
   pendingBrowserUrl: null,
   pendingBrowserNavigationRequestId: null,
+  pendingBrowserNavigationDeadlineUnixMs: null,
   openGrowForProject: null,
   growProject: (projectId) => { set({ openGrowForProject: projectId }); navigateToTool('grow'); },
   setOpenGrowForProject: (id) => set({ openGrowForProject: id }),
@@ -2595,16 +2597,25 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       buildBrowserHidden: !s.buildBrowserHidden,
       buildTerminalHidden: s.buildBrowserHidden ? s.buildTerminalHidden : false,
     })),
-  openInBrowser: (url, requestId) => {
+  openInBrowser: (url, requestId, deadlineUnixMs) => {
     // Do not leave a queued URL behind when this layout cannot open Build —
     // a later, unrelated Build visit must not inherit a stale deep link.
     if (!navigateToTool('build')) return false;
-    set({ pendingBrowserUrl: url, pendingBrowserNavigationRequestId: requestId ?? null });
+    set({
+      buildBrowserHidden: false,
+      pendingBrowserUrl: url,
+      pendingBrowserNavigationRequestId: requestId ?? null,
+      pendingBrowserNavigationDeadlineUnixMs: requestId ? (deadlineUnixMs ?? null) : null,
+    });
     return true;
   },
   clearPendingBrowserUrl: (requestId) => set((s) => {
     if ((requestId ?? null) !== s.pendingBrowserNavigationRequestId) return {};
-    return { pendingBrowserUrl: null, pendingBrowserNavigationRequestId: null };
+    return {
+      pendingBrowserUrl: null,
+      pendingBrowserNavigationRequestId: null,
+      pendingBrowserNavigationDeadlineUnixMs: null,
+    };
   }),
 
   // Browser overlay z-order
@@ -2616,6 +2627,7 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
       overlayBlockingBrowser: 0,
       pendingBrowserUrl: null,
       pendingBrowserNavigationRequestId: null,
+      pendingBrowserNavigationDeadlineUnixMs: null,
       buildBrowserHidden: true,
       buildTerminalHidden: s.buildTerminalHidden && !s.buildBrowserHidden ? false : s.buildTerminalHidden,
     })),

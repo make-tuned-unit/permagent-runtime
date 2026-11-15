@@ -742,6 +742,16 @@ fn validate_content_length(content_length: Option<u64>, cap: usize) -> Result<()
     Ok(())
 }
 
+fn format_open_website_confirmation(requested_url: &str, loaded_url: &str, hint: &str) -> String {
+    if requested_url == loaded_url {
+        format!("Opened {requested_url} in the Permagent browser (Build tab). {hint}")
+    } else {
+        format!(
+            "Opened {requested_url} in the Permagent browser (Build tab); it redirected to {loaded_url}. {hint}"
+        )
+    }
+}
+
 impl BrowserClient {
     pub fn new(_context: PlatformExtensionContext) -> Result<Self, anyhow::Error> {
         let info = InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
@@ -859,13 +869,14 @@ impl BrowserClient {
         {
             return Err("The browser did not confirm that the requested page finished loading in the active tab.".to_string());
         }
+        let loaded_url = loaded_url.unwrap().to_string();
         self.requested_pages
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(session_id.to_string(), BrowserReadExpectation {
                 webview_id: webview_id.unwrap().to_string(),
                 navigation_generation: generation.unwrap(),
-                url: loaded_url.unwrap().to_string(),
+                url: loaded_url.clone(),
             });
         // The ack proves a main-frame load finished in the active tab. The
         // next read still verifies that the page/view/generation stayed stable.
@@ -874,8 +885,10 @@ impl BrowserClient {
         } else {
             "The page finished loading in the active tab; verify its content with read_browser_content."
         };
-        Ok(vec![Content::text(format!(
-            "Opened {url} in the Permagent browser (Build tab). {hint}"
+        Ok(vec![Content::text(format_open_website_confirmation(
+            &url,
+            &loaded_url,
+            hint,
         ))])
     }
 
@@ -1451,11 +1464,31 @@ mod tests {
         consume_snapshot_identity, format_act_failure, format_act_success, format_snapshot, guard_fetch_host,
         guard_webview_url, host_of, is_private_ip, page_snapshot_error, parse_browser_ref,
         parse_control_plane_port, reject_control_plane_on, validate_act_args,
-        validate_content_length, ActResult, PageContent, PageIdentity, PageSnapshot,
+        validate_content_length, format_open_website_confirmation, ActResult, PageContent, PageIdentity, PageSnapshot,
         SnapshotBinding, SnapshotElement, READ_BYTE_CAP,
     };
     use std::collections::HashMap;
     use std::net::IpAddr;
+
+    #[test]
+    fn open_website_result_names_a_valid_redirect_destination() {
+        let normal = format_open_website_confirmation(
+            "https://www.costcotireappointments.ca/",
+            "https://www.costcotireappointments.ca/",
+            "Use read_browser_content to inspect it.",
+        );
+        assert!(normal.contains("Opened https://www.costcotireappointments.ca/"));
+        assert!(!normal.contains("redirected"));
+
+        let redirected = format_open_website_confirmation(
+            "https://www.costcotireappointments.ca/",
+            "https://tires.costco.ca/home?bookappointment=aptsactive&lang=en-ca",
+            "Use read_browser_content to inspect it.",
+        );
+        assert!(redirected.contains("redirected to https://tires.costco.ca/home"));
+        assert!(redirected.contains("Use read_browser_content"));
+        assert!(!redirected.contains("service unavailable"));
+    }
 
     #[test]
     fn browser_read_requires_a_visible_page_and_preserves_failure_semantics() {

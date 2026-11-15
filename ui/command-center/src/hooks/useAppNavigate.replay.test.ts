@@ -37,7 +37,7 @@ const EPOCH = Date.parse('2026-07-18T12:00:00Z');
 const STALE_TS = '2026-07-18T09:00:00Z'; // hours-old buffered frame
 const LIVE_TS = '2026-07-18T12:00:05Z'; // emitted after this connection opened
 
-const ACTION_TYPES = ['app_navigate', 'app_action', 'app_open_item', 'project_launch', 'app_clipboard'];
+const ACTION_TYPES = ['app_navigate', 'app_action', 'app_open_item', 'project_launch', 'app_clipboard', 'browser_navigate_requested'];
 
 let seq = 0;
 function frame(type: string, payload: Record<string, unknown>, timestamp?: string): unknown {
@@ -45,7 +45,7 @@ function frame(type: string, payload: Record<string, unknown>, timestamp?: strin
 }
 
 function handlers() {
-  return { navigate: vi.fn(), launch: vi.fn(), theme: 'dark' as const };
+  return { navigate: vi.fn(), launch: vi.fn(), browserNavigate: vi.fn(), theme: 'dark' as const };
 }
 
 beforeEach(() => {
@@ -119,6 +119,23 @@ describe('shouldActOnFrame — server-side replay marker (authoritative)', () =>
 });
 
 describe('routeGlobalFrame — replayed frames are recorded, never acted on', () => {
+  it('records replayed browser navigation but never queues a tab', () => {
+    const h = handlers();
+    const f = { ...(frame('browser_navigate_requested', {
+      url: 'https://example.test/', request_id: 'expired', deadline_unix_ms: Date.now() + 5_000,
+    }, LIVE_TS) as object), replayed: true };
+    routeGlobalFrame(f, EPOCH, h);
+    expect(useCommandCenter.getState().events.map(e => e.event_type)).toEqual(['browser_navigate_requested']);
+    expect(h.browserNavigate).not.toHaveBeenCalled();
+  });
+
+  it('dispatches a live browser navigation to the app-level browser host', () => {
+    const h = handlers();
+    const payload = { url: 'https://example.test/', request_id: 'live-1', deadline_unix_ms: Date.now() + 5_000 };
+    routeGlobalFrame(frame('browser_navigate_requested', payload, LIVE_TS), EPOCH, h);
+    expect(h.browserNavigate).toHaveBeenCalledWith(payload);
+  });
+
   it('records a replayed app_navigate in the trace WITHOUT navigating', () => {
     const h = handlers();
     routeGlobalFrame(frame('app_navigate', { tool_type: 'build' }, STALE_TS), EPOCH, h);

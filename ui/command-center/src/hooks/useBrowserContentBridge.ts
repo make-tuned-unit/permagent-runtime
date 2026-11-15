@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { useCommandCenter } from '../lib/store';
-import { eventsWsUrl, apiFetch } from '../lib/api';
+import { eventsWsUrl, apiFetch, api } from '../lib/api';
 import { wireEventType } from '../lib/wireEvent';
 import {
   answerForCapture,
@@ -52,32 +51,6 @@ export function useBrowserContentBridge(
         try {
           const event = JSON.parse(ev.data);
           const eventType = wireEventType(event);
-
-          // #567: the agent asked the in-app browser to open a URL.
-          if (eventType === 'browser_navigate_requested') {
-            const url = event.payload?.url;
-            const requestId = event.payload?.request_id;
-            if (typeof requestId === 'string' && requestId.length > 0) {
-              if (typeof url === 'string' && /^https?:\/\//.test(url)) {
-                const accepted = useCommandCenter.getState().openInBrowser(url, requestId);
-                if (!accepted) {
-                  await acknowledgeNavigation(requestId, {
-                    ok: false,
-                    error: 'The Build browser surface could not be opened.',
-                  });
-                }
-              } else {
-                await acknowledgeNavigation(requestId, {
-                  ok: false,
-                  error: 'The navigation event did not contain a valid web URL.',
-                });
-              }
-            } else if (typeof url === 'string' && /^https?:\/\//.test(url)) {
-              // Compatibility with a daemon predating navigate acknowledgments.
-              useCommandCenter.getState().openInBrowser(url);
-            }
-            return;
-          }
 
           if (eventType !== 'browser_content_requested') return;
 
@@ -248,9 +221,26 @@ export async function acknowledgeNavigation(
     navigation_generation?: number;
     error?: string;
   },
-) {
-  await apiFetch<unknown>(`/api/browser/navigate/${encodeURIComponent(requestId)}/complete`, {
-    method: 'POST',
-    body: JSON.stringify(result),
-  }).catch(() => {});
+): Promise<boolean> {
+  try {
+    const response = await api.fetchAuthed(`/api/browser/navigate/${encodeURIComponent(requestId)}/complete`, {
+      method: 'POST',
+      body: JSON.stringify(result),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Confirms a navigation request is still owned by a waiting daemon route. */
+export async function isNavigationPending(requestId: string): Promise<boolean> {
+  try {
+    const response = await api.fetchAuthed(`/api/browser/navigate/${encodeURIComponent(requestId)}/pending`, {
+      method: 'POST',
+    });
+    return response.status === 204;
+  } catch {
+    return false;
+  }
 }

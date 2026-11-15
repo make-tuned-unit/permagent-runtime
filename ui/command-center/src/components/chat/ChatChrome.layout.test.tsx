@@ -19,7 +19,11 @@ vi.mock('../voice/VoiceButton', () => ({ VoiceButton: () => null }));
 vi.mock('../voice/VoiceOrb', () => ({ VoiceOrb: () => null }));
 vi.mock('./SkillPromptBanner', () => ({ SkillPromptBanner: () => null }));
 vi.mock('./RoleRoutingPrompt', () => ({ RoleRoutingPrompt: () => null }));
-vi.mock('../../hooks/useBrowserContentBridge', () => ({ useBrowserContentBridge: () => {} }));
+vi.mock('../../hooks/useBrowserContentBridge', () => ({
+  useBrowserContentBridge: () => {},
+  acknowledgeNavigation: vi.fn(async () => true),
+  isNavigationPending: vi.fn(async () => true),
+}));
 vi.mock('../../hooks/useBrowserActBridge', () => ({ useBrowserActBridge: () => {} }));
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
