@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type ReactNode } from 'react';
 import { font } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useCommandCenter } from '../../lib/store';
+import { consumeNavigationRequest, useAppNavigationRequests } from '../../lib/appNavigationRequests';
 import { Button } from '../common/Button';
 import { CodeIndexPanel } from './CodeIndexPanel';
 import { DocumentsPanel } from './DocumentsPanel';
@@ -51,8 +52,16 @@ export function ProjectDetails(props: { project: Project; onProjectUpdated?: () 
 function ProjectRecords({ project, onProjectUpdated }: { project: Project; onProjectUpdated?: () => void }) {
   const { colors, gradient } = useTheme();
   const pendingNote = useCommandCenter(s => s.pendingNoteNavigation);
-  const [section, setSection] = useState(pendingNote?.projectId === project.id ? 'knowledge' : 'stack');
-  const [collection, setCollection] = useState(pendingNote?.projectId === project.id ? 'notes' : 'documents');
+  const requestedNotes = useAppNavigationRequests(s => s.projectNotes);
+  const notesRequested = requestedNotes?.projectId === project.id;
+  const [section, setSection] = useState(notesRequested || pendingNote?.projectId === project.id ? 'knowledge' : 'stack');
+  const [collection, setCollection] = useState(notesRequested || pendingNote?.projectId === project.id ? 'notes' : 'documents');
+  useEffect(() => {
+    if (!notesRequested || !requestedNotes) return;
+    setSection('knowledge');
+    setCollection('notes');
+    consumeNavigationRequest('projectNotes', requestedNotes);
+  }, [notesRequested, requestedNotes]);
   useEffect(() => {
     if (pendingNote?.projectId === project.id) { setSection('knowledge'); setCollection('notes'); }
   }, [pendingNote, project.id]);

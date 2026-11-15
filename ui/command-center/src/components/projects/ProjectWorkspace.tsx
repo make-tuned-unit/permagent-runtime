@@ -48,6 +48,7 @@ export function ProjectWorkspace({ project, projects, onSwitchProject, onBack, o
   }, [pendingNote, project.id]);
 
   const requestedLens = useAppNavigationRequests(s => s.projectLens);
+  const requestedNotes = useAppNavigationRequests(s => s.projectNotes);
   useEffect(() => {
     if (!requestedLens || requestedLens.projectId !== project.id) return;
     // A deliberate view request wins over an older note/card deep link.
@@ -56,6 +57,12 @@ export function ProjectWorkspace({ project, projects, onSwitchProject, onBack, o
     setLens(requestedLens.lens);
     consumeNavigationRequest('projectLens', requestedLens);
   }, [requestedLens, project.id]);
+
+  // Notes is a nested destination inside Details → Knowledge. Keep the
+  // collection request pending until ProjectDetails consumes it.
+  useEffect(() => {
+    if (requestedNotes?.projectId === project.id) setLens('details');
+  }, [requestedNotes, project.id]);
 
 
   return (

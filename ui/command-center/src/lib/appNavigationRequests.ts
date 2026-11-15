@@ -2,6 +2,8 @@ import { create } from 'zustand';
 
 /** Navigation only. No recording, permission request, job, write or model call. */
 export const PROJECT_LENSES = ['overview', 'details', 'kanban'] as const;
+/** Direct project destinations. `notes` is a collection inside Details → Knowledge. */
+export const PROJECT_SECTIONS = [...PROJECT_LENSES, 'notes'] as const;
 export const WORLD_PLACE_IDS = ['commons', 'gallery', 'maker', 'council_garden', 'observatory_garden', 'conservatory'] as const;
 /** Bundled code cards plus daemon built-in manifests; never arbitrary skill cards. */
 export const HOME_CARD_TYPES = [
@@ -39,6 +41,7 @@ export function isHomeSection(section: string): section is HomeFocusRequest['sec
   return section === 'overview' || (HOME_CARD_TYPES as readonly string[]).includes(section);
 }
 export type ProjectLensRequest = { projectId: string; lens: typeof PROJECT_LENSES[number] };
+export type ProjectNotesRequest = { projectId: string };
 export type WorldPlaceRequest = { placeId: typeof WORLD_PLACE_IDS[number] };
 export const FINANCE_AREAS = ['household', 'holdings', 'research'] as const;
 export type FinanceAreaRequest = { area: typeof FINANCE_AREAS[number] };
@@ -46,15 +49,30 @@ type RecordOpenRequest = object;
 
 export const useAppNavigationRequests = create<{
   projectLens: ProjectLensRequest | null;
+  projectNotes: ProjectNotesRequest | null;
   worldPlace: WorldPlaceRequest | null;
   recordOpen: RecordOpenRequest | null;
   homeFocus: HomeFocusRequest | null;
   financeArea: FinanceAreaRequest | null;
-}>(() => ({ projectLens: null, worldPlace: null, recordOpen: null, homeFocus: null, financeArea: null }));
+}>(() => ({ projectLens: null, projectNotes: null, worldPlace: null, recordOpen: null, homeFocus: null, financeArea: null }));
 
 export function requestProjectLens(projectId: string, lens: string): boolean {
   if (!projectId.trim() || !(PROJECT_LENSES as readonly string[]).includes(lens)) return false;
-  useAppNavigationRequests.setState({ projectLens: { projectId, lens: lens as ProjectLensRequest['lens'] } });
+  useAppNavigationRequests.setState({
+    projectLens: { projectId, lens: lens as ProjectLensRequest['lens'] },
+    projectNotes: null,
+  });
+  return true;
+}
+/** Navigate to the Notes collection without pretending a specific note was selected. */
+export function requestProjectNotes(projectId: string): boolean {
+  if (!projectId.trim()) return false;
+  // Publish the Details lens and Notes collection together. A later ordinary
+  // lens request clears this nested destination in the same state update.
+  useAppNavigationRequests.setState({
+    projectLens: { projectId, lens: 'details' },
+    projectNotes: { projectId },
+  });
   return true;
 }
 export function requestWorldPlace(placeId: string): boolean {
@@ -76,7 +94,7 @@ export function requestRecordOpen(): void {
   useAppNavigationRequests.setState({ recordOpen: {} });
 }
 /** Consume only the request this render handled; never clear a newer request. */
-export function consumeNavigationRequest<K extends 'projectLens' | 'worldPlace' | 'recordOpen' | 'homeFocus' | 'financeArea'>(
+export function consumeNavigationRequest<K extends 'projectLens' | 'projectNotes' | 'worldPlace' | 'recordOpen' | 'homeFocus' | 'financeArea'>(
   key: K, request: ReturnType<typeof useAppNavigationRequests.getState>[K],
 ): void {
   useAppNavigationRequests.setState(s => s[key] === request ? { [key]: null } : {});

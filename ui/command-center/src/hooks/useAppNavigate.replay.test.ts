@@ -52,7 +52,7 @@ function handlers() {
 beforeEach(() => {
   _resetTraceDedupe();
   useCommandCenter.setState({ events: [], goalDetail: null, chatDockOpen: false, workspaces: [], activePanel: 'chat', activeWorkspaceId: null, pendingProjectNavigation: null, pendingPersonNavigation: null });
-  useAppNavigationRequests.setState({ projectLens: null, worldPlace: null, recordOpen: null, homeFocus: null, financeArea: null });
+  useAppNavigationRequests.setState({ projectLens: null, projectNotes: null, worldPlace: null, recordOpen: null, homeFocus: null, financeArea: null });
 });
 
 describe('shouldActOnFrame — per-connection replay gate', () => {

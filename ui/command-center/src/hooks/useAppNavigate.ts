@@ -5,7 +5,7 @@ import { copyText } from '../lib/clipboard';
 import { wireEventType } from '../lib/wireEvent';
 import { appendTraceRecord, claimTraceEventId, globalFrameToRecord } from '../lib/traceEvents';
 import { useCommandCenter, navigateToTool } from '../lib/store';
-import { requestProjectLens, requestWorldPlace, requestRecordOpen, requestHomeFocus, isHomeSection, PROJECT_LENSES, WORLD_PLACE_IDS, requestFinanceArea, FINANCE_AREAS, useAppNavigationRequests } from '../lib/appNavigationRequests';
+import { requestProjectLens, requestProjectNotes, requestWorldPlace, requestRecordOpen, requestHomeFocus, isHomeSection, PROJECT_SECTIONS, WORLD_PLACE_IDS, requestFinanceArea, FINANCE_AREAS, useAppNavigationRequests } from '../lib/appNavigationRequests';
 import { panelForSection } from '../components/settings/sections';
 import type { ActivePanel } from '../lib/store';
 import { createChatWindow } from '../lib/chatWindow';
@@ -170,7 +170,7 @@ export function dispatchNavigate(payload: NavigatePayload): boolean {
     // Reject unsupported sections before changing views. A navigation ACK is
     // only valid when the requested target has a concrete state recipient.
     if (section && tool_type === 'projects' &&
-      (!state?.project_id || !(PROJECT_LENSES as readonly string[]).includes(section))) return false;
+      (!state?.project_id || !(PROJECT_SECTIONS as readonly string[]).includes(section))) return false;
     if (section && tool_type === 'world' && !(WORLD_PLACE_IDS as readonly string[]).includes(section)) return false;
     if (section && tool_type === 'dashboard' && !isHomeSection(section)) return false;
     if (section && tool_type === 'finance' && !(FINANCE_AREAS as readonly string[]).includes(section)) return false;
@@ -182,7 +182,9 @@ export function dispatchNavigate(payload: NavigatePayload): boolean {
     s.switchWorkspace(ws.id);
     if (tool_type === 'projects' && state?.project_id) {
       s.setPendingProjectNavigation(state.project_id);
-      if (section && !requestProjectLens(state.project_id, section)) return false;
+      if (section === 'notes') {
+        if (!requestProjectNotes(state.project_id)) return false;
+      } else if (section && !requestProjectLens(state.project_id, section)) return false;
     }
     if (tool_type === 'world' && section && !requestWorldPlace(section)) return false;
     if (tool_type === 'dashboard' && section && !requestHomeFocus(section)) return false;
@@ -196,7 +198,10 @@ export function dispatchNavigate(payload: NavigatePayload): boolean {
       if (observed.pendingProjectNavigation !== state.project_id) return false;
       if (section) {
         const req = useAppNavigationRequests.getState().projectLens;
-        if (req?.projectId !== state.project_id || req.lens !== section) return false;
+        if (section === 'notes') {
+          const notes = useAppNavigationRequests.getState().projectNotes;
+          if (req?.projectId !== state.project_id || req.lens !== 'details' || notes?.projectId !== state.project_id) return false;
+        } else if (req?.projectId !== state.project_id || req.lens !== section) return false;
       }
     }
     if (tool_type === 'world' && section && useAppNavigationRequests.getState().worldPlace?.placeId !== section) return false;

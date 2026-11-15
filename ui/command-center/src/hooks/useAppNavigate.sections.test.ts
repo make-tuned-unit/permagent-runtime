@@ -3,12 +3,12 @@ import { readFileSync } from 'node:fs';
 vi.mock('../lib/api', () => ({ api: {}, apiFetch: vi.fn(), extractText: vi.fn(() => ''), extractThinking: vi.fn(() => ''), fileToBase64: vi.fn(), readerIngest: vi.fn(), getApiBaseUrl: vi.fn(() => 'http://localhost:1234') }));
 import { dispatchNavigate, dispatchOpenItem, routeGlobalFrame } from './useAppNavigate';
 import { useCommandCenter } from '../lib/store';
-import { HOME_CARD_TYPES, consumeNavigationRequest, PROJECT_LENSES, WORLD_PLACE_IDS, requestProjectLens, requestWorldPlace, useAppNavigationRequests } from '../lib/appNavigationRequests';
+import { HOME_CARD_TYPES, consumeNavigationRequest, PROJECT_LENSES, PROJECT_SECTIONS, WORLD_PLACE_IDS, requestProjectLens, requestWorldPlace, useAppNavigationRequests } from '../lib/appNavigationRequests';
 import { CARD_REGISTRY } from '../components/dashboard/cards/registry';
 import { HABITAT_PLACES } from '../components/world/forum/habitatLayout';
 beforeEach(() => {
-  useAppNavigationRequests.setState({ projectLens: null, worldPlace: null, recordOpen: null, homeFocus: null });
-  useCommandCenter.setState({ workspaces: ['projects', 'world', 'dashboard'].map(tool => ({ id: tool, layoutJson: { type: 'panel', tool } })) as never, switchWorkspace: vi.fn(), activePanel: 'chat', pendingProjectNavigation: null, pendingSettingsSection: null, pendingCardNavigation: null });
+  useAppNavigationRequests.setState({ projectLens: null, projectNotes: null, worldPlace: null, recordOpen: null, homeFocus: null, financeArea: null });
+  useCommandCenter.setState({ workspaces: ['projects', 'world', 'dashboard'].map(tool => ({ id: tool, layoutJson: { type: 'panel', tool } })) as never, switchWorkspace: vi.fn((id: string) => useCommandCenter.setState({ activeWorkspaceId: id })), activePanel: 'chat', activeWorkspaceId: null, pendingProjectNavigation: null, pendingSettingsSection: null, pendingCardNavigation: null });
 });
 describe('allowlisted app navigation', () => {
   it.each(PROJECT_LENSES)('queues the %s lens for the resolved project, including before mount', section => {
@@ -16,6 +16,17 @@ describe('allowlisted app navigation', () => {
     expect(useCommandCenter.getState().pendingProjectNavigation).toBe('p1');
     expect(useAppNavigationRequests.getState().projectLens).toEqual({ projectId: 'p1', lens: section });
     expect(useCommandCenter.getState().switchWorkspace).toHaveBeenCalledWith('projects');
+  });
+  it('queues a Notes collection deep link without inventing a note id', () => {
+    expect(dispatchNavigate({ tool_type: 'projects', section: 'notes', state: { project_id: 'p1' } })).toBe(true);
+    expect(useAppNavigationRequests.getState().projectLens).toEqual({ projectId: 'p1', lens: 'details' });
+    expect(useAppNavigationRequests.getState().projectNotes).toEqual({ projectId: 'p1' });
+  });
+  it('lets a newer project lens supersede Notes queued for another project', () => {
+    expect(dispatchNavigate({ tool_type: 'projects', section: 'notes', state: { project_id: 'p1' } })).toBe(true);
+    expect(dispatchNavigate({ tool_type: 'projects', section: 'kanban', state: { project_id: 'p2' } })).toBe(true);
+    expect(useAppNavigationRequests.getState().projectLens).toEqual({ projectId: 'p2', lens: 'kanban' });
+    expect(useAppNavigationRequests.getState().projectNotes).toBeNull();
   });
   it('rejects missing project ids and unknown lenses before switching', () => {
     expect(dispatchNavigate({ tool_type: 'projects', section: 'kanban' })).toBe(false);
@@ -37,7 +48,7 @@ describe('allowlisted app navigation', () => {
     const rust = readFileSync(new URL('../../../../crates/goose/src/agents/platform_extensions/app_conductor.rs', import.meta.url), 'utf8');
     const strings = (name: string) => [...rust.match(new RegExp(`const ${name}: [\\s\\S]*?= &\\[([\\s\\S]*?)\\];`))![1].matchAll(/"([^"]+)"/g)].map(m => m[1]);
     expect(strings('WORLD_SECTIONS')).toEqual([...WORLD_PLACE_IDS]);
-    expect(strings('PROJECT_SECTIONS')).toEqual([...PROJECT_LENSES]);
+    expect(strings('PROJECT_SECTIONS')).toEqual([...PROJECT_SECTIONS]);
   });
   it('routes Models and History segments through the real panel resolver', () => {
     dispatchNavigate({ tool_type: 'settings', panel_type: 'overlay', section: 'models' });

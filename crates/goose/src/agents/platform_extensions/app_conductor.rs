@@ -173,7 +173,7 @@ const ITEM_CATALOG: &[(&str, &str)] = &[
     ("grow", "project_id"),
 ];
 
-const PROJECT_SECTIONS: &[&str] = &["overview", "details", "kanban"];
+const PROJECT_SECTIONS: &[&str] = &["overview", "details", "kanban", "notes"];
 const FINANCE_SECTIONS: &[&str] = &["household", "holdings", "research"];
 const HOME_CARD_TYPES: &[&str] = &[
     "decisions",
@@ -235,7 +235,7 @@ fn validate_navigation_section(
     };
     if tool == "projects" {
         if !PROJECT_SECTIONS.contains(&section) {
-            return Err("Projects sections: overview, details, kanban.".into());
+            return Err("Projects sections: overview, details, kanban, notes.".into());
         }
         if state
             .and_then(|s| s.get("project_id"))
@@ -281,7 +281,7 @@ fn navigation_result(target: &str, reason: &str, delivery: NavigationDelivery) -
             "No app window is connected, so the navigation request for {target} was not sent."
         ),
         NavigationDelivery::Accepted => format!(
-            "The app accepted the requested {target} route into its navigation state. This confirms request handling only; it does not confirm that the requested view finished rendering."
+            "The app accepted the route request for {target}; rendering is not confirmed."
         ),
         NavigationDelivery::Rejected => format!(
             "The app received the navigation request for {target}, but could not select that route in its current layout."
@@ -413,6 +413,10 @@ impl AppConductorClient {
             .or_else(|| alias_section.map(str::to_string))
             .or_else(|| entry.section.clone());
         validate_navigation_section(&entry.tool_type, section.as_deref(), args.state.as_ref())?;
+        let target = section
+            .as_deref()
+            .map(|section| format!("{} / {section}", args.tab))
+            .unwrap_or_else(|| args.tab.clone());
 
         // Speak-then-act seam: if a transport is intercepting navigations for
         // this session (a voice turn), hand the intent off to it instead of
@@ -453,7 +457,7 @@ impl AppConductorClient {
         };
 
         Ok(CallToolResult::success(vec![Content::text(navigation_result(
-            &args.tab,
+            &target,
             &args.reason,
             delivery,
         ))]))
@@ -603,13 +607,16 @@ impl AppConductorClient {
                  sub-view. Call this whenever the user expresses intent to view, open, \
                  visit, or be taken to a tab. This is the ONLY way to actually change \
                  what the user sees — describing navigation in text does nothing.\n\n\
+                 After an accepted request, acknowledge it in one short sentence naming \
+                 the requested destination. Do not say you viewed its contents or claim \
+                 it rendered; request acceptance and rendered-state confirmation are different.\n\n\
                  Home is the Dashboard; History opens the records destination. \
                  Home section overview collapses focus; a bundled card type such as calendar, \
                  decisions, todos, today_focus or weather focuses that existing visible card. \
                  It never adds cards, saves layouts, or exits Customize. \
                  Settings section \"models\" opens Models. To open a project, use \
                  tab \"Projects\", state: { \"project_id\": \"<uuid>\" }, and optionally \
-                 section \"overview\", \"details\", or \"kanban\". Resolve the id with \
+                 section \"overview\", \"details\", \"kanban\", or \"notes\" (the Notes collection under Details → Knowledge). Resolve the id with \
                  project_resolve first. World section selects a compact place: commons \
                  (Arrival table), gallery (Garden archive), maker (Maker workshop), \
                  council_garden (Observatory), observatory_garden, or conservatory. \
@@ -730,7 +737,7 @@ mod tests {
     }
 
     #[test]
-    fn project_lenses_require_real_project_identity_and_world_rejects_unknown_places() {
+    fn project_destinations_require_real_project_identity_and_world_rejects_unknown_places() {
         let state = serde_json::json!({"project_id": "p1"});
         for lens in PROJECT_SECTIONS {
             assert!(validate_navigation_section("projects", Some(lens), Some(&state)).is_ok());
@@ -764,8 +771,7 @@ mod tests {
             assert!(!action_is_valid("record", action));
         }
         let accepted = navigation_result("Finance / research", "Read-only QA.", NavigationDelivery::Accepted);
-        assert!(accepted.contains("accepted the requested Finance / research route into its navigation state"));
-        assert!(accepted.contains("does not confirm that the requested view finished rendering"));
+        assert_eq!(accepted, "The app accepted the route request for Finance / research; rendering is not confirmed.");
         let timed_out = navigation_result("Finance", "Read-only QA.", NavigationDelivery::Unconfirmed);
         assert!(timed_out.contains("did not acknowledge selecting the route"));
         let voice = navigation_result("Finance", "Read-only QA.", NavigationDelivery::VoiceQueued);

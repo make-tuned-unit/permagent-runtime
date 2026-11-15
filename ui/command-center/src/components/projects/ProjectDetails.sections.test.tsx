@@ -15,12 +15,13 @@ vi.mock('./VerificationApprovalPanel', () => ({ VerificationApprovalPanel: () =>
 vi.mock('./PublishSequencePanel', () => ({ PublishSequencePanel: () => <div>Publishing configuration</div> }));
 import { ProjectDetails } from './ProjectDetails';
 import { useCommandCenter } from '../../lib/store';
+import { requestProjectNotes, useAppNavigationRequests } from '../../lib/appNavigationRequests';
 import type { Project } from './types';
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement;
 let root: Root;
 const project = {id: 'p1', metadataJson: {}} as Project;
-beforeEach(() => { useCommandCenter.setState({pendingNoteNavigation: null}); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
+beforeEach(() => { useCommandCenter.setState({pendingNoteNavigation: null}); useAppNavigationRequests.setState({ projectNotes: null }); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 function click(label: string) { act(() => Array.from(host.querySelectorAll('button')).find(b => b.textContent === label)!.click()); }
 it('starts with stack, loads other collections on demand, and retains an unsaved draft', () => {
@@ -48,4 +49,16 @@ it('keeps a note deep link reachable and resets records when switching projects'
   act(() => root.render(<ProjectDetails project={{...project, id: 'p2'}} />));
   expect(host.querySelector('input')).toBeTruthy();
   expect(host.textContent).not.toContain('Notes collection');
+});
+it('opens the Notes collection for a project without selecting or highlighting a note', () => {
+  requestProjectNotes('p1');
+  act(() => root.render(<ProjectDetails project={project} />));
+  const detailsNav = host.querySelector('nav[aria-label="Project details sections"]')!;
+  const knowledge = Array.from(detailsNav.querySelectorAll('button')).find(b => b.textContent === 'Knowledge')!;
+  const knowledgeNav = host.querySelector('nav[aria-label="Project knowledge collections"]')!;
+  const notes = Array.from(knowledgeNav.querySelectorAll('button')).find(b => b.textContent === 'Notes')!;
+  expect(knowledge.getAttribute('aria-pressed')).toBe('true');
+  expect(notes.getAttribute('aria-pressed')).toBe('true');
+  expect(useAppNavigationRequests.getState().projectNotes).toBeNull();
+  expect(useCommandCenter.getState().pendingNoteNavigation).toBeNull();
 });
