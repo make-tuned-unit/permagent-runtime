@@ -11080,7 +11080,7 @@ mod tool_inspection_history_tests {
         [
             Message::assistant().with_tool_request(
                 id,
-                Ok(CallToolRequestParams::new(name).with_arguments(args)),
+                Ok(CallToolRequestParams::new(name.to_string()).with_arguments(args)),
             ),
             Message::user().with_tool_response(
                 id,
@@ -11093,7 +11093,7 @@ mod tool_inspection_history_tests {
         let args = args.as_object().expect("fixture args are objects").clone();
         Message::assistant().with_tool_request(
             id,
-            Ok(CallToolRequestParams::new(name).with_arguments(args)),
+            Ok(CallToolRequestParams::new(name.to_string()).with_arguments(args)),
         )
     }
 
