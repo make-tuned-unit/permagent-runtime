@@ -2211,6 +2211,17 @@ export const useCommandCenter = create<CommandCenterStore>((set, get) => ({
         let msgs = session.conversation
           .map((m, i) => (isToolResultCarrier(m) ? null : daemonMsgToChat(m, i, sessionId, responses)))
           .filter((m): m is ChatMessage => m !== null);
+        if (opts?.paceSegments === false) {
+          // An explicit Stop can be confirmed after the first Finish rehydrate
+          // has already replaced the live aggregate with authoritative rows.
+          // In that case retainMessageId no longer resolves to a live row; use
+          // the conversation's current user-turn boundary to reveal its
+          // assistant segments without changing older history.
+          const lastUser = msgs.reduce((last, m, i) => m.role === 'user' ? i : last, -1);
+          msgs = msgs.map((m, i) => i > lastUser && m.role === 'assistant'
+            ? { ...m, paceInitialVisibleChars: Array.from(m.content).length }
+            : m);
+        }
         // A completed stream uses a client-local row id. Keep that React
         // identity only when the daemon has an authoritative row with exactly
         // the same prose; multi-segment turns remain separate authoritative
