@@ -112,7 +112,8 @@ impl Fixture {
             .execute(&self.pool)
             .await
             .unwrap();
-        // Real dispatch order: the daemon writes its marker, then prepares.
+        // The marker written before the prepare (the external engine's order
+        // until the prepare moved ahead of the bootstrap) is still tolerated.
         write_marker(&worktree);
         let permit = StartPermit {
             pool: self.pool.clone(),
@@ -1325,5 +1326,91 @@ fn only_regenerated_artefact_lines_are_checkpoint_leftovers() {
         "",
     ] {
         assert!(!names_only_generated_artefacts(line), "{line}");
+    }
+}
+
+/// The pristine check is as strict as it was: environment-bootstrap
+/// byproducts (an egg-info, a `_version.py`) present when `prepare_worker`
+/// runs refuse the dispatch and are named. Both engines therefore prepare on
+/// the fresh worktree and bootstrap after it (goal_engine's
+/// `both_engines_prepare_the_native_attempt_before_bootstrapping`); in that
+/// order the same byproducts change nothing and the worker starts.
+#[tokio::test]
+async fn bootstrap_byproducts_refuse_a_late_prepare_only() {
+    let bootstrap = |root: &Path| {
+        std::fs::create_dir_all(root.join("pkg.egg-info")).unwrap();
+        std::fs::write(root.join("pkg.egg-info/PKG-INFO"), "Name: pkg").unwrap();
+        std::fs::write(root.join("_version.py"), "__version__ = '0'\n").unwrap();
+    };
+    for bootstrap_first in [true, false] {
+        let f = Fixture::new().await;
+        let (head, _parent) = dispatch_baseline(&f.pool, "goal", &f.root)
+            .await
+            .unwrap()
+            .unwrap();
+        let head = head.unwrap();
+        sqlx::query(
+            "UPDATE cards SET metadata_json=json_set(metadata_json,'$.dispatch_claim_id',\
+             'claim-1') WHERE id='goal'",
+        )
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        let mut tx = f.pool.begin().await.unwrap();
+        goal_attempts::claim_tx(
+            &mut tx,
+            "goal",
+            "project",
+            &ClaimInput {
+                claim_id: "claim-1".into(),
+                lifecycle_id: "test".into(),
+                worker_key: "test-worker".into(),
+                execution_root: Some(f.root.to_string_lossy().into_owned()),
+                input_head: Some(head.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let worktree = crate::agents::platform_extensions::goal_engine::create_goal_worktree(
+            &f.root, &head, "worker-1",
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO sessions(id) VALUES('worker-1')")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        let permit = StartPermit {
+            pool: f.pool.clone(),
+            goal_id: "goal".into(),
+            claim_id: "claim-1".into(),
+        };
+        if bootstrap_first {
+            bootstrap(&worktree);
+            let err = permit
+                .prepare_worker("worker-1", &worktree, Some("task"))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("Prepared worktree is not pristine before execution"),
+                "{err}"
+            );
+            assert!(err.contains("_version.py"), "{err}");
+            continue;
+        }
+        permit
+            .prepare_worker("worker-1", &worktree, Some("task"))
+            .await
+            .unwrap();
+        bootstrap(&worktree);
+        permit.mark_provider_accounting("worker-1").await.unwrap();
+        let mut tx = f.pool.begin().await.unwrap();
+        goal_attempts::finalize_tx(&mut tx, "goal", "claim-1", Some("worker-1"), None)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        permit.start().await.unwrap();
     }
 }

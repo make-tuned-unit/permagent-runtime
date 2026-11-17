@@ -1463,6 +1463,22 @@ impl InternalSubagentEngine {
         // the worker's own assigned worktree.
         point_session_at_worktree(&self.session_manager, &session_id, &worktree).await?;
 
+        // The native prepare checks the fresh worktree (exact input head,
+        // nothing dirty) BEFORE the environment bootstrap below, which may
+        // leave an egg-info, a `_version.py` or a lockfile in it and may still
+        // be installing in the background when it returns. Checked after it,
+        // a correct dispatch was refused as "not pristine".
+        if let Some(permit) = &task.start_permit {
+            permit
+                .prepare_worker(&session_id, &worktree, task.budget_task_id.as_deref())
+                .await
+                .map_err(|e| e.to_string())?;
+            permit
+                .mark_provider_accounting(&session_id)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+
         // K1: a runnable, isolated environment for the worktree before the
         // worker's first turn — bounded, never fatal, reported in the brief.
         // `GooseMode::Auto` is this worker's own mode (the session above).
@@ -1650,16 +1666,6 @@ impl InternalSubagentEngine {
                     .any(|c| matches!(c, MessageContent::ToolRequest(_)));
             }
         });
-        if let Some(permit) = &task.start_permit {
-            permit
-                .prepare_worker(&session_id, &worktree, task.budget_task_id.as_deref())
-                .await
-                .map_err(|e| e.to_string())?;
-            permit
-                .mark_provider_accounting(&session_id)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
         if let Some(cleanup) = prepared.cleanup.as_ref() {
             *cleanup
                 .kill
@@ -2090,6 +2096,22 @@ impl ExternalCliEngine {
         // and the verifier records Uncertain rather than guessing a stale base.
         let work_base_hooks = install_work_base_hooks(&worktree).await;
 
+        // The native prepare checks the fresh worktree (exact input head,
+        // nothing dirty) BEFORE the environment bootstrap below, which may
+        // leave an egg-info, a `_version.py` or a lockfile in it and may still
+        // be installing in the background when it returns. Checked after it,
+        // a correct dispatch was refused as "not pristine".
+        if let Some(permit) = &task.start_permit {
+            permit
+                .prepare_worker(&run_id, &worktree, task.budget_task_id.as_deref())
+                .await
+                .map_err(|e| e.to_string())?;
+            permit
+                .mark_external_execution(&run_id)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+
         // K1: prepare the worktree's environment before the worker starts.
         // The worker session above was created in `GooseMode::Auto`.
         let environment =
@@ -2222,16 +2244,6 @@ impl ExternalCliEngine {
             for (key, value) in activation.child_env(base_path.as_deref()) {
                 cmd.env(key, value);
             }
-        }
-        if let Some(permit) = &task.start_permit {
-            permit
-                .prepare_worker(&run_id, &worktree, task.budget_task_id.as_deref())
-                .await
-                .map_err(|e| e.to_string())?;
-            permit
-                .mark_external_execution(&run_id)
-                .await
-                .map_err(|e| e.to_string())?;
         }
         let start_kill = prepared
             .cleanup
@@ -6541,6 +6553,39 @@ mod tests {
             worktree.join("README.md").exists(),
             "worktree must be checked out at the baseline commit"
         );
+    }
+
+    /// The native prepare (exact input head, nothing dirty) runs on the fresh
+    /// worktree in both engines, before the environment bootstrap can leave
+    /// its byproducts there (an egg-info, a `_version.py`, a lockfile; see
+    /// `worktree_env::bootstrap_window`). A source guard, as
+    /// `a_scheduled_run_opens_its_own_budget_task` is: a real bootstrap runs
+    /// installs this test build disables. The check itself stays as strict
+    /// (`goal_candidates_tests::bootstrap_byproducts_refuse_a_late_prepare_only`).
+    #[test]
+    fn both_engines_prepare_the_native_attempt_before_bootstrapping() {
+        let src = include_str!("goal_engine.rs");
+        for engine in [
+            "impl InternalSubagentEngine {\n    async fn prepare_into(",
+            "impl ExternalCliEngine {\n    async fn prepare_into(",
+        ] {
+            let at = src.find(engine).expect("the engine's prepare is here");
+            let body = src
+                .get(at + engine.len()..)
+                .expect("find returns a char boundary");
+            let end = body.find("\n    }\n").unwrap_or(body.len());
+            let body = body.get(..end).expect("find returns a char boundary");
+            let prepared = body
+                .find(".prepare_worker(")
+                .expect("the native prepare runs in this function");
+            let bootstrapped = body
+                .find("bootstrap_worktree(")
+                .expect("the bootstrap runs in this function");
+            assert!(
+                prepared < bootstrapped,
+                "{engine}: prepare_worker must run before bootstrap_worktree"
+            );
+        }
     }
 
     /// R62d (A61 Miss 5): a goal worktree ignores regenerated bytecode and
