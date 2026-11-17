@@ -438,18 +438,18 @@ export function ProvidersSection() {
           {/* The two-step's own sentence: what removing this actually costs,
               said on the card rather than in a dialog that covers it. */}
           {confirmRemove === p.name && (
-            <div className="text-[11px] mt-2" style={{ fontFamily: font.body, color: colors.textMuted }}>
+            <div className="text-pa-micro mt-2" style={{ fontFamily: font.body, color: colors.textMuted }}>
               Remove {p.displayName}? This deletes its saved configuration — the endpoint,
               the model list and the API key entry. You can add it again later, from scratch.
             </div>
           )}
           {removeError?.name === p.name && (
-            <div role="alert" className="text-[11px] mt-2" style={{ fontFamily: font.body, color: colors.danger }}>
+            <div role="alert" className="text-pa-micro mt-2" style={{ fontFamily: font.body, color: colors.danger }}>
               Couldn't remove {p.displayName} — {removeError.message}
             </div>
           )}
           {defaultError === p.name && (
-            <div role="alert" className="text-[11px] mt-2" style={{ fontFamily: font.body, color: colors.danger }}>
+            <div role="alert" className="text-pa-micro mt-2" style={{ fontFamily: font.body, color: colors.danger }}>
               Couldn't make {p.displayName} the default — the daemon didn't take
               the change. The provider below the badge is still the one in use.
             </div>
@@ -460,7 +460,7 @@ export function ProvidersSection() {
               user learns it here instead of from an unexplained provider error
               in the middle of a chat turn. */}
           {sourceProblem && (
-            <div className="text-[11px] mt-2" style={{ fontFamily: font.body, color: colors.danger }}>
+            <div className="text-pa-micro mt-2" style={{ fontFamily: font.body, color: colors.danger }}>
               {sourceProblem}
             </div>
           )}

@@ -91,10 +91,10 @@ export function RoleRoutingPrompt({ variant = 'banner' }: { variant?: RoleRoutin
       <div className="flex items-start gap-3">
         <FiZap size={16} className="shrink-0 mt-0.5" style={{ color: colors.cyan }} />
         <div className="flex-1 min-w-0">
-          <div className="text-[12px] mb-1" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>
+          <div className="text-pa-caption mb-1" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>
             Cheaper per-role routing is available
           </div>
-          <div className="text-[11px] mb-2" style={{ fontFamily: font.body, color: colors.textMuted }}>
+          <div className="text-pa-micro mb-2" style={{ fontFamily: font.body, color: colors.textMuted }}>
             Apply recommended routing so planning, edits, and mechanical work each use the
             cheapest model that can do the job. Nothing is a vendor default — this is derived
             from the models you already have.
@@ -105,7 +105,7 @@ export function RoleRoutingPrompt({ variant = 'banner' }: { variant?: RoleRoutin
             </div>
           )}
           {error && (
-            <div className="text-[11px] mb-2" style={{ color: colors.danger }}>{error}</div>
+            <div className="text-pa-micro mb-2" style={{ color: colors.danger }}>{error}</div>
           )}
           <div className="flex items-center gap-2">
             <Button

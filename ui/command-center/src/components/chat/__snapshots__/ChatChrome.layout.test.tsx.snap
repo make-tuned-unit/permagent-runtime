@@ -1253,7 +1253,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                   class="flex flex-wrap gap-1.5 mb-2"
                 >
                   <div
-                    class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] max-w-[200px]"
+                    class="flex items-center gap-1.5 rounded-md px-2 py-1 text-pa-micro max-w-[200px]"
                     style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07);"
                   >
                     <svg
@@ -1362,7 +1362,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                   >
                     <textarea
                       aria-label="Message Agent"
-                      class="flex-1 resize-none rounded-lg px-3 py-2 text-[14px] outline-none transition disabled:opacity-40"
+                      class="flex-1 resize-none rounded-lg px-3 py-2 text-pa-body outline-none transition disabled:opacity-40"
                       rows="1"
                       style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); caret-color: #00D5FF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
                     >
@@ -2670,7 +2670,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
                   class="flex flex-wrap gap-1.5 mb-2"
                 >
                   <div
-                    class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] max-w-[200px]"
+                    class="flex items-center gap-1.5 rounded-md px-2 py-1 text-pa-micro max-w-[200px]"
                     style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(30, 37, 48); background-color: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35);"
                   >
                     <svg
@@ -2779,7 +2779,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
                   >
                     <textarea
                       aria-label="Message Agent"
-                      class="flex-1 resize-none rounded-lg px-3 py-2 text-[14px] outline-none transition disabled:opacity-40"
+                      class="flex-1 resize-none rounded-lg px-3 py-2 text-pa-body outline-none transition disabled:opacity-40"
                       rows="1"
                       style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); background-color: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); caret-color: #00BFEF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
                     >
@@ -4108,7 +4108,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                   class="flex flex-wrap gap-1.5 mb-2"
                 >
                   <div
-                    class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] max-w-[200px]"
+                    class="flex items-center gap-1.5 rounded-md px-2 py-1 text-pa-micro max-w-[200px]"
                     style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07);"
                   >
                     <svg
@@ -4217,7 +4217,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                   >
                     <textarea
                       aria-label="Message Agent"
-                      class="flex-1 resize-none rounded-lg px-3 py-2 text-[14px] outline-none transition disabled:opacity-40"
+                      class="flex-1 resize-none rounded-lg px-3 py-2 text-pa-body outline-none transition disabled:opacity-40"
                       rows="1"
                       style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); caret-color: #00D5FF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
                     >
@@ -5546,7 +5546,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
                   class="flex flex-wrap gap-1.5 mb-2"
                 >
                   <div
-                    class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] max-w-[200px]"
+                    class="flex items-center gap-1.5 rounded-md px-2 py-1 text-pa-micro max-w-[200px]"
                     style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(30, 37, 48); background-color: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35);"
                   >
                     <svg
@@ -5655,7 +5655,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
                   >
                     <textarea
                       aria-label="Message Agent"
-                      class="flex-1 resize-none rounded-lg px-3 py-2 text-[14px] outline-none transition disabled:opacity-40"
+                      class="flex-1 resize-none rounded-lg px-3 py-2 text-pa-body outline-none transition disabled:opacity-40"
                       rows="1"
                       style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); background-color: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); caret-color: #00BFEF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
                     >

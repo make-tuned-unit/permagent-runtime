@@ -190,7 +190,7 @@ export function SearchToolsSection() {
                 value={r.input}
                 onChange={e => patch(p.id, { input: e.target.value })}
                 placeholder={r.configured ? '(key saved — enter new to replace)' : 'Paste API key'}
-                className="flex-1 basis-40 min-w-0 text-[11px] px-3 py-1.5 rounded outline-none"
+                className="flex-1 basis-40 min-w-0 text-pa-micro px-3 py-1.5 rounded outline-none"
                 style={{ fontFamily: font.mono, background: colors.inputBg, border: `1px solid ${colors.border}`, color: colors.text }}
               />
               <Button
@@ -247,14 +247,14 @@ export function SearchToolsSection() {
             {r.probe && (
               <div
                 role="status"
-                className="text-[11px] mt-2"
+                className="text-pa-micro mt-2"
                 style={{ fontFamily: font.body, color: r.probe.ok ? colors.success : colors.danger }}
               >
                 {r.probe.ok ? '✓ ' : '✕ '}{r.probe.message}
               </div>
             )}
             {r.error && (
-              <div role="alert" className="text-[11px] mt-2" style={{ fontFamily: font.body, color: colors.danger }}>
+              <div role="alert" className="text-pa-micro mt-2" style={{ fontFamily: font.body, color: colors.danger }}>
                 {r.error}
               </div>
             )}

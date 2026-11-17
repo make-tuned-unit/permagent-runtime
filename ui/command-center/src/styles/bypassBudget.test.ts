@@ -90,12 +90,11 @@ const CSS_Z = /z-index:\s*\d+/g;
 const BUDGET = {
   twTextPx: {
     'components/browser': 5,
-    'components/chat': 31,
-    'components/sessions': 1,
-    'components/settings': 26,
-    'components/skills': 25,
-    'components/tool-results': 21,
-    'components/trace': 3,
+    'components/chat': 5,
+    'components/settings': 10,
+    'components/skills': 22,
+    'components/tool-results': 12,
+    'components/trace': 2,
   } as Record<string, number>,
   twRoundedArb: {} as Record<string, number>,
   twBackdrop: {

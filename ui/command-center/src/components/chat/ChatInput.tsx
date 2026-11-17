@@ -272,7 +272,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       {stopFailed && (
         <div
           role="alert"
-          className="mb-2 text-[11px]"
+          className="mb-2 text-pa-micro"
           style={{ fontFamily: font.body, color: colors.danger }}
         >
           Couldn't stop the reply — the agent may still be running. Try again.
@@ -356,7 +356,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
           aria-label={placeholder}
           disabled={disabled}
           rows={1}
-          className="flex-1 resize-none rounded-lg px-3 py-2 text-[14px] outline-none transition disabled:opacity-40"
+          className="flex-1 resize-none rounded-lg px-3 py-2 text-pa-body outline-none transition disabled:opacity-40"
           style={{
             fontFamily: font.body,
             color: colors.text,

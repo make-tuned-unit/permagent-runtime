@@ -417,7 +417,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
       >
         <span className="flex items-baseline" style={{ gap: space.sm }}>
           <span
-            className="text-[11px] uppercase tracking-wider"
+            className="text-pa-micro uppercase tracking-wider"
             style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
           >
             Sessions

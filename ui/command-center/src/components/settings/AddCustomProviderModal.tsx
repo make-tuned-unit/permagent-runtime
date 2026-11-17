@@ -171,7 +171,7 @@ export function AddCustomProviderModal({ onClose }: Props) {
           </Button>
         </div>
 
-        <p className="text-[11px] mb-4" style={labelStyle}>
+        <p className="text-pa-micro mb-4" style={labelStyle}>
           Connect an OpenAI-, Anthropic-, or Ollama-compatible endpoint that isn't in the built-in list — for example a local Ollama/vLLM server or an OpenRouter key.
         </p>
 

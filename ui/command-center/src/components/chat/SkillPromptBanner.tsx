@@ -34,10 +34,10 @@ export function SkillPromptBanner() {
       <div className="flex items-start gap-3">
         <FiZap size={16} className="shrink-0 mt-0.5" style={{ color: colors.cyan }} />
         <div className="flex-1 min-w-0">
-          <div className="text-[12px] mb-1" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>
+          <div className="text-pa-caption mb-1" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>
             Repeated pattern detected
           </div>
-          <div className="text-[11px] mb-2 line-clamp-2" style={{ fontFamily: font.body, color: colors.textMuted }}>
+          <div className="text-pa-micro mb-2 line-clamp-2" style={{ fontFamily: font.body, color: colors.textMuted }}>
             {proposal.description}
           </div>
           <div className="text-[10px] mb-2" style={{ fontFamily: font.mono, color: colors.textDim }}>
@@ -68,7 +68,7 @@ export function SkillPromptBanner() {
           {failed && (
             <div
               role="alert"
-              className="text-[11px] mt-2"
+              className="text-pa-micro mt-2"
               style={{ fontFamily: font.body, color: colors.danger }}
             >
               Couldn't save this as a skill — the daemon rejected it. Try again.

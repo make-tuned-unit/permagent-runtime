@@ -19,7 +19,7 @@ export function MarkdownContent({ content }: { content: string }) {
           if (inline) {
             return (
               <code
-                className="rounded px-1 py-0.5 text-[12px]"
+                className="rounded px-1 py-0.5 text-pa-caption"
                 style={{ backgroundColor: colors.codeBg, color: colors.codeText, wordBreak: 'break-all', fontFamily: font.mono }}
                 {...props}
               >
@@ -55,7 +55,7 @@ export function MarkdownContent({ content }: { content: string }) {
         table({ children }) {
           return (
             <div className="overflow-x-auto my-2">
-              <table className="min-w-full text-[11px]" style={{ border: `1px solid ${colors.border}` }}>{children}</table>
+              <table className="min-w-full text-pa-micro" style={{ border: `1px solid ${colors.border}` }}>{children}</table>
             </div>
           );
         },

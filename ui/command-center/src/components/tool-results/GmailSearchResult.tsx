@@ -18,7 +18,7 @@ interface GmailSearchResultProps {
 export function GmailSearchResult({ emails }: GmailSearchResultProps) {
   const { colors } = useTheme();
   if (!emails || emails.length === 0) {
-    return <div className="text-[11px]" style={{ color: colors.textMuted, fontFamily: font.mono }}>No emails found.</div>;
+    return <div className="text-pa-micro" style={{ color: colors.textMuted, fontFamily: font.mono }}>No emails found.</div>;
   }
 
   return (
@@ -35,7 +35,7 @@ export function GmailSearchResult({ emails }: GmailSearchResultProps) {
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline gap-2">
               <span
-                className="text-[11px] truncate"
+                className="text-pa-micro truncate"
                 style={{ fontFamily: font.mono, color: email.unread ? colors.text : colors.textMuted, fontWeight: email.unread ? 600 : 400 }}
               >
                 {email.from || 'Unknown'}
@@ -44,7 +44,7 @@ export function GmailSearchResult({ emails }: GmailSearchResultProps) {
                 <span className="text-[9px] shrink-0" style={{ fontFamily: font.mono, color: colors.textDim }}>{email.date}</span>
               )}
             </div>
-            <div className="text-[11px] truncate" style={{ fontFamily: font.mono, color: colors.text }}>{email.subject || '(no subject)'}</div>
+            <div className="text-pa-micro truncate" style={{ fontFamily: font.mono, color: colors.text }}>{email.subject || '(no subject)'}</div>
             {email.snippet && (
               <div className="text-[10px] truncate" style={{ fontFamily: font.mono, color: colors.textMuted }}>{email.snippet}</div>
             )}

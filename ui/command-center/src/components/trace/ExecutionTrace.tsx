@@ -82,7 +82,7 @@ export function ExecutionTrace({ onClose, activity = false }: { onClose?: () => 
                   {new Date(ev.timestamp).toLocaleString()}
                 </span>
                 <Tooltip content={ev.event_type}>
-                  <span tabIndex={0} className="text-[11px] shrink-0" style={{ fontFamily: font.body, outline: 'none', color: ev.severity === 'error' ? colors.danger : colors.cyan }}>{humanizeId(ev.event_type)}</span>
+                  <span tabIndex={0} className="text-pa-micro shrink-0" style={{ fontFamily: font.body, outline: 'none', color: ev.severity === 'error' ? colors.danger : colors.cyan }}>{humanizeId(ev.event_type)}</span>
                 </Tooltip>
                 {activity && context && <Tooltip content={context}><span tabIndex={0} style={{ color: colors.textDim, fontSize: textSize.micro }}>Run / task {context.slice(0, 12)}</span></Tooltip>}
                 {summary && (

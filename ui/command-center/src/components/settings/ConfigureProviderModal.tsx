@@ -369,7 +369,7 @@ export function ConfigureProviderModal({
                   error three layers away. */}
               {storedStatus && (
                 <div
-                  className="text-[11px] mt-1.5 rounded px-2 py-1.5"
+                  className="text-pa-micro mt-1.5 rounded px-2 py-1.5"
                   style={{ color: colors.danger, backgroundColor: alpha(colors.danger, 0.102), border: `1px solid ${alpha(colors.danger, 0.2)}` }}
                 >
                   {storedStatus}
@@ -382,7 +382,7 @@ export function ConfigureProviderModal({
                       signing in. It just refuses to imply the manager is ready
                       when it is not. */}
                   {blockedReason && (
-                    <div className="text-[11px]" style={{ fontFamily: font.body, color: colors.danger }}>
+                    <div className="text-pa-micro" style={{ fontFamily: font.body, color: colors.danger }}>
                       {blockedReason}
                     </div>
                   )}
@@ -415,13 +415,13 @@ export function ConfigureProviderModal({
                     >
                       {testingSource ? 'Reading…' : 'Test reference'}
                     </Button>
-                    <span className="text-[11px]" style={{ fontFamily: font.body, color: colors.textMuted }}>
+                    <span className="text-pa-micro" style={{ fontFamily: font.body, color: colors.textMuted }}>
                       {REFERENCE_HINTS[sourceKind].help}
                     </span>
                   </div>
                   {sourceTest && (
                     <div
-                      className="text-[11px] rounded px-2 py-1.5"
+                      className="text-pa-micro rounded px-2 py-1.5"
                       style={
                         sourceTest.ok
                           ? { color: colors.success, backgroundColor: alpha(colors.success, 0.102) }
@@ -501,12 +501,12 @@ export function ConfigureProviderModal({
               </div>
             )}
             {modelsLoading && (
-              <div className="text-[11px] mt-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
+              <div className="text-pa-micro mt-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
                 Loading models…
               </div>
             )}
             {!modelsLoading && modelsError && (
-              <div className="text-[11px] mt-1.5 flex items-center gap-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
+              <div className="text-pa-micro mt-1.5 flex items-center gap-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
                 <span>Couldn't refresh the model list{models.length > 0 ? ' — showing known models' : ''}.</span>
                 <Button
                   colors={colors}
@@ -526,12 +526,12 @@ export function ConfigureProviderModal({
               </div>
             )}
             {!modelsLoading && !modelsError && models.length === 0 && (
-              <div className="text-[11px] mt-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
+              <div className="text-pa-micro mt-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
                 No models available. Add a key and save to load this provider's models.
               </div>
             )}
             {!setAsDefault && (
-              <div className="text-[11px] mt-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
+              <div className="text-pa-micro mt-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
                 Model choice applies only when "Set as default provider" is checked below.
               </div>
             )}

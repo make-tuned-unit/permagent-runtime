@@ -48,7 +48,7 @@ export function MessageRenderer({ message }: MessageRendererProps) {
         <div
           role="status"
           data-notice={message.notice.kind}
-          className="text-[13px] leading-relaxed rounded-lg px-3 py-2 border"
+          className="text-pa-small leading-relaxed rounded-lg px-3 py-2 border"
           style={{
             fontFamily: font.body,
             color: colors.text,
@@ -64,14 +64,14 @@ export function MessageRenderer({ message }: MessageRendererProps) {
       {message.content && (
         isUser ? (
           <div
-            className="text-[14px] leading-relaxed whitespace-pre-wrap"
+            className="text-pa-body leading-relaxed whitespace-pre-wrap"
             style={{ fontFamily: font.body, color: colors.userBubbleText }}
           >
             {message.content}
           </div>
         ) : (
           <div
-            className="text-[14px] leading-relaxed"
+            className="text-pa-body leading-relaxed"
             style={{ fontFamily: font.body, color: colors.text, overflowWrap: 'break-word', wordBreak: 'break-word' }}
           >
             <MarkdownContent content={message.content} />

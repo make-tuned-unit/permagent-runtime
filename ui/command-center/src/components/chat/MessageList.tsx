@@ -264,7 +264,7 @@ export function MessageList() {
             className="flex items-start gap-2.5 rounded-lg px-3 py-2"
             style={{ border: `1px solid ${alpha(colors.danger, 0.267)}`, backgroundColor: colors.surface }}
           >
-            <span className="text-[12px]" style={{ color: colors.danger, fontFamily: font.body }}>
+            <span className="text-pa-caption" style={{ color: colors.danger, fontFamily: font.body }}>
               Not connected to your agent: {daemonAuthError}
             </span>
           </div>
@@ -275,7 +275,7 @@ export function MessageList() {
             className="flex items-center gap-2.5 rounded-lg px-3 py-2"
             style={{ border: `1px solid ${alpha(colors.danger, 0.267)}`, backgroundColor: colors.surface }}
           >
-            <span className="text-[12px]" style={{ color: colors.danger, fontFamily: font.body }}>
+            <span className="text-pa-caption" style={{ color: colors.danger, fontFamily: font.body }}>
               Couldn't load this conversation: {sessionLoadError}
             </span>
             <Button
@@ -313,7 +313,7 @@ export function MessageList() {
                 }}
               >
                 <div className="flex items-center gap-2 mb-1">
-                  <span className="text-[11px]" style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}>
+                  <span className="text-pa-micro" style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}>
                     {agentName}
                   </span>
                   <Tooltip content="Hear greeting">
@@ -334,7 +334,7 @@ export function MessageList() {
                     </Button>
                   </Tooltip>
                 </div>
-                <div className="text-[13px] leading-relaxed whitespace-pre-wrap" style={{ fontFamily: font.body, color: colors.text }}>
+                <div className="text-pa-small leading-relaxed whitespace-pre-wrap" style={{ fontFamily: font.body, color: colors.text }}>
                   {greeting}
                 </div>
               </div>

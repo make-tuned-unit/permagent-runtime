@@ -42,7 +42,7 @@ export function JsonResult({ data }: JsonResultProps) {
       >
         {copied ? <><FiCheck size={10} style={{ color: colors.success }} /> Copied</> : <><FiCopy size={10} /> Copy JSON</>}
       </Button>
-      <div className="overflow-x-auto max-h-[300px] overflow-y-auto text-[11px] [&_*]:!font-mono">
+      <div className="overflow-x-auto max-h-[300px] overflow-y-auto text-pa-micro [&_*]:!font-mono">
         <JsonView data={data as object} style={theme === 'silver' ? defaultStyles : darkStyles} />
       </div>
     </div>

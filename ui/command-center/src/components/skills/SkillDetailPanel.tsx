@@ -136,7 +136,7 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
             </Button>
           </div>
           {deleteFailed && (
-            <p role="alert" className="text-[11px] mt-2" style={{ fontFamily: font.body, color: colors.danger }}>
+            <p role="alert" className="text-pa-micro mt-2" style={{ fontFamily: font.body, color: colors.danger }}>
               Couldn't delete this skill — it's still here. Try again.
             </p>
           )}

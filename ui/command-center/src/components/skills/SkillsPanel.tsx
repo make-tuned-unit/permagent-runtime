@@ -77,7 +77,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
           style={{ borderBottom: `1px solid ${colors.border}` }}
         >
           <span
-            className="text-[11px] uppercase tracking-wider"
+            className="text-pa-micro uppercase tracking-wider"
             style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
           >
             Skills Library
@@ -128,7 +128,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
               onChange={e => setSearch(e.target.value)}
               aria-label="Search skills"
               placeholder="Search skills..."
-              className="skills-search-input w-full rounded-md pl-7 pr-3 py-1.5 text-[11px] focus:outline-none transition"
+              className="skills-search-input w-full rounded-md pl-7 pr-3 py-1.5 text-pa-micro focus:outline-none transition"
               style={{ fontFamily: font.mono, border: `1px solid ${colors.border}`, backgroundColor: alpha(colors.surface, 0.502), color: colors.text }}
               onFocus={e => { e.currentTarget.style.borderColor = alpha(colors.cyan, 0.502); }}
               onBlur={e => { e.currentTarget.style.borderColor = colors.border; }}
