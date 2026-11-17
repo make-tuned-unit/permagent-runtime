@@ -57,3 +57,62 @@ describe('listenOutsideClick (C6/H2/M5)', () => {
     stop = () => {};
   });
 });
+
+describe('listenOutsideClick: stale presses (A3)', () => {
+  const down = (el: Element, init: MouseEventInit = {}) => el.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, ...init }));
+
+  it('a right-button press outside leaves nothing behind for a later synthetic click', () => {
+    down(outside, { button: 2 });
+    fire(outside, 'pointerup');
+    fire(outside, 'contextmenu');
+    expect(onOutside).toHaveBeenCalledTimes(1); // the context menu itself dismisses
+    fire(outside, 'click'); // element.click() / keyboard activation: no press behind it
+    expect(onOutside).toHaveBeenCalledTimes(1);
+  });
+
+  it('a primary press whose contextmenu fires before the click is forgotten', () => {
+    down(outside);
+    fire(outside, 'pointerup');
+    fire(outside, 'contextmenu');
+    onOutside.mockClear();
+    fire(outside, 'click');
+    expect(onOutside).not.toHaveBeenCalled();
+  });
+
+  it('a cancelled pointer leaves nothing behind', () => {
+    down(outside);
+    fire(outside, 'pointerup');
+    fire(outside, 'pointercancel');
+    fire(outside, 'click');
+    expect(onOutside).not.toHaveBeenCalled();
+  });
+
+  it('a non-primary mouse press does not arm a dismissal', () => {
+    down(outside, { button: 1 });
+    fire(outside, 'pointerup');
+    fire(outside, 'click');
+    expect(onOutside).not.toHaveBeenCalled();
+  });
+});
+
+describe('listenOutsideClick: nested popovers (A3)', () => {
+  it('a click in the inner layer dismisses neither; a click in the outer only the inner', () => {
+    const outer = document.createElement('div');
+    const inner = document.createElement('div');
+    outer.append(inner);
+    document.body.append(outer);
+    const outerCb = vi.fn(); const innerCb = vi.fn();
+    const stopOuter = listenOutsideClick(t => outer.contains(t), outerCb);
+    const stopInner = listenOutsideClick(t => inner.contains(t), innerCb);
+    press(inner, inner);
+    expect(outerCb).not.toHaveBeenCalled();
+    expect(innerCb).not.toHaveBeenCalled();
+    press(outer, outer);
+    expect(outerCb).not.toHaveBeenCalled();
+    expect(innerCb).toHaveBeenCalledTimes(1);
+    press(outside, outside);
+    expect(outerCb).toHaveBeenCalledTimes(1);
+    expect(innerCb).toHaveBeenCalledTimes(2);
+    stopOuter(); stopInner(); outer.remove();
+  });
+});

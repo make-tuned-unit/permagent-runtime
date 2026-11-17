@@ -121,7 +121,7 @@ export function AnalyticsConnectionPanel({
     );
   }
 
-  const providerLabel = conn.provider ? PROVIDER_LABELS[conn.provider] : conn.provider;
+  const providerLabel = conn.provider ? (PROVIDER_LABELS[conn.provider] ?? conn.provider) : conn.provider;
   const statsLine = statsState === 'loading'
     ? 'Fetching stats…'
     : statsState === 'error'
@@ -247,7 +247,7 @@ function AnalyticsConnectForm({
             wrapperStyle={{ display: 'flex', width: '100%' }}
           >
             {(Object.keys(PROVIDER_LABELS) as AnalyticsProviderId[]).map((p) => (
-              <option key={p} value={p}>{PROVIDER_LABELS[p]}</option>
+              <option key={p} value={p}>{(PROVIDER_LABELS[p] ?? p)}</option>
             ))}
           </Select>
         </label>

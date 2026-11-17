@@ -198,8 +198,8 @@ export function deriveMemoryTitle(mem: GraphMemory): string {
 }
 
 /**
- * Humanize a memory key (`daily-standup_2024...` → "Daily Standup") — drops hex
- * hashes and long digit runs, title-cases the rest.
+ * Humanize a memory key (`daily-standup_2024...` → "daily standup") — drops hex
+ * hashes and long digit runs; the words stay exactly as written.
  */
 export function humanizeMemoryKey(key: string): string {
   // Split on : _ -
@@ -211,6 +211,5 @@ export function humanizeMemoryKey(key: string): string {
     return p.length > 0;
   });
   if (clean.length === 0) return key.slice(0, 40);
-  // Title case.
-  return clean.map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+  return clean.join(' ');
 }

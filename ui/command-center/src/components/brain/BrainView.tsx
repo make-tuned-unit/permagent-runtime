@@ -1130,7 +1130,7 @@ export function BrainView() {
                     <Tooltip content={MEMORY_STRENGTH.gloss}>
                       <span tabIndex={0}>
                         <Stat
-                          label={MEMORY_STRENGTH.one}
+                          label={sentenceStart(MEMORY_STRENGTH.one)}
                           value={`${Math.round(mem.weight * 100)}%`}
      />
                       </span>
@@ -1141,7 +1141,7 @@ export function BrainView() {
                         <Tooltip content={mem.timestamp || undefined}>
                           <span tabIndex={0}>
                             <Stat
-                              label="recency"
+                              label="Recency"
                               value={age.label}
                               // Past the staleness threshold the age is the point:
                               // it must not sit at the same quiet weight as "today".
@@ -1154,7 +1154,7 @@ export function BrainView() {
                     <Tooltip content={mem.last_reinforced_at || 'Never reinforced since it was written'}>
                       <span tabIndex={0}>
                         <Stat
-                          label="referenced"
+                          label="Referenced"
                           value={mem.last_reinforced_at ? formatMemoryAge(mem.last_reinforced_at).label : 'not yet'}
      />
                       </span>
@@ -1214,6 +1214,9 @@ export function BrainView() {
   );
 }
 
+/** Capitalises a fixed vocabulary word of our own (never data). */
+const sentenceStart = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
+
 function Stat({ label, value, tone, title }: {
   label: string; value: string;
   /** `stale` colours the figure as a caution rather than a plain fact — for a
@@ -1229,7 +1232,7 @@ function Stat({ label, value, tone, title }: {
           {/* The labels are single lowercase words ("recency", "strength"):
               capitalised, not shouted (R1-D1, R2-L) — the DOM text is
               unchanged. */}
-          <div style={{ fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMuted, marginBottom: space.xxs, textTransform: 'capitalize' }}>{label}</div>
+          <div style={{ fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMuted, marginBottom: space.xxs }}>{label}</div>
           <div style={{
             fontFamily: font.body, fontSize: textSize.small, fontWeight: 600,
             color: tone === 'stale' ? colors.stale : colors.text,

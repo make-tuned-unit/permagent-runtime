@@ -215,8 +215,9 @@ export type AnswerOutcome =
     /** Answer committed but the effect failed (also audit-logged). */
     effect_error: string | null;
   }
-  | { kind: 'review'; decision: Decision; effect: string | null; effect_error: null; review: OwnerReviewView }
-  | { kind: 'refused'; decision: Decision; reason: string | null };
+  /** `review` is null when the 202 carried no usable review: fetch it. */
+  | { kind: 'review'; decision: Decision | null; effect: string | null; effect_error: null; review: OwnerReviewView | null }
+  | { kind: 'refused'; decision: Decision | null; reason: string | null };
 
 export type OwnerReviewState =
   | 'pending' | 'running' | 'approved' | 'not_approved' | 'uncertain' | 'failed' | 'cancelled' | 'interrupted';

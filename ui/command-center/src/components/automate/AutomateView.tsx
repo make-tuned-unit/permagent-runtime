@@ -2518,7 +2518,7 @@ function CategoryBadge({ category }: { category: CategoryKey }) {
   const color = categoryColor(category, colors);
   // R6: a fixed classification, not a live claim — `static`, with the
   // category's own colour (there's no single ChipTone per category).
-  return <Chip kind="static" color={color} style={{ flexShrink: 0 }}>{CATEGORY_LABELS[category]}</Chip>;
+  return <Chip kind="static" color={color} style={{ flexShrink: 0 }}>{(CATEGORY_LABELS[category] ?? category)}</Chip>;
 }
 
 // ═══════════════════════════════════════════════════════════════════════

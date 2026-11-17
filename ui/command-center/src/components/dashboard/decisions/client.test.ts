@@ -450,9 +450,9 @@ describe('realDecisionsClient.answer: 200 / 202 / 422 / 409', () => {
     const res = await realDecisionsClient.answer('d-1', { answer: 'approve' });
     expect(res.kind).toBe('review');
     if (res.kind !== 'review') return;
-    expect(res.decision.status).toBe('open');
-    expect(res.review.jobId).toBe('job-1');
-    expect(res.review.state).toBe('running');
+    expect(res.decision?.status).toBe('open');
+    expect(res.review?.jobId).toBe('job-1');
+    expect(res.review?.state).toBe('running');
   });
 
   it('422 is a refusal with its reason; the decision is still open', async () => {
@@ -460,6 +460,33 @@ describe('realDecisionsClient.answer: 200 / 202 / 422 / 409', () => {
     const res = await realDecisionsClient.answer('d-1', { answer: 'approve' });
     expect(res).toMatchObject({ kind: 'refused', reason: 'Verification is not ready.' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('202 with an empty body is still a review in progress, never an answer', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('', { status: 202 }));
+    expect(await realDecisionsClient.answer('d-1', { answer: 'approve' }))
+      .toMatchObject({ kind: 'review', review: null, decision: null });
+  });
+
+  it('202 with a non-JSON body or an invalid review is still a review in progress', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('accepted', { status: 202 }));
+    expect((await realDecisionsClient.answer('d-1', { answer: 'approve' })).kind).toBe('review');
+    fetchMock.mockResolvedValueOnce(jsonResponse({ decision: wireDecision, review: 'nope' }, 202));
+    expect(await realDecisionsClient.answer('d-1', { answer: 'approve' })).toMatchObject({ kind: 'review', review: null });
+  });
+
+  it('422 without {reason} shows the message or error it did send', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ message: 'Verification is stale.' }, 422));
+    expect(await realDecisionsClient.answer('d-1', { answer: 'approve' })).toMatchObject({ kind: 'refused', reason: 'Verification is stale.' });
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'No candidate.' }, 422));
+    expect(await realDecisionsClient.answer('d-1', { answer: 'approve' })).toMatchObject({ kind: 'refused', reason: 'No candidate.' });
+    fetchMock.mockResolvedValueOnce(new Response('', { status: 422 }));
+    expect(await realDecisionsClient.answer('d-1', { answer: 'approve' })).toMatchObject({ kind: 'refused', reason: null });
+  });
+
+  it('any other 2xx is not claimed as an answer', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 201 }));
+    await expect(realDecisionsClient.answer('d-1', { answer: 'approve' })).rejects.toThrow(/201/);
   });
 
   it('409 still throws DecisionConflictError', async () => {
@@ -497,6 +524,22 @@ describe('realDecisionsClient reviews', () => {
     expect(fetchMock.mock.calls[0][0]).toBe('http://daemon.test/api/decisions/d-1/review');
     fetchMock.mockResolvedValueOnce(jsonResponse({ message: 'none' }, 404));
     expect(await realDecisionsClient.review('d-1')).toBeNull();
+  });
+
+  it('coerces numbers and bounds the reviewer so formatting can never throw', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      ...wireReview, spentUsd: '0.05', elapsedSecs: 'abc', heldUsd: null, reviewsOfThisCommit: undefined,
+      maxReviewsPerCommit: '3', currentReviewer: `\u202eevil${'m'.repeat(200)}`, timeLimitSecs: Infinity,
+    }));
+    const r = (await realDecisionsClient.review('d-1'))!;
+    expect(r.spentUsd).toBe(0.05);
+    expect(r.elapsedSecs).toBeNull();
+    expect(r.heldUsd).toBeNull();
+    expect(r.reviewsOfThisCommit).toBe(0);
+    expect(r.maxReviewsPerCommit).toBe(3);
+    expect(r.currentReviewer!.length).toBeLessThanOrEqual(80);
+    expect(r.currentReviewer).not.toContain('\u202e');
+    expect(() => (r.spentUsd ?? 0).toFixed(2)).not.toThrow();
   });
 
   it('bounds the reason and findings', async () => {

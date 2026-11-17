@@ -236,7 +236,7 @@ export function StackPanel({ project }: { project: Project }) {
               style={{ width: 110 }}
             >
               {STACK_CATEGORIES.map(c => (
-                <option key={c} value={c}>{STACK_CATEGORY_LABELS[c]}</option>
+                <option key={c} value={c}>{(STACK_CATEGORY_LABELS[c] ?? c)}</option>
               ))}
             </Select>
           </div>
@@ -322,7 +322,7 @@ export function StackPanel({ project }: { project: Project }) {
                 fontSize: textSize.micro, fontWeight: 600, color: colors.textDim,
                 marginBottom: space.xs,
               }}>
-                {STACK_CATEGORY_LABELS[group.category]}
+                {(STACK_CATEGORY_LABELS[group.category] ?? group.category)}
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
                 {group.entries.map(entry => (

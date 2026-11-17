@@ -156,5 +156,8 @@ export function useHeldAnswers(callbacks: HeldAnswerCallbacks) {
     for (const id of [...held.current.keys()]) void commit(id);
   }, [commit]);
 
-  return { hidden, hold, undo, settle, release: unhide, canUndo: () => order.current.length > 0 };
+  /** The body of the answer still held for `id`, if any. */
+  const heldBody = useCallback((id: string): AnswerBody | null => held.current.get(id)?.body ?? null, []);
+
+  return { hidden, hold, undo, settle, heldBody, release: unhide, canUndo: () => order.current.length > 0 };
 }

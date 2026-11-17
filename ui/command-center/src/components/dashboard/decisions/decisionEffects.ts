@@ -15,7 +15,7 @@
  * are `danger` (leading edge, ellipsis, ConfirmDialog, no key, never default).
  */
 import type { AnswerBody, Decision, OwnerReviewView } from './types';
-import { checkApprovalOf, choiceOptions, draftText, recommendedChoiceId, reviewDidNotApprove, reviewIsActive } from './types';
+import { checkApprovalOf, choiceOptions, draftText, recommendedChoiceId, reviewDidNotApprove } from './types';
 import { scheduledJobId } from './decisionEvidence';
 
 export type ActionRole = 'primary' | 'ghost' | 'danger';
@@ -430,19 +430,15 @@ export function pushedRejectWarning(
 }
 
 /**
- * Approve-then-review: what the plan offers once a goal approval has an
- * independent review. While one runs, "Approve & Land" would start nothing
- * new, so it is not offered (Send back stays, and is the cancel path). After
- * a review that did not approve, it comes back only when the server says
- * `canReviewAgain`; otherwise only Send back remains.
+ * Approve-then-review: what the plan offers for a goal approval, as an
+ * allow-list. "Approve & Land" is offered only when there is no review, or
+ * the review ended in a terminal state that did not approve AND the server
+ * says `canReviewAgain`. Running, approved (landing) and any state this
+ * client does not know hide it; Send back always stays.
  */
 export function planForReview(plan: DecisionPlan, review: OwnerReviewView | null | undefined): DecisionPlan {
-  if (!review) return plan;
-  const blocked = reviewIsActive(review) || (reviewDidNotApprove(review) && !review.canReviewAgain);
-  if (!blocked) return plan;
   const isLand = (a: VerdictAction) => a.id === 'approve' && a.body?.answer === 'approve';
   if (!plan.actions.some(isLand)) return plan;
-  const actions = plan.actions.filter(a => !isLand(a));
-  // The first remaining action takes over Return only if nothing else did.
-  return { ...plan, actions };
+  const offered = !review || (reviewDidNotApprove(review) && review.canReviewAgain === true);
+  return offered ? plan : { ...plan, actions: plan.actions.filter(a => !isLand(a)) };
 }

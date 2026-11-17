@@ -101,7 +101,7 @@ export function categoryBreakdown<T extends FindingLike>(
     totals.set(category, cur);
   }
   return Array.from(totals.entries())
-    .map(([category, { count, bytes }]) => ({ category, label: CATEGORY_LABELS[category], count, bytes }))
+    .map(([category, { count, bytes }]) => ({ category, label: (CATEGORY_LABELS[category] ?? category), count, bytes }))
     .sort((a, b) => b.bytes - a.bytes);
 }
 

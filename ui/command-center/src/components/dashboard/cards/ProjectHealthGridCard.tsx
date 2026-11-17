@@ -124,6 +124,6 @@ function StatusChip({ status }: { status: ProjectHealthRow['status'] }) {
     <span style={{
       fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
       color, flexShrink: 0,
-    }}>{STATUS_LABEL[status]}</span>
+    }}>{(STATUS_LABEL[status] ?? status)}</span>
   );
 }

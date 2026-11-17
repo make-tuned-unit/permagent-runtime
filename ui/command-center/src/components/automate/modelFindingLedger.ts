@@ -110,7 +110,7 @@ export function groupModelFindings(rows: ModelFindingRow[]): { state: ModelFindi
     bucket.push(row);
   }
   return GROUP_ORDER
-    .map(state => ({ state, label: GROUP_LABEL[state], rows: buckets.get(state)! }))
+    .map(state => ({ state, label: (GROUP_LABEL[state] ?? state), rows: buckets.get(state)! }))
     .filter(group => group.rows.length > 0);
 }
 

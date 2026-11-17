@@ -196,7 +196,7 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      const dest = DESTINATION_LABEL[destination];
+      const dest = (DESTINATION_LABEL[destination] ?? destination);
       setResults(r => ({ ...r, [key]: { ok: false, text: `Could not send ${file.filename} to ${dest}: ${msg}` } }));
     } finally {
       setBusyId(null);

@@ -466,7 +466,7 @@ function NotificationSettings() {
   return (
     <Section title="Notifications" sub="Live — the agent reaches out when something needs you. Each toggle silences its kind everywhere (tray, toasts, system).">
       {kinds.map(k => (
-        <Row key={k} label={KIND_LABELS[k]}>
+        <Row key={k} label={(KIND_LABELS[k] ?? k)}>
           <Toggle on={prefs[k]} onChange={v => {
             setNotificationPref(k, v);
             setPrefs(getNotificationPrefs());

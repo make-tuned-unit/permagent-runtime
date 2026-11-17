@@ -119,17 +119,55 @@ async function decisionsFetch<T>(endpoint: string, options?: RequestInit): Promi
   return (await decisionsRequest<T>(endpoint, options)).body;
 }
 
+function asDecision(d: unknown): Decision | null {
+  return d && typeof d === 'object' && typeof (d as Decision).id === 'string' ? (d as Decision) : null;
+}
+
+/** A 422's reason: `reason`, else the usual error fields, else the text body. */
+function refusalReason(res: unknown): string | null {
+  if (typeof res === 'string') return plainReason(res);
+  if (!res || typeof res !== 'object') return null;
+  const o = res as Record<string, unknown>;
+  const found = [o.reason, o.message, o.error].find(v => typeof v === 'string');
+  return plainReason(found as string | undefined);
+}
+
+function num(v: unknown): number | null {
+  const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) ? n : null;
+}
+function str(v: unknown, max: number): string | null {
+  return typeof v === 'string' ? plainReason(v, max) : null;
+}
+/** Every state/outcome the UI branches on is a known string. */
+const STATES = ['pending', 'running', 'approved', 'not_approved', 'uncertain', 'failed', 'cancelled', 'interrupted'];
+
 /** A server review view made safe to show: plain-text reason and findings,
- *  bounded as the contract says (600 / 10 x 400). */
-export function normalizeReview(r: OwnerReviewView): OwnerReviewView {
+ *  bounded as the contract says (600 / 10 x 400, reviewer 80), and every
+ *  numeric field a finite number (or 0/null) so formatting can never throw. */
+export function normalizeReview(raw: OwnerReviewView): OwnerReviewView {
+  const r = (raw ?? {}) as unknown as Record<string, unknown>;
+  const state = typeof r.state === 'string' && STATES.includes(r.state) ? r.state : String(r.state ?? 'failed');
   return {
-    ...r,
-    reason: plainReason(r.reason, 600),
-    findings: (Array.isArray(r.findings) ? r.findings : [])
-      .slice(0, 10)
-      .map(f => plainReason(typeof f === 'string' ? f : String(f), 400))
-      .filter((f): f is string => !!f),
-    cancelNote: plainReason(r.cancelNote, 600),
+    jobId: typeof r.jobId === 'string' ? r.jobId : String(r.jobId ?? ''),
+    decisionId: typeof r.decisionId === 'string' ? r.decisionId : String(r.decisionId ?? ''),
+    goalId: typeof r.goalId === 'string' ? r.goalId : null,
+    state: state as OwnerReviewView['state'],
+    outcome: typeof r.outcome === 'string' ? (r.outcome as OwnerReviewView['outcome']) : null,
+    reason: str(r.reason, 600),
+    findings: (Array.isArray(r.findings) ? r.findings : []).slice(0, 10)
+      .map(f => plainReason(typeof f === 'string' ? f : String(f), 400)).filter((f): f is string => !!f),
+    candidateHead: str(r.candidateHead, 80), trunkHead: str(r.trunkHead, 80),
+    createdAt: typeof r.createdAt === 'string' ? r.createdAt : null,
+    startedAt: typeof r.startedAt === 'string' ? r.startedAt : null,
+    finishedAt: typeof r.finishedAt === 'string' ? r.finishedAt : null,
+    elapsedSecs: num(r.elapsedSecs), timeLimitSecs: num(r.timeLimitSecs),
+    currentReviewer: str(r.currentReviewer, 80),
+    spentUsd: num(r.spentUsd), heldUsd: num(r.heldUsd), commitSpentUsd: num(r.commitSpentUsd),
+    reviewsOfThisCommit: num(r.reviewsOfThisCommit) ?? 0,
+    maxReviewsPerCommit: num(r.maxReviewsPerCommit) ?? 0,
+    canReviewAgain: r.canReviewAgain === true,
+    cancelNote: str(r.cancelNote, 600),
   };
 }
 
@@ -165,13 +203,20 @@ export const realDecisionsClient: DecisionsClient = {
       { method: 'POST', body: JSON.stringify(wireBody), ...(opts?.keepalive ? { keepalive: true } : {}) },
       [202, 422],
     );
-    // 422: refused with a reason; the decision is still open.
-    if (status === 422) return { kind: 'refused', decision: res.decision, reason: plainReason(res.reason) };
+    // The status alone decides what happened.
+    if (status === 422) return { kind: 'refused', decision: asDecision(res?.decision), reason: refusalReason(res) };
     // 202: approving started (or found running) an independent review. The
-    // decision is still open and nothing has landed.
-    if (status === 202 && res.review) {
-      return { kind: 'review', decision: res.decision, effect: res.effect ?? null, effect_error: null, review: normalizeReview(res.review) };
+    // decision is still open and nothing has landed — whatever the body holds.
+    // A body without a usable review comes back as `review: null` and the
+    // caller fetches it; it is never read as an answer.
+    if (status === 202) {
+      const r = res && typeof res === 'object' ? res.review : null;
+      return {
+        kind: 'review', decision: asDecision(res?.decision), effect: null, effect_error: null,
+        review: r && typeof r === 'object' ? normalizeReview(r) : null,
+      };
     }
+    if (status !== 200) throw new Error(`Unexpected response (HTTP ${status}) to the answer`);
     return { kind: 'answered', decision: res.decision, effect: res.effect, effect_error: res.effectError };
   },
 

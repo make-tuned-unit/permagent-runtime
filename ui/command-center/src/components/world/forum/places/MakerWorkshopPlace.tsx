@@ -129,7 +129,7 @@ export function MakerWorkshopPlace(props: PlaceHostProps) {
                       <li key={`${d.placeId}|${d.projectId ?? '-'}|${d.agentWorldId}`} style={styles.row} data-stage={stage}>
                         <span style={styles.para}>{d.brief.trim() || '(no outcome written)'}</span>
                         <span style={styles.optionMeta}>
-                          <span style={styles.badge(stage === 'sent' ? 'ok' : 'neutral')}>{STAGE_LABEL[stage]}</span>
+                          <span style={styles.badge(stage === 'sent' ? 'ok' : 'neutral')}>{(STAGE_LABEL[stage] ?? stage)}</span>
                           {' '}{placeSchema(d.placeId).name}{d.sent ? ` · ${ageLabel(d.sent.at, now)} · ${d.sent.acknowledgement}` : ` · edited ${ageLabel(d.updatedAt, now)}`}
                         </span>
                       </li>
@@ -155,7 +155,7 @@ export function MakerWorkshopPlace(props: PlaceHostProps) {
                     <>
                       <span style={styles.para}>{g.title}</span>
                       <span style={styles.optionMeta} data-stage={stage}>
-                        <span style={styles.badge(stageTone(stage))}>{STAGE_LABEL[stage]}</span>
+                        <span style={styles.badge(stageTone(stage))}>{(STAGE_LABEL[stage] ?? stage)}</span>
                         {' '}{goalPhaseLabel(g.phase, g.state)} · updated {ageLabel(g.updatedAt, now)}
                         {g.reviewDecisions?.status === 'ok' ? ` · ${g.reviewDecisions.count}${g.reviewDecisions.truncated ? '+' : ''} review decision(s)` : g.reviewDecisions?.status === 'unavailable' ? ' · review history unavailable' : ''}
                       </span>
@@ -192,7 +192,7 @@ export function MakerWorkshopPlace(props: PlaceHostProps) {
                     return (
                       <li key={g.id} style={styles.row} data-record={g.id} data-stage={stage}>
                         <span style={styles.para}>{g.title}</span>
-                        <span style={styles.optionMeta}><span style={styles.badge(stageTone(stage))}>{STAGE_LABEL[stage]}</span> · {ageLabel(g.updatedAt, now)}</span>
+                        <span style={styles.optionMeta}><span style={styles.badge(stageTone(stage))}>{(STAGE_LABEL[stage] ?? stage)}</span> · {ageLabel(g.updatedAt, now)}</span>
                         <span><Button size="legacy" colors={colors} variant="bare" flashSuccess={false} onClick={() => { openLink(g.link); }}>Open the result and its evidence</Button></span>
                       </li>
                     );

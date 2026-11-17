@@ -377,7 +377,7 @@ export function MemoryFeedPanel() {
                     kind="link"
                     quiet
                     onClick={() => navigateToTool(location)}
-                    title={LOCATION_LABEL[location]}
+                    title={(LOCATION_LABEL[location] ?? location)}
                   >
                     Source
                   </Chip>
