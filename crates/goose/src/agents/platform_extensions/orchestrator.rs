@@ -42837,6 +42837,8 @@ pub(crate) struct OwnerReviewRun {
     /// approved the whole (never a partial) candidate diff. It is never
     /// persisted or rebuilt from the record below.
     pub(crate) approved: Option<crate::goal_candidates::NativeReviewBinding>,
+    /// `provider/model` of the reviewer whose APPROVE this is (approved only).
+    pub(crate) approved_by: Option<String>,
     /// `approved`, `request_changes`, `uncertain`, `unreachable`, `budget`,
     /// `diff_too_large`, `refused` or `interrupted`.
     pub(crate) outcome: &'static str,
@@ -42912,6 +42914,7 @@ pub(crate) async fn review_native_candidate_for_owner(
 ) -> OwnerReviewRun {
     let refused = |reason: String| OwnerReviewRun {
         approved: None,
+        approved_by: None,
         outcome: "refused",
         record: serde_json::json!({ "outcome": "refused", "reason": reason }),
         reason,
@@ -42979,12 +42982,21 @@ pub(crate) async fn review_native_candidate_for_owner(
             obj.entry(key.clone()).or_insert_with(|| value.clone());
         }
     }
+    let approved_by = match &run.outcome {
+        ReviewerGateOutcome::Approved {
+            reviewer_provider,
+            reviewer_model,
+            ..
+        } if outcome == "approved" => Some(format!("{reviewer_provider}/{reviewer_model}")),
+        _ => None,
+    };
     OwnerReviewRun {
         approved: if outcome == "approved" {
             run.native_binding
         } else {
             None
         },
+        approved_by,
         outcome,
         reason,
         findings: run.findings,
@@ -59998,6 +60010,7 @@ mod tests {
                 };
                 OwnerReviewRun {
                     approved,
+                    approved_by: Some("test/reviewer".to_string()),
                     outcome,
                     reason: reason.to_string(),
                     findings: Vec::new(),
@@ -60039,6 +60052,11 @@ mod tests {
             .unwrap();
         assert_eq!(decision.status, "answered");
         assert_eq!(decision.acted_by.as_deref(), Some(decisions::ACTOR_JESSE));
+        // The answer records what authorised it, written in the landing.
+        let note = decision.answer_note.unwrap_or_default();
+        assert!(note.contains(&job.job_id), "{note}");
+        assert!(note.contains("APPROVE by test/reviewer"), "{note}");
+        assert!(note.contains(&f.head), "{note}");
         let outbox: String =
             sqlx::query_scalar("SELECT status FROM effect_outbox WHERE decision_id = ?")
                 .bind(&f.decision)
@@ -60067,6 +60085,7 @@ mod tests {
                     );
                     OwnerReviewRun {
                         approved: Some(binding),
+                        approved_by: Some("test/reviewer".to_string()),
                         outcome: "approved",
                         reason: String::new(),
                         findings: Vec::new(),
@@ -60169,6 +60188,7 @@ mod tests {
                         .unwrap();
                     OwnerReviewRun {
                         approved: Some(binding),
+                        approved_by: Some("test/reviewer".to_string()),
                         outcome: "approved",
                         reason: String::new(),
                         findings: Vec::new(),
@@ -60309,6 +60329,127 @@ mod tests {
             other => panic!("a fourth review of one commit must be refused: {other:?}"),
         }
         assert_eq!(f.decision_status().await, "open");
+    }
+
+    /// The job as a runner leaves it after committing `landing_started_at`
+    /// and before its landing transaction committed, in an earlier process.
+    async fn owner_review_mark_landing(f: &OwnerReviewFixture, job_id: &str) {
+        sqlx::query(
+            "UPDATE native_owner_review_jobs SET state = 'running', boot_id = 'previous-process',
+                 started_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                 heartbeat_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                 landing_started_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                 approved_by = 'test/reviewer'
+             WHERE job_id = ?",
+        )
+        .bind(job_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    }
+
+    /// Fault injection: the fast-forward reached trunk, then the process died
+    /// before the landing transaction committed. Recovery completes the
+    /// bookkeeping from the recorded approval without a new review.
+    #[tokio::test]
+    async fn owner_review_recovers_a_landing_interrupted_after_the_fast_forward() {
+        let f = owner_review_fixture("owner-crash-landed").await;
+        let job = f.start().await;
+        owner_review_mark_landing(&f, &job.job_id).await;
+        git_v1(f.repo.path(), &["merge", "--ff-only", "-q", &f.head]);
+        assert_eq!(crate::native_owner_review::recover(&f.pool).await.unwrap(), 1);
+        let job = crate::native_owner_review::load_job(&f.pool, &job.job_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(job.state, crate::native_owner_review::STATE_APPROVED);
+        assert_eq!(f.trunk(), f.head);
+        assert_eq!(f.goal_state().await, "complete");
+        assert_eq!(f.decision_status().await, "answered");
+    }
+
+    /// Fault injection: the process died after `landing_started_at` but
+    /// before the fast-forward. Nothing landed; the job is interrupted.
+    #[tokio::test]
+    async fn owner_review_a_landing_stopped_before_the_fast_forward_lands_nothing() {
+        let f = owner_review_fixture("owner-crash-unlanded").await;
+        let job = f.start().await;
+        owner_review_mark_landing(&f, &job.job_id).await;
+        assert_eq!(crate::native_owner_review::recover(&f.pool).await.unwrap(), 1);
+        let job = crate::native_owner_review::load_job(&f.pool, &job.job_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(job.state, crate::native_owner_review::STATE_INTERRUPTED);
+        assert_eq!(f.trunk(), f.base);
+        assert_eq!(f.decision_status().await, "open");
+    }
+
+    /// The reviewed commit is on trunk but its approval no longer verifies
+    /// (the worktree moved): recovery is required, nothing is spent, and the
+    /// goal is not marked complete.
+    #[tokio::test]
+    async fn owner_review_on_trunk_but_unverifiable_requires_recovery() {
+        let f = owner_review_fixture("owner-crash-moved").await;
+        let job = f.start().await;
+        owner_review_mark_landing(&f, &job.job_id).await;
+        git_v1(f.repo.path(), &["merge", "--ff-only", "-q", &f.head]);
+        let worktree: String = sqlx::query_scalar(
+            "SELECT worktree_path FROM native_owner_review_jobs WHERE job_id = ?",
+        )
+        .bind(&job.job_id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        git_v1(
+            std::path::Path::new(&worktree),
+            &["commit", "--allow-empty", "-q", "-m", "moved"],
+        );
+        assert_eq!(crate::native_owner_review::recover(&f.pool).await.unwrap(), 1);
+        let job = crate::native_owner_review::load_job(&f.pool, &job.job_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(job.state, crate::native_owner_review::STATE_FAILED);
+        assert_eq!(job.outcome.as_deref(), Some("recovery_required"));
+        assert_eq!(f.goal_state().await, "review");
+        assert_eq!(f.decision_status().await, "open");
+    }
+
+    /// Trunk moved after the work was done: refused at no cost, before any
+    /// job exists.
+    #[tokio::test]
+    async fn owner_review_refuses_at_no_cost_when_trunk_has_moved() {
+        let f = owner_review_fixture("owner-trunk-moved").await;
+        git_v1(
+            f.repo.path(),
+            &["commit", "--allow-empty", "-q", "-m", "landed elsewhere"],
+        );
+        let refused = crate::native_owner_review::request(&f.pool, &f.decision, "master", None)
+            .await
+            .unwrap();
+        match refused {
+            crate::native_owner_review::RequestOutcome::Refused(reason) => {
+                assert_eq!(reason, crate::native_owner_review::TRUNK_MOVED)
+            }
+            other => panic!("a moved trunk must be refused: {other:?}"),
+        }
+        assert_eq!(f.job_count().await, 0);
+        assert_eq!(f.decision_status().await, "open");
+    }
+
+    /// Outages, budget refusals and other non-answers do not count against
+    /// the three-review cap; only a reviewer's answer does.
+    #[tokio::test]
+    async fn owner_review_outages_do_not_count_against_the_review_cap() {
+        let f = owner_review_fixture("owner-outages").await;
+        for _ in 0..=crate::native_owner_review::MAX_REVIEWS_PER_CANDIDATE {
+            let job = f.start().await;
+            let stub = owner_review_stub(&f.pool, &f.goal, "unreachable", "provider outage");
+            assert_eq!(f.run(&job, stub).await.state, "failed");
+        }
+        let job = f.start().await;
+        assert_eq!(job.state, "pending");
     }
 
     #[tokio::test]
@@ -99858,9 +99999,21 @@ mod r65a_tests {
         for src in [wiring, include_str!("orchestrator.rs")] {
             assert!(
                 !src.contains(&format!("behavior_evidence_rule: {}", "true")),
-                "no headless review turns the rule on"
+                "no review turns the rule on by a literal"
             );
         }
+        // Only the owner-run desktop review turns it on, through one named
+        // constant, defined once and used once, inside its entry point.
+        let src = include_str!("orchestrator.rs");
+        let name = format!("{}_{}", "OWNER_REVIEW", "BEHAVIOR_EVIDENCE_RULE");
+        assert_eq!(src.matches(name.as_str()).count(), 2, "defined once, used once");
+        let entry = src
+            .find("pub(crate) async fn review_native_candidate_for_owner(")
+            .expect("the owner review entry point is still here");
+        let body = src.get(entry..).expect("find returns a char boundary");
+        let end = body.find("\n}\n").unwrap_or(body.len());
+        let body = body.get(..end).expect("find returns a char boundary");
+        assert!(body.contains(&format!("behavior_evidence_rule: {name},")));
     }
 
     #[tokio::test]

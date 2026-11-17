@@ -76,9 +76,22 @@ pub const LEGACY_CANDIDATE: &str = "this goal's work (or earlier work it builds 
 pub const REVIEW_CAP_REACHED: &str = "this commit has already been reviewed 3 times without an \
      approval; send the work back to the worker instead of reviewing it again";
 
-/// Why a job stopped when its process went away.
-pub const RESTART_REASON: &str = "the independent review stopped reporting progress (the app \
-     restarted or the review task ended); nothing was landed. Approve again to run a new review.";
+/// Why a job stopped when the app restarted while it ran.
+pub const RESTART_REASON: &str = "the app restarted while the independent review was running; \
+     nothing was landed. Approve again to run a new review.";
+
+/// Why a job of this process stopped reporting progress.
+pub const STALLED_REASON: &str = "the independent review stopped reporting progress; nothing \
+     was landed. Approve again to run a new review.";
+
+/// Refusal when the candidate can no longer fast-forward trunk.
+pub const TRUNK_MOVED: &str = "trunk has moved since this work was done; send it back to rebase";
+
+/// Characters of a reason, and of one finding, a client is given; findings
+/// listed. Worker- and model-written text, so it is capped and plain.
+const VIEW_REASON_MAX_CHARS: usize = 600;
+const VIEW_FINDING_MAX_CHARS: usize = 400;
+const VIEW_FINDINGS_MAX: usize = 10;
 
 /// What the clients show next to Cancel / Send back.
 pub const SPEND_NOT_REFUNDED: &str =
@@ -160,6 +173,8 @@ pub(crate) async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
             findings_json TEXT NOT NULL DEFAULT '[]',
             record_json TEXT,
             reviewer_session_id TEXT,
+            landing_started_at TEXT,
+            approved_by TEXT,
             boot_id TEXT NOT NULL,
             time_limit_secs INTEGER NOT NULL,
             created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -202,6 +217,10 @@ pub struct OwnerReviewJob {
     pub reason: Option<String>,
     pub findings: Vec<String>,
     pub reviewer_session_id: Option<String>,
+    /// Set (committed) just before the landing transaction's Git step.
+    pub landing_started_at: Option<String>,
+    /// `provider/model` of the reviewer whose APPROVE is being landed.
+    pub approved_by: Option<String>,
     pub time_limit_secs: i64,
     pub created_at: String,
     pub started_at: Option<String>,
@@ -227,6 +246,8 @@ fn job_from_row(row: &sqlx::sqlite::SqliteRow) -> OwnerReviewJob {
         reason: row.get("reason"),
         findings: serde_json::from_str(&findings).unwrap_or_default(),
         reviewer_session_id: row.get("reviewer_session_id"),
+        landing_started_at: row.get("landing_started_at"),
+        approved_by: row.get("approved_by"),
         time_limit_secs: row.get("time_limit_secs"),
         created_at: row.get("created_at"),
         started_at: row.get("started_at"),
@@ -238,7 +259,8 @@ fn job_from_row(row: &sqlx::sqlite::SqliteRow) -> OwnerReviewJob {
 /// Every job read goes through one column list.
 const JOB_SELECT: &str = "SELECT job_id, decision_id, goal_id, attempt_id, candidate_head, \
      trunk_head, contract_sha256, requested_principal, requested_note, state, outcome, reason, \
-     findings_json, reviewer_session_id, time_limit_secs, created_at, started_at, finished_at, \
+     findings_json, reviewer_session_id, landing_started_at, approved_by, time_limit_secs, \
+     created_at, started_at, finished_at, \
      CASE WHEN started_at IS NULL THEN NULL ELSE CAST((julianday(COALESCE(finished_at, \
      strftime('%Y-%m-%dT%H:%M:%fZ','now'))) - julianday(started_at)) * 86400 AS INTEGER) END \
      AS elapsed_secs FROM native_owner_review_jobs";
@@ -286,9 +308,9 @@ pub async fn latest_job_for_decision(
     Ok(row.as_ref().map(job_from_row))
 }
 
-/// Reviews of one candidate head that ran to an outcome without landing.
-/// An interrupted or cancelled job, or one whose candidate had already
-/// changed, is not counted: a restart never locks a commit out.
+/// Reviews of one candidate head a reviewer actually answered without
+/// approving (`not_approved`, `uncertain`). Outages, budget refusals,
+/// timeouts, restarts and cancels do not count against the cap.
 async fn finished_reviews_of(
     pool: &Pool<Sqlite>,
     goal_id: &str,
@@ -296,8 +318,7 @@ async fn finished_reviews_of(
 ) -> Result<i64, String> {
     sqlx::query_scalar(
         "SELECT COUNT(*) FROM native_owner_review_jobs
-         WHERE goal_id = ? AND candidate_head = ? AND state IN ('not_approved','uncertain','failed')
-           AND COALESCE(outcome, '') <> 'candidate_changed'",
+         WHERE goal_id = ? AND candidate_head = ? AND state IN ('not_approved', 'uncertain')",
     )
     .bind(goal_id)
     .bind(candidate_head)
@@ -339,6 +360,8 @@ pub struct OwnerReviewView {
     pub spent_usd: f64,
     /// Reviewer holds still open (released or settled when calls finish), USD.
     pub held_usd: f64,
+    /// Settled reviewer spend over every review of this candidate head, USD.
+    pub commit_spent_usd: f64,
     /// Finished reviews of this candidate head, and the cap.
     pub reviews_of_this_commit: i64,
     pub max_reviews_per_commit: i64,
@@ -373,6 +396,17 @@ pub async fn view(pool: &Pool<Sqlite>, job: &OwnerReviewJob) -> Result<OwnerRevi
         None => (0.0, 0.0),
     };
     let reviews = finished_reviews_of(pool, &job.goal_id, &job.candidate_head).await?;
+    let commit_spent_usd: f64 = sqlx::query_scalar(
+        "SELECT CAST(COALESCE(SUM(l.cost_usd), 0.0) AS REAL)
+         FROM cost_ledger l JOIN native_owner_review_jobs j
+           ON j.reviewer_session_id = l.session_id
+         WHERE j.goal_id = ? AND j.candidate_head = ?",
+    )
+    .bind(&job.goal_id)
+    .bind(&job.candidate_head)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
     let running = job.state == STATE_RUNNING;
     let current_reviewer = running
         .then(|| orchestrator::goal_review_in_flight(&job.goal_id))
@@ -388,8 +422,16 @@ pub async fn view(pool: &Pool<Sqlite>, job: &OwnerReviewJob) -> Result<OwnerRevi
         goal_id: job.goal_id.clone(),
         state: job.state.clone(),
         outcome: job.outcome.clone(),
-        reason: job.reason.clone(),
-        findings: job.findings.clone(),
+        reason: job
+            .reason
+            .as_deref()
+            .map(|reason| plain_capped(reason, VIEW_REASON_MAX_CHARS)),
+        findings: job
+            .findings
+            .iter()
+            .take(VIEW_FINDINGS_MAX)
+            .map(|finding| plain_capped(finding, VIEW_FINDING_MAX_CHARS))
+            .collect(),
         candidate_head: job.candidate_head.clone(),
         trunk_head: job.trunk_head.clone(),
         created_at: job.created_at.clone(),
@@ -399,12 +441,92 @@ pub async fn view(pool: &Pool<Sqlite>, job: &OwnerReviewJob) -> Result<OwnerRevi
         time_limit_secs: job.time_limit_secs,
         current_reviewer,
         spent_usd,
+        commit_spent_usd,
         held_usd,
         reviews_of_this_commit: reviews,
         max_reviews_per_commit: MAX_REVIEWS_PER_CANDIDATE,
         can_review_again: finished_without_landing && reviews < MAX_REVIEWS_PER_CANDIDATE,
         cancel_note: SPEND_NOT_REFUNDED,
     })
+}
+
+/// Pure: `text` as plain text for a client: control characters become
+/// spaces, and it is cut to `max` characters on a char boundary.
+pub(crate) fn plain_capped(text: &str, max: usize) -> String {
+    let plain: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if plain.chars().count() > max {
+        let cut: String = plain.chars().take(max).collect();
+        format!("{cut}…")
+    } else {
+        plain
+    }
+}
+
+/// The goal's board state (`review`, `in_progress`, ...).
+async fn goal_state_binding(pool: &Pool<Sqlite>, goal_id: &str) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT bc.state_binding FROM cards c JOIN board_columns bc ON bc.id = c.column_id
+         WHERE c.id = ?",
+    )
+    .bind(goal_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Whether `head` is (or descends from) what the project root has checked
+/// out: `ancestor_of_head` asks "is root HEAD an ancestor of head" (the
+/// candidate can still fast-forward), otherwise "is head on root HEAD".
+async fn root_relation(root: &str, head: &str, ancestor_of_head: bool) -> bool {
+    let Some((true, root_head)) = crate::goal_landing::git(root, &["rev-parse", "HEAD"]).await
+    else {
+        return false;
+    };
+    let (older, newer) = if ancestor_of_head {
+        (root_head.as_str(), head)
+    } else {
+        (head, root_head.as_str())
+    };
+    matches!(
+        crate::goal_landing::git(root, &["merge-base", "--is-ancestor", older, newer]).await,
+        Some((true, _))
+    )
+}
+
+/// A reason no reviewer call can fit the task's budget gate, if none can.
+/// The reviewer is charged to the goal's original task; settled spend plus
+/// open holds already at the gate means even the cheapest hold is refused.
+async fn task_gate_refusal(pool: &Pool<Sqlite>, task_id: &str) -> Result<Option<String>, String> {
+    let spent: f64 = sqlx::query_scalar(
+        "SELECT CAST(COALESCE(SUM(cost_usd), 0.0) AS REAL) FROM cost_ledger WHERE task_id = ?",
+    )
+    .bind(task_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let held: f64 = sqlx::query_scalar(
+        "SELECT CAST(COALESCE(SUM(amount_usd), 0.0) AS REAL) FROM cost_reservations
+         WHERE task_id = ? AND state IN ('pending', 'unknown')",
+    )
+    .bind(task_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let gate = crate::cost_router::budget::load_budget_config()
+        .task
+        .sanitized()
+        .gate;
+    Ok((spent + held >= gate).then(|| {
+        format!(
+            "this goal's budget has ${spent:.2} spent and ${held:.2} held against its \
+             ${gate:.2} gate, so no reviewer call can fit; raise the task budget gate or send \
+             the work back"
+        )
+    }))
 }
 
 fn emit_changed(job: &OwnerReviewJob, state: &str) {
@@ -511,10 +633,23 @@ pub async fn request(
         let reason = evidence_refusal(&reason);
         return Ok(refuse_on_card(pool, &goal_id, decision_id, reason).await);
     }
+    if goal_state_binding(pool, &goal_id).await.as_deref() != Some("review") {
+        return Ok(RequestOutcome::Refused(
+            "this goal is not in Review".to_string(),
+        ));
+    }
+    let root = lineage.canonical_root.to_string_lossy().into_owned();
+    if !root_relation(&root, &lineage.candidate.head, true).await {
+        let reason = TRUNK_MOVED.to_string();
+        return Ok(refuse_on_card(pool, &goal_id, decision_id, reason).await);
+    }
     if finished_reviews_of(pool, &goal_id, &lineage.candidate.head).await?
         >= MAX_REVIEWS_PER_CANDIDATE
     {
         let reason = REVIEW_CAP_REACHED.to_string();
+        return Ok(refuse_on_card(pool, &goal_id, decision_id, reason).await);
+    }
+    if let Some(reason) = task_gate_refusal(pool, &lineage.task_id).await? {
         return Ok(refuse_on_card(pool, &goal_id, decision_id, reason).await);
     }
     let contract_sha256 = contract_digest(pool, &goal_id).await?;
@@ -640,6 +775,24 @@ async fn heartbeat(pool: &Pool<Sqlite>, job_id: &str, reviewer_session: Option<S
     .await;
     if let Err(error) = beat {
         tracing::warn!(job_id, %error, "native owner review heartbeat failed");
+    }
+}
+
+/// Keep the reviewer session on the job whatever its state (a job cancelled
+/// before its first heartbeat still shows its spend).
+async fn save_reviewer_session(pool: &Pool<Sqlite>, job_id: &str, session: Option<String>) {
+    let Some(session) = session else {
+        return;
+    };
+    let saved = sqlx::query(
+        "UPDATE native_owner_review_jobs SET reviewer_session_id = ? WHERE job_id = ?",
+    )
+    .bind(session)
+    .bind(job_id)
+    .execute(pool)
+    .await;
+    if let Err(error) = saved {
+        tracing::warn!(job_id, %error, "could not save the reviewer session");
     }
 }
 
@@ -802,6 +955,7 @@ pub async fn run_job(pool: &Pool<Sqlite>, job_id: &str) -> Result<(), String> {
         }
     };
     heartbeat(pool, &job.job_id, controls.reviewer_session()).await;
+    save_reviewer_session(pool, &job.job_id, controls.reviewer_session()).await;
     let Some(run) = run else {
         orchestrator::cancel_goal_review_in_flight(&job.goal_id);
         let reason = format!(
@@ -840,7 +994,11 @@ pub async fn run_job(pool: &Pool<Sqlite>, job_id: &str) -> Result<(), String> {
         )
         .await;
     };
-    land(pool, &job, binding, &run.record).await
+    let approved_by = run
+        .approved_by
+        .clone()
+        .unwrap_or_else(|| "an unrecorded reviewer".to_string());
+    land(pool, &job, binding, &approved_by, &run.record).await
 }
 
 /// Land an APPROVED review: the verifier pass must still hold, and the
@@ -849,6 +1007,7 @@ async fn land(
     pool: &Pool<Sqlite>,
     job: &OwnerReviewJob,
     binding: &goal_candidates::NativeReviewBinding,
+    approved_by: &str,
     record: &serde_json::Value,
 ) -> Result<(), String> {
     match crate::decisions_effects::approve_review_verification_status(pool, &job.goal_id).await {
@@ -883,14 +1042,25 @@ async fn land(
             .await;
         }
     }
-    let claim = LandingClaim {
-        job_id: job.job_id.clone(),
-        decision_id: job.decision_id.clone(),
-        goal_id: job.goal_id.clone(),
-        candidate_head: job.candidate_head.clone(),
-        principal: job.requested_principal.clone(),
-        note: job.requested_note.clone(),
-    };
+    // Committed BEFORE the landing transaction's Git step: a crash after the
+    // fast-forward but before its commit is recognisable to `recover`.
+    let started = sqlx::query(
+        "UPDATE native_owner_review_jobs
+         SET landing_started_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), approved_by = ?,
+             record_json = ?
+         WHERE job_id = ? AND state = 'running'",
+    )
+    .bind(approved_by)
+    .bind(record.to_string())
+    .bind(&job.job_id)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?
+    .rows_affected();
+    if started != 1 {
+        return Ok(());
+    }
+    let claim = landing_claim(job, approved_by);
     match crate::decisions_effects::land_owner_reviewed_candidate(pool, &claim, binding).await {
         Ok(_) => {
             // The landing transaction already moved the job to `approved`.
@@ -932,6 +1102,20 @@ pub(crate) struct LandingClaim {
     pub(crate) candidate_head: String,
     pub(crate) principal: String,
     pub(crate) note: Option<String>,
+    /// `provider/model` of the approving reviewer, for the answer's record.
+    pub(crate) approved_by: String,
+}
+
+fn landing_claim(job: &OwnerReviewJob, approved_by: &str) -> LandingClaim {
+    LandingClaim {
+        job_id: job.job_id.clone(),
+        decision_id: job.decision_id.clone(),
+        goal_id: job.goal_id.clone(),
+        candidate_head: job.candidate_head.clone(),
+        principal: job.requested_principal.clone(),
+        note: job.requested_note.clone(),
+        approved_by: approved_by.to_string(),
+    }
 }
 
 /// Inside the native landing transaction: claim the still-running job for
@@ -963,11 +1147,20 @@ pub(crate) async fn claim_landing_tx(
                 .to_string(),
         );
     }
+    // The answer records what authorised it, in this same transaction.
+    let review = format!(
+        "independent review job {}: APPROVE by {} of {}",
+        claim.job_id, claim.approved_by, claim.candidate_head
+    );
+    let note = match claim.note.as_deref().map(str::trim) {
+        Some(owner) if !owner.is_empty() => format!("{owner}\n{review}"),
+        _ => review,
+    };
     decisions::answer_open_decision_for_owner_review_tx(
         tx,
         &claim.decision_id,
         &claim.goal_id,
-        claim.note.as_deref(),
+        Some(&note),
         &claim.principal,
     )
     .await
@@ -1006,12 +1199,90 @@ pub async fn cancel_active(
     Ok(true)
 }
 
+/// A job that stopped after it began landing an APPROVE (`landing_started_at`).
+/// If the approved head is not on trunk, nothing landed: `false`, and the
+/// job is interrupted as usual. If it IS on trunk (a crash between the
+/// fast-forward and the commit), the bookkeeping is completed without a new
+/// review only when the approval this job recorded is still exactly valid:
+/// the pinned lineage resolves unchanged and its contributor evidence is
+/// Known, so the native binding re-derives from the same durable evidence
+/// and the landing transaction (answer, Review → Complete, audit) commits
+/// as `AlreadyLanded`. Otherwise the job fails with "recovery required" and
+/// nothing is spent. `true` when the job was settled here.
+async fn recover_landing(pool: &Pool<Sqlite>, job: &OwnerReviewJob) -> Result<bool, String> {
+    let root: Option<String> =
+        sqlx::query_scalar("SELECT canonical_root FROM goal_execution_bindings WHERE goal_id = ?")
+            .bind(&job.goal_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| e.to_string())?
+            .flatten();
+    let on_trunk = match root.as_deref() {
+        Some(root) => root_relation(root, &job.candidate_head, false).await,
+        None => false,
+    };
+    if !on_trunk {
+        return Ok(false);
+    }
+    let recovered = match (pinned_lineage(pool, job).await, job.approved_by.as_deref()) {
+        (Ok(lineage), Some(approved_by)) => match rebuild_binding(pool, lineage).await {
+            Some(binding) => crate::decisions_effects::land_owner_reviewed_candidate(
+                pool,
+                &landing_claim(job, approved_by),
+                &binding,
+            )
+            .await
+            .map_err(|e| e.to_string()),
+            None => Err("its contributor evidence no longer verifies".to_string()),
+        },
+        (Err(reason), _) => Err(reason),
+        (_, None) => Err("no approving reviewer was recorded".to_string()),
+    };
+    match recovered {
+        Ok(_) => emit_changed(job, STATE_APPROVED),
+        Err(why) => {
+            let reason = format!(
+                "the reviewed commit is on trunk, but the app stopped before recording the \
+                 approval and it could not be re-verified ({why}); recovery required"
+            );
+            finish(pool, job, STATE_FAILED, "recovery_required", &reason, &[], None).await?;
+        }
+    }
+    Ok(true)
+}
+
+/// The native binding re-derived from durable evidence, for recovery only.
+async fn rebuild_binding(
+    pool: &Pool<Sqlite>,
+    lineage: goal_candidates::CandidateLineage,
+) -> Option<goal_candidates::NativeReviewBinding> {
+    let ContributorEvidence::Known {
+        families,
+        invocation_ids,
+        ..
+    } = goal_candidates::contributor_evidence(pool, &lineage)
+        .await
+        .ok()?
+    else {
+        return None;
+    };
+    let expected = goal_candidates::revalidate_candidate(pool, &lineage)
+        .await
+        .ok()?;
+    Some(goal_candidates::NativeReviewBinding {
+        lineage,
+        families,
+        invocation_ids,
+        expected,
+    })
+}
+
 /// Boot and maintenance sweep: a pending or running job created or run by
 /// another process, or silent for 90 s, is `interrupted`. It is never re-run
 /// automatically; the decision is still open, so the owner may approve again.
 pub async fn recover(pool: &Pool<Sqlite>) -> Result<u64, String> {
     let rows = sqlx::query(
-        "SELECT job_id FROM native_owner_review_jobs
+        "SELECT job_id, boot_id FROM native_owner_review_jobs
          WHERE state IN ('pending', 'running')
            AND (boot_id <> ? OR COALESCE(heartbeat_at, created_at)
                 < strftime('%Y-%m-%dT%H:%M:%fZ','now','-90 seconds'))",
@@ -1023,13 +1294,25 @@ pub async fn recover(pool: &Pool<Sqlite>) -> Result<u64, String> {
     let mut interrupted = 0;
     for row in rows {
         let job_id: String = row.get("job_id");
+        let job_boot: String = row.get("boot_id");
+        if let Some(job) = load_job(pool, &job_id).await? {
+            if job.landing_started_at.is_some() && recover_landing(pool, &job).await? {
+                interrupted += 1;
+                continue;
+            }
+        }
+        let reason = if job_boot == boot_id() {
+            STALLED_REASON
+        } else {
+            RESTART_REASON
+        };
         let changed = sqlx::query(
             "UPDATE native_owner_review_jobs
              SET state = 'interrupted', outcome = 'restart', reason = ?,
                  finished_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
              WHERE job_id = ? AND state IN ('pending', 'running')",
         )
-        .bind(RESTART_REASON)
+        .bind(reason)
         .bind(&job_id)
         .execute(pool)
         .await
@@ -1045,7 +1328,7 @@ pub async fn recover(pool: &Pool<Sqlite>) -> Result<u64, String> {
                 &job.goal_id,
                 NOTE_SOURCE,
                 &job.decision_id,
-                RESTART_REASON,
+                reason,
             )
             .await;
             emit_changed(&job, STATE_INTERRUPTED);

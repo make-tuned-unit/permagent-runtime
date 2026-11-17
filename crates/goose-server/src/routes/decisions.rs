@@ -87,6 +87,25 @@ pub(crate) struct AnswerResponse {
     /// in this response is still OPEN, and the status is 202.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) review: Option<permagent::native_owner_review::OwnerReviewView>,
+    /// `true` when an Approve was refused with a reason and the decision is
+    /// still OPEN (status 422). 409 stays for "already resolved / conflict".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) refused: Option<bool>,
+    /// Why the Approve was refused (with `refused`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
+}
+
+/// An Approve refused with a reason; the decision is still open (422).
+fn refused_answer(decision: decisions::Decision, reason: String) -> AnswerResponse {
+    AnswerResponse {
+        decision,
+        effect: None,
+        effect_error: None,
+        review: None,
+        refused: Some(true),
+        reason: Some(reason),
+    }
 }
 
 #[derive(Deserialize)]
@@ -216,7 +235,8 @@ async fn owner_review_handler(
 /// protected candidate (or returns the one already running) and does NOT
 /// answer the decision: the goal lands, and the decision is answered, only if
 /// the reviewer approves. A refusal (legacy candidate, unknown worker family,
-/// review cap, no candidate) is a 409 and leaves the decision open.
+/// review cap, trunk moved, no candidate, budget gate) is a 422 with
+/// `{refused: true, reason, decision}` and leaves the decision open.
 async fn start_owner_review(
     pool: &Pool<Sqlite>,
     pending: &decisions::Decision,
@@ -229,8 +249,8 @@ async fn start_owner_review(
         .await
         .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
     if status != "pass" {
-        return Err((
-            StatusCode::CONFLICT,
+        return Ok(refused_answer(
+            pending.clone(),
             format!(
                 "verification is {status}; the goal remains in Review and the approval is \
                  still open"
@@ -251,7 +271,7 @@ async fn start_owner_review(
         RequestOutcome::AlreadyRunning(job) => {
             (job, "an independent review of this goal is already running")
         }
-        RequestOutcome::Refused(reason) => return Err((StatusCode::CONFLICT, reason)),
+        RequestOutcome::Refused(reason) => return Ok(refused_answer(pending.clone(), reason)),
     };
     let review = owner_review::view(pool, &job).await.map_err(internal)?;
     Ok(AnswerResponse {
@@ -259,6 +279,8 @@ async fn start_owner_review(
         effect: Some(effect.to_string()),
         effect_error: None,
         review: Some(review),
+        refused: None,
+        reason: None,
     })
 }
 
@@ -285,7 +307,9 @@ async fn answer_decision_handler(
     let outcome = apply_jesse_answer(&state, &decision_id, answer, audit_principal).await?;
     // Option A: a started (or already running) independent review is
     // accepted work, not an answer; the decision is still open.
-    let status = if outcome.review.is_some() {
+    let status = if outcome.refused == Some(true) {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else if outcome.review.is_some() {
         StatusCode::ACCEPTED
     } else {
         StatusCode::OK
@@ -375,6 +399,8 @@ pub(crate) async fn apply_jesse_answer(
                 ),
                 effect_error: None,
                 review: None,
+                refused: None,
+                reason: None,
             });
         }
     }
@@ -418,7 +444,7 @@ pub(crate) async fn apply_jesse_answer(
             .await
             .map_err(internal)?
             {
-                return Err((StatusCode::CONFLICT, why.to_string()));
+                return Ok(refused_answer(pending.clone(), why.to_string()));
             }
             if pending.kind == "approve_review" {
                 if let Some(goal_id) = pending.goal_id.as_deref() {
@@ -565,6 +591,8 @@ pub(crate) async fn apply_jesse_answer(
         effect,
         effect_error,
         review: None,
+        refused: None,
+        reason: None,
     })
 }
 
