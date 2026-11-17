@@ -52,6 +52,6 @@ function ContextAnswer({ row, onSaved }: { row: Request; onSaved: () => void }) 
     <span>{row.why_thin}</span>
     <TextArea aria-label={`Context for ${row.name}`} value={text} onChange={e => setText(e.target.value)} maxLength={10000} disabled={saving} />
     {error && <span role="alert" style={{ color: colors.danger }}>{error}</span>}
-    <Button colors={colors} disabled={saving || !text.trim()} onClick={save}>Save answer</Button>
+    <Button colors={colors} size="medium" disabled={saving || !text.trim()} onClick={save}>Save answer</Button>
   </div>;
 }

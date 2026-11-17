@@ -874,7 +874,7 @@ export function AgentsPanel({ goto }: PanelProps) {
   }, [selectedId]);
 
   if (error && !roster) {
-    return <div role="status" style={{ color: colors.textMuted, fontSize: textSize.small }}>{error}<Button colors={colors} onClick={loadRoster}>Retry</Button></div>;
+    return <div role="status" style={{ color: colors.textMuted, fontSize: textSize.small }}>{error}<Button colors={colors} size="medium" onClick={loadRoster}>Retry</Button></div>;
   }
   if (!roster) {
     return <div style={{ color: colors.textDim, fontSize: textSize.small }}>Loading agents…</div>;

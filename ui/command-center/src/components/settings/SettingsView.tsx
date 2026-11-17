@@ -861,7 +861,7 @@ export function ToolsPanel({ goto }: PanelProps) {
       )}
       <SearchField aria-label="Search tools" placeholder="Search tools…" value={query} onChange={e => setQuery(e.target.value)} style={{ width: '100%', marginBottom: space.lg }} />
       {loadError ? (
-        <div role="alert">Could not load tools. <Button colors={colors} onClick={() => setRetry(n => n + 1)}>Retry</Button></div>
+        <div role="alert">Could not load tools. <Button colors={colors} size="medium" onClick={() => setRetry(n => n + 1)}>Retry</Button></div>
       ) : loading ? (
         <div style={{ color: colors.textDim, fontSize: textSize.small }}>Loading extensions...</div>
       ) : extensions.length === 0 ? (
@@ -1883,7 +1883,7 @@ export function SovereigntyBlock() {
   return (
     <>
       {error && (
-        <div role="alert" style={{ fontSize: textSize.caption, color: colors.danger, padding: '4px 0 8px' }}>{error} <Button colors={colors} onClick={refreshStatus}>Retry status</Button></div>
+        <div role="alert" style={{ fontSize: textSize.caption, color: colors.danger, padding: '4px 0 8px' }}>{error} <Button colors={colors} size="medium" onClick={refreshStatus}>Retry status</Button></div>
       )}
 
       <Section title="Sovereign mode" sub="Live — writes the daemon's global sovereign flag, enforced at the model request boundary for every session.">

@@ -919,7 +919,7 @@ export function ProjectKanban({ project }: { project: Project }) {
   return (
     <div style={{ width: '100%', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: gradient.workspace, color: colors.text, fontFamily: font.body }}>
       <nav aria-label="Board scope" style={{ display: 'flex', flexWrap: 'wrap', gap: space.md, padding: space.lg }}>
-        {(['active', 'history', 'all'] as const).map(value => <Button key={value} colors={colors}
+        {(['active', 'history', 'all'] as const).map(value => <Button key={value} colors={colors} size="medium"
           variant={scope === value ? 'ghostOn' : 'ghost'} aria-pressed={scope === value} onClick={() => setScope(value)}>
           {value === 'active' ? `Active work (${cards.length - historyCount})` : value === 'history' ? `History (${historyCount})` : `All tasks (${cards.length})`}
         </Button>)}

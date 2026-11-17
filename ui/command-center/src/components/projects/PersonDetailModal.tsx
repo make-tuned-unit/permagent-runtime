@@ -715,11 +715,11 @@ export function PersonDetailModal({
                 </div>
                 {[view.email, view.phone].filter(Boolean).map(value => <div key={value} style={{ overflowWrap: 'anywhere' }}>{value}</div>)}
                 {view.last_contact_at && <div>Last recorded contact: {fmtTime(view.last_contact_at)}</div>}
-                {!editing && safeLink(view.linkedin) && <Button colors={colors} variant="ghost"
+                {!editing && safeLink(view.linkedin) && <Button colors={colors} size="medium" variant="ghost"
                   onClick={() => openProfileLink(safeLink(view.linkedin)!)}>Open profile</Button>}
                 {view.how_met && <div>{view.how_met}</div>}
                 {view.notes && <p style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{view.notes}</p>}
-                <Button colors={colors} variant="ghost" aria-expanded={editing} aria-controls="person-contact-fields"
+                <Button colors={colors} size="medium" variant="ghost" aria-expanded={editing} aria-controls="person-contact-fields"
                   onClick={() => setEditing(value => !value)}>
                   {editing ? 'Hide contact fields' : 'Edit contact fields'}{dirty ? ' · Unsaved changes' : ''}
                 </Button>
