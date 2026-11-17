@@ -22,13 +22,13 @@
  * same reason (§2.6 note, §8 item 2).
  */
 
-import { forwardRef } from 'react';
+import { forwardRef, useId } from 'react';
 import type {
   CSSProperties, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes,
 } from 'react';
-import { FiChevronDown, FiSearch } from 'react-icons/fi';
+import { FiAlertCircle, FiChevronDown, FiSearch } from 'react-icons/fi';
 
-import { alpha, icon, metrics, textSize } from '../../styles/tokens';
+import { alpha, font, icon, metrics, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
@@ -48,7 +48,56 @@ export function fieldVars(colors: ThemeColors, size: FieldSize = 'medium'): CSSP
     '--pa-field-rim-hover': colors.borderHi,
     '--pa-field-invalid': colors.danger,
     '--pa-field-placeholder': colors.textMuted,
+    '--pa-field-rim-ic': alpha(colors.text, 0.6),
   } as CSSProperties;
+}
+
+/** Label / description / error, wired to the control (R1-M3). */
+export interface FieldLabels {
+  /** Visible label, bound with htmlFor/id. */
+  label?: ReactNode;
+  /** Help text under the control, bound with aria-describedby. */
+  description?: ReactNode;
+  /** Error message: sets aria-invalid, joins aria-describedby, and is shown
+   *  with a glyph and text — never by the rim colour alone. */
+  error?: ReactNode;
+}
+
+/** Ids and the describedby string for a field's label/description/error. */
+function useFieldIds(id: string | undefined, labels: FieldLabels, describedBy?: string) {
+  const auto = useId();
+  const controlId = id ?? auto;
+  const descId = labels.description ? `${controlId}-desc` : undefined;
+  const errId = labels.error ? `${controlId}-err` : undefined;
+  const ids = [describedBy, descId, errId].filter(Boolean).join(' ') || undefined;
+  return { controlId, descId, errId, describedBy: ids };
+}
+
+/** The label above and description/error below a control, when given. */
+function FieldFrame({ labels, ids, children }: {
+  labels: FieldLabels; ids: ReturnType<typeof useFieldIds>; children: ReactNode;
+}) {
+  const { colors } = useTheme();
+  if (!labels.label && !labels.description && !labels.error) return <>{children}</>;
+  return (
+    <span style={{ display: 'inline-flex', flexDirection: 'column', gap: space.xs, minWidth: 0 }}>
+      {labels.label && (
+        <label htmlFor={ids.controlId} style={{ fontFamily: font.body, fontSize: textSize.small, fontWeight: 600, color: colors.text }}>
+          {labels.label}
+        </label>
+      )}
+      {children}
+      {labels.description && (
+        <span id={ids.descId} style={{ fontSize: textSize.caption, color: colors.textMuted }}>{labels.description}</span>
+      )}
+      {labels.error && (
+        <span id={ids.errId} style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs, fontSize: textSize.caption, color: colors.danger }}>
+          <FiAlertCircle aria-hidden="true" size={icon.sm - 2} />
+          {labels.error}
+        </span>
+      )}
+    </span>
+  );
 }
 
 interface FieldExtras {
@@ -60,27 +109,35 @@ interface FieldExtras {
   suffix?: ReactNode;
 }
 
-export type TextFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'size' | 'prefix'> & FieldExtras;
+export type TextFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'size' | 'prefix'> & FieldExtras & FieldLabels;
 
 export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function TextField(
-  { size = 'medium', invalid, prefix, suffix, className, style, disabled, ...rest },
+  { size = 'medium', invalid: invalidProp, prefix, suffix, className, style, disabled, label, description, error, id, ...rest },
   ref,
 ) {
   const { colors } = useTheme();
   const vars = fieldVars(colors, size);
+  const labels = { label, description, error };
+  const ids = useFieldIds(id, labels, rest['aria-describedby']);
+  const invalid = invalidProp || Boolean(error);
   if (prefix == null && suffix == null) {
     return (
-      <input
-        {...rest}
-        ref={ref}
-        disabled={disabled}
-        aria-invalid={invalid || undefined}
-        className={['pa-field', className].filter(Boolean).join(' ')}
-        style={{ ...vars, ...style }}
-      />
+      <FieldFrame labels={labels} ids={ids}>
+        <input
+          {...rest}
+          id={ids.controlId}
+          ref={ref}
+          disabled={disabled}
+          aria-invalid={invalid || undefined}
+          aria-describedby={ids.describedBy}
+          className={['pa-field', className].filter(Boolean).join(' ')}
+          style={{ ...vars, ...style }}
+        />
+      </FieldFrame>
     );
   }
   return (
+    <FieldFrame labels={labels} ids={ids}>
     <span
       className="pa-field--group"
       data-invalid={invalid ? 'true' : undefined}
@@ -90,13 +147,16 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
       {prefix != null && <span className="pa-field__affix" aria-hidden="true">{prefix}</span>}
       <input
         {...rest}
+        id={ids.controlId}
         ref={ref}
         disabled={disabled}
         aria-invalid={invalid || undefined}
+        aria-describedby={ids.describedBy}
         className={['pa-field__input', className].filter(Boolean).join(' ')}
       />
       {suffix != null && <span className="pa-field__affix">{suffix}</span>}
     </span>
+    </FieldFrame>
   );
 });
 
@@ -116,21 +176,27 @@ export const SearchField = forwardRef<HTMLInputElement, Omit<TextFieldProps, 'ty
   );
 });
 
-export type TextAreaProps = TextareaHTMLAttributes<HTMLTextAreaElement> & Pick<FieldExtras, 'invalid' | 'size'>;
+export type TextAreaProps = TextareaHTMLAttributes<HTMLTextAreaElement> & Pick<FieldExtras, 'invalid' | 'size'> & FieldLabels;
 
 export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(function TextArea(
-  { size = 'medium', invalid, className, style, ...rest },
+  { size = 'medium', invalid, className, style, label, description, error, id, ...rest },
   ref,
 ) {
   const { colors } = useTheme();
+  const labels = { label, description, error };
+  const ids = useFieldIds(id, labels, rest['aria-describedby']);
   return (
-    <textarea
-      {...rest}
-      ref={ref}
-      aria-invalid={invalid || undefined}
-      className={['pa-field', className].filter(Boolean).join(' ')}
-      style={{ ...fieldVars(colors, size), ...style }}
-    />
+    <FieldFrame labels={labels} ids={ids}>
+      <textarea
+        {...rest}
+        id={ids.controlId}
+        ref={ref}
+        aria-invalid={invalid || Boolean(error) || undefined}
+        aria-describedby={ids.describedBy}
+        className={['pa-field', className].filter(Boolean).join(' ')}
+        style={{ ...fieldVars(colors, size), ...style }}
+      />
+    </FieldFrame>
   );
 });
 

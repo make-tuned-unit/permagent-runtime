@@ -453,8 +453,8 @@ select:focus-visible {
 .pa-field { padding: 0 var(--pa-space-md, 8px); min-width: 0; }
 textarea.pa-field { height: auto; min-height: var(--pa-field-h, 24px); padding: var(--pa-space-sm, 6px) var(--pa-space-md, 8px); resize: vertical; }
 .pa-field::placeholder { color: var(--pa-field-placeholder, inherit); opacity: 1; }
-.pa-field:hover:not(:disabled):not(:focus),
-.pa-field--group:hover:not([data-disabled='true']):not(:focus-within) {
+.pa-field:hover:not(:disabled):not(:focus):not([aria-invalid='true']),
+.pa-field--group:hover:not([data-disabled='true']):not(:focus-within):not([data-invalid='true']) {
   box-shadow: inset 0 0 0 1px var(--pa-field-rim-hover, currentColor), inset 0 0.5px 1px rgba(0, 0, 0, 0.05);
 }
 .pa-field[aria-invalid='true'],
@@ -463,6 +463,12 @@ textarea.pa-field { height: auto; min-height: var(--pa-field-h, 24px); padding: 
 }
 .pa-field:disabled,
 .pa-field--group[data-disabled='true'] { opacity: 0.45; cursor: not-allowed; }
+/* Increase Contrast: the spec's strong field rim (§6.1: .55 light / .60 dark),
+   unless the field is in its error state. */
+:root[data-increase-contrast='true'] .pa-field:not([aria-invalid='true']),
+:root[data-increase-contrast='true'] .pa-field--group:not([data-invalid='true']) {
+  box-shadow: inset 0 0 0 1px var(--pa-field-rim-ic, currentColor);
+}
 .pa-field--group {
   display: inline-flex;
   align-items: center;

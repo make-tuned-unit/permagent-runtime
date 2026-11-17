@@ -77,3 +77,23 @@ it('keeps every state in the stylesheet, on tokens', () => {
   }
   expect(css).toMatch(/\.pa-field,\s*\.pa-field--group\s*{[^}]*border-radius:\s*var\(--pa-shape-field/);
 });
+
+it('wires label, description and error to the control (R1-M3)', () => {
+  act(() => { root.render(<TextField label="Name" description="As on your card" error="Required" />); });
+  const input = q<HTMLInputElement>('input');
+  const label = q<HTMLLabelElement>('label');
+  expect(label.htmlFor).toBe(input.id);
+  expect(input.getAttribute('aria-invalid')).toBe('true');
+  const describedBy = input.getAttribute('aria-describedby')!.split(' ');
+  expect(describedBy).toHaveLength(2);
+  for (const id of describedBy) expect(document.getElementById(id)).not.toBeNull();
+  // The error is text with a glyph, not only a red rim.
+  expect(document.getElementById(describedBy[1])!.textContent).toContain('Required');
+  expect(document.getElementById(describedBy[1])!.querySelector('svg')).not.toBeNull();
+});
+
+it('keeps the invalid rim through hover, and strengthens the rim under Increase Contrast', () => {
+  const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+  expect(css).toContain(".pa-field:hover:not(:disabled):not(:focus):not([aria-invalid='true'])");
+  expect(css).toMatch(/:root\[data-increase-contrast='true'\] \.pa-field:not\(\[aria-invalid='true'\]\)/);
+});
