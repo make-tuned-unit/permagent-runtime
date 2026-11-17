@@ -85,6 +85,20 @@ pub const RESTART_REASON: &str = "the app restarted while the independent review
 pub const STALLED_REASON: &str = "the independent review stopped reporting progress; nothing \
      was landed. Approve again to run a new review.";
 
+/// `outcome` of a landing that stopped after its commit reached trunk.
+pub const OUTCOME_RECOVERY_REQUIRED: &str = "recovery_required";
+
+/// Why such a job failed. Nothing is answered; a fresh review decides.
+pub const RECOVERY_REQUIRED_REASON: &str = "the reviewed commit is already on trunk but the app \
+     stopped before recording it; Approve again to re-check and finish";
+
+/// Appended to a non-approving review of a commit already on trunk.
+pub const ON_TRUNK_UNREVIEWED: &str = "this commit is already on trunk from an interrupted \
+     landing, but it is not recorded as reviewed";
+
+/// Refusal when the last answered review of this commit asked for changes.
+pub const CHANGES_REQUESTED: &str = "the reviewer asked for changes; send the work back";
+
 /// Refusal when the candidate can no longer fast-forward trunk.
 pub const TRUNK_MOVED: &str = "trunk has moved since this work was done; send it back to rebase";
 
@@ -202,6 +216,15 @@ fn cancel_running(job_id: &str) -> bool {
     }
 }
 
+/// Aborts a background task when dropped (a panic included).
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Drops a job's registration when its runner ends.
 struct RunningRegistration(String);
 
@@ -247,6 +270,27 @@ pub(crate) async fn apply_schema(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
     )
     .execute(pool)
     .await?;
+    // Columns added after the table's first version, for an existing table.
+    let columns: Vec<String> = sqlx::query("PRAGMA table_info(native_owner_review_jobs)")
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .filter_map(|row| row.try_get::<String, _>("name").ok())
+        .collect();
+    for (name, sql) in [
+        (
+            "landing_started_at",
+            "ALTER TABLE native_owner_review_jobs ADD COLUMN landing_started_at TEXT",
+        ),
+        (
+            "approved_by",
+            "ALTER TABLE native_owner_review_jobs ADD COLUMN approved_by TEXT",
+        ),
+    ] {
+        if !columns.iter().any(|column| column == name) {
+            sqlx::query(sql).execute(pool).await?;
+        }
+    }
     sqlx::query(
         "CREATE UNIQUE INDEX IF NOT EXISTS native_owner_review_one_active
          ON native_owner_review_jobs(goal_id) WHERE state IN ('pending','running')",
@@ -701,8 +745,25 @@ pub async fn request(
         ));
     }
     let root = lineage.canonical_root.to_string_lossy().into_owned();
-    if !root_relation(&root, &lineage.candidate.head, true).await {
+    // A head already on trunk (equal to or behind root HEAD) is reviewable
+    // only after an interrupted landing of exactly this head; otherwise the
+    // candidate must still fast-forward trunk.
+    let on_trunk = root_relation(&root, &lineage.candidate.head, false).await;
+    let allowed = if on_trunk {
+        recovery_pending(pool, &goal_id, &lineage.candidate.head).await?
+    } else {
+        root_relation(&root, &lineage.candidate.head, true).await
+    };
+    if !allowed {
         let reason = TRUNK_MOVED.to_string();
+        return Ok(refuse_on_card(pool, &goal_id, decision_id, reason).await);
+    }
+    if last_answered_review(pool, &goal_id, &lineage.candidate.head)
+        .await?
+        .as_deref()
+        == Some(STATE_NOT_APPROVED)
+    {
+        let reason = CHANGES_REQUESTED.to_string();
         return Ok(refuse_on_card(pool, &goal_id, decision_id, reason).await);
     }
     if finished_reviews_of(pool, &goal_id, &lineage.candidate.head).await?
@@ -750,6 +811,39 @@ pub async fn request(
         .ok_or_else(|| "the review job vanished after it was created".to_string())?;
     emit_changed(&job, STATE_PENDING);
     Ok(RequestOutcome::Started(job))
+}
+
+/// Whether an earlier landing of exactly this head stopped after reaching
+/// trunk (`recovery_required`), so a fresh review may finish it.
+async fn recovery_pending(pool: &Pool<Sqlite>, goal_id: &str, head: &str) -> Result<bool, String> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM native_owner_review_jobs
+         WHERE goal_id = ? AND candidate_head = ? AND outcome = 'recovery_required'",
+    )
+    .bind(goal_id)
+    .bind(head)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(count > 0)
+}
+
+/// The state of the last review of this head a reviewer answered.
+async fn last_answered_review(
+    pool: &Pool<Sqlite>,
+    goal_id: &str,
+    head: &str,
+) -> Result<Option<String>, String> {
+    sqlx::query_scalar(
+        "SELECT state FROM native_owner_review_jobs
+         WHERE goal_id = ? AND candidate_head = ? AND state IN ('not_approved', 'uncertain')
+         ORDER BY finished_at DESC, job_id DESC LIMIT 1",
+    )
+    .bind(goal_id)
+    .bind(head)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// The frozen contract's digest, pinned by the job.
@@ -1041,11 +1135,15 @@ pub async fn run_job(pool: &Pool<Sqlite>, job_id: &str) -> Result<(), String> {
         .await;
     }
     let Some(binding) = run.approved.as_ref() else {
-        let reason = if run.reason.is_empty() {
+        let mut reason = if run.reason.is_empty() {
             "the reviewer did not approve".to_string()
         } else {
             run.reason.clone()
         };
+        let root = lineage.canonical_root.to_string_lossy().into_owned();
+        if root_relation(&root, &job.candidate_head, false).await {
+            reason = format!("{reason}; {ON_TRUNK_UNREVIEWED}");
+        }
         return finish(
             pool,
             &job,
@@ -1135,9 +1233,10 @@ async fn land(
             }
         })
     };
+    let _beating = AbortOnDrop(beating);
     let landed =
         crate::decisions_effects::land_owner_reviewed_candidate(pool, &claim, binding).await;
-    beating.abort();
+    drop(_beating);
     match landed {
         Ok(_) => {
             // The landing transaction already moved the job to `approved`.
@@ -1279,13 +1378,11 @@ pub async fn cancel_active(
 /// A job that stopped after it began landing an APPROVE (`landing_started_at`).
 /// If the approved head is not on trunk, nothing landed: `false`, and the
 /// job is interrupted as usual. If it IS on trunk (a crash between the
-/// fast-forward and the commit), the bookkeeping is completed without a new
-/// review only when the approval this job recorded is still exactly valid:
-/// the pinned lineage resolves unchanged and its contributor evidence is
-/// Known, so the native binding re-derives from the same durable evidence
-/// and the landing transaction (answer, Review → Complete, audit) commits
-/// as `AlreadyLanded`. Otherwise the job fails with "recovery required" and
-/// nothing is spent. `true` when the job was settled here.
+/// fast-forward and the commit), the job fails `recovery_required` and
+/// nothing is answered or completed: stored rows are never landing
+/// authority. The owner's next Approve runs a fresh review of that same
+/// head, and only a real APPROVE finishes it (as `AlreadyLanded`). `true`
+/// when the job was settled here.
 async fn recover_landing(pool: &Pool<Sqlite>, job: &OwnerReviewJob) -> Result<bool, String> {
     let root: Option<String> =
         sqlx::query_scalar("SELECT canonical_root FROM goal_execution_bindings WHERE goal_id = ?")
@@ -1301,57 +1398,19 @@ async fn recover_landing(pool: &Pool<Sqlite>, job: &OwnerReviewJob) -> Result<bo
     if !on_trunk {
         return Ok(false);
     }
-    let recovered = match (pinned_lineage(pool, job).await, job.approved_by.as_deref()) {
-        (Ok(lineage), Some(approved_by)) => match rebuild_binding(pool, lineage).await {
-            Some(binding) => crate::decisions_effects::land_owner_reviewed_candidate(
-                pool,
-                &landing_claim(job, approved_by),
-                &binding,
-            )
-            .await
-            .map_err(|e| e.to_string()),
-            None => Err("its contributor evidence no longer verifies".to_string()),
-        },
-        (Err(reason), _) => Err(reason),
-        (_, None) => Err("no approving reviewer was recorded".to_string()),
-    };
-    match recovered {
-        Ok(_) => emit_changed(job, STATE_APPROVED),
-        Err(why) => {
-            let reason = format!(
-                "the reviewed commit is on trunk, but the app stopped before recording the \
-                 approval and it could not be re-verified ({why}); recovery required"
-            );
-            finish(pool, job, STATE_FAILED, "recovery_required", &reason, &[], None).await?;
-        }
-    }
+    // Stored rows are never landing authority (an agent could forge them):
+    // the owner approves again, and a fresh review decides.
+    finish(
+        pool,
+        job,
+        STATE_FAILED,
+        OUTCOME_RECOVERY_REQUIRED,
+        RECOVERY_REQUIRED_REASON,
+        &[],
+        None,
+    )
+    .await?;
     Ok(true)
-}
-
-/// The native binding re-derived from durable evidence, for recovery only.
-async fn rebuild_binding(
-    pool: &Pool<Sqlite>,
-    lineage: goal_candidates::CandidateLineage,
-) -> Option<goal_candidates::NativeReviewBinding> {
-    let ContributorEvidence::Known {
-        families,
-        invocation_ids,
-        ..
-    } = goal_candidates::contributor_evidence(pool, &lineage)
-        .await
-        .ok()?
-    else {
-        return None;
-    };
-    let expected = goal_candidates::revalidate_candidate(pool, &lineage)
-        .await
-        .ok()?;
-    Some(goal_candidates::NativeReviewBinding {
-        lineage,
-        families,
-        invocation_ids,
-        expected,
-    })
 }
 
 /// Boot and maintenance sweep: a pending or running job created or run by
@@ -1359,7 +1418,10 @@ async fn rebuild_binding(
 /// automatically; the decision is still open, so the owner may approve again.
 pub async fn recover(pool: &Pool<Sqlite>) -> Result<u64, String> {
     let rows = sqlx::query(
-        "SELECT job_id, boot_id FROM native_owner_review_jobs
+        "SELECT job_id, boot_id,
+             CAST((julianday('now') - julianday(COALESCE(heartbeat_at, created_at))) * 86400
+                  AS INTEGER) AS silent_secs
+         FROM native_owner_review_jobs
          WHERE state IN ('pending', 'running')
            AND (boot_id <> ? OR COALESCE(heartbeat_at, created_at)
                 < strftime('%Y-%m-%dT%H:%M:%fZ','now','-90 seconds'))",
@@ -1372,6 +1434,12 @@ pub async fn recover(pool: &Pool<Sqlite>) -> Result<u64, String> {
     for row in rows {
         let job_id: String = row.get("job_id");
         let job_boot: String = row.get("boot_id");
+        let silent_secs: i64 = row.try_get("silent_secs").unwrap_or(i64::MAX);
+        // A runner registered in this process that went quiet only briefly
+        // (e.g. waiting on the database) is alive, not stalled.
+        if job_boot == boot_id() && running_controls(&job_id).is_some() && silent_secs < 600 {
+            continue;
+        }
         if let Some(job) = load_job(pool, &job_id).await? {
             if job.landing_started_at.is_some() && recover_landing(pool, &job).await? {
                 interrupted += 1;

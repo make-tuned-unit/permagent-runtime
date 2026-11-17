@@ -247,7 +247,7 @@ async fn start_owner_review(
     use permagent::native_owner_review::{self as owner_review, RequestOutcome};
     let status = permagent::decisions_effects::approve_review_verification_status(pool, goal_id)
         .await
-        .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
+        .map_err(|e| internal(e.to_string()))?;
     if status != "pass" {
         return Ok(refused_answer(
             pending.clone(),
@@ -452,12 +452,13 @@ pub(crate) async fn apply_jesse_answer(
                         &pool, goal_id,
                     )
                     .await
-                    .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
+                    .map_err(|e| internal(e.to_string()))?;
                     if status != "pass" {
-                        return Err((
-                            StatusCode::CONFLICT,
+                        return Ok(refused_answer(
+                            pending.clone(),
                             format!(
-                                "verification is {status}; the goal remains in Review and the approval is still open"
+                                "verification is {status}; the goal remains in Review and the \
+                                 approval is still open"
                             ),
                         ));
                     }

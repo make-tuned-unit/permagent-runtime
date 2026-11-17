@@ -24267,6 +24267,7 @@ async fn independent_review_before_auto_land(
                             verification.as_ref(),
                             &diff,
                             auto_land_allowed,
+                            false,
                         );
                     // Lane R68a: wall-clock time actually spent across every
                     // reviewer call this review makes (first reviewer's
@@ -41482,6 +41483,7 @@ fn goal_review_second_opinions(
     verification: Option<&GoalReviewVerification>,
     diff: &str,
     lands_on_approval: bool,
+    per_job: bool,
 ) -> (DiscriminationEvidence, Option<String>, Option<String>) {
     let evidence = with_issue_evidence(
         discrimination_evidence(verification, diff),
@@ -41490,7 +41492,9 @@ fn goal_review_second_opinions(
         super::developer::issue_observable::issue_reproducer_for(&card.id),
     );
     let enabled = crate::cost_router::review_gate::weak_evidence_second_opinion_enabled();
-    let used = headless_recovery_tried(&card.metadata_json, RECOVERY_WEAK_EVIDENCE_SECOND_OPINION);
+    // Headless: once per goal. The owner's review (`per_job`): every job asks.
+    let used = !per_job
+        && headless_recovery_tried(&card.metadata_json, RECOVERY_WEAK_EVIDENCE_SECOND_OPINION);
     let weak = weak_evidence_second_opinion_note(
         &evidence,
         lands_on_approval,
@@ -42896,10 +42900,21 @@ fn owner_review_outcome(run: &GoalReviewRun) -> &'static str {
 /// not run; the owner's landing is withheld instead: only an approving
 /// second opinion lets it land.
 fn second_opinion_withheld(run: &GoalReviewRun) -> bool {
-    run.extras.contains_key("second_opinion_escalation")
-        && !run
-            .extras
-            .contains_key(crate::cost_router::review_gate::SECOND_OPINION_KEY)
+    use crate::cost_router::review_gate::{SECOND_OPINION_KEY, SECOND_OPINION_SKIPPED_KEY};
+    if run.extras.contains_key(SECOND_OPINION_KEY) {
+        return false;
+    }
+    if run.extras.contains_key("second_opinion_escalation") {
+        return true;
+    }
+    // A second opinion was called for and skipped: only "the approver is
+    // already the top servable rung" lets the approval stand.
+    !matches!(
+        run.extras
+            .get(SECOND_OPINION_SKIPPED_KEY)
+            .and_then(serde_json::Value::as_str),
+        None | Some("reviewer_at_raised_tier")
+    )
 }
 
 /// What `finish_goal_review_ladder` says when no review could be obtained.
@@ -42957,7 +42972,7 @@ pub(crate) async fn review_native_candidate_for_owner(
         _ => String::new(),
     };
     let (_, weak_evidence_note, ebc_note) =
-        goal_review_second_opinions(&card, verification.as_ref(), &shown, true);
+        goal_review_second_opinions(&card, verification.as_ref(), &shown, true, true);
     let kind = GoalReviewKind::Verified { verification };
     let review_started = std::time::Instant::now();
     let run = review_goal_diff_with_cross_family_reviewer(
@@ -60393,10 +60408,11 @@ mod tests {
     }
 
     /// Fault injection: the fast-forward reached trunk, then the process died
-    /// before the landing transaction committed. Recovery completes the
-    /// bookkeeping from the recorded approval without a new review.
+    /// before the landing transaction committed. Stored rows are not landing
+    /// authority: the job needs recovery, nothing is answered, and only a
+    /// fresh review's APPROVE of the same head finishes it (AlreadyLanded).
     #[tokio::test]
-    async fn owner_review_recovers_a_landing_interrupted_after_the_fast_forward() {
+    async fn owner_review_a_landing_interrupted_after_the_fast_forward_needs_a_fresh_review() {
         let f = owner_review_fixture("owner-crash-landed").await;
         let job = f.start().await;
         owner_review_mark_landing(&f, &job.job_id).await;
@@ -60406,10 +60422,40 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(job.state, crate::native_owner_review::STATE_APPROVED);
+        assert_eq!(job.state, crate::native_owner_review::STATE_FAILED);
+        assert_eq!(
+            job.reason.as_deref(),
+            Some(crate::native_owner_review::RECOVERY_REQUIRED_REASON)
+        );
+        assert_eq!(f.goal_state().await, "review");
+        assert_eq!(f.decision_status().await, "open");
+        // The owner approves again: a fresh review of the same head decides.
+        let again = f.start().await;
+        assert_eq!(again.candidate_head, f.head);
+        let stub = owner_review_stub(&f.pool, &f.goal, "approved", "");
+        let again = f.run(&again, stub).await;
+        assert_eq!(again.state, crate::native_owner_review::STATE_APPROVED);
         assert_eq!(f.trunk(), f.head);
         assert_eq!(f.goal_state().await, "complete");
-        assert_eq!(f.decision_status().await, "answered");
+    }
+
+    /// The last answered review of this commit asked for changes: no
+    /// re-review (no reviewer shopping), refused at no cost.
+    #[tokio::test]
+    async fn owner_review_after_request_changes_refuses_a_re_review() {
+        let f = owner_review_fixture("owner-changes").await;
+        let job = f.start().await;
+        let stub = owner_review_stub(&f.pool, &f.goal, "request_changes", "fix the edge case");
+        assert_eq!(f.run(&job, stub).await.state, "not_approved");
+        let refused = crate::native_owner_review::request(&f.pool, &f.decision, "master", None)
+            .await
+            .unwrap();
+        match refused {
+            crate::native_owner_review::RequestOutcome::Refused(reason) => {
+                assert_eq!(reason, crate::native_owner_review::CHANGES_REQUESTED)
+            }
+            other => panic!("a re-review after REQUEST_CHANGES must be refused: {other:?}"),
+        }
     }
 
     /// Fault injection: the process died after `landing_started_at` but
@@ -60508,8 +60554,8 @@ mod tests {
         let old_controls = crate::native_owner_review::register_running(&old.job_id, limit);
         sqlx::query(
             "UPDATE native_owner_review_jobs SET state = 'running',
-                 started_at = strftime('%Y-%m-%dT%H:%M:%fZ','now','-10 minutes'),
-                 heartbeat_at = strftime('%Y-%m-%dT%H:%M:%fZ','now','-10 minutes')
+                 started_at = strftime('%Y-%m-%dT%H:%M:%fZ','now','-20 minutes'),
+                 heartbeat_at = strftime('%Y-%m-%dT%H:%M:%fZ','now','-20 minutes')
              WHERE job_id = ?",
         )
         .bind(&old.job_id)
@@ -93590,6 +93636,36 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
                 assert_ne!(owner_review_outcome(&run), "approved");
             }
         }
+    }
+
+    /// Option A: a skipped second opinion withholds the owner's landing for
+    /// every reason but "the approver is already the top servable rung".
+    #[test]
+    fn owner_review_a_skipped_second_opinion_withholds_unless_at_the_top_rung() {
+        use crate::cost_router::review_gate::{SECOND_OPINION_KEY, SECOND_OPINION_SKIPPED_KEY};
+        let approved = || {
+            GoalReviewRun::single(ReviewerGateOutcome::Approved {
+                checked: "read it".to_string(),
+                reviewer_provider: "p".to_string(),
+                reviewer_model: "m".to_string(),
+            })
+        };
+        assert!(!second_opinion_withheld(&approved()), "no second opinion called for");
+        for (why, withheld) in [
+            ("reviewer_at_raised_tier", false),
+            ("no_review_budget", true),
+            ("no_send_back_allowance", true),
+            ("already_used", true),
+        ] {
+            let mut run = approved();
+            run.extras
+                .insert(SECOND_OPINION_SKIPPED_KEY.to_string(), serde_json::json!(why));
+            assert_eq!(second_opinion_withheld(&run), withheld, "{why}");
+        }
+        let mut run = approved();
+        run.extras
+            .insert(SECOND_OPINION_KEY.to_string(), serde_json::json!("big/1"));
+        assert!(!second_opinion_withheld(&run));
     }
 
     /// Option A: the outcome key for each way a review can end.

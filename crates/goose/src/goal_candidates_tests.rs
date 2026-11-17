@@ -436,6 +436,47 @@ async fn unknown_worker_family_and_legacy_coverage_name_their_reason() {
     }
 }
 
+/// A call marked dispatched whose hold was then released as proven unsent
+/// (agent.rs pre-stream error, complete_one, admission refusal) leaves the
+/// route started_possible and the hold released/not_sent. That is a
+/// consistent state: the family still counts, and review is not blocked.
+#[tokio::test]
+async fn a_marked_call_whose_hold_was_released_unsent_still_counts() {
+    let f = Fixture::new().await;
+    let (_, worker) = f.start("goal", "claim-1", "worker-1").await;
+    let binding = goal_attempts::worker_binding(&f.pool, "worker-1")
+        .await
+        .unwrap()
+        .unwrap();
+    crate::native_provider_calls::record(
+        &f.pool,
+        "released-call",
+        &binding,
+        "openai",
+        "gpt-5.4-mini",
+    )
+    .await
+    .unwrap();
+    crate::native_provider_calls::mark_dispatch_possible(&f.pool, "released-call", &binding)
+        .await
+        .unwrap();
+    commit(&worker, "edit.txt");
+    f.seal("goal", "claim-1", "worker-1", TerminalState::Failed)
+        .await;
+    sqlx::query("INSERT INTO cost_reservations VALUES('worker-1',?,'openai','gpt-5.4-mini','released','not_sent','released-call')")
+        .bind(&binding.attempt_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let lineage = verified(resolve_candidate(&f.pool, "goal").await.unwrap());
+    match contributor_evidence(&f.pool, &lineage).await.unwrap() {
+        ContributorEvidence::Known { families, .. } => {
+            assert_eq!(families, std::collections::BTreeSet::from(["openai".to_string()]))
+        }
+        other => panic!("a released, marked call must not block review: {other:?}"),
+    }
+}
+
 /// A crashed call (recorded, never marked) of a TERMINAL v2 attempt proves
 /// it never left, so it does not make the candidate unreviewable: the
 /// marked call's family is the evidence. (A crash used to read as legacy.)

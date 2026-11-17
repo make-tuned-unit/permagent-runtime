@@ -878,6 +878,9 @@ async fn contributor_evidence_inner(
             if p!=&provider || m!=&model { bail!("Paid hold route/dispatch differs from native call authorization"); }
             // A route never marked left nothing to bill unless its hold says it may have.
             if native_dispatch=="not_sent" && dispatch!="started_possible" { continue; }
+            // Marked, then proven unsent and released: consistent. The route's
+            // family was already counted above (conservative: it may have left).
+            if native_dispatch=="started_possible" && state=="released" && dispatch=="not_sent" { continue; }
             if native_dispatch!=&dispatch { bail!("Paid hold route/dispatch differs from native call authorization"); }
             if state=="released" && dispatch=="not_sent" { continue; }
             if dispatch!="started_possible" || state=="released" { bail!("Paid editing invocation coverage is inconsistent"); }
