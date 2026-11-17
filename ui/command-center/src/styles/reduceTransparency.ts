@@ -23,7 +23,7 @@
  * render the app.
  */
 
-import { setNativeReduceTransparency } from './tokens';
+import { setNativeIncreaseContrast, setNativeReduceTransparency } from './tokens';
 
 let _started = false;
 
@@ -53,6 +53,19 @@ export function initReduceTransparencyBridge(): void {
       }),
     )
     .catch(() => { /* no event bus — the startup read above still applies */ });
+
+  // Increase Contrast (A9). The web half of the same pattern, ready for the
+  // native half (an `increase_contrast` command and an
+  // `accessibility-increase-contrast` event in accessibility.rs — proposed,
+  // not in this branch). Until then no such event arrives, and
+  // `prefers-contrast: more` is the only source.
+  import('@tauri-apps/api/event')
+    .then(({ listen }) =>
+      listen<boolean>('accessibility-increase-contrast', e => {
+        setNativeIncreaseContrast(Boolean(e.payload));
+      }),
+    )
+    .catch(() => { /* no event bus */ });
 }
 
 /** Test seam: forget that the bridge was started. */

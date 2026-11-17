@@ -189,6 +189,16 @@ select:focus-visible {
    outranks any selector. The primitives no longer write one; the remaining
    sites are listed for the surface passes (bypassBudget `inlineOutlineNone`). */
 
+/* Increase Contrast (A9; spec §1.1 "a contrasting border", §6.5). The
+   colours themselves already arrive in their high-contrast form from
+   tokens.ts (solid focus ring, stronger hairlines and secondary text); this
+   adds the border every non-prominent control is owed. Keyed on the
+   attribute tokens.ts mirrors from `prefers-contrast: more` and the native
+   setting, so both sources reach it. */
+:root[data-increase-contrast='true'] .pa-btn:not(.pa-btn--primary):not(:disabled) {
+  border-color: currentColor;
+}
+
 /* Honor the OS reduced-motion preference app-wide. The in-app `reduceMotion`
    toggle is threaded per-surface, but the OS signal was never read — this is
    the safety net so animations calm down for users who asked the system to.

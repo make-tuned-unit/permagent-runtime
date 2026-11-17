@@ -988,13 +988,23 @@ function _ambient(light: boolean, tier: 'control' | 'bar' | 'panel'): string[] {
  * under that setting the distinction between tiers was a distinction in
  * translucency, and it goes.
  */
-function _glass(surface: string, light: boolean): ThemeGlass {
+/**
+ * Increase Contrast (spec §1.1: "makes elements predominantly black or white
+ * and highlights them with a contrasting border"; §6.1 values, (D)): the tint
+ * rises to near-opaque and the soft specular rim becomes a 1px solid border.
+ */
+const GLASS_TIERS_IC = { control: 0.92, bar: 0.95, panel: 0.96, glassHi: 0.97 } as const;
+function _rimIC(light: boolean): string[] {
+  return [light ? 'inset 0 0 0 1px rgba(30,37,48,0.55)' : 'inset 0 0 0 1px rgba(255,255,255,0.60)'];
+}
+
+function _glass(surface: string, light: boolean, ic = false): ThemeGlass {
   const tier = (key: keyof typeof GLASS_TIERS, depth: 'control' | 'bar' | 'panel'): GlassSurface => {
     const t = GLASS_TIERS[key];
     return {
-      background: _rgba(surface, light ? t.light : t.dark),
+      background: _rgba(surface, ic ? GLASS_TIERS_IC[key] : light ? t.light : t.dark),
       backdropFilter: `blur(${t.blur}px) saturate(${t.saturate}%)`,
-      boxShadow: [..._rim(light), ..._ambient(light, depth)].join(', '),
+      boxShadow: [...(ic ? _rimIC(light) : _rim(light)), ..._ambient(light, depth)].join(', '),
       opaque: surface,
     };
   };
@@ -1019,7 +1029,16 @@ export const THEME_GLASS: Record<ThemeId, ThemeGlass> = {
   silver: _glass(SILVER_COLORS.surface, true),
 };
 
-export function getThemedGlass(): ThemeGlass { return THEME_GLASS[_activeTheme]; }
+/** The glass tiers under Increase Contrast, derived the same way. */
+export const THEME_GLASS_IC: Record<ThemeId, ThemeGlass> = {
+  dark: _glass(DARK_COLORS.surface, false, true),
+  aurora: _glass(AURORA_COLORS.surface, false, true),
+  silver: _glass(SILVER_COLORS.surface, true, true),
+};
+
+export function getThemedGlass(): ThemeGlass {
+  return (getIncreaseContrast() ? THEME_GLASS_IC : THEME_GLASS)[_activeTheme];
+}
 
 /** The one edge of a docked glass surface that meets another surface. */
 export type GlassSeam = 'right' | 'bottom';
@@ -1126,7 +1145,32 @@ const THEME_COLORS: Record<ThemeId, ThemeColors> = {
   silver: SILVER_COLORS,
 };
 
-export function getThemedColors(): ThemeColors { return THEME_COLORS[_activeTheme]; }
+/**
+ * Each theme under Increase Contrast (step A9; spec §1.1, §6.1). Secondary and
+ * dim text move most of the way to primary, hairlines become real borders,
+ * and the focus ring goes solid. Derived from the base theme so a retuned
+ * theme carries its high-contrast twin with it.
+ */
+function _increaseContrast(c: ThemeColors, light: boolean): ThemeColors {
+  return {
+    ...c,
+    textMuted: light ? '#374151' : '#B9BFCA',
+    textDim: c.textMuted,
+    border: light ? 'rgba(30,37,48,0.45)' : 'rgba(255,255,255,0.40)',
+    borderHi: light ? 'rgba(0,100,128,0.75)' : 'rgba(0,213,255,0.60)',
+    accentText: light ? '#006480' : c.accentText,
+    focusRing: light ? '#006480' : c.cyan,
+  };
+}
+const THEME_COLORS_IC: Record<ThemeId, ThemeColors> = {
+  dark: _increaseContrast(DARK_COLORS, false),
+  aurora: _increaseContrast(AURORA_COLORS, false),
+  silver: _increaseContrast(SILVER_COLORS, true),
+};
+
+export function getThemedColors(): ThemeColors {
+  return (getIncreaseContrast() ? THEME_COLORS_IC : THEME_COLORS)[_activeTheme];
+}
 
 // ── Reactive appearance prefs ────────────────────────────────────────
 // Persisted to localStorage, reactive via listener set.
@@ -1260,7 +1304,7 @@ export function cssScaleVars(): Record<string, string> {
 // (border, glow) are stored as full rgba values and don't support further alpha.
 function _syncCssVars() {
   if (typeof document === 'undefined') return;
-  const c = THEME_COLORS[_activeTheme];
+  const c = getThemedColors();
   const root = document.documentElement.style;
   // Channel triplets (support Tailwind /NN alpha modifiers)
   root.setProperty('--tw-dark-bg', _hex(c.bg));
@@ -1296,6 +1340,13 @@ function _syncCssVars() {
   // The non-colour scales (A1). Theme-independent today, but written on every
   // sync so a scale that later varies with a preference needs no new wiring.
   for (const [name, value] of Object.entries(cssScaleVars())) root.setProperty(name, value);
+  // The accessibility state, as attributes stylesheets can key on (A9). CSS
+  // cannot see Reduce Transparency at all in WebKit, and Increase Contrast
+  // may arrive natively, so both are mirrored here from the one place that
+  // knows. `'true'`/`'false'`, like useTheme's `data-reduce-motion`.
+  const ds = document.documentElement.dataset;
+  ds.reduceTransparency = getReduceTransparency() ? 'true' : 'false';
+  ds.increaseContrast = getIncreaseContrast() ? 'true' : 'false';
   // Glass tiers for stylesheets (A5): `--pa-glass-<tier>-{bg,filter,shadow}`,
   // already collapsed to the flat surface with no filter under Reduce
   // Transparency — a CSS file cannot call getReduceTransparency().
@@ -1384,6 +1435,38 @@ export function getReduceTransparency(): boolean {
   return _nativeReduceTransparency;
 }
 export function setReduceTransparency(v: boolean) { _set('permagent-reduce-transparency', String(v)); }
+
+// Increase contrast (step A9)
+//
+// Two sources, either one turns it on: `prefers-contrast: more` (WebKit has
+// it since 14.1 — whether it fires inside WKWebView when the macOS setting is
+// on is unverified, spec §8 item 11) and the native
+// `NSWorkspace.accessibilityDisplayShouldIncreaseContrast`, pushed in through
+// `setNativeIncreaseContrast` by the same bridge as Reduce Transparency once
+// the Rust side reads it (proposed; not in this branch). No in-app override:
+// unlike motion and transparency there is no Settings toggle for it yet.
+let _nativeIncreaseContrast = false;
+
+/** Called by the native bridge. Notifies theme listeners so colours re-derive. */
+export function setNativeIncreaseContrast(v: boolean) {
+  if (_nativeIncreaseContrast === v) return;
+  _nativeIncreaseContrast = v;
+  _notify();
+}
+
+function _prefersMoreContrast(): boolean {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-contrast: more)').matches;
+}
+
+export function getIncreaseContrast(): boolean {
+  return _nativeIncreaseContrast || _prefersMoreContrast();
+}
+
+if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+  window.matchMedia('(prefers-contrast: more)').addEventListener?.('change', () => _notify());
+}
 
 export function onThemeChange(fn: () => void) { _listeners.add(fn); return () => { _listeners.delete(fn); }; }
 
