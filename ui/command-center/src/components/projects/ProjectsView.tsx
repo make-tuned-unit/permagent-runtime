@@ -1,7 +1,9 @@
 import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react';
-import { concentric, duration, ease, font, radius, space, textSize, alpha, z, transition } from '../../styles/tokens';
-import { Button } from '../common/Button';
+import { concentric, duration, ease, font, radius, space, textSize, z, transition } from '../../styles/tokens';
+import { Button, sizeVars } from '../common/Button';
 import { useGlass } from '../common/Glass';
+import { Menu, MenuItem } from '../common/Popover';
+import { SearchField, Select, TextField } from '../common/Field';
 import { useTheme } from '../../styles/useTheme';
 import { apiFetch } from '../../lib/api';
 import { insertRoadmapGoal } from '../../lib/roadmapClient';
@@ -321,15 +323,15 @@ projects, onOpenProject, onStatusChange }: {
         title="Projects"
         subtitle={`${filteredCount} of ${projects.length} projects`}
         actions={<div className="project-collection-controls">
-          <input type="search" aria-label="Search projects" placeholder="Search name, description, or tags" value={query}
-            onChange={e => setQuery(e.target.value)} />
+          <SearchField aria-label="Search projects" placeholder="Search name, description, or tags" value={query}
+            onChange={e => setQuery(e.target.value)} style={{ flex: 1, minWidth: 0 }} />
           <label className="project-collection-filter">
             <span>Status</span>
-            <select aria-label="Filter projects by status" value={statusFilter}
+            <Select aria-label="Filter projects by status" value={statusFilter}
               onChange={e => setStatusFilter(e.target.value as typeof statusFilter)}>
               <option value="all">All</option><option value="active">Active</option>
               <option value="paused">Paused</option><option value="archived">Archived</option>
-            </select>
+            </Select>
           </label>
         </div>}
       />
@@ -408,7 +410,8 @@ projects, onOpenProject, onStatusChange }: {
                   '--pa-btn-fg': colors.textMuted,
                   '--pa-btn-fg-hover': colors.text,
                   '--pa-btn-bg-hover': 'transparent',
-                  '--pa-btn-pad': '9px 14px',
+                  // The large control box (C4: was a '9px 14px' pad).
+                  ...sizeVars('large'),
                   width: '100%', gap: space.md, justifyContent: 'flex-start',
                   fontFamily: font.body,
                 } as CSSProperties}
@@ -550,7 +553,7 @@ function ProjectCard({
       ) : (
         <label className="project-collection-card-status">
           <span>Status</span>
-          <select aria-label={`Status for ${project.name}`} value={project.status}
+          <Select size="small" aria-label={`Status for ${project.name}`} value={project.status} style={{ minWidth: 115, fontWeight: 600 }}
             disabled={statusPending}
             aria-busy={statusPending || undefined}
             onChange={async e => {
@@ -563,7 +566,7 @@ function ProjectCard({
               }
             }}>
             <option value="active">Active</option><option value="paused">Paused</option><option value="archived">Archived</option>
-          </select>
+          </Select>
         </label>
       )}
     </div>
@@ -1016,7 +1019,9 @@ export function ProjectKanban({ project }: { project: Project }) {
               {/* Add card */}
               {addingCardCol === col.id ? (
                 <div style={{ marginTop: space.md, display: 'flex', flexDirection: 'column', gap: space.xs }}>
-                  <input
+                  {/* C4: the Field primitive (rim, hover rim, the global ring —
+                      its ring was suppressed inline). */}
+                  <TextField
                     ref={inputRef}
                     aria-label="New card title"
                     value={newCardTitle}
@@ -1029,42 +1034,36 @@ export function ProjectKanban({ project }: { project: Project }) {
                     style={{
                       // The draft card is a card: same corner as the ones above
                       // it, so it lands in the stack instead of beside it.
-                      padding: `${space.sm}px ${space.md}px`, borderRadius: CARD_RADIUS,
-                      background: colors.inputBg,
-                      border: `1px solid ${colors.border}`,
-                      color: colors.text, fontFamily: font.body, fontSize: textSize.caption,
-                      outline: 'none',
+                      borderRadius: CARD_RADIUS, fontFamily: font.body,
                     }}
                   />
                   <div style={{ display: 'flex', gap: space.xs }}>
                     <Button
                       colors={colors}
                       variant="ghostOn"
+                      size="medium"
                       onClick={() => handleAddCard(col.id)}
                       style={{
                         '--pa-btn-bg': colors.cyanSoft,
                         '--pa-btn-bg-hover': colors.cyanSoft,
                         '--pa-btn-border': colors.borderHi,
                         '--pa-btn-border-hover': colors.cyan,
-                        '--pa-btn-pad': `${space.xs}px 0`,
-                        '--pa-btn-radius': `${CARD_CHIP_RADIUS}px`,
                         '--pa-btn-weight': 600,
-                        flex: 1, fontSize: textSize.micro, fontFamily: font.body,
+                        flex: 1, fontFamily: font.body,
                       } as CSSProperties}
                     >
                       Add
                     </Button>
                     <Button
                       colors={colors}
+                      size="medium"
                       onClick={() => { setAddingCardCol(null); setNewCardTitle(''); }}
                       style={{
                         '--pa-btn-fg': colors.textMuted,
                         '--pa-btn-fg-hover': colors.text,
                         '--pa-btn-border': colors.border,
                         '--pa-btn-border-hover': colors.borderHi,
-                        '--pa-btn-pad': `${space.xs}px ${space.md}px`,
-                        '--pa-btn-radius': `${CARD_CHIP_RADIUS}px`,
-                        fontSize: textSize.micro, fontFamily: font.body,
+                        fontFamily: font.body,
                       } as CSSProperties}
                     >
                       Cancel
@@ -1180,8 +1179,9 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
   // The card's own menu is the one floating control ON a card, so it — and
   // nothing else in this component — wears the glass (D1/D2: one glass plane,
   // never glass on glass; the card underneath stays an opaque content fill).
-  const menuGlass = useGlass('glass');
   const [showMenu, setShowMenu] = useState(false);
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
+  const closeMenu = useCallback(() => setShowMenu(false), []);
   const [editingDue, setEditingDue] = useState(false);
   const isGoal = card.cardType === 'goal';
   const dueDate = typeof card.metadataJson?.dueDate === 'string' ? card.metadataJson.dueDate : null;
@@ -1261,10 +1261,10 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
       }}
       onMouseEnter={e => lift(e.currentTarget as HTMLElement)}
       onMouseLeave={e => { settle(e.currentTarget as HTMLElement); (e.currentTarget as HTMLElement).style.cursor = 'grab'; setShowMenu(false); }}
-      onFocus={e => {
-        lift(e.currentTarget as HTMLElement);
-        (e.currentTarget as HTMLElement).style.boxShadow = [hoverShadow, `0 0 0 2px ${colors.cyanGlow}`].join(', ');
-      }}
+      // Keyboard focus lifts the card like hover; the ring is the global
+      // focus ring (C4: the extra `0 0 0 2px cyanGlow` halo is gone — a neon
+      // glow, and a second ring beside the real one).
+      onFocus={e => lift(e.currentTarget as HTMLElement)}
       onBlur={e => settle(e.currentTarget as HTMLElement)}
     >
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: space.sm }}>
@@ -1281,6 +1281,7 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
             it is both hittable and identifiable before it is hovered. */}
         <Tooltip content="Card actions">
           <button
+            ref={menuTriggerRef}
             className="pa-btn"
             data-testid={`card-menu-${card.id}`}
             aria-label={`Card actions for ${card.title}`}
@@ -1315,9 +1316,11 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
         </div>
       )}
       {editingDue && onSetDueDate ? (
-        <input
+        <TextField
+          size="small"
           type="date"
           autoFocus
+          aria-label="Due date"
           defaultValue={dueDate ?? ''}
           onPointerDown={e => e.stopPropagation()}
           onClick={e => e.stopPropagation()}
@@ -1327,11 +1330,7 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
             if (e.key === 'Enter') { onSetDueDate((e.target as HTMLInputElement).value || null); setEditingDue(false); }
             if (e.key === 'Escape') setEditingDue(false);
           }}
-          style={{
-            marginTop: space.xs, fontSize: textSize.micro, padding: `${space.xxs}px ${space.xs}px`, width: '100%', boxSizing: 'border-box',
-            borderRadius: CARD_CHIP_RADIUS, border: `1px solid ${colors.border}`,
-            background: colors.surface, color: colors.text,
-          }}
+          style={{ marginTop: space.xs, width: '100%' }}
         />
       ) : dueDate ? (
         <Tooltip content={onSetDueDate ? 'Change the due date' : undefined}>
@@ -1368,98 +1367,31 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
           {card.cardType}
         </span>
       )}
-      {showMenu && (
-        <div
-          role="menu"
-          onPointerDown={e => e.stopPropagation()}
-          style={{
-            position: 'absolute', top: '100%', right: 0, marginTop: space.xxs, zIndex: 10,
-            // Menu chrome is the floating control layer — the one place on this
-            // board glass belongs. `useGlass` carries its own rim and hairline,
-            // so only the elevation step is added on top; it collapses to an
-            // opaque fill under Reduce Transparency (D14).
-            ...menuGlass,
-            border: `1px solid ${colors.border}`, borderRadius: radius.glass,
-            boxShadow: [menuGlass.boxShadow, colors.elevationOverlay].filter(Boolean).join(', '),
-            padding: space.xs, minWidth: 100,
-          }}>
-          {/* The menu rows keep their own elements: `role="menuitem"` is what
-              makes this a menu, and `Button` would flatten it. They take the
-              shared `.pa-btn` interaction rules instead. */}
+      {/* C4: the card menu is the Menu primitive — portalled panel glass at
+          z.popover (one material, the tier's own rim), shape.menu, the
+          snappy morph in and 150ms exit, ↑/↓/Home/End, Escape / outside
+          press to close and focus back to the trigger; rows are MenuItems
+          with the instant macOS highlight (destructive rows in dangerOnGlass
+          on dangerFill). It was an absolute glass box at zIndex 10 with a
+          second border and elevation over the tier's own, radius.glass, and
+          raw .pa-btn rows. The wrapper keeps a press inside the portalled
+          menu from reaching the card's drag handler (React bubbles portal
+          events through it). */}
+      <span onPointerDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}>
+        <Menu open={showMenu} onClose={closeMenu} anchorRef={menuTriggerRef} placement="bottom-end"
+          label={`Card actions for ${card.title}`} minWidth={140}>
           {onCancel && (
-            <button
-              className="pa-btn"
-              role="menuitem"
-              onClick={(e) => { e.stopPropagation(); setShowMenu(false); onCancel(); }}
-              style={{
-                '--pa-btn-fg': colors.warning,
-                '--pa-btn-bg-hover': alpha(colors.warning, 0.102),
-                '--pa-btn-bg-active': alpha(colors.warning, 0.18),
-                '--pa-btn-pad': `${space.sm}px ${space.md}px`,
-                '--pa-btn-radius': `${concentric(radius.glass, space.xs)}px`,
-                width: '100%', justifyContent: 'flex-start', textAlign: 'left',
-                fontSize: textSize.micro, fontFamily: font.body,
-              } as CSSProperties}
-            >
-              Cancel goal
-            </button>
+            <MenuItem destructive onSelect={onCancel}>Cancel goal</MenuItem>
           )}
           {onSetDueDate && (
-            <button
-              className="pa-btn"
-              role="menuitem"
-              onClick={(e) => { e.stopPropagation(); setShowMenu(false); setEditingDue(true); }}
-              style={{
-                '--pa-btn-fg': colors.textMuted,
-                '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-bg-hover': colors.borderHi,
-                '--pa-btn-bg-active': colors.cyanSoft,
-                '--pa-btn-pad': `${space.sm}px ${space.md}px`,
-                '--pa-btn-radius': `${concentric(radius.glass, space.xs)}px`,
-                width: '100%', justifyContent: 'flex-start', textAlign: 'left',
-                fontSize: textSize.micro, fontFamily: font.body,
-              } as CSSProperties}
-            >
-              {dueDate ? 'Change due date' : 'Set due date'}
-            </button>
+            <MenuItem onSelect={() => setEditingDue(true)}>{dueDate ? 'Change due date' : 'Set due date'}</MenuItem>
           )}
           {onSetDueDate && dueDate && (
-            <button
-              className="pa-btn"
-              role="menuitem"
-              onClick={(e) => { e.stopPropagation(); setShowMenu(false); onSetDueDate(null); }}
-              style={{
-                '--pa-btn-fg': colors.textMuted,
-                '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-bg-hover': colors.borderHi,
-                '--pa-btn-bg-active': colors.cyanSoft,
-                '--pa-btn-pad': `${space.sm}px ${space.md}px`,
-                '--pa-btn-radius': `${concentric(radius.glass, space.xs)}px`,
-                width: '100%', justifyContent: 'flex-start', textAlign: 'left',
-                fontSize: textSize.micro, fontFamily: font.body,
-              } as CSSProperties}
-            >
-              Clear due date
-            </button>
+            <MenuItem onSelect={() => onSetDueDate(null)}>Clear due date</MenuItem>
           )}
-          <button
-            className="pa-btn"
-            role="menuitem"
-            onClick={(e) => { e.stopPropagation(); setShowMenu(false); onDelete(); }}
-            style={{
-              '--pa-btn-fg': colors.danger,
-              '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
-              '--pa-btn-bg-active': alpha(colors.danger, 0.18),
-              '--pa-btn-pad': `${space.sm}px ${space.md}px`,
-              '--pa-btn-radius': `${concentric(radius.glass, space.xs)}px`,
-              width: '100%', justifyContent: 'flex-start', textAlign: 'left',
-              fontSize: textSize.micro, fontFamily: font.body,
-            } as CSSProperties}
-          >
-            Delete card
-          </button>
-        </div>
-      )}
+          <MenuItem destructive onSelect={onDelete}>Delete card</MenuItem>
+        </Menu>
+      </span>
     </div>
   );
 }
