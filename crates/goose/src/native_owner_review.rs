@@ -56,8 +56,9 @@ pub const STATE_INTERRUPTED: &str = "interrupted";
 /// `outcome` of a job the owner's Reject cancelled.
 pub const OUTCOME_OWNER_REJECTED: &str = "owner_rejected";
 
-/// Reviews (finished jobs of any outcome) one candidate head may get. After
-/// the third, the card says to send the work back instead.
+/// Reviews one candidate head may get (not_approved, uncertain or failed;
+/// interrupted and cancelled jobs do not count). After the third, the card
+/// says to send the work back instead.
 pub const MAX_REVIEWS_PER_CANDIDATE: i64 = 3;
 
 /// Card-note source for every reason this module records.
@@ -282,7 +283,9 @@ pub async fn latest_job_for_decision(
     Ok(row.as_ref().map(job_from_row))
 }
 
-/// Finished reviews (any outcome) of one candidate head.
+/// Reviews of one candidate head that ran to an outcome without landing.
+/// An interrupted or cancelled job, or one whose candidate had already
+/// changed, is not counted: a restart never locks a commit out.
 async fn finished_reviews_of(
     pool: &Pool<Sqlite>,
     goal_id: &str,
@@ -290,7 +293,8 @@ async fn finished_reviews_of(
 ) -> Result<i64, String> {
     sqlx::query_scalar(
         "SELECT COUNT(*) FROM native_owner_review_jobs
-         WHERE goal_id = ? AND candidate_head = ? AND state NOT IN ('pending','running')",
+         WHERE goal_id = ? AND candidate_head = ? AND state IN ('not_approved','uncertain','failed')
+           AND COALESCE(outcome, '') <> 'candidate_changed'",
     )
     .bind(goal_id)
     .bind(candidate_head)
@@ -719,8 +723,10 @@ fn review_candidate<'a>(
     controls: &'a OwnerReviewControls,
 ) -> futures::future::BoxFuture<'a, orchestrator::OwnerReviewRun> {
     #[cfg(test)]
-    if let Ok(stub) = OWNER_REVIEW_STUB.try_with(|stub| stub.clone()) {
-        return stub(lineage.clone());
+    {
+        if let Ok(stub) = OWNER_REVIEW_STUB.try_with(|stub| stub.clone()) {
+            return stub(lineage.clone());
+        }
     }
     Box::pin(orchestrator::review_native_candidate_for_owner(
         pool, goal_id, lineage, controls,
@@ -897,9 +903,7 @@ async fn land(
             Ok(())
         }
         Err(error) => {
-            let reason = format!(
-                "the reviewer approved, but landing was refused: {error}; nothing was landed"
-            );
+            let reason = format!("the reviewer approved, but landing was refused: {error}");
             finish(
                 pool,
                 job,

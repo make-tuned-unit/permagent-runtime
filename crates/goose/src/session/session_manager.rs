@@ -11758,13 +11758,51 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(mark, crate::agents::reply_parts::DispatchMark::NativeRefused(_)));
-        assert_eq!(p1_native_dispatch_state(&pool, "p1-inactive").await, "not_started");
+        assert_eq!(p1_native_dispatch_state(&pool, "p1-inactive").await, "not_sent");
         assert_eq!(p1_hold_dispatch_state(&pool, &reservation_id).await, "not_started");
         let concluded = sm
             .conclude_abandoned_provider_invocation(&reservation_id)
             .await
             .unwrap();
         assert_eq!(concluded.as_deref(), Some("released"));
+    }
+
+    /// P1: a worker call abandoned before its dispatch mark (a pacer cancel,
+    /// a dropped turn) leaves its native route `not_sent`, never
+    /// `not_started`, so the attempt's evidence stays complete.
+    #[tokio::test]
+    async fn p1_a_call_abandoned_before_its_mark_is_recorded_not_sent() {
+        let temp_dir = TempDir::new().unwrap();
+        let sm = Arc::new(SessionManager::new(temp_dir.path().to_path_buf()));
+        let (session, task_id, binding) = native_started_worker(&sm, temp_dir.path()).await;
+        let (_reservation_id, invocation) =
+            p1_paid_native_invocation(&sm, &session, &task_id, &binding, "p1-abandoned").await;
+        let guard =
+            crate::agents::reply_parts::NativeRouteUnsentGuard::new(Arc::clone(&sm), &invocation);
+        drop(guard);
+        let pool = sm.pool_clone().await.unwrap();
+        let mut state = String::new();
+        for _ in 0..50 {
+            state = p1_native_dispatch_state(&pool, "p1-abandoned").await;
+            if state == "not_sent" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(state, "not_sent");
+        // A disarmed guard (the call was marked and may have left) changes
+        // nothing.
+        let (_marked_hold, marked) =
+            p1_paid_native_invocation(&sm, &session, &task_id, &binding, "p1-marked").await;
+        let mut guard =
+            crate::agents::reply_parts::NativeRouteUnsentGuard::new(Arc::clone(&sm), &marked);
+        crate::agents::reply_parts::mark_provider_dispatch_possible(&sm, &marked)
+            .await
+            .unwrap();
+        guard.disarm();
+        drop(guard);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(p1_native_dispatch_state(&pool, "p1-marked").await, "started_possible");
     }
 
     /// P1: an unpaid (local or subscription) worker call holds no money but

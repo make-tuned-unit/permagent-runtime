@@ -232,7 +232,8 @@ async fn start_owner_review(
         return Err((
             StatusCode::CONFLICT,
             format!(
-                "verification is {status}; the goal remains in Review and the approval is still open"
+                "verification is {status}; the goal remains in Review and the approval is \
+                 still open"
             ),
         ));
     }

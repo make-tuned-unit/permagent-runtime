@@ -194,8 +194,16 @@ pub fn spawn(state: Arc<AppState>) {
                     // re-run; its decision is still open.
                     match permagent::native_owner_review::recover(&pool).await {
                         Ok(0) => {}
-                        Ok(count) => tracing::warn!(target: "permagentd::notifications", count, "interrupted owner review jobs"),
-                        Err(error) => tracing::warn!(target: "permagentd::notifications", %error, "owner review recovery failed"),
+                        Ok(count) => tracing::warn!(
+                            target: "permagentd::notifications",
+                            count,
+                            "interrupted owner review jobs"
+                        ),
+                        Err(error) => tracing::warn!(
+                            target: "permagentd::notifications",
+                            %error,
+                            "owner review recovery failed"
+                        ),
                     }
                     // Program-DAG continuation uses the same durable daemon
                     // maintenance cadence, but remains a separate exact

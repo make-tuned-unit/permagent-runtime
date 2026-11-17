@@ -2791,6 +2791,64 @@ pub(crate) struct ProviderInvocationContext {
     pub provenance: CallProvenance,
 }
 
+/// Until its dispatch mark, a native worker route recorded for an invocation
+/// is set back to `not_sent` on every exit (a pacer cancel, a dropped turn, a
+/// refused mark). A `not_started` row would leave the attempt's contributor
+/// evidence incomplete, so its candidate could never be reviewed. Unpaid
+/// calls need this too: [`StreamReservationGuard`] arms only for paid holds.
+pub(crate) struct NativeRouteUnsentGuard {
+    manager: Arc<SessionManager>,
+    invocation_id: Option<String>,
+}
+
+impl NativeRouteUnsentGuard {
+    /// Armed only for a native worker call (one with a worker binding).
+    pub(crate) fn new(
+        manager: Arc<SessionManager>,
+        invocation: &ProviderInvocationContext,
+    ) -> Self {
+        Self {
+            manager,
+            invocation_id: invocation
+                .worker_binding
+                .as_ref()
+                .map(|_| invocation.invocation_id.clone()),
+        }
+    }
+
+    /// The route was marked dispatched: the call may have left.
+    pub(crate) fn disarm(&mut self) {
+        self.invocation_id = None;
+    }
+}
+
+impl Drop for NativeRouteUnsentGuard {
+    fn drop(&mut self) {
+        let Some(invocation_id) = self.invocation_id.take() else {
+            return;
+        };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let manager = Arc::clone(&self.manager);
+        handle.spawn(async move {
+            let cleared = async {
+                let pool = manager.pool_clone().await?;
+                crate::native_provider_calls::mark_not_sent(&pool, &invocation_id).await
+            }
+            .await;
+            if let Err(error) = cleared {
+                tracing::warn!(
+                    target: "permagent::accounting",
+                    invocation_id = %invocation_id,
+                    %error,
+                    "could not record an unsent native worker call as not sent"
+                );
+            }
+        });
+    }
+}
+
 /// What [`mark_provider_dispatch_possible`] found, immediately before
 /// transport. Only [`DispatchMark::Marked`] may be followed by a send.
 #[derive(Debug)]
@@ -2839,6 +2897,17 @@ pub(crate) async fn mark_provider_dispatch_possible(
         }
         .await;
         if let Err(error) = marked {
+            // Nothing is sent: the recorded route must not stay
+            // `not_started`, which would make the attempt's whole contributor
+            // evidence incomplete.
+            if let Err(cleared) = mark_provider_dispatch_not_sent(manager, invocation).await {
+                tracing::warn!(
+                    target: "permagent::accounting",
+                    invocation_id = %invocation.invocation_id,
+                    error = %cleared,
+                    "could not record an unmarked native worker call as not sent"
+                );
+            }
             return Ok(DispatchMark::NativeRefused(error));
         }
     }

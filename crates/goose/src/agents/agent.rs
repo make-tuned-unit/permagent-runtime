@@ -4475,6 +4475,13 @@ impl Agent {
                         recognition_retrieval_id.clone(),
                         &invocation,
                     );
+                // Every exit before the dispatch mark (pacer cancel, dropped
+                // turn, refused mark) records a native worker route not_sent.
+                let mut native_route_unsent_guard =
+                    crate::agents::reply_parts::NativeRouteUnsentGuard::new(
+                        Arc::clone(&session_manager),
+                        &invocation,
+                    );
 
                 // N3 (B0 run 2026-09-29): every session in this process draws
                 // from one pacer per provider + model. It is off until that
@@ -4552,7 +4559,9 @@ impl Agent {
                 )
                 .await
                 {
-                    Ok(crate::agents::reply_parts::DispatchMark::Marked) => {}
+                    Ok(crate::agents::reply_parts::DispatchMark::Marked) => {
+                        native_route_unsent_guard.disarm();
+                    }
                     Ok(crate::agents::reply_parts::DispatchMark::ReservationInactive) => {
                         let message = Message::assistant().with_text(
                             "I did not send this request because its provider reservation was no longer active.",
