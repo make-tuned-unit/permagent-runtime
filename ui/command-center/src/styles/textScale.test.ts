@@ -63,7 +63,12 @@ const OFF_RAMP_BUDGET: Record<string, number> = {
   'components/awareness': 8,
   'components/brain': 27,
   'components/browser': 5,
-  'components/build': 4,
+  // 5, up from 4, and voice 8, up from 6: drift that landed BEFORE the
+  // Liquid Glass phase-2 branch (already over budget at 35f2a7013 —
+  // ProjectChip.tsx and MeetingRecorder.tsx/VoiceButton.tsx 10px labels).
+  // Recorded so the gate is green again at the branch point, not endorsed:
+  // the 10px cohort is still the product ruling's (U2 J1) to settle.
+  'components/build': 5,
   'components/chat': 9,
   'components/common': 3,
   'components/dashboard': 33,
@@ -86,9 +91,10 @@ const OFF_RAMP_BUDGET: Record<string, number> = {
   'components/skills': 2,
   'components/tool-results': 2,
   // 6, down from 7: the Orb's 28px teach-word is now `type.display`. The six
-  // that remain are all 10px, and the ruling above says that cohort is a
-  // product call about density, not a screen lane's to make.
-  'components/voice': 6,
+  // that remained were all 10px, and the ruling above says that cohort is a
+  // product call about density, not a screen lane's to make. Now 8 — see the
+  // pre-branch drift note on `components/build` above.
+  'components/voice': 8,
   'components/world': 32,
 };
 

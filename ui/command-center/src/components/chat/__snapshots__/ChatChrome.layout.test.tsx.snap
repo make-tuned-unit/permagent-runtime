@@ -297,17 +297,35 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
               </svg>
             </span>
             <input
+              aria-label="Search or enter URL"
               autocapitalize="none"
               autocomplete="off"
               autocorrect="off"
               class="browser-url-input flex-1 bg-transparent text-xs py-1.5 pr-3 outline-none"
               list="browser-history-main"
-              placeholder="Enter a URL..."
+              placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(255, 255, 255);"
+              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(255, 255, 255); outline: none; min-width: 0;"
               type="text"
               value=""
             />
+            <select
+              aria-label="Search engine"
+              class="text-xs py-1 mr-2"
+              style="color: rgb(138, 148, 166); background-color: rgb(30, 36, 51); border: 0px; max-width: 112px;"
+              title="Search engine"
+            >
+              <option
+                value="https://duckduckgo.com/?q=%s"
+              >
+                DuckDuckGo
+              </option>
+              <option
+                value="https://www.google.com/search?q=%s"
+              >
+                Google
+              </option>
+            </select>
             <datalist
               id="browser-history-main"
             />
@@ -795,17 +813,35 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
               </svg>
             </span>
             <input
+              aria-label="Search or enter URL"
               autocapitalize="none"
               autocomplete="off"
               autocorrect="off"
               class="browser-url-input flex-1 bg-transparent text-xs py-1.5 pr-3 outline-none"
               list="browser-history-main"
-              placeholder="Enter a URL..."
+              placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(255, 255, 255);"
+              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(255, 255, 255); outline: none; min-width: 0;"
               type="text"
               value=""
             />
+            <select
+              aria-label="Search engine"
+              class="text-xs py-1 mr-2"
+              style="color: rgb(138, 148, 166); background-color: rgb(30, 36, 51); border: 0px; max-width: 112px;"
+              title="Search engine"
+            >
+              <option
+                value="https://duckduckgo.com/?q=%s"
+              >
+                DuckDuckGo
+              </option>
+              <option
+                value="https://www.google.com/search?q=%s"
+              >
+                Google
+              </option>
+            </select>
             <datalist
               id="browser-history-main"
             />
@@ -1065,7 +1101,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
           class="relative h-full"
         >
           <div
-            class="relative flex h-full flex-col"
+            class="relative flex h-full min-h-0 flex-col"
             style="background-color: rgb(11, 18, 32);"
           >
             <div
@@ -1197,170 +1233,180 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
               </section>
             </div>
             <div
-              id="meeting-dock-slot"
-              style="flex-shrink: 0; max-height: 45%; overflow-y: auto;"
-            />
-            <div
-              class="p-3"
-              style="border-top: 1px solid rgba(255, 255, 255, 0.07); background-color: rgb(30, 36, 51);"
+              data-testid="chat-notice-rail"
+              style="flex-shrink: 1; min-height: 0; max-height: 35vh; overflow-y: auto;"
             >
               <div
-                class="flex flex-wrap gap-1.5 mb-2"
-              >
-                <div
-                  class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] max-w-[200px]"
-                  style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07);"
-                >
-                  <svg
-                    class="shrink-0"
-                    fill="none"
-                    height="12"
-                    stroke="currentColor"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    stroke-width="2"
-                    style="color: rgb(138, 148, 166);"
-                    viewBox="0 0 24 24"
-                    width="12"
-                    xmlns="http://www.w3.org/2000/svg"
-                  >
-                    <path
-                      d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"
-                    />
-                    <polyline
-                      points="13 2 13 9 20 9"
-                    />
-                  </svg>
-                  <span
-                    class="truncate"
-                  >
-                    notes.txt
-                  </span>
-                  <button
-                    aria-label="Remove notes.txt"
-                    class="pa-btn pa-btn--bare shrink-0 ml-0.5"
-                    style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFB4A2;"
-                  >
-                    <span
-                      class="pa-btn__label"
-                    >
-                      <svg
-                        fill="none"
-                        height="12"
-                        stroke="currentColor"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        viewBox="0 0 24 24"
-                        width="12"
-                        xmlns="http://www.w3.org/2000/svg"
-                      >
-                        <line
-                          x1="18"
-                          x2="6"
-                          y1="6"
-                          y2="18"
-                        />
-                        <line
-                          x1="6"
-                          x2="18"
-                          y1="6"
-                          y2="18"
-                        />
-                      </svg>
-                    </span>
-                  </button>
-                </div>
-              </div>
+                id="meeting-dock-slot"
+                style="flex-shrink: 0; max-height: 45%; overflow-y: auto;"
+              />
+            </div>
+            <div
+              data-testid="chat-composer-slot"
+              style="flex-shrink: 0;"
+            >
               <div
-                class="flex items-end"
-                style="gap: 8px;"
+                class="p-3"
+                style="border-top: 1px solid rgba(255, 255, 255, 0.07); background-color: rgb(30, 36, 51);"
               >
-                <span
-                  style="display: inline-flex; outline: none;"
-                  tabindex="0"
-                >
-                  <button
-                    aria-label="Attach files"
-                    class="pa-btn pa-btn--ghost"
-                    style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #8A94A6; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 36px; height: 36px; flex-shrink: 0;"
-                  >
-                    <span
-                      class="pa-btn__label"
-                    >
-                      <svg
-                        fill="none"
-                        height="13"
-                        stroke="currentColor"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        style="display: block;"
-                        viewBox="0 0 24 24"
-                        width="13"
-                        xmlns="http://www.w3.org/2000/svg"
-                      >
-                        <path
-                          d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
-                        />
-                      </svg>
-                    </span>
-                  </button>
-                </span>
-                <input
-                  class="hidden"
-                  multiple=""
-                  type="file"
-                />
                 <div
-                  style="position: relative; flex: 1 1 0%; min-width: 0; display: flex;"
+                  class="flex flex-wrap gap-1.5 mb-2"
                 >
-                  <textarea
-                    aria-label="Message Agent"
-                    class="flex-1 resize-none rounded-lg px-3 py-2 text-[14px] outline-none transition disabled:opacity-40"
-                    rows="1"
-                    style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); caret-color: #00D5FF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
+                  <div
+                    class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] max-w-[200px]"
+                    style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07);"
                   >
-                    Keep my unsent draft
-                  </textarea>
-                </div>
-                <span
-                  style="display: inline-flex; outline: none;"
-                  tabindex="0"
-                >
-                  <button
-                    aria-label="Send message"
-                    class="pa-btn pa-btn--primary"
-                    style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #00D5FF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00D5FF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0; --pa-btn-weight: 600; --pa-btn-fg-hover: #04141B; width: 36px; height: 36px; flex-shrink: 0; gap: 0; box-shadow: 0 0 10px rgba(0,213,255,0.14); transition: background 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
-                  >
-                    <span
-                      class="pa-btn__label"
+                    <svg
+                      class="shrink-0"
+                      fill="none"
+                      height="12"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      style="color: rgb(138, 148, 166);"
+                      viewBox="0 0 24 24"
+                      width="12"
+                      xmlns="http://www.w3.org/2000/svg"
                     >
-                      <svg
-                        fill="none"
-                        height="14"
-                        stroke="currentColor"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        style="display: block; transform: translateX(-0.5px);"
-                        viewBox="0 0 24 24"
-                        width="14"
-                        xmlns="http://www.w3.org/2000/svg"
-                      >
-                        <line
-                          x1="22"
-                          x2="11"
-                          y1="2"
-                          y2="13"
-                        />
-                        <polygon
-                          points="22 2 15 22 11 13 2 9 22 2"
-                        />
-                      </svg>
+                      <path
+                        d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"
+                      />
+                      <polyline
+                        points="13 2 13 9 20 9"
+                      />
+                    </svg>
+                    <span
+                      class="truncate"
+                    >
+                      notes.txt
                     </span>
-                  </button>
-                </span>
+                    <button
+                      aria-label="Remove notes.txt"
+                      class="pa-btn pa-btn--bare shrink-0 ml-0.5"
+                      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFB4A2;"
+                    >
+                      <span
+                        class="pa-btn__label"
+                      >
+                        <svg
+                          fill="none"
+                          height="12"
+                          stroke="currentColor"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          stroke-width="2"
+                          viewBox="0 0 24 24"
+                          width="12"
+                          xmlns="http://www.w3.org/2000/svg"
+                        >
+                          <line
+                            x1="18"
+                            x2="6"
+                            y1="6"
+                            y2="18"
+                          />
+                          <line
+                            x1="6"
+                            x2="18"
+                            y1="6"
+                            y2="18"
+                          />
+                        </svg>
+                      </span>
+                    </button>
+                  </div>
+                </div>
+                <div
+                  class="flex items-end"
+                  style="gap: 8px;"
+                >
+                  <span
+                    style="display: inline-flex; outline: none;"
+                    tabindex="0"
+                  >
+                    <button
+                      aria-label="Attach files"
+                      class="pa-btn pa-btn--ghost"
+                      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #8A94A6; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 36px; height: 36px; flex-shrink: 0;"
+                    >
+                      <span
+                        class="pa-btn__label"
+                      >
+                        <svg
+                          fill="none"
+                          height="13"
+                          stroke="currentColor"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          stroke-width="2"
+                          style="display: block;"
+                          viewBox="0 0 24 24"
+                          width="13"
+                          xmlns="http://www.w3.org/2000/svg"
+                        >
+                          <path
+                            d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
+                          />
+                        </svg>
+                      </span>
+                    </button>
+                  </span>
+                  <input
+                    class="hidden"
+                    multiple=""
+                    type="file"
+                  />
+                  <div
+                    style="position: relative; flex: 1 1 0%; min-width: 0; display: flex;"
+                  >
+                    <textarea
+                      aria-label="Message Agent"
+                      class="flex-1 resize-none rounded-lg px-3 py-2 text-[14px] outline-none transition disabled:opacity-40"
+                      rows="1"
+                      style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); caret-color: #00D5FF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
+                    >
+                      Keep my unsent draft
+                    </textarea>
+                  </div>
+                  <span
+                    style="display: inline-flex; outline: none;"
+                    tabindex="0"
+                  >
+                    <button
+                      aria-label="Send message"
+                      class="pa-btn pa-btn--primary"
+                      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #00D5FF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00D5FF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0; --pa-btn-weight: 600; --pa-btn-fg-hover: #04141B; width: 36px; height: 36px; flex-shrink: 0; gap: 0; box-shadow: 0 0 10px rgba(0,213,255,0.14); transition: background 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
+                    >
+                      <span
+                        class="pa-btn__label"
+                      >
+                        <svg
+                          fill="none"
+                          height="14"
+                          stroke="currentColor"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          stroke-width="2"
+                          style="display: block; transform: translateX(-0.5px);"
+                          viewBox="0 0 24 24"
+                          width="14"
+                          xmlns="http://www.w3.org/2000/svg"
+                        >
+                          <line
+                            x1="22"
+                            x2="11"
+                            y1="2"
+                            y2="13"
+                          />
+                          <polygon
+                            points="22 2 15 22 11 13 2 9 22 2"
+                          />
+                        </svg>
+                      </span>
+                    </button>
+                  </span>
+                </div>
               </div>
             </div>
           </div>
@@ -1668,17 +1714,35 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
               </svg>
             </span>
             <input
+              aria-label="Search or enter URL"
               autocapitalize="none"
               autocomplete="off"
               autocorrect="off"
               class="browser-url-input flex-1 bg-transparent text-xs py-1.5 pr-3 outline-none"
               list="browser-history-main"
-              placeholder="Enter a URL..."
+              placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(30, 37, 48);"
+              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(30, 37, 48); outline: none; min-width: 0;"
               type="text"
               value=""
             />
+            <select
+              aria-label="Search engine"
+              class="text-xs py-1 mr-2"
+              style="color: rgb(75, 85, 99); background-color: rgb(238, 242, 247); border: 0px; max-width: 112px;"
+              title="Search engine"
+            >
+              <option
+                value="https://duckduckgo.com/?q=%s"
+              >
+                DuckDuckGo
+              </option>
+              <option
+                value="https://www.google.com/search?q=%s"
+              >
+                Google
+              </option>
+            </select>
             <datalist
               id="browser-history-main"
             />
@@ -2166,17 +2230,35 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
               </svg>
             </span>
             <input
+              aria-label="Search or enter URL"
               autocapitalize="none"
               autocomplete="off"
               autocorrect="off"
               class="browser-url-input flex-1 bg-transparent text-xs py-1.5 pr-3 outline-none"
               list="browser-history-main"
-              placeholder="Enter a URL..."
+              placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(30, 37, 48);"
+              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(30, 37, 48); outline: none; min-width: 0;"
               type="text"
               value=""
             />
+            <select
+              aria-label="Search engine"
+              class="text-xs py-1 mr-2"
+              style="color: rgb(75, 85, 99); background-color: rgb(238, 242, 247); border: 0px; max-width: 112px;"
+              title="Search engine"
+            >
+              <option
+                value="https://duckduckgo.com/?q=%s"
+              >
+                DuckDuckGo
+              </option>
+              <option
+                value="https://www.google.com/search?q=%s"
+              >
+                Google
+              </option>
+            </select>
             <datalist
               id="browser-history-main"
             />
@@ -2436,7 +2518,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
           class="relative h-full"
         >
           <div
-            class="relative flex h-full flex-col"
+            class="relative flex h-full min-h-0 flex-col"
             style="background-color: rgb(248, 250, 252);"
           >
             <div
@@ -2568,170 +2650,180 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
               </section>
             </div>
             <div
-              id="meeting-dock-slot"
-              style="flex-shrink: 0; max-height: 45%; overflow-y: auto;"
-            />
-            <div
-              class="p-3"
-              style="border-top: 1px solid rgba(167, 176, 190, 0.35); background-color: rgb(255, 255, 255);"
+              data-testid="chat-notice-rail"
+              style="flex-shrink: 1; min-height: 0; max-height: 35vh; overflow-y: auto;"
             >
               <div
-                class="flex flex-wrap gap-1.5 mb-2"
-              >
-                <div
-                  class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] max-w-[200px]"
-                  style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(30, 37, 48); background-color: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35);"
-                >
-                  <svg
-                    class="shrink-0"
-                    fill="none"
-                    height="12"
-                    stroke="currentColor"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    stroke-width="2"
-                    style="color: rgb(75, 85, 99);"
-                    viewBox="0 0 24 24"
-                    width="12"
-                    xmlns="http://www.w3.org/2000/svg"
-                  >
-                    <path
-                      d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"
-                    />
-                    <polyline
-                      points="13 2 13 9 20 9"
-                    />
-                  </svg>
-                  <span
-                    class="truncate"
-                  >
-                    notes.txt
-                  </span>
-                  <button
-                    aria-label="Remove notes.txt"
-                    class="pa-btn pa-btn--bare shrink-0 ml-0.5"
-                    style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0; --pa-btn-fg-hover: #DC2626;"
-                  >
-                    <span
-                      class="pa-btn__label"
-                    >
-                      <svg
-                        fill="none"
-                        height="12"
-                        stroke="currentColor"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        viewBox="0 0 24 24"
-                        width="12"
-                        xmlns="http://www.w3.org/2000/svg"
-                      >
-                        <line
-                          x1="18"
-                          x2="6"
-                          y1="6"
-                          y2="18"
-                        />
-                        <line
-                          x1="6"
-                          x2="18"
-                          y1="6"
-                          y2="18"
-                        />
-                      </svg>
-                    </span>
-                  </button>
-                </div>
-              </div>
+                id="meeting-dock-slot"
+                style="flex-shrink: 0; max-height: 45%; overflow-y: auto;"
+              />
+            </div>
+            <div
+              data-testid="chat-composer-slot"
+              style="flex-shrink: 0;"
+            >
               <div
-                class="flex items-end"
-                style="gap: 8px;"
+                class="p-3"
+                style="border-top: 1px solid rgba(167, 176, 190, 0.35); background-color: rgb(255, 255, 255);"
               >
-                <span
-                  style="display: inline-flex; outline: none;"
-                  tabindex="0"
-                >
-                  <button
-                    aria-label="Attach files"
-                    class="pa-btn pa-btn--ghost"
-                    style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: #EEF2F7; --pa-btn-fg: #4B5563; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0; --pa-btn-fg-hover: #1E2530; width: 36px; height: 36px; flex-shrink: 0;"
-                  >
-                    <span
-                      class="pa-btn__label"
-                    >
-                      <svg
-                        fill="none"
-                        height="13"
-                        stroke="currentColor"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        style="display: block;"
-                        viewBox="0 0 24 24"
-                        width="13"
-                        xmlns="http://www.w3.org/2000/svg"
-                      >
-                        <path
-                          d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
-                        />
-                      </svg>
-                    </span>
-                  </button>
-                </span>
-                <input
-                  class="hidden"
-                  multiple=""
-                  type="file"
-                />
                 <div
-                  style="position: relative; flex: 1 1 0%; min-width: 0; display: flex;"
+                  class="flex flex-wrap gap-1.5 mb-2"
                 >
-                  <textarea
-                    aria-label="Message Agent"
-                    class="flex-1 resize-none rounded-lg px-3 py-2 text-[14px] outline-none transition disabled:opacity-40"
-                    rows="1"
-                    style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(30, 37, 48); background-color: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); caret-color: #00BFEF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
+                  <div
+                    class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] max-w-[200px]"
+                    style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(30, 37, 48); background-color: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35);"
                   >
-                    Keep my unsent draft
-                  </textarea>
-                </div>
-                <span
-                  style="display: inline-flex; outline: none;"
-                  tabindex="0"
-                >
-                  <button
-                    aria-label="Send message"
-                    class="pa-btn pa-btn--primary"
-                    style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: #00BFEF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00BFEF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 0; --pa-btn-weight: 600; --pa-btn-fg-hover: #04141B; width: 36px; height: 36px; flex-shrink: 0; gap: 0; box-shadow: 0 0 10px rgba(0,191,239,0.10); transition: background 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
-                  >
-                    <span
-                      class="pa-btn__label"
+                    <svg
+                      class="shrink-0"
+                      fill="none"
+                      height="12"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      style="color: rgb(75, 85, 99);"
+                      viewBox="0 0 24 24"
+                      width="12"
+                      xmlns="http://www.w3.org/2000/svg"
                     >
-                      <svg
-                        fill="none"
-                        height="14"
-                        stroke="currentColor"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        style="display: block; transform: translateX(-0.5px);"
-                        viewBox="0 0 24 24"
-                        width="14"
-                        xmlns="http://www.w3.org/2000/svg"
-                      >
-                        <line
-                          x1="22"
-                          x2="11"
-                          y1="2"
-                          y2="13"
-                        />
-                        <polygon
-                          points="22 2 15 22 11 13 2 9 22 2"
-                        />
-                      </svg>
+                      <path
+                        d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"
+                      />
+                      <polyline
+                        points="13 2 13 9 20 9"
+                      />
+                    </svg>
+                    <span
+                      class="truncate"
+                    >
+                      notes.txt
                     </span>
-                  </button>
-                </span>
+                    <button
+                      aria-label="Remove notes.txt"
+                      class="pa-btn pa-btn--bare shrink-0 ml-0.5"
+                      style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0; --pa-btn-fg-hover: #DC2626;"
+                    >
+                      <span
+                        class="pa-btn__label"
+                      >
+                        <svg
+                          fill="none"
+                          height="12"
+                          stroke="currentColor"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          stroke-width="2"
+                          viewBox="0 0 24 24"
+                          width="12"
+                          xmlns="http://www.w3.org/2000/svg"
+                        >
+                          <line
+                            x1="18"
+                            x2="6"
+                            y1="6"
+                            y2="18"
+                          />
+                          <line
+                            x1="6"
+                            x2="18"
+                            y1="6"
+                            y2="18"
+                          />
+                        </svg>
+                      </span>
+                    </button>
+                  </div>
+                </div>
+                <div
+                  class="flex items-end"
+                  style="gap: 8px;"
+                >
+                  <span
+                    style="display: inline-flex; outline: none;"
+                    tabindex="0"
+                  >
+                    <button
+                      aria-label="Attach files"
+                      class="pa-btn pa-btn--ghost"
+                      style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: #EEF2F7; --pa-btn-fg: #4B5563; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0; --pa-btn-fg-hover: #1E2530; width: 36px; height: 36px; flex-shrink: 0;"
+                    >
+                      <span
+                        class="pa-btn__label"
+                      >
+                        <svg
+                          fill="none"
+                          height="13"
+                          stroke="currentColor"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          stroke-width="2"
+                          style="display: block;"
+                          viewBox="0 0 24 24"
+                          width="13"
+                          xmlns="http://www.w3.org/2000/svg"
+                        >
+                          <path
+                            d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
+                          />
+                        </svg>
+                      </span>
+                    </button>
+                  </span>
+                  <input
+                    class="hidden"
+                    multiple=""
+                    type="file"
+                  />
+                  <div
+                    style="position: relative; flex: 1 1 0%; min-width: 0; display: flex;"
+                  >
+                    <textarea
+                      aria-label="Message Agent"
+                      class="flex-1 resize-none rounded-lg px-3 py-2 text-[14px] outline-none transition disabled:opacity-40"
+                      rows="1"
+                      style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(30, 37, 48); background-color: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); caret-color: #00BFEF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
+                    >
+                      Keep my unsent draft
+                    </textarea>
+                  </div>
+                  <span
+                    style="display: inline-flex; outline: none;"
+                    tabindex="0"
+                  >
+                    <button
+                      aria-label="Send message"
+                      class="pa-btn pa-btn--primary"
+                      style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: #00BFEF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00BFEF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 0; --pa-btn-weight: 600; --pa-btn-fg-hover: #04141B; width: 36px; height: 36px; flex-shrink: 0; gap: 0; box-shadow: 0 0 10px rgba(0,191,239,0.10); transition: background 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
+                    >
+                      <span
+                        class="pa-btn__label"
+                      >
+                        <svg
+                          fill="none"
+                          height="14"
+                          stroke="currentColor"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          stroke-width="2"
+                          style="display: block; transform: translateX(-0.5px);"
+                          viewBox="0 0 24 24"
+                          width="14"
+                          xmlns="http://www.w3.org/2000/svg"
+                        >
+                          <line
+                            x1="22"
+                            x2="11"
+                            y1="2"
+                            y2="13"
+                          />
+                          <polygon
+                            points="22 2 15 22 11 13 2 9 22 2"
+                          />
+                        </svg>
+                      </span>
+                    </button>
+                  </span>
+                </div>
               </div>
             </div>
           </div>
@@ -3039,17 +3131,35 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
               </svg>
             </span>
             <input
+              aria-label="Search or enter URL"
               autocapitalize="none"
               autocomplete="off"
               autocorrect="off"
               class="browser-url-input flex-1 bg-transparent text-xs py-1.5 pr-3 outline-none"
               list="browser-history-main"
-              placeholder="Enter a URL..."
+              placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(255, 255, 255);"
+              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(255, 255, 255); outline: none; min-width: 0;"
               type="text"
               value=""
             />
+            <select
+              aria-label="Search engine"
+              class="text-xs py-1 mr-2"
+              style="color: rgb(138, 148, 166); background-color: rgb(30, 36, 51); border: 0px; max-width: 112px;"
+              title="Search engine"
+            >
+              <option
+                value="https://duckduckgo.com/?q=%s"
+              >
+                DuckDuckGo
+              </option>
+              <option
+                value="https://www.google.com/search?q=%s"
+              >
+                Google
+              </option>
+            </select>
             <datalist
               id="browser-history-main"
             />
@@ -3537,17 +3647,35 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
               </svg>
             </span>
             <input
+              aria-label="Search or enter URL"
               autocapitalize="none"
               autocomplete="off"
               autocorrect="off"
               class="browser-url-input flex-1 bg-transparent text-xs py-1.5 pr-3 outline-none"
               list="browser-history-main"
-              placeholder="Enter a URL..."
+              placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(255, 255, 255);"
+              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(255, 255, 255); outline: none; min-width: 0;"
               type="text"
               value=""
             />
+            <select
+              aria-label="Search engine"
+              class="text-xs py-1 mr-2"
+              style="color: rgb(138, 148, 166); background-color: rgb(30, 36, 51); border: 0px; max-width: 112px;"
+              title="Search engine"
+            >
+              <option
+                value="https://duckduckgo.com/?q=%s"
+              >
+                DuckDuckGo
+              </option>
+              <option
+                value="https://www.google.com/search?q=%s"
+              >
+                Google
+              </option>
+            </select>
             <datalist
               id="browser-history-main"
             />
@@ -3828,7 +3956,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
           class="relative h-full"
         >
           <div
-            class="relative flex h-full flex-col"
+            class="relative flex h-full min-h-0 flex-col"
             style="background-color: rgb(11, 18, 32);"
           >
             <div
@@ -3960,170 +4088,180 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
               </section>
             </div>
             <div
-              id="meeting-dock-slot"
-              style="flex-shrink: 0; max-height: 45%; overflow-y: auto;"
-            />
-            <div
-              class="p-3"
-              style="border-top: 1px solid rgba(255, 255, 255, 0.07); background-color: rgb(30, 36, 51);"
+              data-testid="chat-notice-rail"
+              style="flex-shrink: 1; min-height: 0; max-height: 35vh; overflow-y: auto;"
             >
               <div
-                class="flex flex-wrap gap-1.5 mb-2"
-              >
-                <div
-                  class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] max-w-[200px]"
-                  style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07);"
-                >
-                  <svg
-                    class="shrink-0"
-                    fill="none"
-                    height="12"
-                    stroke="currentColor"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    stroke-width="2"
-                    style="color: rgb(138, 148, 166);"
-                    viewBox="0 0 24 24"
-                    width="12"
-                    xmlns="http://www.w3.org/2000/svg"
-                  >
-                    <path
-                      d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"
-                    />
-                    <polyline
-                      points="13 2 13 9 20 9"
-                    />
-                  </svg>
-                  <span
-                    class="truncate"
-                  >
-                    notes.txt
-                  </span>
-                  <button
-                    aria-label="Remove notes.txt"
-                    class="pa-btn pa-btn--bare shrink-0 ml-0.5"
-                    style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFB4A2;"
-                  >
-                    <span
-                      class="pa-btn__label"
-                    >
-                      <svg
-                        fill="none"
-                        height="12"
-                        stroke="currentColor"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        viewBox="0 0 24 24"
-                        width="12"
-                        xmlns="http://www.w3.org/2000/svg"
-                      >
-                        <line
-                          x1="18"
-                          x2="6"
-                          y1="6"
-                          y2="18"
-                        />
-                        <line
-                          x1="6"
-                          x2="18"
-                          y1="6"
-                          y2="18"
-                        />
-                      </svg>
-                    </span>
-                  </button>
-                </div>
-              </div>
+                id="meeting-dock-slot"
+                style="flex-shrink: 0; max-height: 45%; overflow-y: auto;"
+              />
+            </div>
+            <div
+              data-testid="chat-composer-slot"
+              style="flex-shrink: 0;"
+            >
               <div
-                class="flex items-end"
-                style="gap: 8px;"
+                class="p-3"
+                style="border-top: 1px solid rgba(255, 255, 255, 0.07); background-color: rgb(30, 36, 51);"
               >
-                <span
-                  style="display: inline-flex; outline: none;"
-                  tabindex="0"
-                >
-                  <button
-                    aria-label="Attach files"
-                    class="pa-btn pa-btn--ghost"
-                    style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #8A94A6; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 36px; height: 36px; flex-shrink: 0;"
-                  >
-                    <span
-                      class="pa-btn__label"
-                    >
-                      <svg
-                        fill="none"
-                        height="13"
-                        stroke="currentColor"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        style="display: block;"
-                        viewBox="0 0 24 24"
-                        width="13"
-                        xmlns="http://www.w3.org/2000/svg"
-                      >
-                        <path
-                          d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
-                        />
-                      </svg>
-                    </span>
-                  </button>
-                </span>
-                <input
-                  class="hidden"
-                  multiple=""
-                  type="file"
-                />
                 <div
-                  style="position: relative; flex: 1 1 0%; min-width: 0; display: flex;"
+                  class="flex flex-wrap gap-1.5 mb-2"
                 >
-                  <textarea
-                    aria-label="Message Agent"
-                    class="flex-1 resize-none rounded-lg px-3 py-2 text-[14px] outline-none transition disabled:opacity-40"
-                    rows="1"
-                    style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); caret-color: #00D5FF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
+                  <div
+                    class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] max-w-[200px]"
+                    style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07);"
                   >
-                    Keep my unsent draft
-                  </textarea>
-                </div>
-                <span
-                  style="display: inline-flex; outline: none;"
-                  tabindex="0"
-                >
-                  <button
-                    aria-label="Send message"
-                    class="pa-btn pa-btn--primary"
-                    style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #00D5FF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00D5FF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0; --pa-btn-weight: 600; --pa-btn-fg-hover: #04141B; width: 36px; height: 36px; flex-shrink: 0; gap: 0; box-shadow: 0 0 10px rgba(0,213,255,0.14); transition: background 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
-                  >
-                    <span
-                      class="pa-btn__label"
+                    <svg
+                      class="shrink-0"
+                      fill="none"
+                      height="12"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      style="color: rgb(138, 148, 166);"
+                      viewBox="0 0 24 24"
+                      width="12"
+                      xmlns="http://www.w3.org/2000/svg"
                     >
-                      <svg
-                        fill="none"
-                        height="14"
-                        stroke="currentColor"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        style="display: block; transform: translateX(-0.5px);"
-                        viewBox="0 0 24 24"
-                        width="14"
-                        xmlns="http://www.w3.org/2000/svg"
-                      >
-                        <line
-                          x1="22"
-                          x2="11"
-                          y1="2"
-                          y2="13"
-                        />
-                        <polygon
-                          points="22 2 15 22 11 13 2 9 22 2"
-                        />
-                      </svg>
+                      <path
+                        d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"
+                      />
+                      <polyline
+                        points="13 2 13 9 20 9"
+                      />
+                    </svg>
+                    <span
+                      class="truncate"
+                    >
+                      notes.txt
                     </span>
-                  </button>
-                </span>
+                    <button
+                      aria-label="Remove notes.txt"
+                      class="pa-btn pa-btn--bare shrink-0 ml-0.5"
+                      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFB4A2;"
+                    >
+                      <span
+                        class="pa-btn__label"
+                      >
+                        <svg
+                          fill="none"
+                          height="12"
+                          stroke="currentColor"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          stroke-width="2"
+                          viewBox="0 0 24 24"
+                          width="12"
+                          xmlns="http://www.w3.org/2000/svg"
+                        >
+                          <line
+                            x1="18"
+                            x2="6"
+                            y1="6"
+                            y2="18"
+                          />
+                          <line
+                            x1="6"
+                            x2="18"
+                            y1="6"
+                            y2="18"
+                          />
+                        </svg>
+                      </span>
+                    </button>
+                  </div>
+                </div>
+                <div
+                  class="flex items-end"
+                  style="gap: 8px;"
+                >
+                  <span
+                    style="display: inline-flex; outline: none;"
+                    tabindex="0"
+                  >
+                    <button
+                      aria-label="Attach files"
+                      class="pa-btn pa-btn--ghost"
+                      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #1E2433; --pa-btn-fg: #8A94A6; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 0; --pa-btn-fg-hover: #FFFFFF; width: 36px; height: 36px; flex-shrink: 0;"
+                    >
+                      <span
+                        class="pa-btn__label"
+                      >
+                        <svg
+                          fill="none"
+                          height="13"
+                          stroke="currentColor"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          stroke-width="2"
+                          style="display: block;"
+                          viewBox="0 0 24 24"
+                          width="13"
+                          xmlns="http://www.w3.org/2000/svg"
+                        >
+                          <path
+                            d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
+                          />
+                        </svg>
+                      </span>
+                    </button>
+                  </span>
+                  <input
+                    class="hidden"
+                    multiple=""
+                    type="file"
+                  />
+                  <div
+                    style="position: relative; flex: 1 1 0%; min-width: 0; display: flex;"
+                  >
+                    <textarea
+                      aria-label="Message Agent"
+                      class="flex-1 resize-none rounded-lg px-3 py-2 text-[14px] outline-none transition disabled:opacity-40"
+                      rows="1"
+                      style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(255, 255, 255); background-color: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); caret-color: #00D5FF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
+                    >
+                      Keep my unsent draft
+                    </textarea>
+                  </div>
+                  <span
+                    style="display: inline-flex; outline: none;"
+                    tabindex="0"
+                  >
+                    <button
+                      aria-label="Send message"
+                      class="pa-btn pa-btn--primary"
+                      style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: #00D5FF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00D5FF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 0; --pa-btn-weight: 600; --pa-btn-fg-hover: #04141B; width: 36px; height: 36px; flex-shrink: 0; gap: 0; box-shadow: 0 0 10px rgba(0,213,255,0.14); transition: background 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
+                    >
+                      <span
+                        class="pa-btn__label"
+                      >
+                        <svg
+                          fill="none"
+                          height="14"
+                          stroke="currentColor"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          stroke-width="2"
+                          style="display: block; transform: translateX(-0.5px);"
+                          viewBox="0 0 24 24"
+                          width="14"
+                          xmlns="http://www.w3.org/2000/svg"
+                        >
+                          <line
+                            x1="22"
+                            x2="11"
+                            y1="2"
+                            y2="13"
+                          />
+                          <polygon
+                            points="22 2 15 22 11 13 2 9 22 2"
+                          />
+                        </svg>
+                      </span>
+                    </button>
+                  </span>
+                </div>
               </div>
             </div>
           </div>
@@ -4431,17 +4569,35 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
               </svg>
             </span>
             <input
+              aria-label="Search or enter URL"
               autocapitalize="none"
               autocomplete="off"
               autocorrect="off"
               class="browser-url-input flex-1 bg-transparent text-xs py-1.5 pr-3 outline-none"
               list="browser-history-main"
-              placeholder="Enter a URL..."
+              placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(30, 37, 48);"
+              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(30, 37, 48); outline: none; min-width: 0;"
               type="text"
               value=""
             />
+            <select
+              aria-label="Search engine"
+              class="text-xs py-1 mr-2"
+              style="color: rgb(75, 85, 99); background-color: rgb(238, 242, 247); border: 0px; max-width: 112px;"
+              title="Search engine"
+            >
+              <option
+                value="https://duckduckgo.com/?q=%s"
+              >
+                DuckDuckGo
+              </option>
+              <option
+                value="https://www.google.com/search?q=%s"
+              >
+                Google
+              </option>
+            </select>
             <datalist
               id="browser-history-main"
             />
@@ -4929,17 +5085,35 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
               </svg>
             </span>
             <input
+              aria-label="Search or enter URL"
               autocapitalize="none"
               autocomplete="off"
               autocorrect="off"
               class="browser-url-input flex-1 bg-transparent text-xs py-1.5 pr-3 outline-none"
               list="browser-history-main"
-              placeholder="Enter a URL..."
+              placeholder="Search or enter URL..."
               spellcheck="false"
-              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(30, 37, 48);"
+              style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(30, 37, 48); outline: none; min-width: 0;"
               type="text"
               value=""
             />
+            <select
+              aria-label="Search engine"
+              class="text-xs py-1 mr-2"
+              style="color: rgb(75, 85, 99); background-color: rgb(238, 242, 247); border: 0px; max-width: 112px;"
+              title="Search engine"
+            >
+              <option
+                value="https://duckduckgo.com/?q=%s"
+              >
+                DuckDuckGo
+              </option>
+              <option
+                value="https://www.google.com/search?q=%s"
+              >
+                Google
+              </option>
+            </select>
             <datalist
               id="browser-history-main"
             />
@@ -5220,7 +5394,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
           class="relative h-full"
         >
           <div
-            class="relative flex h-full flex-col"
+            class="relative flex h-full min-h-0 flex-col"
             style="background-color: rgb(248, 250, 252);"
           >
             <div
@@ -5352,170 +5526,180 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
               </section>
             </div>
             <div
-              id="meeting-dock-slot"
-              style="flex-shrink: 0; max-height: 45%; overflow-y: auto;"
-            />
-            <div
-              class="p-3"
-              style="border-top: 1px solid rgba(167, 176, 190, 0.35); background-color: rgb(255, 255, 255);"
+              data-testid="chat-notice-rail"
+              style="flex-shrink: 1; min-height: 0; max-height: 35vh; overflow-y: auto;"
             >
               <div
-                class="flex flex-wrap gap-1.5 mb-2"
-              >
-                <div
-                  class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] max-w-[200px]"
-                  style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(30, 37, 48); background-color: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35);"
-                >
-                  <svg
-                    class="shrink-0"
-                    fill="none"
-                    height="12"
-                    stroke="currentColor"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    stroke-width="2"
-                    style="color: rgb(75, 85, 99);"
-                    viewBox="0 0 24 24"
-                    width="12"
-                    xmlns="http://www.w3.org/2000/svg"
-                  >
-                    <path
-                      d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"
-                    />
-                    <polyline
-                      points="13 2 13 9 20 9"
-                    />
-                  </svg>
-                  <span
-                    class="truncate"
-                  >
-                    notes.txt
-                  </span>
-                  <button
-                    aria-label="Remove notes.txt"
-                    class="pa-btn pa-btn--bare shrink-0 ml-0.5"
-                    style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0; --pa-btn-fg-hover: #DC2626;"
-                  >
-                    <span
-                      class="pa-btn__label"
-                    >
-                      <svg
-                        fill="none"
-                        height="12"
-                        stroke="currentColor"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        viewBox="0 0 24 24"
-                        width="12"
-                        xmlns="http://www.w3.org/2000/svg"
-                      >
-                        <line
-                          x1="18"
-                          x2="6"
-                          y1="6"
-                          y2="18"
-                        />
-                        <line
-                          x1="6"
-                          x2="18"
-                          y1="6"
-                          y2="18"
-                        />
-                      </svg>
-                    </span>
-                  </button>
-                </div>
-              </div>
+                id="meeting-dock-slot"
+                style="flex-shrink: 0; max-height: 45%; overflow-y: auto;"
+              />
+            </div>
+            <div
+              data-testid="chat-composer-slot"
+              style="flex-shrink: 0;"
+            >
               <div
-                class="flex items-end"
-                style="gap: 8px;"
+                class="p-3"
+                style="border-top: 1px solid rgba(167, 176, 190, 0.35); background-color: rgb(255, 255, 255);"
               >
-                <span
-                  style="display: inline-flex; outline: none;"
-                  tabindex="0"
-                >
-                  <button
-                    aria-label="Attach files"
-                    class="pa-btn pa-btn--ghost"
-                    style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: #EEF2F7; --pa-btn-fg: #4B5563; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0; --pa-btn-fg-hover: #1E2530; width: 36px; height: 36px; flex-shrink: 0;"
-                  >
-                    <span
-                      class="pa-btn__label"
-                    >
-                      <svg
-                        fill="none"
-                        height="13"
-                        stroke="currentColor"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        style="display: block;"
-                        viewBox="0 0 24 24"
-                        width="13"
-                        xmlns="http://www.w3.org/2000/svg"
-                      >
-                        <path
-                          d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
-                        />
-                      </svg>
-                    </span>
-                  </button>
-                </span>
-                <input
-                  class="hidden"
-                  multiple=""
-                  type="file"
-                />
                 <div
-                  style="position: relative; flex: 1 1 0%; min-width: 0; display: flex;"
+                  class="flex flex-wrap gap-1.5 mb-2"
                 >
-                  <textarea
-                    aria-label="Message Agent"
-                    class="flex-1 resize-none rounded-lg px-3 py-2 text-[14px] outline-none transition disabled:opacity-40"
-                    rows="1"
-                    style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(30, 37, 48); background-color: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); caret-color: #00BFEF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
+                  <div
+                    class="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] max-w-[200px]"
+                    style="font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace; color: rgb(30, 37, 48); background-color: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35);"
                   >
-                    Keep my unsent draft
-                  </textarea>
-                </div>
-                <span
-                  style="display: inline-flex; outline: none;"
-                  tabindex="0"
-                >
-                  <button
-                    aria-label="Send message"
-                    class="pa-btn pa-btn--primary"
-                    style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: #00BFEF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00BFEF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 0; --pa-btn-weight: 600; --pa-btn-fg-hover: #04141B; width: 36px; height: 36px; flex-shrink: 0; gap: 0; box-shadow: 0 0 10px rgba(0,191,239,0.10); transition: background 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
-                  >
-                    <span
-                      class="pa-btn__label"
+                    <svg
+                      class="shrink-0"
+                      fill="none"
+                      height="12"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="2"
+                      style="color: rgb(75, 85, 99);"
+                      viewBox="0 0 24 24"
+                      width="12"
+                      xmlns="http://www.w3.org/2000/svg"
                     >
-                      <svg
-                        fill="none"
-                        height="14"
-                        stroke="currentColor"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="2"
-                        style="display: block; transform: translateX(-0.5px);"
-                        viewBox="0 0 24 24"
-                        width="14"
-                        xmlns="http://www.w3.org/2000/svg"
-                      >
-                        <line
-                          x1="22"
-                          x2="11"
-                          y1="2"
-                          y2="13"
-                        />
-                        <polygon
-                          points="22 2 15 22 11 13 2 9 22 2"
-                        />
-                      </svg>
+                      <path
+                        d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"
+                      />
+                      <polyline
+                        points="13 2 13 9 20 9"
+                      />
+                    </svg>
+                    <span
+                      class="truncate"
+                    >
+                      notes.txt
                     </span>
-                  </button>
-                </span>
+                    <button
+                      aria-label="Remove notes.txt"
+                      class="pa-btn pa-btn--bare shrink-0 ml-0.5"
+                      style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0; --pa-btn-fg-hover: #DC2626;"
+                    >
+                      <span
+                        class="pa-btn__label"
+                      >
+                        <svg
+                          fill="none"
+                          height="12"
+                          stroke="currentColor"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          stroke-width="2"
+                          viewBox="0 0 24 24"
+                          width="12"
+                          xmlns="http://www.w3.org/2000/svg"
+                        >
+                          <line
+                            x1="18"
+                            x2="6"
+                            y1="6"
+                            y2="18"
+                          />
+                          <line
+                            x1="6"
+                            x2="18"
+                            y1="6"
+                            y2="18"
+                          />
+                        </svg>
+                      </span>
+                    </button>
+                  </div>
+                </div>
+                <div
+                  class="flex items-end"
+                  style="gap: 8px;"
+                >
+                  <span
+                    style="display: inline-flex; outline: none;"
+                    tabindex="0"
+                  >
+                    <button
+                      aria-label="Attach files"
+                      class="pa-btn pa-btn--ghost"
+                      style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: #EEF2F7; --pa-btn-fg: #4B5563; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 0; --pa-btn-fg-hover: #1E2530; width: 36px; height: 36px; flex-shrink: 0;"
+                    >
+                      <span
+                        class="pa-btn__label"
+                      >
+                        <svg
+                          fill="none"
+                          height="13"
+                          stroke="currentColor"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          stroke-width="2"
+                          style="display: block;"
+                          viewBox="0 0 24 24"
+                          width="13"
+                          xmlns="http://www.w3.org/2000/svg"
+                        >
+                          <path
+                            d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
+                          />
+                        </svg>
+                      </span>
+                    </button>
+                  </span>
+                  <input
+                    class="hidden"
+                    multiple=""
+                    type="file"
+                  />
+                  <div
+                    style="position: relative; flex: 1 1 0%; min-width: 0; display: flex;"
+                  >
+                    <textarea
+                      aria-label="Message Agent"
+                      class="flex-1 resize-none rounded-lg px-3 py-2 text-[14px] outline-none transition disabled:opacity-40"
+                      rows="1"
+                      style="font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color: rgb(30, 37, 48); background-color: rgb(238, 242, 247); border: 1px solid rgba(167, 176, 190, 0.35); caret-color: #00BFEF; min-height: 36px; max-height: 120px; transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1); height: 0px;"
+                    >
+                      Keep my unsent draft
+                    </textarea>
+                  </div>
+                  <span
+                    style="display: inline-flex; outline: none;"
+                    tabindex="0"
+                  >
+                    <button
+                      aria-label="Send message"
+                      class="pa-btn pa-btn--primary"
+                      style="--pa-btn-radius: 8px; --pa-btn-success: #059669; --pa-btn-bg: #00BFEF; --pa-btn-fg: #04141B; --pa-btn-border: transparent; --pa-btn-bg-hover: #00BFEF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 0; --pa-btn-weight: 600; --pa-btn-fg-hover: #04141B; width: 36px; height: 36px; flex-shrink: 0; gap: 0; box-shadow: 0 0 10px rgba(0,191,239,0.10); transition: background 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
+                    >
+                      <span
+                        class="pa-btn__label"
+                      >
+                        <svg
+                          fill="none"
+                          height="14"
+                          stroke="currentColor"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          stroke-width="2"
+                          style="display: block; transform: translateX(-0.5px);"
+                          viewBox="0 0 24 24"
+                          width="14"
+                          xmlns="http://www.w3.org/2000/svg"
+                        >
+                          <line
+                            x1="22"
+                            x2="11"
+                            y1="2"
+                            y2="13"
+                          />
+                          <polygon
+                            points="22 2 15 22 11 13 2 9 22 2"
+                          />
+                        </svg>
+                      </span>
+                    </button>
+                  </span>
+                </div>
               </div>
             </div>
           </div>
