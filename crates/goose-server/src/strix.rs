@@ -902,6 +902,9 @@ fn announce(state_label: &str) {
 }
 
 async fn sweep_once(state: &Arc<AppState>) -> Result<(), String> {
+    // A crashed run can leave a staging copy behind; sweeps run one at a time
+    // from this loop, so nothing under the staging root is in use here.
+    let _ = std::fs::remove_dir_all(stage_root());
     // Sovereign mode is enforced and audited at the scan itself; this cheap
     // early return only avoids pointless preflight and database work.
     if permagent::sovereignty::global_sovereign_mode() {
@@ -2351,11 +2354,21 @@ impl Drop for StagedCopy {
     }
 }
 
-/// `<temp>/permagent-strix-stage/<slug>`: the local scan's staging copy.
+/// Where local scans stage their filtered copies: `<state root>/strix-stage`.
+/// Under the state directory rather than `$TMPDIR` because Colima, the Docker
+/// VM on the owner's machines, mounts only `$HOME`, and the scanner's sandbox
+/// bind-mounts its `--target`. The state root is excluded from every copy
+/// (by name and by an anchored rule), so a project that contains it never
+/// copies a staging dir into itself. The target-refusal check runs on the
+/// ORIGINAL project path in `scan_project`, before staging; the staging dir
+/// itself, being inside the state root, would be refused.
+fn stage_root() -> PathBuf {
+    permagent::config::paths::Paths::state_dir().join("strix-stage")
+}
+
+/// `<state root>/strix-stage/<slug>`: one local scan's staging copy.
 fn stage_dir(target: &std::path::Path) -> PathBuf {
-    std::env::temp_dir()
-        .join("permagent-strix-stage")
-        .join(target_slug(target))
+    stage_root().join(target_slug(target))
 }
 
 /// Create `dir` (and missing parents) readable by this user only.
@@ -3409,7 +3422,35 @@ Some progress line
         std::fs::write(dir.join("copied.rs"), "fn main() {}").unwrap();
         drop(StagedCopy { dir: dir.clone() });
         assert!(!dir.exists(), "the copy must not outlive the scan");
-        assert!(stage_dir(std::path::Path::new("/x/y")).ends_with("permagent-strix-stage/x_y"));
+    }
+
+    #[test]
+    fn staging_lives_under_the_state_root_and_refusal_applies_to_the_project_only() {
+        // Hold the root steady: other tests repoint PERMAGENT_PATH_ROOT.
+        let root = crate::test_support::test_root();
+        let _env = env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap()))]);
+        let state_root = permagent::config::paths::Paths::state_dir();
+        let staged = stage_dir(std::path::Path::new("/x/y"));
+        assert!(staged.ends_with("strix-stage/x_y"));
+        assert!(staged.starts_with(&state_root), "staging lives under the state root");
+
+        let project = tempfile::tempdir().unwrap();
+        // The project is scanned; its staging dir sits inside the state root,
+        // which is exactly what the refusal rejects — so it must only ever be
+        // asked about the original path.
+        assert!(strix::secret_target_refusal(project.path(), &state_root, None).is_none());
+        let staged = stage_dir(project.path());
+        std::fs::create_dir_all(&staged).unwrap();
+        assert!(strix::secret_target_refusal(&staged, &state_root, None).is_some());
+        std::fs::remove_dir_all(stage_root()).unwrap();
+        // A project that contains the state root (and so the staging dirs)
+        // still copies none of it: the anchored exclude names its path.
+        let state = state_root.canonicalize().unwrap();
+        let outer = state.parent().and_then(|p| p.parent()).unwrap();
+        let rel = state.strip_prefix(outer).unwrap().to_string_lossy().into_owned();
+        let args = strix::rsync_filter_args(outer, &state);
+        let anchored = format!("--exclude=/{rel}");
+        assert!(args.contains(&anchored), "{anchored} missing from {args:?}");
     }
 
     #[test]
