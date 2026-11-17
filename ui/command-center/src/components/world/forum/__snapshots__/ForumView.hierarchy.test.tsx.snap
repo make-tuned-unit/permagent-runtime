@@ -2432,7 +2432,7 @@ exports[`DOM World appearance 1024x640 silver dock-closed 1`] = `
             aria-controls=":r1d:"
             aria-expanded="true"
             class="pa-btn pa-btn--ghostOn"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
           >
             <span
               class="pa-btn__label"
@@ -3406,7 +3406,7 @@ exports[`DOM World appearance 1024x640 silver dock-open 1`] = `
             aria-controls=":r1i:"
             aria-expanded="true"
             class="pa-btn pa-btn--ghostOn"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
           >
             <span
               class="pa-btn__label"
@@ -6328,7 +6328,7 @@ exports[`DOM World appearance 1280x800 silver dock-closed 1`] = `
             aria-controls=":rp:"
             aria-expanded="true"
             class="pa-btn pa-btn--ghostOn"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
           >
             <span
               class="pa-btn__label"
@@ -7302,7 +7302,7 @@ exports[`DOM World appearance 1280x800 silver dock-open 1`] = `
             aria-controls=":ru:"
             aria-expanded="true"
             class="pa-btn pa-btn--ghostOn"
-            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+            style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
           >
             <span
               class="pa-btn__label"
@@ -17568,7 +17568,7 @@ exports[`DOM World desk 1024x640 silver dock-closed 1`] = `
           aria-controls="forum-agent-desk"
           aria-expanded="true"
           class="pa-btn pa-btn--ghostOn"
-          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
         >
           <span
             class="pa-btn__label"
@@ -18359,7 +18359,7 @@ exports[`DOM World desk 1024x640 silver dock-open 1`] = `
           aria-controls="forum-agent-desk"
           aria-expanded="true"
           class="pa-btn pa-btn--ghostOn"
-          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
         >
           <span
             class="pa-btn__label"
@@ -20732,7 +20732,7 @@ exports[`DOM World desk 1280x800 silver dock-closed 1`] = `
           aria-controls="forum-agent-desk"
           aria-expanded="true"
           class="pa-btn pa-btn--ghostOn"
-          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
         >
           <span
             class="pa-btn__label"
@@ -21523,7 +21523,7 @@ exports[`DOM World desk 1280x800 silver dock-open 1`] = `
           aria-controls="forum-agent-desk"
           aria-expanded="true"
           class="pa-btn pa-btn--ghostOn"
-          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
         >
           <span
             class="pa-btn__label"
@@ -24339,7 +24339,7 @@ exports[`DOM World overview 1024x640 silver dock-closed 1`] = `
         <button
           aria-pressed="true"
           class="pa-btn pa-btn--ghostOn"
-          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
         >
           <span
             class="pa-btn__label"
@@ -25314,7 +25314,7 @@ exports[`DOM World overview 1024x640 silver dock-open 1`] = `
         <button
           aria-pressed="true"
           class="pa-btn pa-btn--ghostOn"
-          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
         >
           <span
             class="pa-btn__label"
@@ -28239,7 +28239,7 @@ exports[`DOM World overview 1280x800 silver dock-closed 1`] = `
         <button
           aria-pressed="true"
           class="pa-btn pa-btn--ghostOn"
-          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
         >
           <span
             class="pa-btn__label"
@@ -29214,7 +29214,7 @@ exports[`DOM World overview 1280x800 silver dock-open 1`] = `
         <button
           aria-pressed="true"
           class="pa-btn pa-btn--ghostOn"
-          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
         >
           <span
             class="pa-btn__label"
@@ -31587,7 +31587,7 @@ exports[`DOM World overview-desk 1024x640 silver dock-closed 1`] = `
         <button
           aria-pressed="true"
           class="pa-btn pa-btn--ghostOn"
-          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
         >
           <span
             class="pa-btn__label"
@@ -31696,7 +31696,7 @@ exports[`DOM World overview-desk 1024x640 silver dock-closed 1`] = `
           aria-controls="forum-agent-desk"
           aria-expanded="true"
           class="pa-btn pa-btn--ghostOn"
-          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
         >
           <span
             class="pa-btn__label"
@@ -32378,7 +32378,7 @@ exports[`DOM World overview-desk 1024x640 silver dock-open 1`] = `
         <button
           aria-pressed="true"
           class="pa-btn pa-btn--ghostOn"
-          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
         >
           <span
             class="pa-btn__label"
@@ -32487,7 +32487,7 @@ exports[`DOM World overview-desk 1024x640 silver dock-open 1`] = `
           aria-controls="forum-agent-desk"
           aria-expanded="true"
           class="pa-btn pa-btn--ghostOn"
-          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
         >
           <span
             class="pa-btn__label"
@@ -34751,7 +34751,7 @@ exports[`DOM World overview-desk 1280x800 silver dock-closed 1`] = `
         <button
           aria-pressed="true"
           class="pa-btn pa-btn--ghostOn"
-          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
         >
           <span
             class="pa-btn__label"
@@ -34860,7 +34860,7 @@ exports[`DOM World overview-desk 1280x800 silver dock-closed 1`] = `
           aria-controls="forum-agent-desk"
           aria-expanded="true"
           class="pa-btn pa-btn--ghostOn"
-          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
         >
           <span
             class="pa-btn__label"
@@ -35542,7 +35542,7 @@ exports[`DOM World overview-desk 1280x800 silver dock-open 1`] = `
         <button
           aria-pressed="true"
           class="pa-btn pa-btn--ghostOn"
-          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
         >
           <span
             class="pa-btn__label"
@@ -35651,7 +35651,7 @@ exports[`DOM World overview-desk 1280x800 silver dock-open 1`] = `
           aria-controls="forum-agent-desk"
           aria-expanded="true"
           class="pa-btn pa-btn--ghostOn"
-          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #00BFEF; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
+          style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
         >
           <span
             class="pa-btn__label"

@@ -51,8 +51,8 @@
 
 import { forwardRef, useCallback, useEffect, useRef, useState } from 'react';
 import type { ButtonHTMLAttributes, CSSProperties, MouseEvent, ReactNode } from 'react';
-import { radius } from '../../styles/tokens';
-import type { ThemeColors } from '../../styles/tokens';
+import { control, radius } from '../../styles/tokens';
+import type { ControlSize, ThemeColors } from '../../styles/tokens';
 import { toast } from '../../lib/notifications';
 
 /** ghost = hairline, ghostOn = hairline in accent (a selected filter),
@@ -100,6 +100,16 @@ export interface ButtonProps
   /** Minimum time the pending phase stays visible. `0` opts out — only for
    *  controls where a held spinner would itself be the wrong signal. */
   minPendingMs?: number;
+  /**
+   * The control size (Liquid Glass spec §2.2, step B1): height, horizontal
+   * padding, corner and label size from `control` in tokens.ts — small 20,
+   * medium 24, large 28 (capsule), xl 36 (capsule). Omitted, the button keeps
+   * the legacy box (11px label, 6px 10px pad, ~28px tall) so the 739 existing
+   * call sites render exactly as before; they move to a size in the surface
+   * passes. A caller `style` still wins over the size, so a migration must
+   * drop its literal `--pa-btn-pad` / `--pa-btn-radius` when it adds `size`.
+   */
+  size?: ControlSize;
   style?: CSSProperties;
   children?: ReactNode;
 }
@@ -128,7 +138,9 @@ function variantVars(variant: ButtonVariant, colors: ThemeColors): Vars {
       return {
         ...common,
         '--pa-btn-bg': 'transparent',
-        '--pa-btn-fg': colors.cyan,
+        // A8/B1: the label is TEXT, so it takes accentText (cyan is 2.17:1 on
+        // silver); the hairline stays the accent fill colour.
+        '--pa-btn-fg': colors.accentText,
         '--pa-btn-border': colors.cyan,
         '--pa-btn-bg-hover': colors.cyanSoft,
         '--pa-btn-border-hover': colors.cyan,
@@ -161,6 +173,18 @@ function variantVars(variant: ButtonVariant, colors: ThemeColors): Vars {
   }
 }
 
+/** The size half of the look: geometry only, colours stay with the variant. */
+export function sizeVars(size: ControlSize | undefined): Vars {
+  if (!size) return {};
+  const c = control[size];
+  return {
+    '--pa-btn-pad': `0 ${c.padX}px`,
+    '--pa-btn-radius': `${c.radius}px`,
+    height: c.height,
+    fontSize: c.fontSize,
+  };
+}
+
 function isThenable(v: unknown): v is Promise<unknown> {
   return typeof (v as { then?: unknown } | null | undefined)?.then === 'function';
 }
@@ -175,6 +199,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   onErrorFeedback,
   onError,
   minPendingMs = MIN_PENDING_MS,
+  size,
   style,
   children,
   className,
@@ -291,7 +316,8 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       {...rest}
       ref={ref}
       className={['pa-btn', `pa-btn--${variant}`, className].filter(Boolean).join(' ')}
-      style={{ ...variantVars(variant, colors), ...style }}
+      style={{ ...variantVars(variant, colors), ...sizeVars(size), ...style }}
+      data-size={size}
       disabled={disabled || isPending}
       aria-busy={isPending || undefined}
       data-pending={isPending ? 'true' : undefined}
