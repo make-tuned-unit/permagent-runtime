@@ -45,16 +45,6 @@ export default {
         display: ['"Manrope"', '"Satoshi"', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
         mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
       },
-      animation: {
-        'pulse-slow': 'pulse 3s cubic-bezier(0.4, 0, 0.2, 1) infinite',
-        'glow': 'glow 2s cubic-bezier(0.4, 0, 0.2, 1) infinite alternate',
-      },
-      keyframes: {
-        glow: {
-          '0%': { boxShadow: '0 0 5px rgba(0, 213, 255, 0.2)' },
-          '100%': { boxShadow: '0 0 20px rgba(0, 213, 255, 0.4)' },
-        },
-      },
     },
   },
   plugins: [],
