@@ -240,10 +240,9 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
     '--pa-btn-bg': colors.bgDeeper,
     '--pa-btn-fg': colors.text,
     '--pa-btn-border': colors.border,
-    '--pa-btn-pad': '5px 10px',
-    '--pa-btn-radius': `${radius.md}px`,
     fontFamily: font.body,
   } as CSSProperties;
+  // C6: colours only; the box is the callers' size="medium" (was '5px 10px').
 
   return (
     <section style={{
@@ -296,15 +295,15 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
                 ? <option value={step.value}>{step.value} (no events in {DAYS}d)</option>
                 : null}
             </select>
-            <Button colors={colors} aria-label={`Move step ${i + 1} up`} disabled={i === 0} onClick={() => moveStep(i, -1)} style={buttonVars}>↑</Button>
-            <Button colors={colors} aria-label={`Move step ${i + 1} down`} disabled={i === steps.length - 1} onClick={() => moveStep(i, 1)} style={buttonVars}>↓</Button>
-            <Button colors={colors} aria-label={`Remove step ${i + 1}`} onClick={() => removeStep(i)} style={buttonVars}>✕</Button>
+            <Button colors={colors} aria-label={`Move step ${i + 1} up`} disabled={i === 0} onClick={() => moveStep(i, -1)} size="medium" style={buttonVars}>↑</Button>
+            <Button colors={colors} aria-label={`Move step ${i + 1} down`} disabled={i === steps.length - 1} onClick={() => moveStep(i, 1)} size="medium" style={buttonVars}>↓</Button>
+            <Button colors={colors} aria-label={`Remove step ${i + 1}`} onClick={() => removeStep(i)} size="medium" style={buttonVars}>✕</Button>
           </div>
         ))}
       </div>
 
       <div style={{ display: 'flex', gap: space.md, alignItems: 'center', flexWrap: 'wrap' }}>
-        <Button colors={colors} onClick={addStep} disabled={steps.length >= MAX_STEPS} style={buttonVars}>+ Add step</Button>
+        <Button colors={colors} onClick={addStep} disabled={steps.length >= MAX_STEPS} size="medium" style={buttonVars}>+ Add step</Button>
         <select
           className={FIELD_CLASS}
           aria-label="Count each step by"
@@ -325,6 +324,7 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
           minPendingMs={0}
           onClick={() => run(steps, identity)}
           disabled={state === 'loading' || serializeSteps(steps) === ''}
+          size="medium"
           style={buttonVars}
         >{state === 'loading' ? 'Computing…' : 'Run'}</Button>
       </div>
@@ -362,7 +362,7 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
                 return (
                   <div key={`${s.label}-${i}`} style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
                     <Tooltip content={s.label}>
-                      <span tabIndex={0} style={{ outline: 'none' }}>
+                      <span tabIndex={0}>
                         <div style={{
                           width: 140, fontSize: textSize.micro, color: colors.textMuted, textAlign: 'right',
                           flexShrink: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',

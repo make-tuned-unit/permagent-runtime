@@ -13,6 +13,7 @@ import type { ThemeColors } from '../../styles/tokens';
 import type { IconType } from 'react-icons';
 import { FiCalendar, FiEdit3, FiShare2, FiTarget, FiUsers, FiZap } from 'react-icons/fi';
 import { Button } from '../common/Button';
+import { TextArea } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 import type { Project } from '../projects/types';
 import { growAccent, growBare, growChip } from './growStyles';
@@ -157,16 +158,18 @@ function PillarCard({
     return (
       <div style={shell}>
         <div style={{ fontFamily: font.body, fontSize: textSize.body, fontWeight: 600, color: colors.text }}>{label}</div>
-        <textarea
+        {/* C6: the Field primitive's TextArea (rim, hover rim, the ring hard
+            on its edge — its own ring was suppressed inline); the corner stays
+            concentric with the card, the text size as it was. */}
+        <TextArea
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           autoFocus
           rows={6}
+          aria-label={label}
           style={{
-            width: '100%', resize: 'vertical', fontSize: textSize.caption, lineHeight: 1.5,
-            fontFamily: font.body, color: colors.text, background: 'transparent',
-            border: `1px solid ${colors.border}`, borderRadius: CARD_INNER_R, padding: space.md,
-            outline: 'none',
+            width: '100%', fontSize: textSize.caption, lineHeight: 1.5,
+            fontFamily: font.body, borderRadius: CARD_INNER_R, padding: space.md,
           }}
         />
         {saveError && <span style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't save — try again.</span>}
@@ -226,7 +229,7 @@ function PillarCard({
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, marginTop: 'auto' }}>
               {saved.metrics.map((m, i) => (
                 <Tooltip key={i} content={m.label}>
-                  <span tabIndex={0} style={{ outline: 'none', maxWidth: '100%' }}>
+                  <span tabIndex={0} style={{ maxWidth: '100%' }}>
                     <span style={{
                       // inline-block: a chip that wraps must stay one padded box,
                       // not split its border and fill across the line break.
