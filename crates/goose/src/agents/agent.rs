@@ -6247,6 +6247,15 @@ impl Agent {
                     .await?;
                 }
                 stream_reservation_guard.disarm();
+                // A cancelled turn ends once its call is accounted for.
+                // Nothing after this point may run for it: no continuation
+                // prompt, nudge or after-turn hook, no further model call, and
+                // no saving of the partial turn. A consumer that keeps polling
+                // after its cancel (the daemon's drain) wants the spend settled
+                // and otherwise exactly what dropping the stream gives.
+                if is_token_cancelled(&cancel_token) {
+                    break;
+                }
                 // 2026-11-06 (growth-actions-review GL-1 attempt 1): a stream
                 // that completed normally with no text and no tool call is a
                 // truncated provider response, not the model's turn. Drop it
