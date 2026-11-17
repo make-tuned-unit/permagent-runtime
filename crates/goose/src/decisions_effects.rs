@@ -5407,6 +5407,13 @@ mod tests {
             "the owner's Approve lands it"
         );
         assert_eq!(goal_state_of(&pool, &goal).await, "complete");
+        let card = crate::cards::get_card(&pool, &goal).await.unwrap().unwrap();
+        assert!(
+            card.metadata_json
+                .get(crate::goal_candidates::OWNER_REVIEW_REQUIRED_METADATA_KEY)
+                .is_none(),
+            "the owner-review note is dropped once the goal leaves Review"
+        );
     }
 
     /// Landing rule: verifier auto-approve no longer moves a native goal to

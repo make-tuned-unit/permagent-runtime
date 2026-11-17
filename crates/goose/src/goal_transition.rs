@@ -482,6 +482,18 @@ async fn next_position_tx(
     Ok(max.unwrap_or(-1) + 1)
 }
 
+/// The owner-review note (`goal_candidates::OWNER_REVIEW_REQUIRED_METADATA_KEY`)
+/// says why an automatic path left a goal in Review for the owner; it is
+/// dropped whenever the goal is written into any state other than Review.
+fn drop_owner_review_note(
+    meta: &mut serde_json::Map<String, serde_json::Value>,
+    new_state: GoalState,
+) {
+    if new_state != GoalState::Review {
+        meta.remove(crate::goal_candidates::OWNER_REVIEW_REQUIRED_METADATA_KEY);
+    }
+}
+
 fn apply_patch(
     meta: &mut serde_json::Map<String, serde_json::Value>,
     patch: &serde_json::Map<String, serde_json::Value>,
@@ -740,6 +752,7 @@ pub async fn advance_goal_checked_with_auto_land(
     // Build new metadata.
     let mut meta = goal.metadata;
     apply_patch(&mut meta, &effects.metadata_patch);
+    drop_owner_review_note(&mut meta, new_state);
     if action == GoalAction::Dispatch {
         if let Some(budget) = effects.dispatch_budget.as_ref() {
             claim_headless_dispatch_budget(&mut meta, budget)?;
@@ -932,6 +945,7 @@ pub(crate) async fn advance_goal_checked_in_tx_with_auto_land(
     }
     let mut meta = goal.metadata;
     apply_patch(&mut meta, &effects.metadata_patch);
+    drop_owner_review_note(&mut meta, new_state);
     if action == GoalAction::Dispatch {
         if let Some(budget) = effects.dispatch_budget.as_ref() {
             claim_headless_dispatch_budget(&mut meta, budget)?;
@@ -1278,6 +1292,7 @@ async fn park_goal_with_meta_filtered_tx(
         "last_error".to_string(),
         serde_json::Value::String(annotated_reason),
     );
+    drop_owner_review_note(&mut meta, GoalState::Failed);
     for (key, value) in extra_meta {
         meta.insert((*key).to_string(), value.clone());
     }
@@ -1750,6 +1765,7 @@ pub async fn return_to_ready(
         serde_json::Value::String(reason.to_string()),
     );
     apply_patch(&mut meta, &extra_patch);
+    drop_owner_review_note(&mut meta, GoalState::Ready);
     let meta_str = serde_json::to_string(&serde_json::Value::Object(meta))
         .map_err(|e| GuardError::Db(e.to_string()))?;
 

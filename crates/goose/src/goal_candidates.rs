@@ -564,15 +564,13 @@ pub(crate) async fn record_owner_review_required(
     decision_id: &str,
     reason: &str,
 ) {
-    let record = serde_json::json!({
-        OWNER_REVIEW_REQUIRED_METADATA_KEY: {
-            "source": source,
-            "decision_id": decision_id,
-            "reason": reason,
-            "recorded_at": chrono::Utc::now().to_rfc3339(),
-        }
+    let note = serde_json::json!({
+        "source": source,
+        "decision_id": decision_id,
+        "reason": reason,
+        "recorded_at": chrono::Utc::now().to_rfc3339(),
     });
-    if let Err(error) = crate::cards::merge_card_metadata(pool, goal, record, false).await {
+    if let Err(error) = crate::cards::set_goal_owner_review_note(pool, goal, note).await {
         tracing::warn!(goal_id = %goal, %error, "could not record why the owner must review");
     }
 }
