@@ -85,8 +85,10 @@ export const font = {
  * `body` stays 14/21: macOS has no 14pt style (Body is 13, which is `small`),
  * and 14 is this app's prose-reading size — chat, notes, documents. Folding it
  * into 13 would make two roles one; that is a product call, not a token one.
- * `label` keeps its size, tracking and uppercase (the HIG prefers title-case
- * section headers — a copy decision for the surface passes, not a token).
+ * `label` keeps its size and weight; its uppercase and 0.08em tracking are
+ * gone (review R1-D1, HIG: section headers in title case, no tracking). The
+ * strings are already written in sentence/title case, so they render as
+ * written — no CSS capitalisation, which would mangle "Send to" into "Send To".
  * 10px Footnote/Caption are not adopted: below the spec's own on-glass minimum
  * and blocked by the 10px ruling in textScale.test.ts.
  *
@@ -104,7 +106,7 @@ export const type = {
   small:   { fontSize: 13, lineHeight: '16px', fontWeight: 400 },
   caption: { fontSize: 12, lineHeight: '15px', fontWeight: 400 },
   micro:   { fontSize: 11, lineHeight: '14px', fontWeight: 500 },
-  label:   { fontSize: 11, lineHeight: '14px', fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase' },
+  label:   { fontSize: 11, lineHeight: '14px', fontWeight: 600 },
 } as const;
 
 /**

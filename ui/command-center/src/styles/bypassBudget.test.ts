@@ -213,6 +213,39 @@ const BUDGET = {
     'components/wizard': 6,
     'components/world': 14,
   } as Record<string, number>,
+  unsizedButton: {
+    'App.tsx': 2,
+    'ChatApp.tsx': 3,
+    'components/automate': 54,
+    'components/brain': 15,
+    'components/browser': 18,
+    'components/build': 13,
+    'components/chat': 27,
+    'components/common': 5,
+    'components/dashboard': 64,
+    'components/finance': 42,
+    'components/goals': 10,
+    'components/grow': 63,
+    'components/history': 2,
+    'components/inbox': 2,
+    'components/inspection': 4,
+    'components/notifications': 4,
+    'components/people': 15,
+    'components/projects': 109,
+    'components/sessions': 6,
+    'components/settings': 81,
+    'components/sidebar': 3,
+    'components/skills': 9,
+    'components/splash': 1,
+    'components/terminal': 7,
+    'components/tool-results': 2,
+    'components/trace': 1,
+    'components/version': 1,
+    'components/voice': 39,
+    'components/wizard': 6,
+    'components/workspaces': 2,
+    'components/world': 101,
+  } as Record<string, number>,
   inlineZ: {
     'ChatApp.tsx': 1,
     'components/automate': 1,
@@ -247,6 +280,30 @@ const BUDGET = {
   } as Record<string, number>,
 };
 
+/** `<Button …>` opening tags with no \`size\` prop (R1-D3): new code passes
+ *  size="medium" (the default voice: 24px, 13px label); the legacy unsized
+ *  box only shrinks as surfaces are passed. Multi-line tags are parsed. */
+function unsizedButtons(paths: string[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const f of paths) {
+    if (f.endsWith('common/Button.tsx') || f.endsWith('common/IconButton.tsx')) continue;
+    const s = readFileSync(f, 'utf8');
+    let n = 0;
+    for (const m of s.matchAll(/<Button\b/g)) {
+      let j = m.index! + 7, depth = 0;
+      for (; j < s.length; j++) {
+        const ch = s[j];
+        if (ch === '{') depth++;
+        else if (ch === '}') depth--;
+        else if (ch === '>' && depth === 0) break;
+      }
+      if (!/\bsize=/.test(s.slice(m.index!, j))) n++;
+    }
+    if (n > 0) out[bucket(f)] = (out[bucket(f)] ?? 0) + n;
+  }
+  return out;
+}
+
 const LIVE = {
   twTextPx: count(TSX, TW_TEXT_PX, bucket),
   twRoundedArb: count(TSX, TW_ROUNDED_ARB, rel),
@@ -259,6 +316,7 @@ const LIVE = {
   btnPadLiteral: count(TSX, BTN_PAD_LITERAL, bucket),
   jsHover: count(TSX, JS_HOVER, bucket),
   rawInput: count(TSX.filter(f => !f.endsWith('common/Field.tsx')), RAW_INPUT, bucket),
+  unsizedButton: unsizedButtons(TSX),
   cssRadiusPx: count(CSS, CSS_RADIUS_PX, rel, stripCss),
   cssFontPx: count(CSS, CSS_FONT_PX, rel, stripCss),
   cssBackdrop: count(CSS, CSS_BACKDROP, rel, stripCss),

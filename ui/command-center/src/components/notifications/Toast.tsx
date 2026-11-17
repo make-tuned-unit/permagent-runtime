@@ -20,7 +20,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type FocusEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { concentric, duration, ease, font, radius, space, textSize, shape } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
 import { Button } from '../common/Button';
@@ -34,7 +34,9 @@ import { Tooltip } from '../common/Tooltip';
 /** Outer radius is the floating-glass step (D4) — the same one Tooltip uses
  *  for its bubble. The dismiss button nests inside it: its own radius is
  *  derived, not chosen, from that outer step and its inset from the edge. */
-const OUTER_R = radius.glass;
+// R1-D2: the popover corner (16, spec §2.3) — a toast is a small floating
+// panel, often two lines, so not a capsule; was radius.glass (8).
+const OUTER_R = shape.popover;
 const DISMISS_INSET = space.sm; // 6 — top/right offset of the × button
 const DISMISS_R = concentric(OUTER_R, DISMISS_INSET);
 const DISMISS_SIZE = 18;

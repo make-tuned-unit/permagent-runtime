@@ -2283,7 +2283,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
           <div>
             <label
               for=":ra:"
-              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
+              style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
@@ -2504,7 +2504,7 @@ exports[`DOM Wizard review failed 1024x640 silver 1`] = `
           <div>
             <label
               for=":rd:"
-              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
+              style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
@@ -2725,7 +2725,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
           <div>
             <label
               for=":r4:"
-              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
+              style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
@@ -2946,7 +2946,7 @@ exports[`DOM Wizard review failed 1280x800 silver 1`] = `
           <div>
             <label
               for=":r7:"
-              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
+              style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
@@ -3167,7 +3167,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
           <div>
             <label
               for=":r8:"
-              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
+              style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
@@ -3388,7 +3388,7 @@ exports[`DOM Wizard review loading 1024x640 silver 1`] = `
           <div>
             <label
               for=":rb:"
-              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
+              style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
@@ -3609,7 +3609,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
           <div>
             <label
               for=":r2:"
-              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
+              style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
@@ -3830,7 +3830,7 @@ exports[`DOM Wizard review loading 1280x800 silver 1`] = `
           <div>
             <label
               for=":r5:"
-              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
+              style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
@@ -4051,7 +4051,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
           <div>
             <label
               for=":r9:"
-              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
+              style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
@@ -4272,7 +4272,7 @@ exports[`DOM Wizard review ready 1024x640 silver 1`] = `
           <div>
             <label
               for=":rc:"
-              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
+              style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
@@ -4493,7 +4493,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
           <div>
             <label
               for=":r3:"
-              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
+              style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
@@ -4714,7 +4714,7 @@ exports[`DOM Wizard review ready 1280x800 silver 1`] = `
           <div>
             <label
               for=":r6:"
-              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
+              style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>

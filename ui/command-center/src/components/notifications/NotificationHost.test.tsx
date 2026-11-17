@@ -26,7 +26,7 @@ vi.mock('../dashboard/decisions/useDecisions', () => ({
 
 import { NotificationHost } from './NotificationHost';
 import { setTrayOpen, toast, markAllRead, markRead, useNotifications } from '../../lib/notifications';
-import { radius, setReduceMotion } from '../../styles/tokens';
+import { radius, setReduceMotion, shape } from '../../styles/tokens';
 import { useCommandCenter } from '../../lib/store';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -147,7 +147,7 @@ describe('NotificationHost — floating-glass radius (D4)', () => {
     expect(tray.style.borderRadius).toBe(`${radius.glass}px`);
   });
 
-  it('a toast\'s outer surface takes the same floating-glass step', async () => {
+  it('a toast\'s outer surface takes the popover corner (R1-D2)', async () => {
     toast('Same material family as the tray');
     await act(async () => {
       root.render(<NotificationHost />);
@@ -157,7 +157,7 @@ describe('NotificationHost — floating-glass radius (D4)', () => {
     // sibling instead of a `<button>` nested inside a `<button>` (invalid
     // DOM). The card's outer radius is unchanged, just on a different node.
     const toastShell = container.querySelector<HTMLElement>('[role="status"] > div')!;
-    expect(toastShell.style.borderRadius).toBe(`${radius.glass}px`);
+    expect(toastShell.style.borderRadius).toBe(`${shape.popover}px`);
   });
 });
 

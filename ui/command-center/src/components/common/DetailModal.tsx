@@ -398,8 +398,9 @@ export function DetailModal({
           {titleClamped ? <Tooltip content={title}>{titleEl}</Tooltip> : titleEl}
           {badge && (
             <span style={{
-              fontFamily: font.mono, fontSize: textSize.micro, letterSpacing: '0.04em',
-              textTransform: 'uppercase', borderRadius: radius.pill, padding: `${space.xxs}px ${space.md}px`,
+              // R1-D1: no uppercase, no tracking.
+              fontFamily: font.mono, fontSize: textSize.micro,
+              borderRadius: radius.pill, padding: `${space.xxs}px ${space.md}px`,
               flexShrink: 0, color: badge.color, background: badge.bg,
             }}>
               {badge.label}

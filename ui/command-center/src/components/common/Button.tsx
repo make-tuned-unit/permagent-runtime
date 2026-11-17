@@ -108,6 +108,10 @@ export interface ButtonProps
    * call sites render exactly as before; they move to a size in the surface
    * passes. A caller `style` still wins over the size, so a migration must
    * drop its literal `--pa-btn-pad` / `--pa-btn-radius` when it adds `size`.
+   *
+   * NEW CODE PASSES `size="medium"` (review R1-D3) — the default voice of a
+   * Mac control. The unsized count is an exact, only-decreasing budget in
+   * styles/bypassBudget.test.ts (`unsizedButton`).
    */
   size?: ControlSize;
   style?: CSSProperties;

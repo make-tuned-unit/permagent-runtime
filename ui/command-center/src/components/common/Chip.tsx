@@ -129,8 +129,9 @@ const SHELL: CSSProperties = {
   // B10: 11px (`micro`), was 10. Chips sit on glass and in dense rows; the
   // spec's floor for a label is 11px at >= 500 weight (§3.2).
   fontSize: textSize.micro,
-  fontWeight: 700,
-  letterSpacing: '0.08em',
+  // R1-D1: no 0.08em tracking and 600, not 700 — the HIG voice, not a badge
+  // stamp. 11px at 600 is still above the spec's on-glass floor (§3.2).
+  fontWeight: 600,
   whiteSpace: 'nowrap',
 };
 
