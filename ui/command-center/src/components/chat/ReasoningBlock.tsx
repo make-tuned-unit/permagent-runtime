@@ -1,6 +1,6 @@
 import { useState, type CSSProperties } from 'react';
 import { FiChevronRight } from 'react-icons/fi';
-import { font, space, textSize } from '../../styles/tokens';
+import { font, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
 /**
@@ -43,11 +43,11 @@ export function ReasoningBlock({ thinking, hasAnswer }: { thinking: string; hasA
           letterSpacing: '0.04em',
         } as CSSProperties}
       >
-        <span style={{ color: colors.cyan, opacity: hasAnswer ? 0.65 : 1 }}>✦</span>
+        <span style={{ color: colors.accentText, opacity: hasAnswer ? 0.65 : 1 }}>✦</span>
         <span>{label}</span>
         <FiChevronRight
           size={9}
-          style={{ transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 160ms ease', opacity: 0.55 }}
+          style={{ transform: open ? 'rotate(90deg)' : 'none', transition: transition('hover', 'transform'), opacity: 0.55 }}
         />
       </button>
 

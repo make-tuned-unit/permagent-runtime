@@ -5,12 +5,13 @@
  * back a ready sentence, the goals by name, and a suggested next step. This
  * card renders exactly that; it does no clustering of its own.
  */
-import { radius, space, font, textSize } from '../../../styles/tokens';
+import { space, font, textSize } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { SectionTitle, EmptyNote, CardScrollBody } from '../atoms';
 import { useCommandCenter } from '../../../lib/store';
 import { useDashboardInsights } from './useDashboardInsights';
 
+import { cardSurface } from '../../common/Card';
 export function StalledPatternCard() {
   const { colors } = useTheme();
   const { data, loading, error } = useDashboardInsights();
@@ -21,10 +22,7 @@ export function StalledPatternCard() {
   return (
     <div style={{
       height: '100%', boxSizing: 'border-box',
-      borderRadius: radius.lg,
-      background: colors.surface,
-      border: `1px solid ${colors.border}`,
-      boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
+      ...cardSurface(colors),
       padding: space.xxl,
       display: 'flex', flexDirection: 'column',
       overflow: 'hidden',
@@ -46,7 +44,7 @@ export function StalledPatternCard() {
                 {cluster.sentence}
               </div>
               {cluster.nextStep && (
-                <div style={{ fontFamily: font.body, fontSize: textSize.caption, color: colors.cyan, marginTop: space.xxs }}>
+                <div style={{ fontFamily: font.body, fontSize: textSize.caption, color: colors.accentText, marginTop: space.xxs }}>
                   {cluster.nextStep}
                 </div>
               )}

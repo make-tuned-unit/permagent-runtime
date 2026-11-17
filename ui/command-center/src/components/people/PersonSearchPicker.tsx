@@ -12,9 +12,10 @@
 
 import { useEffect, useState, type CSSProperties } from 'react';
 import { apiFetch } from '../../lib/api';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { TextField } from '../common/Field';
 import type { Person } from '../projects/types';
 
 export function PersonSearchPicker({ excludeIds, onPick, placeholder = 'Search people…' }: {
@@ -48,16 +49,11 @@ export function PersonSearchPicker({ excludeIds, onPick, placeholder = 'Search p
 
   return (
     <div style={{ marginBottom: space.lg, display: 'flex', flexDirection: 'column', gap: space.sm }}>
-      <input
+      <TextField
         autoFocus
         value={query}
         onChange={e => setQuery(e.target.value)}
         placeholder={placeholder}
-        style={{
-          fontSize: textSize.caption, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.md,
-          background: colors.fillSubtle, border: `1px solid ${colors.border}`,
-          color: colors.text, fontFamily: font.body, outline: 'none',
-        }}
       />
       {status === 'loading' ? (
         <div style={{ fontSize: textSize.micro, color: colors.textDim, padding: `${space.xxs}px ${space.xxs}px` }}>Searching…</div>
@@ -74,16 +70,19 @@ export function PersonSearchPicker({ excludeIds, onPick, placeholder = 'Search p
               key={p.entity_uuid}
               colors={colors}
               variant="bare"
+              size="medium"
+              className="pa-btn--row"
               onClick={() => onPick(p)}
               // `contents` dissolves Button's `.pa-btn__label` wrapper so the
               // name and the truncating subtitle stay the row's flex children.
                             style={{
                 '--pa-btn-fg': colors.text,
                 '--pa-btn-bg-hover': colors.cyanSoft,
-                '--pa-btn-pad': '5px 8px',
-                '--pa-btn-radius': `${radius.sm}px`,
                 '--pa-btn-weight': 'inherit',
-                alignItems: 'baseline',
+                // Centred, not `baseline`: in the sized (24px) box a baseline
+                // line sits on the top edge; both spans share `.pa-btn`'s
+                // line height, so centring keeps them on one line.
+                alignItems: 'center',
                 justifyContent: 'flex-start',
                 gap: space.md,
                 textAlign: 'left',

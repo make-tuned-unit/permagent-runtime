@@ -325,7 +325,7 @@ export function GrowAnalytics({
         Analytics for <strong style={{ color: colors.text }}>{project.name}</strong>.{' '}
         {sourceDescription}{' '}
         Missing measures stay unknown. Recommendations live in <strong style={{ color: colors.text }}>Actions</strong>.
-        {(connState === 'error' || fpState === 'error') && <Button colors={colors} variant="bare" onClick={() => { loadConnection(project.id); loadFpStats(project.id); }}>Retry analytics</Button>}
+        {(connState === 'error' || fpState === 'error') && <Button colors={colors} variant="bare" size="small" onClick={() => { loadConnection(project.id); loadFpStats(project.id); }}>Retry analytics</Button>}
       </div>
 
       {/* When live, the chart leads. Until then the source setup stays below

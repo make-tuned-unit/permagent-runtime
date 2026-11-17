@@ -12,6 +12,7 @@ import { DecisionInbox } from '../decisions/DecisionInbox';
 import { MarkdownContent } from '../../chat/MarkdownContent';
 import { CardScrollBody } from '../atoms';
 
+import { cardSurface } from '../../common/Card';
 /**
  * The report body is markdown (the Council writes `**Verdict:**`, `####`
  * project headings, lists). It was dropped into a `pre-wrap` div as a string,
@@ -112,10 +113,7 @@ export function CouncilCard() {
         data-testid="council-card"
         style={{
           height: '100%', boxSizing: 'border-box',
-          borderRadius: radius.lg,
-          background: colors.surface,
-          border: `1px solid ${colors.border}`,
-          boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
+          ...cardSurface(colors),
           padding: `${space.xxxl}px`,
           display: 'flex', flexDirection: 'column',
           overflow: 'hidden',
@@ -135,7 +133,7 @@ export function CouncilCard() {
               Couldn't load the Council report — the daemon didn't answer.
             </div>
             <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>{error}</div>
-            <Button colors={colors} type="button" onClick={() => load()}>Retry</Button>
+            <Button colors={colors} type="button" size="medium" onClick={() => load()}>Retry</Button>
           </div>
         )}
 
@@ -179,8 +177,8 @@ export function CouncilCard() {
               aria-controls={pastId}
               onClick={togglePast}
               style={{
-                '--pa-btn-bg': 'transparent', '--pa-btn-fg': colors.cyan, '--pa-btn-border': 'transparent',
-                '--pa-btn-bg-hover': 'transparent', '--pa-btn-fg-hover': colors.cyan, '--pa-btn-bg-active': 'transparent',
+                '--pa-btn-bg': 'transparent', '--pa-btn-fg': colors.accentText, '--pa-btn-border': 'transparent',
+                '--pa-btn-bg-hover': 'transparent', '--pa-btn-fg-hover': colors.accentText, '--pa-btn-bg-active': 'transparent',
                 '--pa-btn-pad': '0', '--pa-btn-radius': '0', '--pa-btn-weight': 400,
                 fontFamily: font.body, fontSize: textSize.micro,
               } as CSSProperties}
@@ -200,7 +198,7 @@ export function CouncilCard() {
             {pastState.kind === 'error' && (
               <div style={{ padding: space.md, display: 'flex', gap: space.sm, alignItems: 'center', fontSize: textSize.micro, color: colors.danger }}>
                 Couldn't load past sessions.
-                <Button colors={colors} type="button" onClick={loadPast}>Retry</Button>
+                <Button colors={colors} type="button" size="medium" onClick={loadPast}>Retry</Button>
               </div>
             )}
             {pastState.kind === 'ready' && pastState.sessions.length === 0 && (
@@ -272,10 +270,10 @@ export function CouncilCard() {
                 onClick={() => setOpenTakes(v => !v)}
                 style={{
                   '--pa-btn-bg': 'transparent',
-                  '--pa-btn-fg': colors.cyan,
+                  '--pa-btn-fg': colors.accentText,
                   '--pa-btn-border': 'transparent',
                   '--pa-btn-bg-hover': 'transparent',
-                  '--pa-btn-fg-hover': colors.cyan,
+                  '--pa-btn-fg-hover': colors.accentText,
                   '--pa-btn-bg-active': 'transparent',
                   '--pa-btn-pad': '0',
                   '--pa-btn-radius': '0',
@@ -292,8 +290,8 @@ export function CouncilCard() {
                 className="hover:underline"
                 onClick={() => setInboxOpen(true)}
                 style={{
-                  '--pa-btn-fg': colors.cyan,
-                  '--pa-btn-fg-hover': colors.cyan,
+                  '--pa-btn-fg': colors.accentText,
+                  '--pa-btn-fg-hover': colors.accentText,
                   '--pa-btn-bg-hover': 'transparent',
                   '--pa-btn-bg-active': 'transparent',
                   '--pa-btn-pad': '0',

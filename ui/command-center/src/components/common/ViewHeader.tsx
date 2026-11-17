@@ -90,13 +90,14 @@ export function ViewHeader({ title, subtitle, leading, afterTitle, actions, surf
   // only on the day a view lets its content scroll underneath it.
   //
   // `surface` still wins: D11's hard edge is a deliberate opaque cut.
-  const glass = useGlass('glass');
+  // C1: the spec's toolbar-band tier (§2.5 `bar`, §6.4) — was the panel tier.
+  const glass = useGlass('bar');
   // The SEAMED rim, hairline on the bottom only: the token's four-sided ring
   // put a line under the titlebar band and a second one beside the rail's own
   // seam, doubling it in the header band (see `glassSeamShadow`).
   const material: CSSProperties = {
     background: glass.background,
-    boxShadow: glassSeamShadow(theme, 'glass', 'bottom'),
+    boxShadow: glassSeamShadow(theme, 'bar', 'bottom'),
   };
   const chrome: CSSProperties = surface
     ? { borderBottom: `1px solid ${colors.border}`, ...hardScrollEdgeSurface(surface) }

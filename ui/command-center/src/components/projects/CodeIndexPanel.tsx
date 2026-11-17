@@ -87,7 +87,7 @@ export function CodeIndexPanel({ project }: { project: Project }) {
         symbols become recallable and described, the same way its documents and
         notes are.
       </div>
-      <Button
+      <Button size="large"
         colors={colors}
         variant="ghostOn"
         onClick={index}
@@ -95,7 +95,6 @@ export function CodeIndexPanel({ project }: { project: Project }) {
         style={{
           '--pa-btn-bg': colors.cyanSoft,
           '--pa-btn-border': colors.borderHi,
-          '--pa-btn-pad': '6px 14px',
           '--pa-btn-radius': `${radius.md}px`,
           '--pa-btn-weight': 600,
           fontFamily: font.body,
@@ -117,7 +116,9 @@ export function CodeIndexPanel({ project }: { project: Project }) {
           into your Brain, scoped to this project.
           {/* The code map's key, now a link back into the Brain (was inert text). */}
           <Tooltip content="View this code map in your Brain">
-            <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
+            {/* A tab stop only while the button is disabled (R2-L): an
+                enabled button carries the tooltip itself. */}
+            <span tabIndex={viewing ? 0 : -1} style={{ display: 'inline-flex' }}>
               <Button
                 colors={colors}
                 variant="bare"
@@ -128,7 +129,7 @@ export function CodeIndexPanel({ project }: { project: Project }) {
                 // `display: contents` dissolves the wrapper so the key and the icon
                 // are the button's own flex children, exactly as before.
                             style={{
-                  '--pa-btn-fg': colors.cyan,
+                  '--pa-btn-fg': colors.accentText,
                   '--pa-btn-bg-hover': 'transparent',
                   '--pa-btn-pad': '0',
                   '--pa-btn-weight': 'inherit',

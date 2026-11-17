@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
 import { Button } from '../common/Button';
@@ -13,6 +13,7 @@ import {
 } from './hudChrome';
 
 import { Tooltip } from '../common/Tooltip';
+import { isPopoverOpen } from '../common/Popover';
 // ── Tab definition ────────────────────────────────────────────────
 
 export interface HudTab {
@@ -57,6 +58,8 @@ export function HudShell({
     if (!visible) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // A popover/menu on top takes this Escape (common/Popover stack).
+        if (isPopoverOpen()) return;
         e.stopImmediatePropagation();
         onClose();
       }
@@ -211,7 +214,7 @@ export function Section({ title, trimColor, children }: {
         fontWeight: 700,
         letterSpacing: '0.1em',
         color: trimColor,
-        borderBottom: `1px solid ${trimColor}30`,
+        borderBottom: `1px solid ${alpha(trimColor, 0.188)}`,
         paddingBottom: space.xxs,
         marginBottom: HUD_GEOM.sectionGap,
       }}>

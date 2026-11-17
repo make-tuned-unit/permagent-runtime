@@ -1,6 +1,7 @@
+import type { CSSProperties } from 'react';
 import { FiZap, FiClock } from 'react-icons/fi';
 import type { SkillState } from '../../lib/store';
-import { font } from '../../styles/tokens';
+import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
 interface SkillCardProps {
@@ -14,16 +15,25 @@ export function SkillCard({ skill, isSelected, onSelect }: SkillCardProps) {
   const isActive = skill.status === 'active';
 
   return (
+    // C8: the row recipe's states by class (`.pa-row`, index.css) — an
+    // instant hover / press fill over the card's own fill (none while it is
+    // the selected card, whose tint is not repainted), no press scale, the
+    // global ring drawn inside — instead of two mouse handlers tinting the
+    // border (no keyboard path). Element, click and selection unchanged.
     <button
       onClick={() => onSelect(skill.id)}
-      className="w-full text-left rounded-lg p-4 transition cursor-pointer"
+      className="pa-row w-full text-left rounded-lg p-4 cursor-pointer"
+      data-interactive="true"
       style={{
-        border: `1px solid ${isSelected ? `${colors.cyan}80` : colors.border}`,
-        backgroundColor: isSelected ? `${colors.cyan}0D` : colors.surface,
+        border: `1px solid ${isSelected ? alpha(colors.cyan, 0.502) : colors.border}`,
+        // The card keeps its 8px corner (`.pa-row`'s own default, 6, would
+        // beat the Tailwind rounded-lg class, which comes earlier).
+        '--pa-row-radius': 'var(--pa-radius-md, 8px)',
+        '--pa-row-bg': isSelected ? alpha(colors.cyan, 0.051) : colors.surface,
+        '--pa-row-hover': isSelected ? 'transparent' : colors.fillHover,
+        '--pa-row-active': isSelected ? 'transparent' : colors.fillActive,
         boxShadow: colors.cardShadow,
-      }}
-      onMouseEnter={e => { if (!isSelected) e.currentTarget.style.borderColor = `${colors.cyan}4D`; }}
-      onMouseLeave={e => { if (!isSelected) e.currentTarget.style.borderColor = colors.border; }}
+      } as CSSProperties}
     >
       <div className="flex items-start gap-3">
         <div className="flex-1 min-w-0">

@@ -1,12 +1,15 @@
 import { useState, useEffect, useRef, useId, type CSSProperties } from 'react';
-import { FiX, FiEye, FiEyeOff } from 'react-icons/fi';
+import { FiEye, FiEyeOff } from 'react-icons/fi';
 import { api } from '../../lib/api';
 import type { SecretSourcesResponse } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import type { ProviderInfo } from '../../lib/store';
-import { font, radius, textSize } from '../../styles/tokens';
+import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { DetailModal } from '../common/DetailModal';
+import { IconButton } from '../common/IconButton';
+import { Select, TextField } from '../common/Field';
 import { ModelFreshness } from './ModelFreshness';
 import {
   REFERENCE_HINTS,
@@ -79,10 +82,6 @@ export function ConfigureProviderModal({
     ? backendBlockedReason(secretSources?.backends, sourceKind)
     : null;
 
-  // Keep the latest onClose without re-running the focus-trap effect (the parent
-  // passes a fresh closure each render); the trap must set up once on mount.
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
 
   // The parent may still be fetching sources when this mounts. Adopt them when
   // they land — but never over the top of an edit in progress, or the picker
@@ -94,7 +93,6 @@ export function ConfigureProviderModal({
     setReference(sourceEntry?.reference ?? '');
   }, [secretSources, initialKind, sourceEntry?.reference]);
 
-  const dialogRef = useRef<HTMLDivElement>(null);
   const firstFieldRef = useRef<HTMLInputElement | HTMLSelectElement | null>(null);
 
   // Fetch the live model list for configured providers. Handles the rejection
@@ -113,53 +111,12 @@ export function ConfigureProviderModal({
     return () => { active = false; };
   }, [provider.name, provider.isConfigured, reloadModels]);
 
-  // Focus management: autofocus the first field on open, trap Tab inside the
-  // dialog, close on Escape, and return focus to the trigger on close.
+  // Focus: DetailModal moves focus in, traps Tab, closes on Escape (without
+  // reaching the Settings view behind it) and returns focus to the opener.
+  // This only hands the first field the caret once the panel is up.
   useEffect(() => {
-    const trigger = document.activeElement as HTMLElement | null;
-    const node = dialogRef.current;
-
-    const focusable = () =>
-      node
-        ? Array.from(
-            node.querySelectorAll<HTMLElement>(
-              'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-            ),
-          ).filter(el => el.offsetParent !== null)
-        : [];
-
-    const raf = requestAnimationFrame(() => {
-      (firstFieldRef.current ?? focusable()[0])?.focus();
-    });
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        // Stop the ancestor Settings-view handler from also firing (it dismisses
-        // the whole surface); Esc here should only close the modal.
-        e.stopPropagation();
-        onCloseRef.current();
-        return;
-      }
-      if (e.key !== 'Tab') return;
-      const els = focusable();
-      if (els.length === 0) return;
-      const first = els[0];
-      const last = els[els.length - 1];
-      const active = document.activeElement as HTMLElement | null;
-      if (e.shiftKey) {
-        if (active === first || !node?.contains(active)) { e.preventDefault(); last.focus(); }
-      } else if (active === last || !node?.contains(active)) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      cancelAnimationFrame(raf);
-      document.removeEventListener('keydown', onKeyDown);
-      trigger?.focus?.();
-    };
+    const raf = requestAnimationFrame(() => { firstFieldRef.current?.focus(); });
+    return () => cancelAnimationFrame(raf);
   }, []);
 
   // Persist a freshly-entered key: store the secret, then reload so the daemon
@@ -300,68 +257,101 @@ export function ConfigureProviderModal({
     }
   };
 
+  // C5: on the DetailModal shell — the sheet corner and shadow, the veil
+  // scrim, enter AND exit animation, the Tab trap, Escape kept from the
+  // Settings view behind it, focus returned to the opener. It hand-rolled all
+  // of that (a Tailwind fixed/inset-0 scrim at layer 50, a rounded-xl panel,
+  // its own trap) — the modal-shell FRONTIER entry this retires.
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center"
-      style={{ background: colors.veil }}
-      onClick={onClose}
-    >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        className="rounded-xl w-full max-w-md p-5"
-        style={{ backgroundColor: colors.surface, border: `1px solid ${colors.border}`, boxShadow: colors.cardShadow }}
-        onClick={e => e.stopPropagation()}
-      >
-        <style>{`.provider-modal-input::placeholder { color: ${colors.textMuted}; opacity: 0.6; }`}</style>
-        <div className="flex items-center justify-between mb-4">
-          <h2 id={titleId} style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>Configure {provider.displayName}</h2>
-          {/* The four style-assigning mouse/focus handlers this used to carry
-              were the half of hover and focus an inline `style` can reach; they
-              are `--pa-btn-fg-hover` now. Leaving them would have been worse
-              than useless — each one writes an inline `color`, which then beats
-              `.pa-btn:hover` in the cascade for the life of the modal. */}
-          <Button
+    <DetailModal
+      title={`Configure ${provider.displayName}`}
+      onClose={onClose}
+      width="min(448px, 92vw)"
+      stopEscapePropagation
+      footerStyle={{ justifyContent: 'space-between' }}
+      footer={<>
+          <div className="flex items-center gap-3">
+          <Button size="medium"
             colors={colors}
-            variant="bare"
+            variant="ghostOn"
+            onClick={handleTest}
+            disabled={testing || saving}
+            style={{
+              '--pa-btn-border': alpha(colors.cyan, 0.302),
+              '--pa-btn-border-hover': alpha(colors.cyan, 0.302),
+              '--pa-btn-bg-hover': colors.cyanSoft,
+            } as CSSProperties}
+          >
+            {testing ? 'Testing…' : mustPersistToTest ? 'Save & test' : 'Test connection'}
+          </Button>
+          {/* Hidden while a manager owns the key: there is no stored value to
+              remove, and offering the button would imply the reference lives
+              in the keychain. */}
+          {provider.isConfigured && secretKey && !usesManager && (
+            <Button
+              colors={colors}
+              variant="bare"
+              className="hover:underline"
+              onClick={handleRemoveKey}
+              style={{
+                '--pa-btn-fg': colors.danger,
+                '--pa-btn-bg-hover': 'transparent',
+                '--pa-btn-pad': '0',
+              } as CSSProperties}
+            >
+              Remove key
+            </Button>
+          )}
+        </div>
+        <div className="flex gap-2">
+          <Button size="medium"
+            colors={colors}
             onClick={onClose}
-            aria-label="Close"
             style={{
               '--pa-btn-fg': colors.textMuted,
               '--pa-btn-fg-hover': colors.text,
-              '--pa-btn-bg-hover': 'transparent',
-              '--pa-btn-pad': '0',
+              '--pa-btn-border': colors.border,
+              '--pa-btn-border-hover': colors.border,
+              '--pa-btn-bg-hover': colors.fillHover,
             } as CSSProperties}
           >
-            <FiX size={16} />
+            Cancel
+          </Button>
+          <Button size="medium"
+            colors={colors}
+            variant="primary"
+            onClick={handleSave}
+            disabled={saving || testing}
+            style={{
+              '--pa-btn-bg-hover': alpha(colors.cyan, 0.8),
+              fontFamily: font.display,
+            } as CSSProperties}
+          >
+            {saving ? 'Saving...' : 'Save'}
           </Button>
         </div>
-
+      </>}
+    >
         <div className="space-y-4">
           {secretKey && (
             <div>
               <label htmlFor={`${titleId}-source`} className="block text-xs mb-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
                 Where this key is read from
               </label>
-              <select
+              <Select
                 id={`${titleId}-source`}
+                wrapperStyle={{ display: 'flex', width: '100%' }}
                 value={sourceKind}
                 onChange={e => {
                   sourceTouched.current = true;
                   setSourceKind(e.target.value as SourceKind);
                   setSourceTest(null);
                 }}
-                className="w-full px-3 py-2 rounded text-sm focus:outline-none"
-                style={{ backgroundColor: colors.inputBg, border: `1px solid ${colors.border}`, color: colors.text }}
-                onFocus={e => { e.currentTarget.style.borderColor = `${colors.cyan}80`; }}
-                onBlur={e => { e.currentTarget.style.borderColor = colors.border; }}
               >
                 {SOURCE_KINDS.map(s => (
                   <option key={s.kind} value={s.kind}>{s.label}</option>
                 ))}
-              </select>
+              </Select>
 
               {/* A stored source the daemon cannot read. Shown whether or not
                   the user is mid-edit: "configured but broken" is precisely the
@@ -369,8 +359,8 @@ export function ConfigureProviderModal({
                   error three layers away. */}
               {storedStatus && (
                 <div
-                  className="text-[11px] mt-1.5 rounded px-2 py-1.5"
-                  style={{ color: colors.danger, backgroundColor: `${colors.danger}1A`, border: `1px solid ${colors.danger}33` }}
+                  className="text-pa-micro mt-1.5 rounded px-2 py-1.5"
+                  style={{ color: colors.danger, backgroundColor: alpha(colors.danger, 0.102), border: `1px solid ${alpha(colors.danger, 0.2)}` }}
                 >
                   {storedStatus}
                 </div>
@@ -382,21 +372,18 @@ export function ConfigureProviderModal({
                       signing in. It just refuses to imply the manager is ready
                       when it is not. */}
                   {blockedReason && (
-                    <div className="text-[11px]" style={{ fontFamily: font.body, color: colors.danger }}>
+                    <div className="text-pa-micro" style={{ fontFamily: font.body, color: colors.danger }}>
                       {blockedReason}
                     </div>
                   )}
-                  <input
+                  <TextField
                     id={`${titleId}-reference`}
                     aria-label="Secret reference"
                     type="text"
                     value={reference}
                     onChange={e => { sourceTouched.current = true; setReference(e.target.value); setSourceTest(null); }}
                     placeholder={REFERENCE_HINTS[sourceKind].placeholder}
-                    className="provider-modal-input w-full px-3 py-2 rounded text-sm focus:outline-none"
-                    style={{ backgroundColor: colors.inputBg, border: `1px solid ${colors.border}`, color: colors.text }}
-                    onFocus={e => { e.currentTarget.style.borderColor = `${colors.cyan}80`; }}
-                    onBlur={e => { e.currentTarget.style.borderColor = colors.border; }}
+                    style={{ width: '100%' }}
                   />
                   <div className="flex items-center gap-2">
                     <Button
@@ -405,27 +392,26 @@ export function ConfigureProviderModal({
                       type="button"
                       onClick={handleTestSource}
                       disabled={testingSource}
+                      size="medium"
                       style={{
-                        '--pa-btn-border': `${colors.cyan}4D`,
-                        '--pa-btn-border-hover': `${colors.cyan}4D`,
+                        '--pa-btn-border': alpha(colors.cyan, 0.302),
+                        '--pa-btn-border-hover': alpha(colors.cyan, 0.302),
                         '--pa-btn-bg-hover': colors.cyanSoft,
-                        '--pa-btn-pad': '4px 8px',
-                        '--pa-btn-radius': `${radius.xs}px`,
                       } as CSSProperties}
                     >
                       {testingSource ? 'Reading…' : 'Test reference'}
                     </Button>
-                    <span className="text-[11px]" style={{ fontFamily: font.body, color: colors.textMuted }}>
+                    <span className="text-pa-micro" style={{ fontFamily: font.body, color: colors.textMuted }}>
                       {REFERENCE_HINTS[sourceKind].help}
                     </span>
                   </div>
                   {sourceTest && (
                     <div
-                      className="text-[11px] rounded px-2 py-1.5"
+                      className="text-pa-micro rounded px-2 py-1.5"
                       style={
                         sourceTest.ok
-                          ? { color: colors.success, backgroundColor: `${colors.success}1A` }
-                          : { color: colors.danger, backgroundColor: `${colors.danger}1A` }
+                          ? { color: colors.success, backgroundColor: alpha(colors.success, 0.102) }
+                          : { color: colors.danger, backgroundColor: alpha(colors.danger, 0.102) }
                       }
                     >
                       {sourceTest.message}
@@ -441,36 +427,28 @@ export function ConfigureProviderModal({
               <label htmlFor={`${titleId}-key`} className="block text-xs mb-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
                 {secretKey.description || secretKey.name}
               </label>
-              <div className="relative">
-                <input
-                  id={`${titleId}-key`}
-                  ref={firstFieldRef as React.RefObject<HTMLInputElement>}
-                  type={showKey ? 'text' : 'password'}
-                  value={apiKey}
-                  onChange={e => setApiKey(e.target.value)}
-                  placeholder={provider.isConfigured ? '(key stored, enter new to replace)' : 'Enter API key'}
-                  className="provider-modal-input w-full px-3 py-2 pr-10 rounded text-sm focus:outline-none"
-                  style={{ backgroundColor: colors.inputBg, border: `1px solid ${colors.border}`, color: colors.text }}
-                  onFocus={e => { e.currentTarget.style.borderColor = `${colors.cyan}80`; }}
-                  onBlur={e => { e.currentTarget.style.borderColor = colors.border; }}
-                />
-                <Button
-                  colors={colors}
-                  variant="bare"
-                  type="button"
-                  onClick={() => setShowKey(!showKey)}
-                  aria-label={showKey ? 'Hide API key' : 'Show API key'}
-                  className="absolute right-2 top-1/2 -translate-y-1/2"
-                  style={{
-                    '--pa-btn-fg': colors.textMuted,
-                    '--pa-btn-fg-hover': colors.text,
-                    '--pa-btn-bg-hover': 'transparent',
-                    '--pa-btn-pad': '0',
-                  } as CSSProperties}
-                >
-                  {showKey ? <FiEyeOff size={14} /> : <FiEye size={14} />}
-                </Button>
-              </div>
+              {/* The show/hide toggle sits in the field as its suffix; the
+                  group draws the focus ring for the input. */}
+              <TextField
+                id={`${titleId}-key`}
+                ref={firstFieldRef as React.RefObject<HTMLInputElement>}
+                type={showKey ? 'text' : 'password'}
+                value={apiKey}
+                onChange={e => setApiKey(e.target.value)}
+                placeholder={provider.isConfigured ? '(key stored, enter new to replace)' : 'Enter API key'}
+                style={{ width: '100%' }}
+                suffix={
+                  <IconButton
+                    colors={colors}
+                    size="small"
+                    type="button"
+                    onClick={() => setShowKey(!showKey)}
+                    label={showKey ? 'Hide API key' : 'Show API key'}
+                  >
+                    {showKey ? <FiEyeOff size={14} /> : <FiEye size={14} />}
+                  </IconButton>
+                }
+              />
             </div>
           )}
 
@@ -480,33 +458,30 @@ export function ConfigureProviderModal({
                 which runs when "Set as default provider" is checked — with it
                 unchecked this select silently did nothing, so it disables and
                 says why instead. */}
-            <select
+            <Select
               id={`${titleId}-model`}
+              wrapperStyle={{ display: 'flex', width: '100%' }}
               ref={secretKey ? undefined : (firstFieldRef as React.RefObject<HTMLSelectElement>)}
               value={selectedModel}
               onChange={e => setSelectedModel(e.target.value)}
               disabled={!setAsDefault || (modelsLoading && models.length === 0)}
-              className="w-full px-3 py-2 rounded text-sm focus:outline-none disabled:opacity-60"
-              style={{ backgroundColor: colors.inputBg, border: `1px solid ${colors.border}`, color: colors.text }}
-              onFocus={e => { e.currentTarget.style.borderColor = `${colors.cyan}80`; }}
-              onBlur={e => { e.currentTarget.style.borderColor = colors.border; }}
             >
               {models.map(m => (
                 <option key={m} value={m}>{unpricedModels.has(m) ? `${m} (no price yet)` : m}</option>
               ))}
-            </select>
+            </Select>
             {provider.isConfigured && (
               <div className="mt-1.5">
                 <ModelFreshness updatedAt={provider.discoveredAt} onRefreshed={() => setReloadModels(n => n + 1)} />
               </div>
             )}
             {modelsLoading && (
-              <div className="text-[11px] mt-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
+              <div className="text-pa-micro mt-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
                 Loading models…
               </div>
             )}
             {!modelsLoading && modelsError && (
-              <div className="text-[11px] mt-1.5 flex items-center gap-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
+              <div className="text-pa-micro mt-1.5 flex items-center gap-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
                 <span>Couldn't refresh the model list{models.length > 0 ? ' — showing known models' : ''}.</span>
                 <Button
                   colors={colors}
@@ -515,7 +490,7 @@ export function ConfigureProviderModal({
                   className="hover:underline"
                   onClick={() => setReloadModels(n => n + 1)}
                   style={{
-                    '--pa-btn-fg': colors.cyan,
+                    '--pa-btn-fg': colors.accentText,
                     '--pa-btn-bg-hover': 'transparent',
                     '--pa-btn-pad': '0',
                     fontSize: 'inherit',
@@ -526,12 +501,12 @@ export function ConfigureProviderModal({
               </div>
             )}
             {!modelsLoading && !modelsError && models.length === 0 && (
-              <div className="text-[11px] mt-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
+              <div className="text-pa-micro mt-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
                 No models available. Add a key and save to load this provider's models.
               </div>
             )}
             {!setAsDefault && (
-              <div className="text-[11px] mt-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
+              <div className="text-pa-micro mt-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
                 Model choice applies only when "Set as default provider" is checked below.
               </div>
             )}
@@ -550,7 +525,7 @@ export function ConfigureProviderModal({
           {error && (
             <div
               className="text-xs rounded px-3 py-2"
-              style={{ color: colors.danger, backgroundColor: `${colors.danger}1A`, border: `1px solid ${colors.danger}33` }}
+              style={{ color: colors.danger, backgroundColor: alpha(colors.danger, 0.102), border: `1px solid ${alpha(colors.danger, 0.2)}` }}
             >
               {error}
             </div>
@@ -561,8 +536,8 @@ export function ConfigureProviderModal({
               className="text-xs rounded px-3 py-2"
               style={
                 testResult.ok
-                  ? { color: colors.success, backgroundColor: `${colors.success}1A`, border: `1px solid ${colors.success}33` }
-                  : { color: colors.danger, backgroundColor: `${colors.danger}1A`, border: `1px solid ${colors.danger}33` }
+                  ? { color: colors.success, backgroundColor: alpha(colors.success, 0.102), border: `1px solid ${alpha(colors.success, 0.2)}` }
+                  : { color: colors.danger, backgroundColor: alpha(colors.danger, 0.102), border: `1px solid ${alpha(colors.danger, 0.2)}` }
               }
             >
               {testResult.message}
@@ -570,77 +545,6 @@ export function ConfigureProviderModal({
           )}
         </div>
 
-        <div className="flex items-center justify-between mt-5 pt-4" style={{ borderTop: `1px solid ${colors.border}` }}>
-          <div className="flex items-center gap-3">
-            <Button
-              colors={colors}
-              variant="ghostOn"
-              onClick={handleTest}
-              disabled={testing || saving}
-              style={{
-                '--pa-btn-border': `${colors.cyan}4D`,
-                '--pa-btn-border-hover': `${colors.cyan}4D`,
-                '--pa-btn-bg-hover': colors.cyanSoft,
-                '--pa-btn-pad': '6px 12px',
-                '--pa-btn-radius': `${radius.xs}px`,
-              } as CSSProperties}
-            >
-              {testing ? 'Testing…' : mustPersistToTest ? 'Save & test' : 'Test connection'}
-            </Button>
-            {/* Hidden while a manager owns the key: there is no stored value to
-                remove, and offering the button would imply the reference lives
-                in the keychain. */}
-            {provider.isConfigured && secretKey && !usesManager && (
-              <Button
-                colors={colors}
-                variant="bare"
-                className="hover:underline"
-                onClick={handleRemoveKey}
-                style={{
-                  '--pa-btn-fg': colors.danger,
-                  '--pa-btn-bg-hover': 'transparent',
-                  '--pa-btn-pad': '0',
-                } as CSSProperties}
-              >
-                Remove key
-              </Button>
-            )}
-          </div>
-          <div className="flex gap-2">
-            <Button
-              colors={colors}
-              onClick={onClose}
-              style={{
-                '--pa-btn-fg': colors.textMuted,
-                '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-border': colors.border,
-                '--pa-btn-border-hover': colors.border,
-                '--pa-btn-bg-hover': colors.fillHover,
-                '--pa-btn-pad': '6px 16px',
-                '--pa-btn-radius': `${radius.xs}px`,
-                fontSize: textSize.body,
-              } as CSSProperties}
-            >
-              Cancel
-            </Button>
-            <Button
-              colors={colors}
-              variant="primary"
-              onClick={handleSave}
-              disabled={saving || testing}
-              style={{
-                '--pa-btn-bg-hover': `${colors.cyan}CC`,
-                '--pa-btn-pad': '6px 16px',
-                '--pa-btn-radius': `${radius.xs}px`,
-                fontFamily: font.display,
-                fontSize: textSize.body,
-              } as CSSProperties}
-            >
-              {saving ? 'Saving...' : 'Save'}
-            </Button>
-          </div>
-        </div>
-      </div>
-    </div>
+    </DetailModal>
   );
 }

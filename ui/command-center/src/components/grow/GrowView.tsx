@@ -9,12 +9,13 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { duration, ease, font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { ViewHeader } from '../common/ViewHeader';
 import { Button } from '../common/Button';
+import { Select } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 import type { Project } from '../projects/types';
 import type { SocialCard } from './calendarPosts';
@@ -22,11 +23,9 @@ import { SEGMENT_STRIP_PAD, SEGMENT_STRIP_RADIUS, segmentedTab } from './growSty
 import { segmentDirection } from '../common/segmented';
 import { runViewTransition } from '../../lib/viewTransition';
 import {
-  FIELD_CLASS,
   GrowChrome,
   LINK_CLASS,
   growChromeVars,
-  growField,
 } from './growChrome';
 import { ErrorState, LoadingState } from './GrowStateBlocks';
 import { GrowResults } from './GrowResults';
@@ -81,7 +80,6 @@ export function GrowView() {
   const [postsMutationError, setPostsMutationError] = useState<string | null>(null);
   const [lens, setLens] = useState<GrowLens>('actions');
   const [ctx, setCtx] = useState<{ people: number; goals: number } | null>(null);
-  const [focusLens, setFocusLens] = useState<GrowLens | null>(null);
   const postsRequestGeneration = useRef(0);
   // Project switching. Every panel refetches at once, so a bare `setActiveId`
   // is a hard cut: the whole column drops to its loading states in one frame
@@ -345,10 +343,10 @@ export function GrowView() {
           <span style={{ display: 'flex', alignItems: 'center', gap: space.lg, flexWrap: 'wrap' }}>
             <span>Take {active ? active.name : 'your project'} to market — {agentName} drafts with the project's real context.</span>
             {active?.siteUrl && (
-              <a href={active.siteUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.cyan }}>site ↗</a>
+              <a href={active.siteUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.accentText }}>site ↗</a>
             )}
             {active?.repoUrl && (
-              <a href={active.repoUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.cyan }}>repo ↗</a>
+              <a href={active.repoUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.accentText }}>repo ↗</a>
             )}
             {active && (
               <Tooltip content={`Open ${active.name} in Projects`} placement="bottom">
@@ -358,8 +356,8 @@ export function GrowView() {
                 type="button"
                 onClick={openInProjects}
                 style={{
-                  '--pa-btn-fg': colors.cyan,
-                  '--pa-btn-fg-hover': colors.cyan,
+                  '--pa-btn-fg': colors.accentText,
+                  '--pa-btn-fg-hover': colors.accentText,
                   '--pa-btn-bg-hover': 'transparent',
                   '--pa-btn-pad': '0',
                   '--pa-btn-weight': 'inherit',
@@ -402,29 +400,27 @@ export function GrowView() {
               tabIndex={0}
               // R8 item 5: crossfade + slide toward the clicked lens.
               onClick={() => runViewTransition(() => setLens(l), { direction: segmentDirection(LENSES, lens, l) })}
-              onFocus={() => setFocusLens(l)}
-              onBlur={() => setFocusLens(null)}
-              style={{
-                ...segmentedTab(colors, selected),
-                boxShadow: focusLens === l ? `0 0 0 2px ${colors.borderHi}` : 'none',
-              }}
+              // C6: no JS focus ring (a 2px borderHi box-shadow written from
+              // onFocus/onBlur state, drawn on mouse focus too and beside the
+              // global ring, which also wiped segmentedTab's contact shadow
+              // under the selected tab). Focus is the global tab ring.
+              style={segmentedTab(colors, selected)}
             >{LENS_LABELS[l]}</button>
           );
         })}
       </div>
-      <select
+      {/* C6: the Field primitive's Select (24px, rim, hover rim, the ring). */}
+      <Select
         value={pendingId ?? activeId ?? ''}
         onChange={(e) => switchProject(e.target.value)}
         aria-label="Select project"
-        className={FIELD_CLASS}
-        style={{ ...growField(colors), borderRadius: radius.md, fontSize: textSize.small }}
       >
         {/* The shared selection can point at a project Grow doesn't track.
             An unlisted value would render the switcher blank, which reads as
             "no project" rather than "not this one". */}
         {activeId && !active && <option value={activeId} disabled>Not tracked here</option>}
         {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-      </select>
+      </Select>
         </>}
       />
 

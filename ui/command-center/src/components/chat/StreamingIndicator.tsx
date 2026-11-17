@@ -42,12 +42,12 @@ export function StreamingIndicator() {
         )}
         <div className="flex items-center gap-1.5 relative">
           <span
-            className="text-[11px]"
+            className="text-pa-micro"
             style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
           >
             {agentName}
           </span>
-          <span className="text-[11px]" style={{ fontFamily: font.body, color: colors.textDim }}>
+          <span className="text-pa-micro" style={{ fontFamily: font.body, color: colors.textDim }}>
             {stageLabel(elapsed)}
           </span>
           <div className="flex gap-1 ml-1">

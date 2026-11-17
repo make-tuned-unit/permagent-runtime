@@ -3,7 +3,7 @@ import { Canvas } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import { StargatePortal } from './components/world/areas/antechamber/Stargate';
-import { space, textSize } from './styles/tokens';
+import { space, textSize, font } from './styles/tokens';
 
 export default function StargateTest() {
   return (
@@ -37,7 +37,7 @@ export default function StargateTest() {
 
       <div style={{
         position: 'absolute', bottom: space.xxl, left: space.xxl,
-        color: '#666', fontFamily: 'monospace', fontSize: textSize.caption,
+        color: '#666', fontFamily: font.mono, fontSize: textSize.caption,
       }}>
         Stargate Portal Test — orbit with mouse
       </div>

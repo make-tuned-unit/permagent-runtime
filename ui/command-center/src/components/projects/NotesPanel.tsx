@@ -25,9 +25,11 @@ import { FiTrash2, FiMic, FiSquare, FiLoader, FiExternalLink, FiCopy, FiCheck, F
 import { api } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
 import { useDictation } from '../../hooks/useDictation';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { IconButton } from '../common/IconButton';
+import { TextArea, TextField } from '../common/Field';
 import { Panel } from './Panel';
 import type { Project, ProjectNote } from './types';
 
@@ -185,18 +187,16 @@ export function NotesPanel({ project }: { project: Project }) {
     >
       {/* Composer */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm, marginBottom: notes.length ? 10 : 0 }}>
-        <input
+        {/* C4: the composer fields are the Field primitive (rim, hover rim,
+            the global focus ring) — their rings were suppressed inline. */}
+        <TextField
           value={title}
           onChange={e => setTitle(e.target.value)}
           aria-label="Note title"
           placeholder="Title (optional)"
-          style={{
-            fontSize: textSize.caption, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.md,
-            background: colors.inputBg, border: `1px solid ${colors.border}`,
-            color: colors.text, fontFamily: font.body, outline: 'none',
-          }}
+          style={{ fontFamily: font.body }}
         />
-        <textarea
+        <TextArea
           value={body}
           onChange={e => setBody(e.target.value)}
           onKeyDown={e => {
@@ -206,14 +206,10 @@ export function NotesPanel({ project }: { project: Project }) {
           aria-label="Note content"
           placeholder="Write a note… it lands in your project's Brain."
           rows={3}
-          style={{
-            fontSize: textSize.caption, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.md, resize: 'vertical', minHeight: 56,
-            background: colors.inputBg, border: `1px solid ${colors.border}`,
-            color: colors.text, fontFamily: font.body, lineHeight: 1.5, outline: 'none',
-          }}
+          style={{ minHeight: 56, fontFamily: font.body, lineHeight: 1.5 }}
         />
         <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
-          <Button
+          <Button size="large"
             colors={colors}
             variant="ghostOn"
             onClick={save}
@@ -221,11 +217,8 @@ export function NotesPanel({ project }: { project: Project }) {
             style={{
               '--pa-btn-bg': colors.cyanSoft,
               '--pa-btn-border': colors.borderHi,
-              '--pa-btn-pad': '6px 14px',
-              '--pa-btn-radius': `${radius.md}px`,
               '--pa-btn-weight': 600,
               fontFamily: font.body,
-              fontSize: textSize.caption,
             } as CSSProperties}
           >
             {saving ? 'Saving…' : 'Save note'}
@@ -233,13 +226,14 @@ export function NotesPanel({ project }: { project: Project }) {
           <Tooltip content={dictation === 'recording' ? 'Stop and transcribe'
                 : dictation === 'transcribing' ? 'Transcribing…'
                 : 'Dictate a note'}>
-            <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
-              <Button
+            {/* A tab stop only while the button is disabled (R2-L). */}
+            <span tabIndex={dictation === 'transcribing' ? 0 : -1} style={{ display: 'inline-flex' }}>
+              <IconButton
                 colors={colors}
-                variant="ghost"
+                size="large"
                 onClick={toggleDictation}
                 disabled={dictation === 'transcribing'}
-                aria-label="Dictate a note"
+                label="Dictate a note"
                 style={{
                   '--pa-btn-bg': dictation === 'recording' ? colors.danger : rowVeil,
                   '--pa-btn-fg': dictation === 'recording' ? colors.textOnAccent : colors.textDim,
@@ -247,10 +241,7 @@ export function NotesPanel({ project }: { project: Project }) {
                   '--pa-btn-bg-hover': dictation === 'recording' ? colors.danger : colors.surfaceHi,
                   '--pa-btn-fg-hover': dictation === 'recording' ? colors.textOnAccent : colors.text,
                   '--pa-btn-border-hover': dictation === 'recording' ? colors.danger : colors.borderHi,
-                  '--pa-btn-pad': '0',
-                  '--pa-btn-radius': `${radius.md}px`,
-                  width: 30,
-                  height: 30,
+                  // Beside the large Save capsule: the same 28px height.
                 } as CSSProperties}
               >
                 {dictation === 'transcribing'
@@ -258,7 +249,7 @@ export function NotesPanel({ project }: { project: Project }) {
                   : dictation === 'recording'
                     ? <FiSquare size={12} />
                     : <FiMic size={13} />}
-              </Button>
+              </IconButton>
             </span>
           </Tooltip>
           <span style={{ fontSize: 10, color: colors.textDim }}>
@@ -286,7 +277,7 @@ export function NotesPanel({ project }: { project: Project }) {
             className="hover:underline"
             onClick={load}
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': 'transparent',
               '--pa-btn-pad': '0',
               '--pa-btn-weight': 600,
@@ -304,24 +295,31 @@ export function NotesPanel({ project }: { project: Project }) {
           {notes.map(note => {
             const isOpen = expanded.has(note.id);
             return (
+              // C4: a hover group — the row's fill steps up the fill ladder
+              // (fillSubtle -> fillHover) on hover AND while keyboard focus is
+              // in it, instantly; it was a JS border-colour swap with no
+              // keyboard path. The border keeps only the 'just saved' cyan
+              // highlight and its slow settle.
               <div
                 key={note.id}
                 ref={el => {
                   if (el) rowEls.current.set(note.id, el);
                   else rowEls.current.delete(note.id);
                 }}
+                className="pa-hover-group"
                 style={{
-                  borderRadius: radius.md, background: rowVeil,
+                  '--pa-hover-bg': rowVeil,
+                  '--pa-hover-fill': colors.fillHover,
+                  borderRadius: radius.md,
                   border: `1px solid ${highlightId === note.id ? colors.cyan : colors.border}`,
                   transition: 'border-color 600ms',
-                }}
-                onMouseEnter={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.borderHi; }}
-                onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = highlightId === note.id ? colors.cyan : colors.border; }}
+                } as CSSProperties}
               >
                 {/* Keep the disclosure control separate from copy/delete actions. */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, padding: `${space.md}px ${space.lg}px` }}>
                   <button
                     type="button"
+                    className="pa-btn pa-btn--row"
                     aria-expanded={isOpen}
                     aria-label={`${isOpen ? 'Collapse' : 'Expand'} note: ${note.title || firstLine(note.body)}`}
                     aria-controls={isOpen ? `note-body-${note.id}` : undefined}
@@ -337,7 +335,7 @@ export function NotesPanel({ project }: { project: Project }) {
                       size={12}
                       style={{
                         color: colors.textDim, flexShrink: 0,
-                        transform: isOpen ? 'rotate(90deg)' : 'none', transition: 'transform 150ms',
+                        transform: isOpen ? 'rotate(90deg)' : 'none', transition: transition('hover', 'transform'),
                       }}
                     />
                     <span style={{
@@ -349,41 +347,32 @@ export function NotesPanel({ project }: { project: Project }) {
                     <span style={{ fontSize: 10, color: colors.textDim, flexShrink: 0 }}>{relativeTime(note.created_at)}</span>
                   </button>
                   <Tooltip content="Copy note">
-                    <Button
+                    <IconButton
                       colors={colors}
-                      variant="bare"
+                      size="small"
                       // Deliberately does not hand the promise back: this button
                       // already answers with its own ✓/copy icon swap, so a
                       // spinner and a tick over the top would say it twice.
                       onClick={() => { copyNote(note); }}
-                      aria-label="Copy note"
+                      label="Copy note"
                       style={{
-                        '--pa-btn-fg': copiedId === note.id ? colors.cyan : colors.textDim,
-                        '--pa-btn-fg-hover': colors.cyan,
-                        '--pa-btn-bg-hover': 'transparent',
-                        '--pa-btn-pad': '2px',
-                        flexShrink: 0,
+                        '--pa-btn-fg': copiedId === note.id ? colors.accentText : colors.textMuted,
+                        '--pa-btn-fg-hover': colors.accentText,
                       } as CSSProperties}
                     >
                       {copiedId === note.id ? <FiCheck size={13} /> : <FiCopy size={13} />}
-                    </Button>
+                    </IconButton>
                   </Tooltip>
                   <Tooltip content="Delete note">
-                    <Button
+                    <IconButton
                       colors={colors}
-                      variant="bare"
+                      size="small"
                       onClick={() => { return remove(note); }}
-                      aria-label="Delete note"
-                      style={{
-                        '--pa-btn-fg': colors.textDim,
-                        '--pa-btn-fg-hover': colors.danger,
-                        '--pa-btn-bg-hover': 'transparent',
-                        '--pa-btn-pad': '2px',
-                        flexShrink: 0,
-                      } as CSSProperties}
+                      label="Delete note"
+                      style={{ '--pa-btn-fg-hover': colors.danger } as CSSProperties}
                     >
                       <FiTrash2 size={13} />
-                    </Button>
+                    </IconButton>
                   </Tooltip>
                 </div>
                 {isOpen && (
@@ -406,7 +395,7 @@ export function NotesPanel({ project }: { project: Project }) {
                             className="hover:underline"
                             onClick={() => viewInBrain(note)}
                             style={{
-                              '--pa-btn-fg': colors.cyan,
+                              '--pa-btn-fg': colors.accentText,
                               '--pa-btn-bg-hover': 'transparent',
                               '--pa-btn-pad': '0',
                               '--pa-btn-weight': 600,

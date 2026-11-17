@@ -8,7 +8,7 @@
  */
 import { useState, type CSSProperties } from 'react';
 import { Button } from '../../../common/Button';
-import { getThemedColors, radius, space } from '../../../../styles/tokens';
+import { getThemedColors, radius, space, textSize } from '../../../../styles/tokens';
 import { resolveWorldAgent, WORLD_PLACE_IDS } from './identity';
 import { PLACE_SCHEMAS } from './placeSchema';
 import { recordLinkLabel } from './recordLinks';
@@ -100,7 +100,7 @@ export function WorldDataFixturePanel({ runs, initialFixtureId }: { runs: readon
           const host = resolveWorldAgent(schema.host);
           return (
             <section key={placeId} style={CARD} aria-label={schema.accessible.listLabel} data-place={placeId}>
-              <h3 style={{ margin: '0 0 4px', fontSize: 15 }}>{schema.name}</h3>
+              <h3 style={{ margin: '0 0 4px', fontSize: textSize.heading }}>{schema.name}</h3>
               <div>Host: {schema.host} ({host.status === 'worker' ? host.agentId : host.status}) · {snap.requestCount} request(s) this visit</div>
               <div>Object: {schema.interactionObject}</div>
               <div>Primary: <strong>{schema.primaryAction.label}</strong> [{schema.primaryAction.kind}{schema.primaryAction.sends ? ', sends' : ', does not send'}]</div>

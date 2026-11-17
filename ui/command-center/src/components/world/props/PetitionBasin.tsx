@@ -20,7 +20,7 @@ import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import { ENV } from '../shared/palette';
-import { getReduceMotion, radius, space } from '../../../styles/tokens';
+import { getReduceMotion, radius, space, font, alpha } from '../../../styles/tokens';
 import { navigateToTool } from '../../../lib/store';
 import { stoneDark, stoneMarble, metalBronze, lightCyan } from './materials';
 import {
@@ -162,10 +162,10 @@ export function PetitionBasin() {
               padding: `${space.xs}px ${space.lg}px`,
               borderRadius: radius.xs,
               background: 'rgba(10, 14, 26, 0.82)',
-              border: `1px solid ${ENV.neonCyan}55`,
-              boxShadow: `0 0 12px ${ENV.neonCyan}33`,
+              border: `1px solid ${alpha(ENV.neonCyan, 0.333)}`,
+              boxShadow: `0 0 12px ${alpha(ENV.neonCyan, 0.2)}`,
               color: '#E8E4DD',
-              fontFamily: 'JetBrains Mono, monospace',
+              fontFamily: font.mono,
               fontSize: 10,
               letterSpacing: '0.16em',
               whiteSpace: 'nowrap',

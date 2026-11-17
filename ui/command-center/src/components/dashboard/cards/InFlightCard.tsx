@@ -1,5 +1,5 @@
 import { memo, useLayoutEffect, useRef, useState } from 'react';
-import { duration, ease, font, radius, space, textSize } from '../../../styles/tokens';
+import { font, shape, space, textSize } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { SectionTitle, EmptyNote } from '../atoms';
 import { useCommandCenter } from '../../../lib/store';
@@ -8,8 +8,10 @@ import { autonomyChip, goalStateLabel } from '../../../lib/goalStateLabel';
 
 import { Chip } from '../../common/Chip';
 import { Tooltip } from '../../common/Tooltip';
-import { pressable } from '../../common/pressable';
+import { ListRow } from '../../common/ListRow';
+import { ShapeInsetContext } from '../../common/Glass';
 
+import { cardSurface } from '../../common/Card';
 /** A text line that truncates with an ellipsis instead of wrapping or being
  *  sliced by the tile edge. Every line of a row uses it: the title had an
  *  ellipsis before, but the "Ready · permag…" subtitle and the routing note
@@ -91,10 +93,7 @@ export const InFlightCard = memo(function InFlightCard({ goals }: Props) {
   return (
     <div data-testid="inflight-card" style={{
       height: '100%', boxSizing: 'border-box',
-      borderRadius: radius.lg,
-      background: colors.surface,
-      border: `1px solid ${colors.border}`,
-      boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
+      ...cardSurface(colors),
       padding: space.xxl,
       display: 'flex', flexDirection: 'column',
       overflow: 'hidden',
@@ -150,7 +149,11 @@ export const InFlightCard = memo(function InFlightCard({ goals }: Props) {
                 position: 'relative',
               }}
             >
-              {goals.map(goal => <GoalCard key={goal.id} goal={goal} />)}
+              {/* The card is cardSurface() (no <Card>), so its corner and
+                  padding are provided here: rows take max(12 − 16, 4). */}
+              <ShapeInsetContext.Provider value={{ radius: shape.card, padding: space.xxl }}>
+                {goals.map(goal => <GoalCard key={goal.id} goal={goal} />)}
+              </ShapeInsetContext.Provider>
             </div>
           </div>
         </div>
@@ -159,13 +162,17 @@ export const InFlightCard = memo(function InFlightCard({ goals }: Props) {
   );
 });
 
+/**
+ * One active goal. C2: a ListRow (inset — the grouped-list fill and
+ * hairline, its corner concentric with the card); hover and press are the row
+ * recipe's instant fills and focus its inset ring. It was a tile with JS
+ * hover/press flags, a 0.98 press scale and a FLOATING shadow
+ * (elevationRaised) on content. The custom body keeps the clamped title and
+ * the reserved note line the height math depends on.
+ */
 const GoalCard = memo(function GoalCard({ goal }: { goal: ActiveGoal }) {
-  const { colors, reduceMotion } = useTheme();
+  const { colors } = useTheme();
   const openGoalDetail = useCommandCenter(s => s.openGoalDetail);
-  // Clickable tile with no hover/press feedback before this (D10): the whole
-  // card is a button and looked exactly like one that wasn't.
-  const [hover, setHover] = useState(false);
-  const [pressed, setPressed] = useState(false);
   const status = `${goalStateLabel({ stateBinding: goal.state, holdNote: goal.hold_note })}${goal.assigned_to ? ` · ${goal.assigned_to}` : ''}`;
   const note = goal.hold_note || goal.routing_note;
   return (
@@ -188,25 +195,11 @@ const GoalCard = memo(function GoalCard({ goal }: { goal: ActiveGoal }) {
         <span style={{ display: 'block', opacity: 0.7, marginTop: space.xs }}>View goal detail</span>
       </span>
     }>
-      <div
-        data-testid="inflight-row"
-        {...pressable(() => openGoalDetail(goal.project_id, goal.id), { label: `Open goal detail: ${goal.title}` })}
-        onMouseEnter={() => setHover(true)}
-        onMouseLeave={() => { setHover(false); setPressed(false); }}
-        onPointerDown={() => setPressed(true)}
-        onPointerUp={() => setPressed(false)}
-        style={{
-          padding: `${space.md}px ${space.lg}px`, borderRadius: radius.md, cursor: 'pointer',
-          boxSizing: 'border-box', minWidth: 0,
-          scrollSnapAlign: 'start',
-          background: pressed ? colors.fillActive : hover ? colors.fillHover : colors.surface,
-          border: `1px solid ${colors.border}`,
-          boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
-          transform: !reduceMotion && pressed ? 'scale(0.98)' : 'scale(1)',
-          transition: reduceMotion
-            ? 'none'
-            : `background ${duration.fast}ms ${ease.out}, transform ${duration.fast}ms ${ease.out}`,
-        }}
+      <ListRow
+        testId="inflight-row"
+        onOpen={() => openGoalDetail(goal.project_id, goal.id)}
+        label={`Open goal detail: ${goal.title}`}
+        style={{ padding: `${space.md}px ${space.lg}px`, minWidth: 0, scrollSnapAlign: 'start' }}
       >
         {/* The row used to lead with an animated Mobius at `size={36}`. That
             prop is the logo's HEIGHT: the active frames are 1024x485, so it
@@ -230,7 +223,7 @@ const GoalCard = memo(function GoalCard({ goal }: { goal: ActiveGoal }) {
               display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical',
               overflow: 'hidden', overflowWrap: 'anywhere', minWidth: 0, lineHeight: 1.3,
             }}>{goal.title}</div>
-            <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.cyan, ...oneLine }}>
+            <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.accentText, ...oneLine }}>
               {status}
             </div>
             {/* Was free-wrapping: a long routing note made one row several
@@ -265,7 +258,7 @@ const GoalCard = memo(function GoalCard({ goal }: { goal: ActiveGoal }) {
             {autonomyChip(goal.auto_approve).label}
           </Chip>
         </div>
-      </div>
+      </ListRow>
     </Tooltip>
   );
 }, (a, b) =>

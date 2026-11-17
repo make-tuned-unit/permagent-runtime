@@ -39,7 +39,7 @@ export function DetectedStack({ project }: { project: Project }) {
     </div>
     {!project.rootPath ? <div style={{ fontSize: textSize.caption, color: colors.textMuted }}>
       <p>Connect a code folder to discover this project’s stack automatically.</p>
-      <Button colors={colors} onClick={() => {
+      <Button colors={colors} size="medium" onClick={() => {
         const state = useCommandCenter.getState();
         const request = `Help me connect the project "${project.name}" to its local code folder. Use its existing context to find the folder, ask me if the match is uncertain, and inspect its stack.`;
         state.setChatDraft({ text: [state.chatDraft.text, request].filter(Boolean).join('\n\n') });

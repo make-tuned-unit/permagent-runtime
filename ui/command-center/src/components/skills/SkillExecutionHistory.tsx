@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { FiCheckCircle, FiXCircle, FiClock } from 'react-icons/fi';
 import { api } from '../../lib/api';
-import { font } from '../../styles/tokens';
+import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
 interface Execution {
@@ -82,7 +82,7 @@ export function SkillExecutionHistory({ skillId }: SkillExecutionHistoryProps) {
               : null;
 
             return (
-              <div key={exec.id} className="flex items-start gap-2 rounded p-2" style={{ backgroundColor: `${colors.surface}80` }}>
+              <div key={exec.id} className="flex items-start gap-2 rounded p-2" style={{ backgroundColor: alpha(colors.surface, 0.502) }}>
                 {exec.status === 'completed' ? (
                   <FiCheckCircle size={12} className="text-emerald-400 shrink-0 mt-0.5" />
                 ) : exec.status === 'failed' ? (

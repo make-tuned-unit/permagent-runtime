@@ -9,12 +9,13 @@
 
 import { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { apiFetch } from '../../lib/api';
 import { Button } from '../common/Button';
+import { Select, TextField } from '../common/Field';
 import { growAccent, growChip } from './growStyles';
-import { FIELD_CLASS, growCard, growField, growLabel } from './growChrome';
+import { growCard, growLabel } from './growChrome';
 import { CARD_INNER_R, CARD_PAD, CARD_R } from './growGeometry';
 import { ErrorState, LoadingState } from './GrowStateBlocks';
 import {
@@ -113,7 +114,8 @@ export function AnalyticsConnectionPanel({
         <Button
           colors={colors}
           onClick={() => setShowForm(true)}
-          style={{ ...growAccent(colors, `${space.sm}px ${space.xxl}px`), fontSize: textSize.caption }}
+          size="medium"
+          style={growAccent(colors)}
         >Connect analytics</Button>
       </div>
     );
@@ -149,14 +151,15 @@ export function AnalyticsConnectionPanel({
           {conn.baseUrl}{conn.siteId ? ` · ${conn.siteId}` : ''}
         </span>
         <div style={{ flex: 1 }} />
-        <Button colors={colors} onClick={onRefreshStats} disabled={statsState === 'loading'} pending={statsState === 'loading'} style={btnStyle}>Refresh</Button>
-        <Button colors={colors} onClick={runTest} disabled={testing} pending={testing} style={btnStyle}>{testing ? 'Testing…' : 'Test connection'}</Button>
-        <Button colors={colors} onClick={() => { setTestResult(null); setShowForm(true); }} style={btnStyle}>Edit</Button>
+        <Button colors={colors} onClick={onRefreshStats} disabled={statsState === 'loading'} pending={statsState === 'loading'} size="medium" style={btnStyle}>Refresh</Button>
+        <Button colors={colors} onClick={runTest} disabled={testing} pending={testing} size="medium" style={btnStyle}>{testing ? 'Testing…' : 'Test connection'}</Button>
+        <Button colors={colors} onClick={() => { setTestResult(null); setShowForm(true); }} size="medium" style={btnStyle}>Edit</Button>
         <Button
           colors={colors}
           onClick={disconnect}
           disabled={disconnecting}
           pending={disconnecting}
+          size="medium"
           style={{ ...btnStyle, '--pa-btn-fg': colors.warning, '--pa-btn-border-hover': colors.warning } as CSSProperties}
         >{disconnecting ? 'Disconnecting…' : 'Disconnect'}</Button>
       </div>
@@ -219,9 +222,9 @@ function AnalyticsConnectForm({
       .finally(() => setSaving(false));
   };
 
-  const fieldStyle: CSSProperties = {
-    ...growField(colors), borderRadius: CARD_INNER_R, width: '100%',
-  };
+  // C6: the Field primitive (24px, rim, hover rim, the ring hard on the
+  // edge); full width in its grid cell, the corner concentric with the card.
+  const fieldStyle: CSSProperties = { borderRadius: CARD_INNER_R, width: '100%' };
   const labelStyle: CSSProperties = {
     ...growLabel(colors), marginBottom: space.xs, display: 'block',
   };
@@ -237,50 +240,47 @@ function AnalyticsConnectForm({
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: space.xl }}>
         <label>
           <span style={labelStyle}>Provider</span>
-          <select
+          <Select
             value={provider}
             onChange={(e) => setProvider(e.target.value as AnalyticsProviderId)}
-            className={FIELD_CLASS}
-            style={fieldStyle}
+            style={{ borderRadius: CARD_INNER_R }}
+            wrapperStyle={{ display: 'flex', width: '100%' }}
           >
             {(Object.keys(PROVIDER_LABELS) as AnalyticsProviderId[]).map((p) => (
               <option key={p} value={p}>{PROVIDER_LABELS[p]}</option>
             ))}
-          </select>
+          </Select>
         </label>
         <label>
           <span style={labelStyle}>Base URL</span>
-          <input
+          <TextField
             type="url"
             value={baseUrl}
             onChange={(e) => setBaseUrl(e.target.value)}
             placeholder={baseUrlPlaceholder}
-            className={FIELD_CLASS}
             style={fieldStyle}
           />
         </label>
         {needsSiteId && (
           <label>
             <span style={labelStyle}>Site ID (domain)</span>
-            <input
+            <TextField
               type="text"
               value={siteId}
               onChange={(e) => setSiteId(e.target.value)}
               placeholder="example.com"
-              className={FIELD_CLASS}
               style={fieldStyle}
             />
           </label>
         )}
         <label>
           <span style={labelStyle}>API key</span>
-          <input
+          <TextField
             type="password"
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
             placeholder={hasStoredKey ? 'stored — leave blank to keep' : 'paste your stats API key'}
             autoComplete="off"
-            className={FIELD_CLASS}
             style={fieldStyle}
           />
         </label>
@@ -300,27 +300,25 @@ function AnalyticsConnectForm({
           onClick={save}
           disabled={!canSave || saving}
           pending={saving}
+          size="medium"
           style={{
-            '--pa-btn-fg': canSave ? colors.cyan : colors.textDim,
+            '--pa-btn-fg': canSave ? colors.accentText : colors.textDim,
             '--pa-btn-bg': canSave ? colors.cyanSoft : 'transparent',
             '--pa-btn-border': canSave ? colors.borderHi : colors.border,
             '--pa-btn-bg-hover': canSave ? colors.cyanGlow : 'transparent',
             '--pa-btn-border-hover': canSave ? colors.cyan : colors.border,
-            '--pa-btn-pad': `${space.sm}px ${space.xxl}px`,
-            '--pa-btn-radius': `${radius.md}px`,
-            fontFamily: font.body, fontSize: textSize.caption,
+            fontFamily: font.body,
           } as CSSProperties}
         >{saving ? 'Saving…' : 'Save connection'}</Button>
         <Button
           colors={colors}
           onClick={onCancel}
+          size="medium"
           style={{
             '--pa-btn-fg': colors.textMuted,
             '--pa-btn-fg-hover': colors.text,
             '--pa-btn-border': colors.border,
-            '--pa-btn-pad': `${space.sm}px ${space.xxl}px`,
-            '--pa-btn-radius': `${radius.md}px`,
-            fontFamily: font.body, fontSize: textSize.caption,
+            fontFamily: font.body,
           } as CSSProperties}
         >Cancel</Button>
       </div>

@@ -4,35 +4,33 @@
  * Split out of GrowView.tsx (R9) so every module in this directory reaches for
  * the same six, rather than each growing its own copy of the chip.
  *
- * Every padding now names a step on the spacing scale rather than repeating the
- * numbers the app converged on by hand, and the tab's radius is DERIVED from
- * the strip that holds it instead of chosen — see `segmentedTab`.
+ * C6: the looks carry COLOURS only. The box — height, horizontal pad, corner
+ * and label size — is the caller's `size` on the Button (medium for all three
+ * framed looks: their 4–6px vertical pads are the medium control by the C2
+ * mapping). The tab's radius is still DERIVED from the strip that holds it —
+ * see `segmentedTab`.
  */
 
 import type { CSSProperties } from 'react';
-import { font, radius, space } from '../../styles/tokens';
+import { font } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 
 /* Grow's two recurring button looks, as `--pa-btn-*` custom properties rather
    than inline `background`/`color`/`border`: an inline declaration outranks
    `.pa-btn:hover`, which is exactly the state this view was missing. `ghost`
-   already carries the hairline's resting colors, so the plain chip only has to
-   name its size. */
-export const growChip = (pad = `${space.xs}px ${space.lg}px`): CSSProperties => ({
-  '--pa-btn-pad': pad,
-  '--pa-btn-radius': `${radius.md}px`,
+   already carries the hairline's resting colors, so the plain chip only names
+   its face; callers pass size="medium". */
+export const growChip = (): CSSProperties => ({
   fontFamily: font.body,
 } as CSSProperties);
 
 /** The accent action — cyan type on a cyan wash, the "do the thing" control. */
-export const growAccent = (colors: ThemeColors, pad = `${space.sm}px ${space.xl}px`): CSSProperties => ({
-  '--pa-btn-fg': colors.cyan,
+export const growAccent = (colors: ThemeColors): CSSProperties => ({
+  '--pa-btn-fg': colors.accentText,
   '--pa-btn-bg': colors.cyanSoft,
   '--pa-btn-border': colors.borderHi,
   '--pa-btn-bg-hover': colors.cyanGlow,
   '--pa-btn-border-hover': colors.cyan,
-  '--pa-btn-pad': pad,
-  '--pa-btn-radius': `${radius.md}px`,
   fontFamily: font.body,
 } as CSSProperties);
 
@@ -47,8 +45,6 @@ export const growSmall = (colors: ThemeColors): CSSProperties => ({
   '--pa-btn-border': colors.border,
   '--pa-btn-bg-hover': colors.surfaceHi,
   '--pa-btn-border-hover': colors.borderHi,
-  '--pa-btn-pad': `${space.xs}px ${space.lg}px`,
-  '--pa-btn-radius': `${radius.sm}px`,
   fontFamily: font.body,
 } as CSSProperties);
 
@@ -56,7 +52,7 @@ export const growSmall = (colors: ThemeColors): CSSProperties => ({
  *  in cyan (site ↗ / repo ↗ / open project ↗), and these had no hover at all. */
 export const growLink = (colors: ThemeColors): CSSProperties => ({
   '--pa-btn-fg': colors.text,
-  '--pa-btn-fg-hover': colors.cyan,
+  '--pa-btn-fg-hover': colors.accentText,
   '--pa-btn-bg-hover': 'transparent',
   '--pa-btn-pad': '0',
   fontFamily: font.body,

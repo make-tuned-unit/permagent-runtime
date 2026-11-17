@@ -5,7 +5,7 @@ import { MessageRenderer } from './MessageRenderer';
 import { CitationMarker } from '../awareness/CitationMarker';
 import { useCopyToClipboard } from '../../lib/clipboard';
 import { dispatchBody } from './dispatchBody';
-import { font, space } from '../../styles/tokens';
+import { font, space, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -127,7 +127,7 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
   const canCopy = !isUser && !!message.content?.trim();
 
   const bubbleStyle = isUser
-    ? { backgroundColor: colors.userBubble, border: `1px solid ${colors.purple}30` }
+    ? { backgroundColor: colors.userBubble, border: `1px solid ${alpha(colors.purple, 0.188)}` }
     : { backgroundColor: colors.surface, boxShadow: colors.cardShadow, ...(colors.cardHighlight ? { boxShadow: `${colors.cardShadow}, ${colors.cardHighlight}` } : {}) };
 
   return (
@@ -135,7 +135,7 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
       <div className="rounded-xl px-3.5 py-2.5" style={{ ...bubbleStyle, maxWidth: BUBBLE_MAX_WIDTH, overflowWrap: 'break-word', wordBreak: 'break-word', minWidth: 0 }}>
         <div className="flex items-center gap-2 mb-1">
           <span
-            className="text-[11px]"
+            className="text-pa-micro"
             style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
           >
             {isUser ? 'You' : isSystem ? 'System' : agentName}
@@ -189,7 +189,7 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
 
         {isSystem ? (
           <div
-            className="text-[12px] leading-relaxed whitespace-pre-wrap"
+            className="text-pa-caption leading-relaxed whitespace-pre-wrap"
             style={{ fontFamily: font.body, color: colors.textMuted }}
           >
             {message.content}
@@ -202,7 +202,7 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
           <button
             type="button"
             onClick={showAll}
-            className="mt-1 text-[11px] underline underline-offset-2 opacity-70 hover:opacity-100"
+            className="mt-1 text-pa-micro underline underline-offset-2 opacity-70 hover:opacity-100"
             style={{ color: colors.textMuted, fontFamily: font.body }}
           >
             Show all

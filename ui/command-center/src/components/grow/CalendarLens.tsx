@@ -14,6 +14,7 @@ import type { ThemeColors } from '../../styles/tokens';
 import { apiFetch } from '../../lib/api';
 import { AsOf } from '../common/AsOf';
 import { Button } from '../common/Button';
+import { Select, TextArea, TextField } from '../common/Field';
 import type { Project } from '../projects/types';
 import {
   fromDatetimeLocalValue,
@@ -33,7 +34,7 @@ import {
 import { draftPostPrompt } from './growStrategy';
 import { growChip } from './growStyles';
 import { Chip, type ChipTone } from '../common/Chip';
-import { FIELD_CLASS, growCard, growField, growLabel } from './growChrome';
+import { growCard, growLabel } from './growChrome';
 import { ROW_INNER_R, ROW_PAD, ROW_R, CARD_R } from './growGeometry';
 import { SEGMENT_STRIP_PAD, SEGMENT_STRIP_RADIUS, segmentedTab } from './growStyles';
 
@@ -95,11 +96,8 @@ export function CalendarSection({
         <Button
           colors={colors}
           onClick={() => send(draftPostPrompt(active.name))}
-          style={{
-            '--pa-btn-pad': `${space.sm}px ${space.xl}px`,
-            '--pa-btn-radius': `${radius.md}px`,
-            fontFamily: font.body,
-          } as CSSProperties}
+          size="medium"
+          style={{ fontFamily: font.body }}
         >+ Draft a post with {agentName}</Button>
       </div>
       <details style={{ marginBottom: space.xl }}>
@@ -368,13 +366,13 @@ function CalendarPostRow({
         <div style={{ flex: 1 }} />
         {!editing ? (
           <>
-            <Button colors={colors} type="button" style={btn} disabled={busy} onClick={() => setEditing(true)}>Edit</Button>
-            <Button colors={colors} type="button" style={btn} disabled={busy} onClick={() => remove()}>Delete</Button>
+            <Button colors={colors} type="button" size="medium" style={btn} disabled={busy} onClick={() => setEditing(true)}>Edit</Button>
+            <Button colors={colors} type="button" size="medium" style={btn} disabled={busy} onClick={() => remove()}>Delete</Button>
           </>
         ) : (
           <>
-            <Button colors={colors} type="button" style={btn} disabled={busy} onClick={() => saveEdit()}>Save</Button>
-            <Button colors={colors} type="button" style={btn} disabled={busy} onClick={() => setEditing(false)}>Cancel</Button>
+            <Button colors={colors} type="button" size="medium" style={btn} disabled={busy} onClick={() => saveEdit()}>Save</Button>
+            <Button colors={colors} type="button" size="medium" style={btn} disabled={busy} onClick={() => setEditing(false)}>Cancel</Button>
           </>
         )}
       </div>
@@ -417,7 +415,8 @@ function CalendarPostRow({
               <Button
                 colors={colors}
                 type="button"
-                style={{ ...btn, '--pa-btn-pad': `2px ${space.md}px` } as CSSProperties}
+                size="small"
+                style={btn}
                 disabled={busy}
                 pending={busy}
                 onClick={() => retryMedia()}
@@ -428,25 +427,25 @@ function CalendarPostRow({
         <div style={{ flex: 1, minWidth: 0 }}>
       {editing ? (
         <>
-          <input
+          {/* C6: the Field primitive (rim, hover rim, the ring hard on the
+              edge); corners concentric with the row. */}
+          <TextField
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             aria-label="Post title"
-            className={FIELD_CLASS}
             style={{
-              ...growField(colors), width: '100%', fontSize: textSize.small, fontWeight: 600,
+              width: '100%', fontWeight: 600,
               borderRadius: ROW_INNER_R, marginBottom: space.sm,
             }}
           />
-          <textarea
+          <TextArea
             value={body}
             onChange={(e) => setBody(e.target.value)}
             aria-label="Post body"
             rows={3}
-            className={FIELD_CLASS}
             style={{
-              ...growField(colors), width: '100%', lineHeight: 1.5,
-              color: colors.textMuted, borderRadius: ROW_INNER_R, resize: 'vertical',
+              width: '100%', lineHeight: 1.5,
+              color: colors.textMuted, borderRadius: ROW_INNER_R,
             }}
           />
         </>
@@ -493,6 +492,7 @@ function CalendarPostRow({
           <Button
             colors={colors}
             type="button"
+            size="medium"
             style={btn}
             disabled={busy}
             onClick={() => retryPublish()}
@@ -502,7 +502,10 @@ function CalendarPostRow({
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.md, marginTop: space.lg, alignItems: 'center' }}>
         <label style={{ fontSize: textSize.micro, color: colors.textDim, display: 'flex', alignItems: 'center', gap: space.sm }}>
           Schedule
-          <input
+          {/* C6: the 11px text these compact controls had. R3: the medium
+              box (24, as Approve on this row — they were 22px small fields). */}
+          <TextField
+            size="medium"
             type="datetime-local"
             aria-label="Reschedule post"
             value={when}
@@ -512,24 +515,23 @@ function CalendarPostRow({
               if (when === toDatetimeLocalValue(meta.scheduledFor)) return;
               void saveSchedule(when, status);
             }}
-            className={FIELD_CLASS}
-            style={{ ...growField(colors), fontSize: textSize.micro, borderRadius: ROW_INNER_R }}
+            style={{ borderRadius: ROW_INNER_R, fontSize: textSize.micro }}
           />
         </label>
         {status !== 'draft' && status !== 'publish_failed' && (
         <label style={{ fontSize: textSize.micro, color: colors.textDim, display: 'flex', alignItems: 'center', gap: space.sm }}>
           Status
-          <select
+          <Select
+            size="medium"
             aria-label="Post status"
             value={status}
             disabled={busy}
             onChange={(e) => void saveSchedule(when, e.target.value as PostStatus)}
-            className={FIELD_CLASS}
-            style={{ ...growField(colors), fontSize: textSize.micro, borderRadius: ROW_INNER_R }}
+            style={{ borderRadius: ROW_INNER_R, fontSize: textSize.micro }}
           >
             <option value="scheduled">scheduled</option>
             <option value="posted">posted</option>
-          </select>
+          </Select>
         </label>
         )}
         {canApprove && (
@@ -538,9 +540,10 @@ function CalendarPostRow({
             type="button"
             disabled={busy}
             onClick={() => approve()}
+            size="medium"
             style={{
               ...btn,
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-border': colors.borderHi,
               '--pa-btn-border-hover': colors.cyan,
               '--pa-btn-weight': 600,
@@ -558,23 +561,21 @@ function CalendarPostRow({
         <div style={{ display: 'flex', gap: space.md, marginTop: space.lg, alignItems: 'flex-start' }}>
           {/* With a still on screen the button sits beside it and these notes
               feed it; a post with no still yet keeps the button here. */}
-          <textarea
+          <TextArea
+            size="small"
             value={feedback}
             onChange={(e) => setFeedback(e.target.value)}
             disabled={busy}
             aria-label="Still taste notes"
             placeholder="Notes for the next still (used by Regenerate still) — copy stays"
             rows={2}
-            className={FIELD_CLASS}
-            style={{
-              ...growField(colors), flex: 1, fontSize: textSize.micro,
-              borderRadius: ROW_INNER_R, resize: 'vertical',
-            }}
+            style={{ flex: 1, borderRadius: ROW_INNER_R }}
           />
           {!media.stillFile || media.videoFile ? (
             <Button
               colors={colors}
               type="button"
+              size="medium"
               style={btn}
               disabled={busy}
               onClick={() => retryMedia()}

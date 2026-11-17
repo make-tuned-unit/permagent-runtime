@@ -1,7 +1,7 @@
 import { useState, type CSSProperties } from 'react';
 import { api } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
-import { font } from '../../styles/tokens';
+import { font, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -52,7 +52,7 @@ export function ModelFreshness({ updatedAt, onRefreshed }: { updatedAt?: string 
   return <span
     className="flex items-center gap-1.5"
     data-testid="model-freshness"
-    style={{ fontFamily: font.body, fontSize: 11, color: colors.textMuted }}
+    style={{ fontFamily: font.body, fontSize: textSize.micro, color: colors.textMuted }}
   >
     <span>{note ?? age ?? 'not fetched yet'}</span>
     <Button
@@ -63,7 +63,7 @@ export function ModelFreshness({ updatedAt, onRefreshed }: { updatedAt?: string 
       disabled={busy}
       onClick={() => { void refresh(); }}
       style={{
-        '--pa-btn-fg': colors.cyan,
+        '--pa-btn-fg': colors.accentText,
         '--pa-btn-bg-hover': 'transparent',
         '--pa-btn-pad': '0',
         fontSize: 'inherit',

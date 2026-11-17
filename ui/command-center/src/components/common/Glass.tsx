@@ -30,14 +30,17 @@
  * so two or three animated glass surfaces are enough to cost frames.
  */
 
-import { useEffect } from 'react';
+import { createContext, useContext, useEffect } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 
 import { useTheme } from '../../styles/useTheme';
-import type { GlassSurface } from '../../styles/useTheme';
+import type { GlassSurface, ThemeGlass } from '../../styles/useTheme';
 import { initReduceTransparencyBridge } from '../../styles/reduceTransparency';
+import { CONCENTRIC_MIN, concentric, shape, space } from '../../styles/tokens';
 
-export type GlassVariant = 'glass' | 'glassHi';
+/** The two original names (`glass` = panel, `glassHi` = large panel) plus the
+ *  spec's tiers (Liquid Glass spec §2.5, step A5): `control`, `bar`, `panel`. */
+export type GlassVariant = keyof ThemeGlass;
 
 /**
  * The glass material as a style object, ready to spread onto any floating
@@ -80,45 +83,70 @@ export function useGlass(variant: GlassVariant = 'glass'): CSSProperties {
 }
 
 /**
- * A glass box.
+ * The corner and padding of the nearest enclosing `<Glass>` / `<Surface>`,
+ * so a child in its corner can be concentric with it (spec §2.3) without
+ * re-deriving the parent's numbers by hand.
+ */
+export interface ShapeInset { radius: number; padding: number }
+export const ShapeInsetContext = createContext<ShapeInset | null>(null);
+
+/**
+ * The radius for an element sitting in the corner of the enclosing glass or
+ * surface: `max(r_outer − padding, 4)` (spec §2.3, AppKit
+ * `.containerConcentric(minimum)`). `fallback` outside any container.
+ */
+export function useConcentricRadius(fallback: number = shape.control): number {
+  const parent = useContext(ShapeInsetContext);
+  return parent ? concentric(parent.radius, parent.padding, CONCENTRIC_MIN) : fallback;
+}
+
+/**
+ * A glass box — the one glass recipe for a floating surface shaped like a box
+ * (step B2). Everything else spreads `glassSurface()` / `useGlass()`.
  *
- * `r` and `padding` keep the wizard's inherited geometry as defaults (14 / 18)
- * so promoting this primitive out of `wizard/atoms.tsx` changes the wizard's
- * material and nothing else. New callers should pass `radius.glass` for a
- * top-level floating surface and derive any nested radius with
- * `concentric(r, padding)` rather than picking a second number by eye.
+ * `variant` picks the tier (spec §2.5): `panel` (= `glass`, the default) for
+ * anything carrying text — popovers, legends, HUD panels; `control` for a
+ * floating group of buttons with no text; `bar` for a toolbar band;
+ * `glassHi` for a large panel. Corner and padding default to the spec's
+ * popover recipe (16 / 8, spec §6.10), and children read the concentric
+ * radius for their corner from `useConcentricRadius()`.
  *
  * The material goes on THIS element and not on its children — "make sure to
  * apply the material directly to the control, not its inner views"
  * (WWDC25/356). A group of controls shares one glass shape; it is not five
- * glass buttons.
+ * glass buttons. And never put a `<Glass>` inside another: glass cannot
+ * sample glass (spec §1.2).
+ *
+ * B2 changed the defaults from the wizard's inherited 14 / 18 (both off the
+ * scale; the component had no callers left) and dropped the cyan `borderHi`
+ * border — the tier's own rim is the edge (spec §2.4), and a coloured border
+ * on glass is decoration (D13).
  */
 export function Glass({
   children,
-  r = 14,
-  padding = 18,
+  r = shape.popover,
+  padding = space.md,
   variant = 'glass',
   style = {},
 }: {
   children: ReactNode;
   r?: number;
   padding?: number;
-  /** `glassHi` for LARGE surfaces — sidebars, inspectors. More opaque (D6). */
   variant?: GlassVariant;
   style?: CSSProperties;
 }) {
-  const { colors } = useTheme();
   const material = useGlass(variant);
   return (
-    <div style={{
-      position: 'relative',
-      ...material,
-      border: `1px solid ${colors.borderHi}`,
-      borderRadius: r,
-      padding,
-      ...style,
-    }}>
-      {children}
-    </div>
+    <ShapeInsetContext.Provider value={{ radius: r, padding }}>
+      <div style={{
+        position: 'relative',
+        ...material,
+        borderRadius: r,
+        padding,
+        ...style,
+      }}>
+        {children}
+      </div>
+    </ShapeInsetContext.Provider>
   );
 }

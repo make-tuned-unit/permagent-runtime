@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, type CSSProperties } from 'react';
 import { Panel, Group, Separator } from 'react-resizable-panels';
 import { FiGlobe, FiTerminal } from 'react-icons/fi';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, alpha, shape } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import type { ThemeColors } from '../../styles/tokens';
 import { useDashboard } from '../dashboard/useDashboard';
@@ -57,6 +57,7 @@ function ToggleChip({
         aria-pressed={active}
         aria-label={label}
         onClick={onToggle}
+        size="large"
         style={{
           '--pa-btn-bg': active ? colors.cyanSoft : 'transparent',
           '--pa-btn-fg': active ? colors.text : colors.textMuted,
@@ -64,10 +65,8 @@ function ToggleChip({
           '--pa-btn-bg-hover': active ? colors.cyanSoft : colors.surfaceHi,
           '--pa-btn-border-hover': colors.borderHi,
           '--pa-btn-bg-active': active ? colors.cyanSoft : colors.surfaceHi,
-          '--pa-btn-pad': '0 12px',
-          '--pa-btn-radius': `${radius.md}px`,
-          height: 30,
-          fontSize: textSize.caption,
+          // C7: the large control box (28px; a '0 12px' pad pinned at 30),
+          // the capsule a toggle chip keeps.
           gap: space.sm,
           opacity: active ? 1 : 0.7,
         } as CSSProperties}
@@ -191,7 +190,7 @@ export function BuildView() {
             what it is measuring while it does. */}
         {hasActive && (
           <Tooltip content={`Step ${progressRailStep(activeTask?.progress)} of 5 — the daemon's own estimate of how far along this task is`}>
-            <span tabIndex={0} style={{ outline: 'none' }}>
+            <span tabIndex={0}>
               <div
                 data-testid="build-progress-rail"
                 role="progressbar"
@@ -209,7 +208,7 @@ export function BuildView() {
                     const step = progressRailStep(activeTask?.progress);
                     return (
                       <span key={n} style={{
-                        width: 26, height: 4, borderRadius: 2,
+                        width: 26, height: 4, borderRadius: shape.mark,
                         background: n < step ? colors.success : n === step ? colors.cyan : colors.border,
                         boxShadow: n === step ? `0 0 6px ${colors.cyanGlow}` : 'none',
                       }} />
@@ -255,13 +254,9 @@ export function BuildView() {
               colors={colors}
               variant="primary"
               onClick={handleTakeOver}
-              style={{
-                '--pa-btn-pad': '0 14px',
-                '--pa-btn-radius': `${radius.md}px`,
-                height: 30,
-                fontSize: textSize.caption,
-                boxShadow: `0 0 14px ${colors.cyanGlow}`,
-              } as CSSProperties}
+              // C7: the large control box (was '0 14px' at 30px), and no
+              // `0 0 14px cyanGlow` halo — a neon glow is not depth (A7/D13).
+              size="large"
             >Take over</Button>
           </Tooltip>
         )}
@@ -290,14 +285,18 @@ export function BuildView() {
           </Panel>
           )}
           {!buildTerminalHidden && !buildBrowserHidden && (
+          // C7: the rule lights from the separator's own data-separator state
+          // (hover / focus / active) in CSS (.pa-separator, index.css) — it
+          // was four mouse handlers writing the rule's style.
           <Separator
-            className="relative flex items-center justify-center w-1"
-            onMouseEnter={e => { const d = e.currentTarget.firstElementChild as HTMLElement | null; if (d) d.style.backgroundColor = `${colors.cyan}80`; }}
-            onMouseLeave={e => { const d = e.currentTarget.firstElementChild as HTMLElement | null; if (d) d.style.backgroundColor = colors.border; }}
-            onMouseDown={e => { const d = e.currentTarget.firstElementChild as HTMLElement | null; if (d) d.style.backgroundColor = colors.cyan; }}
-            onMouseUp={e => { const d = e.currentTarget.firstElementChild as HTMLElement | null; if (d) d.style.backgroundColor = `${colors.cyan}80`; }}
+            className="pa-separator relative flex items-center justify-center w-1"
+            style={{
+              '--pa-sep-rest': colors.border,
+              '--pa-sep-hover': alpha(colors.cyan, 0.502),
+              '--pa-sep-active': colors.cyan,
+            } as CSSProperties}
           >
-            <div className="transition-colors w-px h-full" style={{ backgroundColor: colors.border }} />
+            <div className="pa-separator__rule transition-colors w-px h-full" />
           </Separator>
           )}
           {!buildBrowserHidden && (

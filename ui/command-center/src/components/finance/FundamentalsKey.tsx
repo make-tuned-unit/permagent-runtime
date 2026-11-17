@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api';
-import { font, radius, space, type, textSize } from '../../styles/tokens';
+import { font, space, textSize, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button, MIN_PENDING_MS, SUCCESS_FLASH_MS } from '../common/Button';
+import { TextField } from '../common/Field';
 import { FUNDAMENTALS_KEY } from './financeLabs';
 
 import { Tooltip } from '../common/Tooltip';
@@ -82,6 +83,7 @@ export function FundamentalsKey({
         </span>
         <Button
           colors={colors}
+          size="medium"
           type="button"
           onClick={() => setEditing((v) => !v)}
           style={{ flexShrink: 0 }}
@@ -89,14 +91,19 @@ export function FundamentalsKey({
           {editing ? 'Cancel' : saved ? 'Replace' : 'Add key'}
         </Button>
         {saved && !editing && (
-          <Button colors={colors} type="button" onClick={() => remove()} style={{ flexShrink: 0 }}>
+          <Button colors={colors} size="medium" type="button" onClick={() => remove()} style={{ flexShrink: 0 }}>
             Remove
           </Button>
         )}
       </div>
       {editing && (
         <div style={{ display: 'flex', gap: space.sm }}>
-          <input
+          {/* C6: the Field primitive (the 11px mono key it had): rim, hover
+              rim, the global ring (it was suppressed inline). R3: the medium
+              box, 24 as Save beside it (it was the 22px small field); the
+              11px kept. */}
+          <TextField
+            size="medium"
             type="password"
             autoComplete="off"
             spellCheck={false}
@@ -104,16 +111,16 @@ export function FundamentalsKey({
             onChange={(e) => setInput(e.target.value)}
             placeholder="FINANCIAL_DATASETS_API_KEY"
             aria-label="financialdatasets.ai API key"
-            style={{
-              flex: 1, fontFamily: font.mono, fontSize: textSize.micro, color: colors.text,
-              background: colors.inputBg, border: `1px solid ${colors.border}`,
-              borderRadius: radius.sm, padding: `${space.sm}px ${space.md}px`, outline: 'none', minWidth: 0,
-            }}
+            style={{ flex: 1, fontFamily: font.mono, fontSize: textSize.micro, minWidth: 0 }}
           />
+          {/* The span is a tab stop only while Save is disabled (to keep the
+              tip reachable); otherwise Save is the stop (R2). It shows the
+              ring (its inline suppression is gone). */}
           <Tooltip content={!input.trim() ? 'Enter a key first' : undefined}>
-            <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
+            <span tabIndex={!input.trim() ? 0 : -1} style={{ display: 'inline-flex' }}>
               <Button
                 colors={colors}
+                size="medium"
                 variant="ghostOn"
                 type="button"
                 disabled={!input.trim()}

@@ -12,6 +12,7 @@ import { FiPlus } from 'react-icons/fi';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { DetailModal } from '../common/DetailModal';
+import { ListRow } from '../common/ListRow';
 import type { CardRegistryEntry } from './cards/registry';
 
 interface Props {
@@ -46,23 +47,18 @@ export function AddCardPicker({ registry, currentCardTypes, onSelect, onClose }:
         </div>
       ) : (
         available.map(([type, entry]) => (
-          // Not on the Button primitive: this is the whole card the user
-          // clicks to add — an icon tile beside a two-line name/description
-          // block, laid out by the button itself. The primitive wraps its
-          // children in one span and centres them, which would collapse
-          // that layout. Left as a raw button on purpose.
-          <button
+          // The whole row is what the user clicks to add — an icon tile
+          // beside a two-line name/description block: a ListRow with its own
+          // body (C2). Hover is the row recipe's neutral fill, instant (was a
+          // JS-set cyanSoft wash per row, D8); focus is its inset ring.
+          <ListRow
             key={type}
-            onClick={() => { onSelect(type); onClose(); }}
+            variant="plain"
+            onOpen={() => { onSelect(type); onClose(); }}
             style={{
               display: 'flex', alignItems: 'center', gap: space.xl,
-              width: '100%', padding: `${space.lg}px 18px`,
-              background: 'none', border: 'none',
-              cursor: 'pointer', textAlign: 'left',
-              transition: 'background 100ms ease',
+              padding: `${space.lg}px 18px`,
             }}
-            onMouseEnter={e => (e.currentTarget.style.background = colors.cyanSoft)}
-            onMouseLeave={e => (e.currentTarget.style.background = 'none')}
           >
             <div style={{
               width: 28, height: 28, borderRadius: radius.sm,
@@ -70,7 +66,7 @@ export function AddCardPicker({ registry, currentCardTypes, onSelect, onClose }:
               display: 'flex', alignItems: 'center', justifyContent: 'center',
               flexShrink: 0,
             }}>
-              <FiPlus size={14} style={{ color: colors.cyan }} />
+              <FiPlus size={14} style={{ color: colors.accentText }} />
             </div>
             <div style={{ minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
@@ -80,7 +76,7 @@ export function AddCardPicker({ registry, currentCardTypes, onSelect, onClose }:
                 {entry.source && entry.source !== 'built-in' && (
                   <span style={{
                     fontFamily: font.body, fontSize: 10, fontWeight: 600, letterSpacing: '0.04em',
-                    textTransform: 'uppercase', color: colors.cyan, background: colors.cyanSoft,
+                    textTransform: 'uppercase', color: colors.accentText, background: colors.cyanSoft,
                     padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.pill, flexShrink: 0,
                   }}>
                     {entry.source}
@@ -91,7 +87,7 @@ export function AddCardPicker({ registry, currentCardTypes, onSelect, onClose }:
                 {entry.description}
               </div>
             </div>
-          </button>
+          </ListRow>
         ))
       )}
     </DetailModal>

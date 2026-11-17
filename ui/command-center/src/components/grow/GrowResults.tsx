@@ -158,8 +158,8 @@ export function GrowResults({ project, colors }: { project: Project; colors: The
           variant="bare"
           onClick={() => load(project.id)}
           style={{
-            '--pa-btn-fg': colors.cyan,
-            '--pa-btn-fg-hover': colors.cyan,
+            '--pa-btn-fg': colors.accentText,
+            '--pa-btn-fg-hover': colors.accentText,
             '--pa-btn-bg-hover': 'transparent',
             '--pa-btn-pad': '0',
             '--pa-btn-weight': 400,
@@ -178,7 +178,7 @@ export function GrowResults({ project, colors }: { project: Project; colors: The
   return (
     <section>
       <nav aria-label="Results scope" style={{ display: 'flex', gap: space.md, marginBottom: space.xxl }}>
-        {(['project', 'all'] as const).map(value => <Button key={value} colors={colors}
+        {(['project', 'all'] as const).map(value => <Button key={value} colors={colors} size="medium"
           variant={scope === value ? 'ghostOn' : 'ghost'} aria-pressed={scope === value}
           aria-controls={`growth-results-${value}`} onClick={() => setScope(value)}>
           {value === 'project' ? 'This project' : 'All projects'}
@@ -206,6 +206,7 @@ export function GrowResults({ project, colors }: { project: Project; colors: The
             disabled={measuring}
             pending={measuring}
             flashSuccess={false}
+            size="medium"
             style={{ flexShrink: 0 }}
           >Measure now</Button>
         </div>

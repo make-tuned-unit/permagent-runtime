@@ -193,7 +193,9 @@ export function BookmarksBar({
             : starred
               ? 'Remove bookmark'
               : 'Bookmark this page'}>
-        <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
+        {/* C7: shows the ring; a tab stop only while the star is disabled
+            (keeps the tip reachable), never a second stop before it (R2). */}
+        <span tabIndex={canStar ? -1 : 0} style={{ display: 'inline-flex' }}>
           <Button
             colors={colors}
             variant="bare"
@@ -396,7 +398,7 @@ export function BookmarksBar({
                     } as CSSProperties}
                   >
                     <Button colors={colors} variant="bare" aria-label={`Restore tab set: ${set.name} (${set.tabs.length} tab${set.tabs.length !== 1 ? 's' : ''})`} onClick={() => handleRestore(set)} style={{ ...chromeBareVars(colors, { pad: '0', radiusPx: 0 }), gap: CHROME_GEOM.bookmarksGap, flex: 1, minWidth: 0 }}>
-                    <FiCornerUpLeft size={10} style={{ color: colors.cyan }} />
+                    <FiCornerUpLeft size={10} style={{ color: colors.accentText }} />
                     <span className="flex-1 truncate">{set.name}</span>
                     <span className="shrink-0" style={{ opacity: 0.7 }}>
                       {set.tabs.length} tab{set.tabs.length !== 1 ? 's' : ''}

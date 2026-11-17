@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { api } from '../../lib/api';
 import { useTheme } from '../../styles/useTheme';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, space, textSize, alpha } from '../../styles/tokens';
 import { Button } from '../common/Button';
+import { TextField } from '../common/Field';
 
 /**
  * The permanent home of the "where do you keep your code?" answer.
@@ -111,7 +112,7 @@ export function DevRootsSection() {
   // the cascade and quietly cancel the state being migrated in for. Padding
   // stays at zero — these sit hard against the right edge of their row.
   const linkStyle = {
-    '--pa-btn-fg': colors.cyan,
+    '--pa-btn-fg': colors.accentText,
     '--pa-btn-bg-hover': 'transparent',
     '--pa-btn-pad': '0',
     fontFamily: font.body, fontSize: textSize.caption, flexShrink: 0,
@@ -157,20 +158,19 @@ export function DevRootsSection() {
       )}
 
       <div style={{ display: 'flex', alignItems: 'center', gap: space.md, marginTop: 14 }}>
-        <input
+        {/* C5: the Field primitive (rim, hover rim, focus ring); its ring was
+            suppressed inline on a hand-drawn 34px box. */}
+        <TextField
           value={input}
           onChange={e => { setInput(e.target.value); setNote(null); }}
           onKeyDown={e => { if (e.key === 'Enter') void add(input); }}
           placeholder={home ? `e.g. ${home}/Documents/dev` : 'e.g. ~/Documents/dev'}
-          style={{
-            // `minWidth: 0`: an input's intrinsic width otherwise pushes the
-            // button past a narrow card's edge.
-            flex: 1, minWidth: 0, height: 34, padding: '0 10px', borderRadius: radius.md,
-            background: colors.bgDeeper, border: `1px solid ${colors.border}`,
-            color: colors.text, fontFamily: font.mono, fontSize: textSize.caption, outline: 'none',
-          }}
+          aria-label="Folder path"
+          // `minWidth: 0`: an input's intrinsic width otherwise pushes the
+          // button past a narrow card's edge.
+          style={{ flex: 1, minWidth: 0, fontFamily: font.mono }}
         />
-        <Button
+        <Button size="medium"
           colors={colors}
           variant="ghostOn"
           onClick={() => add(input)}
@@ -181,14 +181,12 @@ export function DevRootsSection() {
           // reason. This one is transient — type a path, or wait for the check.
           data-disabled-reason={busy ? 'checking-folder' : !input.trim() ? 'no-path-entered' : undefined}
           style={{
-            '--pa-btn-fg': busy || !input.trim() ? colors.textDim : colors.cyan,
-            '--pa-btn-border': `${colors.cyan}66`,
+            '--pa-btn-fg': busy || !input.trim() ? colors.textDim : colors.accentText,
+            '--pa-btn-border': alpha(colors.cyan, 0.4),
             '--pa-btn-border-hover': colors.cyan,
-            '--pa-btn-pad': '0 14px',
-            '--pa-btn-radius': `${radius.md}px`,
             '--pa-btn-weight': 600,
-            height: 34, flexShrink: 0,
-            fontFamily: font.body, fontSize: textSize.caption,
+            flexShrink: 0,
+            fontFamily: font.body,
           } as CSSProperties}
         >{busy ? 'Checking…' : 'Add folder'}</Button>
       </div>
@@ -198,7 +196,7 @@ export function DevRootsSection() {
           role={note.kind === 'error' ? 'alert' : 'status'}
           style={{
             fontFamily: font.body, fontSize: textSize.micro, marginTop: space.md,
-            color: note.kind === 'error' ? colors.danger : note.kind === 'warn' ? colors.warning : colors.cyan,
+            color: note.kind === 'error' ? colors.danger : note.kind === 'warn' ? colors.warning : colors.accentText,
           }}
         >{note.text}</div>
       )}

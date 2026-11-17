@@ -11,8 +11,10 @@ import { useShellCalendar } from './useShellCalendar';
 import { CalendarAccessPanel } from './CalendarAccessPanel';
 import { AsOf } from '../../common/AsOf';
 import { Button } from '../../common/Button';
+import { TextField } from '../../common/Field';
 
 import { Tooltip } from '../../common/Tooltip';
+import { cardSurface } from '../../common/Card';
 /**
  * How long a fetch-once card's reading stays plain before its age becomes part
  * of what it says. Five minutes: long enough that opening the dashboard and
@@ -168,10 +170,8 @@ export function ManifestCard({ manifest }: Props) {
 
   const shell = (children: React.ReactNode) => (
     <div style={{
-      padding: isCompact ? space.xxl : space.huge, borderRadius: radius.lg,
-      background: colors.surface,
-      border: `1px solid ${colors.border}`,
-      boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
+      padding: isCompact ? space.xxl : space.huge,
+      ...cardSurface(colors),
       // auto_height cards (a one-line status strip) size to their content
       // instead of stretching to fill the grid row the packer reserved —
       // Dashboard.tsx pairs this with `alignSelf: 'start'` on the grid cell
@@ -236,48 +236,40 @@ export function ManifestCard({ manifest }: Props) {
           )}
           {configOpen ? (
             <div style={{ display: 'flex', gap: space.sm }}>
-              <input
+              <TextField
                 autoFocus
                 value={configValue}
                 onChange={e => setConfigValue(e.target.value)}
                 onKeyDown={e => { if (e.key === 'Enter') submitConfig(); }}
                 placeholder={manifest.configure!.placeholder}
                 disabled={configBusy}
-                style={{
-                  flex: 1, padding: `${space.sm}px ${space.lg}px`, borderRadius: radius.sm,
-                  border: `1px solid ${colors.border}`, background: colors.bg,
-                  color: colors.text, fontFamily: font.body, fontSize: textSize.caption, outline: 'none',
-                }}
+                style={{ flex: 1 }}
               />
               <Button
                 colors={colors}
                 variant="primary"
                 type="button"
+                size="medium"
                 onClick={submitConfig}
                 disabled={configBusy || !configValue.trim()}
-                style={{
-                  '--pa-btn-pad': '6px 12px',
-                  '--pa-btn-radius': `${radius.sm}px`,
-                  fontFamily: font.body, fontSize: textSize.caption,
-                } as CSSProperties}
+                style={{ fontFamily: font.body } as CSSProperties}
               >
                 {configBusy ? '…' : 'Set'}
               </Button>
             </div>
           ) : (
-            <Button
+            <Button size="large"
               colors={colors}
               type="button"
               onClick={() => setConfigOpen(true)}
               style={{
                 '--pa-btn-bg': colors.cyanSoft,
-                '--pa-btn-fg': colors.cyan,
+                '--pa-btn-fg': colors.accentText,
                 '--pa-btn-border': colors.borderHi,
                 '--pa-btn-bg-hover': colors.cyanSoft,
-                '--pa-btn-fg-hover': colors.cyan,
+                '--pa-btn-fg-hover': colors.accentText,
                 '--pa-btn-border-hover': colors.cyan,
                 '--pa-btn-bg-active': colors.cyanGlow,
-                '--pa-btn-pad': '6px 14px',
                 '--pa-btn-radius': `${radius.md}px`,
                 '--pa-btn-weight': 600,
                 alignSelf: 'center', fontFamily: font.body, fontSize: textSize.caption,
@@ -393,8 +385,8 @@ export function ManifestCard({ manifest }: Props) {
             {hero.label || manifest.name}
           </span>
           <span style={{
-            fontFamily: font.display, fontSize: 15, fontWeight: 600, lineHeight: 1.2,
-            color: hero.accent ? colors.cyan : colors.text,
+            fontFamily: font.display, fontSize: textSize.heading, fontWeight: 600, lineHeight: 1.2,
+            color: hero.accent ? colors.accentText : colors.text,
             whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0,
             fontVariantNumeric: 'tabular-nums',
           }}>
@@ -417,8 +409,8 @@ export function ManifestCard({ manifest }: Props) {
         </div>
 
         <div style={{
-          fontFamily: font.display, fontSize: 22, fontWeight: 600, lineHeight: 1.1,
-          color: hero.accent ? colors.cyan : colors.text,
+          fontFamily: font.display, fontSize: textSize.title, fontWeight: 600, lineHeight: 1.1,
+          color: hero.accent ? colors.accentText : colors.text,
           whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           fontVariantNumeric: 'tabular-nums',
         }}>
@@ -432,14 +424,14 @@ export function ManifestCard({ manifest }: Props) {
           }}>
             {inline.map((c, i) => (
               <Tooltip key={i} content={`${c.label}: ${c.value}`}>
-                <span tabIndex={0} style={{ outline: 'none' }}>
+                <span tabIndex={0}>
                   <span
                     key={i}
                     style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs, color: colors.textDim }}
                   >
                     <CardIcon name={c.icon} size={11} />
                     <span style={{
-                      color: c.accent ? colors.cyan : colors.textMuted, fontWeight: 500,
+                      color: c.accent ? colors.accentText : colors.textMuted, fontWeight: 500,
                       fontVariantNumeric: 'tabular-nums',
                     }}>{c.value}</span>
                   </span>
@@ -460,7 +452,7 @@ export function ManifestCard({ manifest }: Props) {
           >
             {forecast.map((c, i) => (
               <Tooltip key={i} content={c.sub ? `${c.label}: ${c.value} · ${c.sub}` : `${c.label}: ${c.value}`}>
-                <span tabIndex={0} style={{ outline: 'none' }}>
+                <span tabIndex={0}>
                   <div
                     key={i}
                     role="listitem"
@@ -515,7 +507,7 @@ export function ManifestCard({ manifest }: Props) {
             {cells.map((c, i) => (
               <div key={i} data-card-row="" style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: space.xl }}>
                 <span style={{ fontFamily: font.body, fontSize: textSize.caption, color: colors.textDim }}>{c.label}</span>
-                <span style={{ fontFamily: font.body, fontSize: textSize.small, fontWeight: 600, color: c.accent ? colors.cyan : colors.text }}>{c.value}</span>
+                <span style={{ fontFamily: font.body, fontSize: textSize.small, fontWeight: 600, color: c.accent ? colors.accentText : colors.text }}>{c.value}</span>
               </div>
             ))}
           </div>
@@ -534,7 +526,7 @@ export function ManifestCard({ manifest }: Props) {
                   {c.sub && <div style={{ fontFamily: font.body, fontSize: textSize.micro, color: colors.textDim, marginTop: space.xxs }}>{c.sub}</div>}
                 </div>
                 {c.value !== '' && c.value != null && (
-                  <span style={{ fontFamily: font.body, fontSize: textSize.caption, color: c.accent ? colors.cyan : colors.textMuted, flexShrink: 0 }}>{c.value}</span>
+                  <span style={{ fontFamily: font.body, fontSize: textSize.caption, color: c.accent ? colors.accentText : colors.textMuted, flexShrink: 0 }}>{c.value}</span>
                 )}
               </div>
             ))}

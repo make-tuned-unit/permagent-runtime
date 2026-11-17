@@ -227,10 +227,10 @@ export function Echo() {
       dismissLabel="Dismiss this echo"
       actions={
         <>
-          <Button colors={colors} type="button" onClick={ask} style={bannerPrimaryBtn(colors)}>
+          <Button colors={colors} type="button" size="large" onClick={ask} style={bannerPrimaryBtn(colors)}>
             Pick it back up
           </Button>
-          <Button colors={colors} type="button" onClick={explore} style={bannerGhostBtn(colors)}>
+          <Button colors={colors} type="button" size="large" onClick={explore} style={bannerGhostBtn(colors)}>
             Explore
           </Button>
         </>
@@ -244,8 +244,8 @@ export function Echo() {
         className="hover:underline"
         onClick={explore}
         style={{
-          '--pa-btn-fg': colors.cyan,
-          '--pa-btn-fg-hover': colors.cyan,
+          '--pa-btn-fg': colors.accentText,
+          '--pa-btn-fg-hover': colors.accentText,
           '--pa-btn-bg-hover': 'transparent',
           '--pa-btn-bg-active': 'transparent',
           '--pa-btn-pad': '0',

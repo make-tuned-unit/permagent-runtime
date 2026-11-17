@@ -33,7 +33,7 @@ function Collections({ label, selected, onSelect, children }: {
   useEffect(() => { setVisited(prev => new Set([...prev, selected])); }, [selected]);
   return <>
     <nav aria-label={label} className="project-section-nav">
-      {children.map(item => <Button key={item.id} colors={colors} variant={selected === item.id ? 'ghostOn' : 'ghost'} aria-pressed={selected === item.id}
+      {children.map(item => <Button key={item.id} colors={colors} size="medium" variant={selected === item.id ? 'ghostOn' : 'ghost'} aria-pressed={selected === item.id}
         id={`${prefix}-${item.id}-button`} aria-controls={`${prefix}-${item.id}`} onClick={() => onSelect(item.id)}>
         {item.label}
       </Button>)}

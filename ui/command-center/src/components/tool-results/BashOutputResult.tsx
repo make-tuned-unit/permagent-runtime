@@ -15,7 +15,7 @@ export function BashOutputResult({ stdout, stderr, exitCode }: BashOutputResultP
         <div>
           <div className="text-[9px] uppercase mb-0.5" style={{ fontFamily: font.mono, color: colors.textMuted }}>stdout</div>
           <pre
-            className="rounded p-2 text-[11px] overflow-x-auto max-h-[200px] overflow-y-auto whitespace-pre-wrap"
+            className="rounded p-2 text-pa-micro overflow-x-auto max-h-[200px] overflow-y-auto whitespace-pre-wrap"
             style={{ fontFamily: font.mono, backgroundColor: colors.codeBg, color: colors.success }}
           >
             {stdout}
@@ -26,7 +26,7 @@ export function BashOutputResult({ stdout, stderr, exitCode }: BashOutputResultP
         <div>
           <div className="text-[9px] uppercase mb-0.5" style={{ fontFamily: font.mono, color: colors.textMuted }}>stderr</div>
           <pre
-            className="rounded p-2 text-[11px] overflow-x-auto max-h-[200px] overflow-y-auto whitespace-pre-wrap"
+            className="rounded p-2 text-pa-micro overflow-x-auto max-h-[200px] overflow-y-auto whitespace-pre-wrap"
             style={{ fontFamily: font.mono, backgroundColor: colors.codeBg, color: colors.danger }}
           >
             {stderr}

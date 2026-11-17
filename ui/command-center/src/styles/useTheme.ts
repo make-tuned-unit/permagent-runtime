@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import {
   getTheme, getThemePref, getThemeGradient, getThemedColors, getThemedGlass, onThemeChange,
   getMobiusGlow, getIdleAnim,
-  getDensity, getReduceMotion, getReduceTransparency,
+  getDensity, getReduceMotion, getReduceTransparency, getIncreaseContrast,
 } from './tokens';
 import type { ThemeId, ThemeColors, ThemeGlass, GlassSurface, IdleAnim, UIDensity } from './tokens';
 
@@ -33,6 +33,9 @@ export function useTheme() {
     // exposed for the cases that genuinely need the raw values.
     glass: getThemedGlass(),
     reduceTransparency: getReduceTransparency(),
+    // Increase Contrast (A9): colours and glass already arrive in their
+    // high-contrast form; this is for the few surfaces that draw differently.
+    increaseContrast: getIncreaseContrast(),
     mobiusGlow: getMobiusGlow(),
     idleAnim: getIdleAnim(),
     density: getDensity(),

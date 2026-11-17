@@ -1,9 +1,10 @@
 import { useState, type CSSProperties } from 'react';
 import { FiCheck, FiX } from 'react-icons/fi';
 import { useCommandCenter, type SkillState } from '../../lib/store';
-import { font, radius } from '../../styles/tokens';
+import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { TextArea, TextField } from '../common/Field';
 
 interface SkillEditorProps {
   skill: SkillState;
@@ -37,21 +38,12 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
     return ok;
   };
 
-  const inputStyle: React.CSSProperties = {
-    border: `1px solid ${colors.border}`,
-    backgroundColor: `${colors.surface}80`,
-    color: colors.text,
-  };
-  const handleFocus = (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    e.currentTarget.style.borderColor = `${colors.cyan}80`;
-  };
-  const handleBlur = (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    e.currentTarget.style.borderColor = colors.border;
-  };
-
+  // C8: the fields are the Field primitive (rim, hover rim, the global ring
+  // hard on the edge, an AA placeholder). They suppressed their ring with
+  // a Tailwind focus-outline suppression and tinted the border from JS focus
+  // handlers; the injected ::placeholder rule is gone with them.
   return (
     <div className="space-y-3">
-      <style>{`.skill-editor-input::placeholder { color: ${colors.textMuted}; opacity: 0.6; }`}</style>
       <div>
         <label
           className="block text-[10px] uppercase mb-1"
@@ -59,14 +51,11 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
         >
           Name
         </label>
-        <input
+        <TextField
           type="text"
           value={name}
           onChange={e => setName(e.target.value)}
-          className="skill-editor-input w-full rounded-md px-3 py-1.5 text-xs focus:outline-none transition"
-          style={inputStyle}
-          onFocus={handleFocus}
-          onBlur={handleBlur}
+          style={{ width: '100%' }}
           placeholder="Skill name"
         />
       </div>
@@ -77,14 +66,11 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
         >
           Description
         </label>
-        <textarea
+        <TextArea
           value={description}
           onChange={e => setDescription(e.target.value)}
           rows={3}
-          className="skill-editor-input w-full rounded-md px-3 py-1.5 text-xs focus:outline-none transition resize-none"
-          style={inputStyle}
-          onFocus={handleFocus}
-          onBlur={handleBlur}
+          style={{ width: '100%', resize: 'none' }}
           placeholder="What does this skill do?"
         />
       </div>
@@ -95,15 +81,14 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
           type="button"
           onClick={handleSave}
           disabled={!hasChanges || !name.trim() || saving}
+          size="medium"
           style={{
             '--pa-btn-bg': colors.cyanSoft,
-            '--pa-btn-fg': colors.cyan,
+            '--pa-btn-fg': colors.accentText,
             '--pa-btn-border': 'transparent',
-            '--pa-btn-bg-hover': `${colors.cyan}4D`,
+            '--pa-btn-bg-hover': alpha(colors.cyan, 0.302),
             '--pa-btn-border-hover': 'transparent',
             '--pa-btn-bg-active': colors.cyanSoft,
-            '--pa-btn-pad': '4px 12px',
-            '--pa-btn-radius': `${radius.sm}px`,
             fontFamily: font.mono,
           } as CSSProperties}
         >
@@ -119,12 +104,12 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
           variant="bare"
           type="button"
           onClick={onClose}
+          size="medium"
           style={{
             '--pa-btn-fg': colors.textMuted,
             '--pa-btn-fg-hover': colors.text,
-            '--pa-btn-bg-hover': 'rgba(255,255,255,0.05)',
-            '--pa-btn-pad': '4px 12px',
-            '--pa-btn-radius': `${radius.sm}px`,
+            // The neutral hover fill token (a white 5% wash vanished on silver).
+            '--pa-btn-bg-hover': colors.fillHover,
             fontFamily: font.mono,
           } as CSSProperties}
         >

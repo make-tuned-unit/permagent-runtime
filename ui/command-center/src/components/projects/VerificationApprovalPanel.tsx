@@ -21,6 +21,7 @@ import { FiPlus, FiTrash2, FiX } from 'react-icons/fi';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { TextField } from '../common/Field';
 import { formatAge } from '../dashboard/decisions/format';
 import { Panel } from './Panel';
 import {
@@ -166,12 +167,6 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
     }
   };
 
-  const inputStyle: React.CSSProperties = {
-    fontSize: textSize.caption, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.md,
-    background: colors.inputBg, border: `1px solid ${colors.border}`,
-    color: colors.text, fontFamily: font.body, outline: 'none',
-  };
-
   if (status === 'loading') {
     return (
       <Panel title="Verification approval">
@@ -193,7 +188,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
             className="hover:underline"
             onClick={load}
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': 'transparent',
               '--pa-btn-pad': '0',
               '--pa-btn-weight': 600,
@@ -256,7 +251,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
           {level === 'full' ? 'Full' : level === 'read_only' ? 'Read-only' : 'None'}
         </span>
         <Tooltip content={GLOSSARY.cleanRuns}>
-          <span tabIndex={0} style={{ outline: 'none' }}>
+          <span tabIndex={0}>
             <span
               data-testid="clean-runs"
               style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, cursor: 'help' }}
@@ -274,25 +269,25 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: space.md, marginBottom: space.xl, flexWrap: 'wrap' }}>
         <label style={{ display: 'flex', alignItems: 'center', gap: space.sm, fontSize: textSize.micro, color: colors.textDim }}>
           Read-only at
-          <input
+          <TextField
             type="number"
             min={0}
             value={readOnlyDraft}
             onChange={e => setReadOnlyDraft(e.target.value)}
-            style={{ ...inputStyle, width: 56 }}
+            style={{ width: 56 }}
           />
         </label>
         <label style={{ display: 'flex', alignItems: 'center', gap: space.sm, fontSize: textSize.micro, color: colors.textDim }}>
           Full at
-          <input
+          <TextField
             type="number"
             min={0}
             value={fullDraft}
             onChange={e => setFullDraft(e.target.value)}
-            style={{ ...inputStyle, width: 56 }}
+            style={{ width: 56 }}
           />
         </label>
-        <Button
+        <Button size="medium"
           colors={colors}
           variant="ghostOn"
           onClick={saveThresholds}
@@ -300,11 +295,8 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
           style={{
             '--pa-btn-bg': colors.cyanSoft,
             '--pa-btn-border': colors.borderHi,
-            '--pa-btn-pad': '5px 12px',
-            '--pa-btn-radius': `${radius.md}px`,
             '--pa-btn-weight': 600,
             fontFamily: font.body,
-            fontSize: textSize.micro,
           } as CSSProperties}
         >
           Save thresholds
@@ -316,14 +308,14 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
         Allowlist
       </div>
       <div style={{ display: 'flex', gap: space.sm, marginBottom: space.md }}>
-        <input
+        <TextField
           value={newEntry}
           onChange={e => setNewEntry(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addEntry(); } }}
           placeholder="Command token to allow — e.g. cargo"
-          style={{ ...inputStyle, flex: 1, minWidth: 0 }}
+          style={{ flex: 1, minWidth: 0 }}
         />
-        <Button
+        <Button size="medium"
           colors={colors}
           variant="ghostOn"
                     onClick={addEntry}
@@ -331,12 +323,9 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
           style={{
             '--pa-btn-bg': colors.cyanSoft,
             '--pa-btn-border': colors.borderHi,
-            '--pa-btn-pad': '6px 10px',
-            '--pa-btn-radius': `${radius.md}px`,
             '--pa-btn-weight': 600,
             gap: space.xs,
             fontFamily: font.body,
-            fontSize: textSize.micro,
           } as CSSProperties}
         >
           <FiPlus size={11} /> Add
@@ -361,7 +350,8 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
             >
               {token}
               <Tooltip content={`Remove ${token}`}>
-                <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
+                {/* A tab stop only while the button is disabled (R2-L). */}
+                <span tabIndex={saving ? 0 : -1} style={{ display: 'inline-flex' }}>
                   <Button
                     colors={colors}
                     variant="bare"
@@ -428,7 +418,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
           className="hover:underline"
           onClick={() => setShowAllAudit(s => !s)}
           style={{
-            '--pa-btn-fg': colors.cyan,
+            '--pa-btn-fg': colors.accentText,
             '--pa-btn-bg-hover': 'transparent',
             '--pa-btn-pad': '0',
             '--pa-btn-weight': 600,

@@ -8,7 +8,7 @@
  */
 
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { api, type BackupRunResponse, type SnapshotInfo } from '../../lib/api';
 import { Row, Section } from './atoms';
@@ -82,20 +82,18 @@ export function BackupsSection() {
       sub="Snapshots of your memory, graph, and session databases, taken automatically and on demand. Stored locally only — nothing here leaves this machine."
     >
       <Row label="Back up now" hint="Forces an immediate snapshot of every database, outside the automatic schedule.">
-        <Button
+        <Button size="large"
           colors={colors}
           onClick={() => setConfirming(true)}
           style={{
             '--pa-btn-bg': colors.cyanSoft,
-            '--pa-btn-fg': colors.cyan,
+            '--pa-btn-fg': colors.accentText,
             '--pa-btn-border': colors.borderHi,
             '--pa-btn-border-hover': colors.cyan,
             '--pa-btn-bg-hover': colors.cyanSoft,
             '--pa-btn-bg-active': colors.cyanGlow,
-            '--pa-btn-pad': '0 14px',
-            '--pa-btn-radius': `${radius.sm}px`,
             '--pa-btn-weight': 600,
-            height: 30, fontSize: textSize.caption, fontFamily: font.body,
+            fontFamily: font.body,
           } as CSSProperties}
         >
           Back up now

@@ -108,7 +108,7 @@ export function ActivityPanel({ project, previewLimit = 12 }: { project: Project
             className="hover:underline"
             onClick={load}
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': 'transparent',
               '--pa-btn-pad': '0',
               '--pa-btn-weight': 600,
@@ -129,7 +129,7 @@ export function ActivityPanel({ project, previewLimit = 12 }: { project: Project
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
           {(expanded ? items : items.slice(0, previewLimit)).map(item => (
             <div key={item.id} data-testid="activity-item" style={{ display: 'flex', gap: space.md, padding: `${space.md}px ${space.lg}px`, borderRadius: radius.md, background: rowVeil, border: `1px solid ${colors.border}` }}>
-              <span style={{ color: colors.cyan, marginTop: space.xxs, flexShrink: 0 }}>{icon(item.kind)}</span>
+              <span style={{ color: colors.accentText, marginTop: space.xxs, flexShrink: 0 }}>{icon(item.kind)}</span>
               <div style={{ minWidth: 0, flex: 1 }}>
                 <div style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600 }}>{item.title}</div>
                 <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xxs, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.detail}</div>

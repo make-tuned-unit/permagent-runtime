@@ -14,7 +14,7 @@
 
 import { type CSSProperties } from 'react';
 import { FiCheck, FiEdit2 } from 'react-icons/fi';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, space } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { Button } from '../common/Button';
 
@@ -30,23 +30,20 @@ export function CustomizeButton({
 }) {
   return (
     <Tooltip content={editing ? 'Finish arranging your cards' : 'Rearrange, resize, add or remove cards'}>
-      <Button
+      <Button size="medium"
         colors={colors}
         type="button"
         data-testid="dashboard-customize"
         onClick={onToggle}
         style={{
           '--pa-btn-bg': editing ? colors.cyanSoft : colors.surface,
-          '--pa-btn-fg': editing ? colors.cyan : colors.textMuted,
+          '--pa-btn-fg': editing ? colors.accentText : colors.textMuted,
           '--pa-btn-border': editing ? colors.cyan : colors.border,
           '--pa-btn-bg-hover': editing ? colors.cyanSoft : colors.surfaceHi,
-          '--pa-btn-fg-hover': editing ? colors.cyan : colors.text,
+          '--pa-btn-fg-hover': editing ? colors.accentText : colors.text,
           '--pa-btn-border-hover': editing ? colors.cyan : colors.borderHi,
           '--pa-btn-bg-active': editing ? colors.cyanGlow : colors.surface,
-          '--pa-btn-pad': '5px 14px',
-          '--pa-btn-radius': `${radius.md}px`,
           fontFamily: font.body,
-          fontSize: textSize.caption,
         } as CSSProperties}
       >
         {/* The primitive wraps its children in one span, so the icon and the word

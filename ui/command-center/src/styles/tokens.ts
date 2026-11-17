@@ -32,34 +32,81 @@ export const color = {
   purpleSoft: 'rgba(141,68,174,0.18)',
   purpleGlow: 'rgba(141,68,174,0.45)',
   text: '#FFFFFF',
-  textMuted: '#8A94A6',
-  textDim: '#5A6478',
+  // R1-H2/M7: was #8A94A6 — 4.49:1 on surfaceHi (modals, popovers). Now
+  // 7.10 / 5.87 / 5.20 on bg / surface / surfaceHi.
+  textMuted: '#96A0B1',
+  // A8 + R1-H2/M7: was #5A6478 (2.60:1 on `surface`, 471 text sites). Now
+  // AA on bg / surface / surfaceHi (6.28 / 5.20 / 4.60), a step below textMuted.
+  textDim: '#8C96A8',
   danger: '#FFB4A2',
   /** Strong red for ANSI output and high-emphasis destructive states. */
   dangerStrong: '#EF4444',
 } as const;
 
+/**
+ * Font stacks — the macOS system faces (Liquid Glass spec §3.1, step A3).
+ *
+ * `system-ui` is SF Pro inside WKWebView; `-apple-system` is its legacy alias
+ * and `BlinkMacSystemFont` the Chromium one, so the same stack reaches SF in
+ * every engine the dev harnesses use. SF has no separate "display" family to
+ * name: it merges Text and Display into one design with dynamic optical
+ * sizes (`font-optical-sizing: auto`, the default), so `display` is the same
+ * stack and headings get the Display cut by being large. The key stays so the
+ * 88 `font.display` call sites keep saying what they mean.
+ *
+ * `mono` is SF Mono (`ui-monospace`, WebKit-only) with Menlo for Chromium.
+ *
+ * Replaces Inter / Manrope / JetBrains Mono, which were fetched from Google
+ * Fonts at startup — a network dependency for a desktop app's own chrome,
+ * and a face that never matched the native controls beside it.
+ */
+const SYSTEM_UI = 'system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif';
 export const font = {
-  display: '"Manrope", "Satoshi", -apple-system, BlinkMacSystemFont, sans-serif',
-  body: '"Inter", -apple-system, BlinkMacSystemFont, sans-serif',
-  mono: '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace',
+  display: SYSTEM_UI,
+  body: SYSTEM_UI,
+  mono: 'ui-monospace, "SF Mono", Menlo, monospace',
 } as const;
 
 /**
  * Fixed type ramp (design audit: "no arbitrary sizes"). Role-based — each style
- * bundles size + line-height + weight + tracking, so callers spread one token
- * (`style={{ ...type.body }}`) instead of setting the four ad hoc. Tracking
- * tightens as size grows, per the audit. Sizes in px.
+ * bundles size + line-height + weight (+ tracking where it is a role's voice),
+ * so callers spread one token (`style={{ ...type.body }}`) instead of setting
+ * them ad hoc. Sizes in px, which equal pt at 100% zoom (macOS has no Dynamic
+ * Type, so px is the native unit).
+ *
+ * Liquid Glass phase 2 (step A3) re-seated each role on the macOS text style
+ * of the same size, from the HIG macOS table (spec §3.2; identical on 26.2 via
+ * `NSFont.preferredFont(forTextStyle:)`):
+ *
+ *   display  Large Title 26/32  (was 32/38)   heading  Title 3  15/20 (was 16/22)
+ *   title    Title 1     22/26  (was 20/26)   small    Body     13/16 (was 13/19)
+ *   caption  Callout     12/15  (was 12/16)   micro    Subheadline 11/14 (unchanged)
+ *
+ * `body` stays 14/21: macOS has no 14pt style (Body is 13, which is `small`),
+ * and 14 is this app's prose-reading size — chat, notes, documents. Folding it
+ * into 13 would make two roles one; that is a product call, not a token one.
+ * `label` keeps its size and weight; its uppercase and 0.08em tracking are
+ * gone (review R1-D1, HIG: section headers in title case, no tracking). The
+ * strings are already written in sentence/title case, so they render as
+ * written — no CSS capitalisation, which would mangle "Send to" into "Send To".
+ * 10px Footnote/Caption are not adopted: below the spec's own on-glass minimum
+ * and blocked by the 10px ruling in textScale.test.ts.
+ *
+ * Headings keep weight 600 (Title 3's emphasized weight; Apple's 700 for the
+ * two largest was not adopted — heavier headings are a visible shift with no
+ * legibility gain). The old negative tracking (-0.02/-0.01/-0.005em) is gone:
+ * it was tuned for Manrope, and SF tracks itself per size in `system-ui`
+ * (spec §3.2 ships manual tracking opt-in only).
  */
 export const type = {
-  display: { fontSize: 32, lineHeight: '38px', fontWeight: 600, letterSpacing: '-0.02em' },
-  title:   { fontSize: 20, lineHeight: '26px', fontWeight: 600, letterSpacing: '-0.01em' },
-  heading: { fontSize: 16, lineHeight: '22px', fontWeight: 600, letterSpacing: '-0.005em' },
+  display: { fontSize: 26, lineHeight: '32px', fontWeight: 600 },
+  title:   { fontSize: 22, lineHeight: '26px', fontWeight: 600 },
+  heading: { fontSize: 15, lineHeight: '20px', fontWeight: 600 },
   body:    { fontSize: 14, lineHeight: '21px', fontWeight: 400 },
-  small:   { fontSize: 13, lineHeight: '19px', fontWeight: 400 },
-  caption: { fontSize: 12, lineHeight: '16px', fontWeight: 400 },
+  small:   { fontSize: 13, lineHeight: '16px', fontWeight: 400 },
+  caption: { fontSize: 12, lineHeight: '15px', fontWeight: 400 },
   micro:   { fontSize: 11, lineHeight: '14px', fontWeight: 500 },
-  label:   { fontSize: 11, lineHeight: '14px', fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase' },
+  label:   { fontSize: 11, lineHeight: '14px', fontWeight: 600 },
 } as const;
 
 /**
@@ -97,66 +144,98 @@ export const textSize = {
 export const tabularNums = { fontVariantNumeric: 'tabular-nums' } as const;
 
 /**
- * Spring easings, sampled as CSS `linear()`.
+ * Spring easings, sampled as CSS `linear()` (Liquid Glass spec §4.2, step A6).
  *
- * Apple's motion primitive is a spring, not a bezier — SwiftUI ships `.smooth`
- * (bounce 0), `.snappy` (bounce ~0.15) and `.bouncy` (bounce ~0.3), and every
- * bezier is an approximation of one. `linear()` lets us sample the real step
- * response of a damped second-order system, which for UI-scale motion is
- * indistinguishable from the spring itself.
+ * Apple's motion primitive is a spring, not a bezier, and Apple publishes no
+ * Liquid Glass spring constants. These three are SwiftUI's own presets,
+ * sampled from `Spring.value(target:time:)` on macOS 26.2 (spec (M)):
  *
- * These three strings are the unit step response of `zeta = 1 - bounce`,
- * sampled at 25 points and solved so the response is settled (within 0.2% and
- * staying there) exactly at the paired `duration.*` below. That last part is
- * the bit people get wrong: a spring's *perceptual* duration is shorter than
- * its settle time, and putting the perceptual number in CSS clips the tail.
- * Each curve's perceptual duration is noted beside it; the CSS duration is
- * the settle time, and all three are under Apple's 500ms ceiling (HIG:
- * "keep animation duration under 0.5s", "prefer quick, precise animations").
+ *   smooth  `.smooth(duration: 0.30)`  bounce 0     settles 400ms
+ *   snappy  `.snappy(duration: 0.30)`  bounce 0.15  settles 462ms (0.6% overshoot)
+ *   bouncy  `.bouncy(duration: 0.45)`  bounce 0.3   settles 785ms (4.4% overshoot)
  *
- * They are referenced through `var()` rather than inlined because `linear()`
- * needs Safari 17.2+ and our floor is macOS 11. `index.css` defines the custom
- * properties as beziers and upgrades them to these springs behind
- * `@supports`, so an old WKWebView degrades to a curve we chose instead of to
- * the browser's `ease`. The literal spring strings live here, next to the
- * physics that produced them; `index.css` holds the same values as CSS.
+ * They replace the earlier hand-solved curves (zeta = 1 − bounce, settled at
+ * 320/240/440ms), which approximated the presets; these ARE the presets.
+ *
+ * The paired `duration.*` is each curve's SETTLING time (epsilon 0.005), not
+ * its nominal duration: a spring feels finished at about its nominal 0.30s and
+ * keeps moving imperceptibly after. Sampling a spring over a shorter CSS
+ * duration clips that tail and makes it a different curve, so curve and
+ * duration only ever travel together — `buttonMotion.test.ts` fails any
+ * stylesheet that pairs `--pa-ease-snappy` with anything but `--pa-dur-snappy`.
+ * (The old D9 "under 500ms" rule now applies to perceptual duration; bouncy's
+ * 785ms settle is a 0.45s spring.)
+ *
+ * Referenced through `var()` rather than inlined because `linear()` needs
+ * Safari 17.2+ and our floor is macOS 11. `index.css` defines the custom
+ * properties as beziers and upgrades them to these springs behind `@supports`.
  */
 export const SPRING_LINEAR = {
-  /** bounce 0, zeta 1.00 — critically damped, no overshoot. The default. */
-  smooth: 'linear(0, 0.0493, 0.1576, 0.2855, 0.4117, 0.526, 0.6243, 0.7061, 0.7724, 0.8253, 0.8668, 0.8991, 0.9239, 0.9429, 0.9574, 0.9683, 0.9764, 0.9826, 0.9871, 0.9905, 0.993, 0.9949, 0.9963, 0.9973, 1)',
-  /** bounce 0.15, zeta 0.85 — 0.6% overshoot at 180ms. Control state changes. */
-  snappy: 'linear(0, 0.0466, 0.1541, 0.2869, 0.4226, 0.5485, 0.658, 0.749, 0.8218, 0.8781, 0.9203, 0.9509, 0.9724, 0.9869, 0.9962, 1.0018, 1.0048, 1.0061, 1.0063, 1.0059, 1.0051, 1.0043, 1.0034, 1.0027, 1)',
-  /** bounce 0.30, zeta 0.70 — 4.5% overshoot at 220ms. One or two moments only. */
-  bouncy: 'linear(0, 0.0607, 0.2009, 0.3722, 0.5425, 0.6933, 0.8159, 0.9083, 0.9726, 1.0134, 1.0358, 1.045, 1.0453, 1.0405, 1.0331, 1.0251, 1.0176, 1.0113, 1.0063, 1.0027, 1.0003, 0.9988, 0.9981, 0.9979, 1)',
+  /** bounce 0 — critically damped, no overshoot. The default. */
+  smooth: 'linear(0, 0.097, 0.282, 0.466, 0.619, 0.736, 0.821, 0.881, 0.921, 0.949, 0.967, 0.979, 0.986, 0.991, 0.995, 0.997, 1)',
+  /** bounce 0.15 — 0.6% overshoot. Control state changes, menus opening. */
+  snappy: 'linear(0, 0.13, 0.37, 0.595, 0.766, 0.879, 0.946, 0.982, 0.999, 1.005, 1.006, 1.005, 1.004, 1.002, 1.001, 1.001, 1)',
+  /** bounce 0.3 — 4.4% overshoot. Interactive-glass release; one or two moments only. */
+  bouncy: 'linear(0, 0.168, 0.475, 0.745, 0.922, 1.013, 1.044, 1.043, 1.03, 1.016, 1.006, 1.001, 0.998, 0.998, 0.998, 0.999, 1)',
 } as const;
 
 export const ease = {
   out: 'cubic-bezier(0.22, 1, 0.36, 1)',
   inOut: 'cubic-bezier(0.65, 0, 0.35, 1)',
   spring: 'cubic-bezier(0.34, 1.56, 0.64, 1)',
-  /** Spring, no overshoot. Pair with `duration.smooth` (320ms). */
+  /** Exits (spec §4.2: menus close 150ms ease-in, sheets 200ms, toasts 180ms). */
+  in: 'cubic-bezier(0.4, 0, 1, 1)',
+  /** The press-in of a button (spec §4.2: 60ms). */
+  press: 'cubic-bezier(0.3, 0, 0.5, 1)',
+  /** Spring, no overshoot. Pair with `duration.smooth` (400ms). */
   smooth: 'var(--pa-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1))',
-  /** Spring, slight overshoot. Pair with `duration.snappy` (240ms). */
+  /** Spring, slight overshoot. Pair with `duration.snappy` (462ms). */
   snappy: 'var(--pa-ease-snappy, cubic-bezier(0.34, 1.4, 0.64, 1))',
-  /** Spring, visible overshoot. Pair with `duration.bouncy` (440ms). */
+  /** Spring, visible overshoot. Pair with `duration.bouncy` (785ms). */
   bouncy: 'var(--pa-ease-bouncy, cubic-bezier(0.34, 1.56, 0.64, 1))',
 } as const;
 
 /**
  * Motion duration scale (ms). One vocabulary for transitions so surfaces don't
- * hand-roll a grab-bag of 160/200/320 timings (wizard audit #603). `fast` =
- * hover/focus feedback, `base` = element state changes, `slow` = view/crossfade.
- * Pair with an `ease` token: `transition: \`all ${duration.fast}ms ${ease.out}\``.
+ * hand-roll a grab-bag of timings (wizard audit #603).
  *
- * `smooth` / `snappy` / `bouncy` are the settle times of the matching spring in
- * `ease`, and are only correct with that spring — a spring sampled over the
- * wrong duration is a different spring. Use them as a pair:
- * `transition: \`transform ${duration.snappy}ms ${ease.snappy}\``.
+ *   fast    120  hover and focus feedback (spec §4.2: hover 120ms ease-out;
+ *                was 160). Row and menu hover should be instant — no motion.
+ *   base    200  element state changes; the Reduce Motion fade ceiling.
+ *   slow    320  view crossfades, the failure shake.
+ *   press    60  the press-in, so going down is near-instant (spec §4.2).
+ *   exit    150  menus/popovers/toasts leaving — faster than they arrive.
+ *   smooth / snappy / bouncy — the settle times of the springs above, and
+ *   only correct with that spring.
  */
 export const duration = {
-  fast: 160, base: 200, slow: 320,
-  smooth: 320, snappy: 240, bouncy: 440,
+  fast: 120, base: 200, slow: 320, press: 60, exit: 150,
+  smooth: 400, snappy: 462, bouncy: 785,
 } as const;
+
+/** What an interaction is, and therefore how it moves (spec §4.2). */
+export type MotionKind = 'hover' | 'press' | 'release' | 'selection' | 'enter' | 'exit' | 'bounce';
+
+const MOTION: Record<MotionKind, readonly [ms: number, curve: string]> = {
+  hover: [duration.fast, ease.out],          // background / colour on hover
+  press: [duration.press, ease.press],       // the press-in
+  release: [duration.snappy, ease.snappy],   // the spring back after a press
+  selection: [duration.smooth, ease.smooth], // a selection indicator moving
+  enter: [duration.snappy, ease.snappy],     // a menu/popover/toast arriving
+  exit: [duration.exit, ease.in],            // ... and leaving
+  bounce: [duration.bouncy, ease.bouncy],    // interactive-glass release only
+};
+
+/**
+ * A `transition` value for the named interaction, over the given properties:
+ * `transition('hover', 'background-color', 'color')`. Keeps each spring with
+ * its own settle time, so a call site cannot mis-pair them. Animate only
+ * `transform`, `opacity`, colours and `box-shadow` (spec §4.3) — never layout.
+ */
+export function transition(kind: MotionKind, ...props: string[]): string {
+  const [ms, curve] = MOTION[kind];
+  return props.map(p => `${p} ${ms}ms ${curve}`).join(', ');
+}
 
 /**
  * Spacing scale, in px — the one the code already writes, written down.
@@ -227,7 +306,110 @@ export const space = {
  * 9 is between them and within the measurement error of both, so the spike's
  * provisional 9 stands unchanged. Recorded, not adjusted.
  */
-export const radius = { xs: 4, sm: 6, md: 8, lg: 12, xl: 16, glass: 9, pill: 999 } as const;
+export const radius = { xxs: 2, xs: 4, sm: 6, md: 8, lg: 12, xl: 16, xxl: 24, glass: 8, pill: 999 } as const;
+
+/**
+ * Liquid Glass phase 2 (step A4) — what changed in the scale above, and why:
+ *
+ * `glass` 9 -> 8. The spec measured the corner AppKit gives exactly our kind
+ * of window — titled, no NSToolbar, which is what a Tauri `Overlay` window is
+ * — on macOS 26.2 through the window's own `_cornerRadius`: 16pt (spec §2.1,
+ * (M)). That agrees with the 15.63pt best-fit arc recorded above, and retires
+ * the superellipse-vs-arc split that made 9 a compromise:
+ * `concentric(WINDOW_RADIUS, GLASS_INSET) = concentric(16, 8) = 8`.
+ *
+ * `xxl: 24` is the sheet radius (spec §2.3, (D)): a sheet is the one surface
+ * large enough to need a step above the window's own corner.
+ *
+ * `xxs: 2` is for glyph-scale MARKS only — the 9px stop square, a 3px-wide
+ * active-rail bar, a keycap — never for a container (containers floor at 4,
+ * the spec's r_min). Five sites were writing 2 by hand; a mark that size with
+ * a 4px corner stops reading as a square, so the step is named rather than the
+ * marks being rounded off.
+ */
+/** The corner macOS draws on our window (spec §2.1, measured on 26.2). macOS
+ *  27 uses one radius for every window and has not published it; when it is
+ *  measured, this — and the `--pa-shape-window` variable — is the one place. */
+export const WINDOW_RADIUS = 16;
+/** How far the outermost floating glass sits in from the window edge. */
+export const GLASS_INSET = 8;
+
+/**
+ * Corner radii by ROLE (spec §2.3). Primitives pick a role, never a size name,
+ * so a role can be retuned without hunting for every `radius.md` that happened
+ * to mean "a button". Values are (D) in the spec except `window` (M).
+ *
+ *   control       medium push / segmented controls, 24px tall   8
+ *   controlSmall  small controls, 20px tall                       6
+ *   capsule       large / xl controls, switches, toolbar groups  height/2
+ *   field         text and search fields                          6
+ *   card          content-layer cards                            12
+ *   menu          menus, listboxes                               12
+ *   popover       popovers                                       16
+ *   sheet         sheets / modals                                24
+ *   selection     sidebar selection pill (rows aren't corners)    8
+ *   glass         outermost floating glass in the window corner   8
+ *   mark          glyph-scale marks only                           2
+ */
+export const shape = {
+  window: WINDOW_RADIUS,
+  glass: radius.glass,
+  control: radius.md,
+  controlSmall: radius.sm,
+  capsule: radius.pill,
+  field: radius.sm,
+  card: radius.lg,
+  menu: radius.lg,
+  popover: radius.xl,
+  sheet: radius.xxl,
+  selection: radius.md,
+  mark: radius.xxs,
+} as const;
+
+/**
+ * Control sizes (Liquid Glass spec §2.2, measured on macOS 26.2 via
+ * `intrinsicContentSize` per `controlSize`; step A8). Height, horizontal
+ * padding per side, corner role and label size. Mini (16px, 9px labels) is
+ * deliberately absent: its label is below the HIG's 10pt floor.
+ *
+ *   small   20 / 10 / 6 / 11     medium  24 / 12 / 8 / 13
+ *   large   28 / 14 / capsule / 13     xl  36 / 18 / capsule / 13
+ *
+ * Mini/small/medium are rounded rectangles "which preserves horizontal
+ * density"; large and xl are capsules (spec §2.3, WWDC25/310).
+ */
+export const control = {
+  small:  { height: 20, padX: 10, radius: shape.controlSmall, fontSize: textSize.micro },
+  medium: { height: 24, padX: 12, radius: shape.control, fontSize: textSize.small },
+  large:  { height: 28, padX: 14, radius: shape.capsule, fontSize: textSize.small },
+  xl:     { height: 36, padX: 18, radius: shape.capsule, fontSize: textSize.small },
+} as const;
+export type ControlSize = keyof typeof control;
+
+/** Field, row and hit-target metrics (spec §2.2; (M) except where noted). */
+export const metrics = {
+  /** Text field heights: small 22, medium 24. Search field: 24. */
+  field: { small: 22, medium: 24 },
+  /** Sidebar (source list) rows by the user's icon-size setting; inset table rows. */
+  row: { sidebarSmall: 24, sidebar: 32, sidebarLarge: 40, table: 24 },
+  /** Minimum hit target 20x20, default 28x28 (HIG Accessibility). */
+  hit: { min: 20, default: 28 },
+  /** Toolbar button: 32 x 28 (spec §6.4). */
+  toolbarButton: { width: 32, height: 28 },
+} as const;
+
+/** Icon (glyph) sizes (spec §2.7, (D)): 14 in small rows, 16 in toolbars and
+ *  32px rows, 20 in large rows. */
+export const icon = { sm: 14, md: 16, lg: 20 } as const;
+
+/**
+ * The keyboard focus ring (spec §6.2: "3px solid ring in the focus colour",
+ * offset 1px). Colour is per theme (`colors.focusRing`); under Increase
+ * Contrast it goes solid. Drawn with `outline`, and never suppressed by an
+ * inline outline of none — an inline declaration beats every stylesheet
+ * `:focus-visible` rule, which is how 111 sites lost their ring.
+ */
+export const focusRing = { width: 3, offset: 1 } as const;
 
 /**
  * Concentric corner radius: `r_inner = max(0, r_outer - padding)`.
@@ -245,9 +427,16 @@ export const radius = { xs: 4, sm: 6, md: 8, lg: 12, xl: 16, glass: 9, pill: 999
  *
  * Rounded to whole px: a fractional border-radius antialiases into a soft
  * corner, and the whole point of concentricity is that the curves line up.
+ *
+ * `min` is AppKit's `.containerConcentric(minimum)` (macOS 27, spec §2.3:
+ * `r_inner = max(r_outer − inset, r_min)`). The spec floors nested shapes at
+ * 4 rather than squaring them; the default stays 0 so the 47 existing
+ * derivations keep their square corners, and the newer primitives (Card,
+ * ListRow, Menu rows) pass `CONCENTRIC_MIN` where the spec's examples apply.
  */
-export function concentric(outer: number, padding: number): number {
-  return Math.max(0, Math.round(outer - padding));
+export const CONCENTRIC_MIN = radius.xs;
+export function concentric(outer: number, padding: number, min = 0): number {
+  return Math.max(min, Math.round(outer - padding));
 }
 
 /**
@@ -388,13 +577,38 @@ export function contrastRatio(a: string, b: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-export const shadow = {
-  glow: '0 0 40px rgba(0,213,255,0.25)',
-  glowStrong: '0 0 80px rgba(0,213,255,0.4)',
-  card: '0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04)',
+/**
+ * Stacking layers (step A7). There was no scale: 25 distinct values from 1 to
+ * '99999', and the order was written down nowhere (UI audit §1.7). These are
+ * the values the app ALREADY uses, named — not renumbered — so adopting a
+ * token can never reorder anything. Bottom to top:
+ *
+ *   rail 2          the sidebar rail's own stacking context
+ *   overlay 10      Settings / Skills / History panels over the workspace
+ *   dock 80         the narrow chat dock and docked detail panes
+ *   modal 120       DetailModal's scrim and panel (portalled to <body>)
+ *   tray 124        the notification tray   } above the modal (R1-M2): a
+ *   toast 125       toasts, save-error chip } failure raised by a button IN a
+ *                   dialog must be visible and clickable over that dialog
+ *   popover 130     body-portalled popovers and menus — ABOVE the modal, so
+ *                   a menu opened inside a dialog is not hidden by it
+ *   recorder 999    the floating meeting recorder; its picker at 1000
+ *   voiceConfirm 9000, launcher 9999, tooltip 9999
+ *   inspector 10000 the inspection panel
+ *   highlight 99999 the agent's navigate-to highlight ring
+ *
+ * The launcher, voice card, recorder and inspector deliberately float above
+ * modals (ChatLauncher dodges modal footers on purpose). Raw numbers only
+ * compare within one stacking context; native child webviews (the in-app
+ * browser) paint above all of it regardless.
+ */
+export const z = {
+  base: 0, raised: 1, rail: 2, overlay: 10, dock: 80,
+  modal: 120, tray: 124, toast: 125, popover: 130, recorder: 999, recorderPicker: 1000,
+  voiceConfirm: 9000, launcher: 9999, tooltip: 9999, inspector: 10000, highlight: 99999,
 } as const;
 
-export const tokens = { color, font, type, textSize, tabularNums, ease, duration, space, radius, shadow, shell } as const;
+export const tokens = { color, font, type, textSize, tabularNums, ease, duration, space, radius, shape, shell, z } as const;
 export type DesignTokens = typeof tokens;
 
 // ── Theme gradients + colors ────────────────────────────────────────
@@ -408,12 +622,13 @@ export interface ThemeColors {
   purple: string; purpleBright: string; purpleSoft: string; purpleGlow: string;
   text: string; textMuted: string; textDim: string;
   danger: string; dangerStrong: string;
-  /** Card elevation shadow (cool-tinted on silver) */
+  /** Content-card contact shadow — faint, because content is flat (D13). */
   cardShadow: string;
-  /** Discrete elevation ladder for floating layers (theme-aware — deep on the
-   *  void, soft-cool on silver where a black shadow is invisible). Use the level
-   *  that matches prominence: raised=dropdowns/menus, overlay=popovers/panels,
-   *  floating=toasts/notifications. Static content stays border-first, flat. */
+  /** Discrete elevation ladder for floating layers — the spec's (§2.4)
+   *  shadow-control / shadow-panel / shadow-sheet, theme-aware. Use the level
+   *  that matches prominence: raised = floating controls, overlay = menus /
+   *  popovers / panels, floating = sheets, modals, toasts. Static content stays
+   *  border-first, flat. */
   elevationRaised: string;
   elevationOverlay: string;
   elevationFloating: string;
@@ -429,6 +644,61 @@ export interface ThemeColors {
   inputBg: string;
   /** On-accent text (white on the blue→violet gradient/ribbon buttons) */
   textOnAccent: string;
+  /**
+   * The accent AS TEXT (step A8). `cyan` is a fill colour first: on silver,
+   * #00BFEF text is 2.17:1 on white — 240 sites wrote it as text anyway,
+   * including every selected segmented tab and ghostOn button label. This is
+   * the same hue taken dark enough to read (silver #007897, 4.86:1 on white,
+   * 4.5:1 on the cyanSoft selection wash); on the dark themes cyan already
+   * reads at 8.8:1 and this is cyan itself. Use it for accent-coloured TEXT and
+   * glyphs; keep `cyan` for fills, rings and dots.
+   */
+  accentText: string;
+  /**
+   * Secondary text ON GLASS (C, from the phase-2 open list). `textMuted` on
+   * the dark glass tiers reaches only ~3:1 when white content scrolls under
+   * them — the spec's own floor for secondary text on glass, but not AA. This
+   * is the step that holds 4.5:1 over pure black AND pure white on the bar,
+   * panel and large-panel tiers (semanticContrast.test.ts). Dark #B0B7C3;
+   * silver's textMuted already clears it, so silver is textMuted.
+   */
+  textMutedOnGlass: string;
+  /**
+   * The macOS selection model (R1-H2). A highlighted menu item and a selected
+   * list row are a SOLID accent fill with white text — Apple's
+   * selectedContentBackground — not accent-coloured text on a faint wash
+   * (accentText on cyanSoft over bgDeeper was 4.19:1; a cyan menu highlight
+   * on silver 2.17:1). #007897 carries white at 5.08:1 on every theme.
+   */
+  accentFill: string;
+  /** Text and glyphs on `accentFill` / `dangerFill`. */
+  onAccentFill: string;
+  /** Destructive highlight (a destructive menu item under the pointer). */
+  dangerFill: string;
+  /** Success / warning as TEXT: AA on bg, surface, surfaceHi and bgDeeper
+   *  (silver's success #059669 is 3.77:1 on white, warning #D97706 3.2:1). */
+  successText: string;
+  warningText: string;
+  /** Danger as text on glass (spec §6.1 --red-on-glass): AA over black and
+   *  white content on the text-bearing tiers. */
+  dangerOnGlass: string;
+  /** The raised segment in a segmented control (spec §6.6 thumb): the
+   *  selected label sits on it in `text`, not in accent on a wash. */
+  selectionThumb: string;
+  /** Keyboard focus ring colour (A8; spec §2.6 keyboardFocusIndicator is the
+   *  accent at 50%). Composited over bg/surface it clears 3:1 (WCAG 1.4.11). */
+  focusRing: string;
+  /** L8 (review R1): the second tone of the ring, a 1px hairline between the
+   *  ring and the surface where the ring alone can vanish — on/next to the
+   *  accent fills and on glass. The theme's opposite extreme (white on the
+   *  dark themes, near-black on silver), so on every worst-case backdrop at
+   *  least one of the two tones clears 3:1 (semanticContrast gates it). */
+  focusHalo: string;
+  /** X3: the selection fill while the window is NOT key (spec §1.1, §6.8
+   *  `--selection-inactive`): a neutral grey that `text` sits on at AA. The
+   *  accent selection, prominent buttons and the rail's selection fall back
+   *  to it under `<html data-inactive="true">` (styles/windowFocus.ts). */
+  selectionInactive: string;
   /** Text/iconography sitting on a FLAT cyan accent fill (solid `colors.cyan`
    *  buttons, active pills). Cyan is bright in every theme, so on-cyan text must
    *  be a fixed dark ink — white/`colors.bg` fails WCAG contrast (and inverts to
@@ -496,28 +766,53 @@ export interface GlassSurface {
 }
 
 /**
- * The glass token set — two surfaces, and that is the whole vocabulary.
+ * The glass token set — the spec's three tiers, plus the two names the app
+ * already speaks (Liquid Glass spec §2.5, step A5).
  *
- * `glass` is the default floating-control material: toolbars, popovers,
- * toasts, floating buttons, menu chrome. `glassHi` is for LARGE floating
- * surfaces — sidebars, inspectors — and is MORE opaque, which is the rule
- * people find backwards. It is Apple's: large glass "uses increased opacity to
- * preserve legibility over complex backgrounds" and refuses the polarity flip
- * because at that size the flip is distracting (WWDC25/219). Bigger surface,
- * more opaque.
+ *   control  floating buttons and toolbar groups over content. Thinnest
+ *            tint, smallest blur. Never carries body copy or secondary text.
+ *   bar      the toolbar band once content scrolls beneath it (hard edge).
+ *   panel    menus, popovers, sheets, tooltips, toasts, HUD panels — anything
+ *            that carries text, so Apple's "regular" glass at a higher tint.
+ *   glass    = panel. The default floating material the existing 28 call
+ *            sites spread; they carry text, so they get the text tier.
+ *   glassHi  LARGE floating surfaces (inspectors, the rail's opaque fallback)
+ *            — panel at the spec's "tinted" column. MORE opaque, the rule
+ *            people find backwards and Apple states: large glass "appears
+ *            more opaque" (HIG Materials) and refuses the polarity flip.
  *
- * Both sit at Tinted-appearance opacity, not at the June-2025 launch
- * transparency. Apple spent 26.1, 26.2 and 26.4 walking that transparency back
- * and shipped a user-facing switch to turn it down; starting where they
- * started would be starting a year behind.
+ * Tints are the spec's default "medium" column — it mirrors macOS 27's
+ * default Liquid Glass slider notch — and are checked against THIS app's
+ * text, not Apple's: `semanticContrast.test.ts` composites each tier over
+ * pure black and pure white and requires `text` at 4.5:1 on every tier and
+ * `textMuted` at 3:1 worst case (4.5:1 over the theme's own content) on the
+ * text tiers. That is the spec's own floor for secondary text on glass.
  *
- * There is no `clear` variant here. Apple's Clear is for controls over
- * media-rich content, and the one place we could justify it — HUD chrome over
- * the 3D world view — is a screen this change deliberately does not touch. A
- * third glass token with no caller is a third thing to keep honest; the world
- * lane can add it against a real backdrop.
+ * There is still no `clear` tier: Apple's Clear is for controls over rich
+ * media, and the one candidate (HUD over the 3D world) is a surface pass's
+ * call, against a real backdrop.
  */
-export interface ThemeGlass { glass: GlassSurface; glassHi: GlassSurface; }
+export interface ThemeGlass {
+  glass: GlassSurface;
+  glassHi: GlassSurface;
+  control: GlassSurface;
+  bar: GlassSurface;
+  panel: GlassSurface;
+}
+
+/**
+ * Per-tier material, light (silver) / dark polarity. Spec §2.5 values, all (D)
+ * in the spec, with one deliberate deviation: the spec's panel blur is 28px;
+ * it is 24px here because `glass` (= panel) is also worn by PERSISTENT
+ * surfaces, and 24px is the performance ceiling `glassTokens.test.ts` holds.
+ * At an 82–86% tint the difference does not read.
+ */
+export const GLASS_TIERS = {
+  control: { light: 0.64, dark: 0.76, blur: 12, saturate: 180 },
+  bar:     { light: 0.80, dark: 0.84, blur: 20, saturate: 160 },
+  panel:   { light: 0.82, dark: 0.86, blur: 24, saturate: 150 },
+  glassHi: { light: 0.92, dark: 0.94, blur: 24, saturate: 150 },
+} as const;
 
 const DARK_COLORS: ThemeColors = {
   bg: color.bg, bgDeeper: color.bgDeeper, surface: color.surface, surfaceHi: color.surfaceHi,
@@ -527,10 +822,13 @@ const DARK_COLORS: ThemeColors = {
   text: color.text, textMuted: color.textMuted, textDim: color.textDim,
   danger: color.danger,
   dangerStrong: color.dangerStrong,
-  cardShadow: '0 8px 32px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.04)',
-  elevationRaised: '0 4px 16px rgba(0,0,0,0.35)',
-  elevationOverlay: '0 8px 24px rgba(0,0,0,0.42)',
-  elevationFloating: '0 20px 52px rgba(0,0,0,0.5)',
+  // A7 (spec §2.4, §6.9): content cards are flat — they carry their own 1px
+  // border, so the card shadow is only the faint contact shadow. The three
+  // floating levels are the spec's shadow-control / -panel / -sheet, dark.
+  cardShadow: '0 1px 2px rgba(0,0,0,0.24)',
+  elevationRaised: '0 1px 2px rgba(0,0,0,0.20), 0 4px 12px rgba(0,0,0,0.28)',
+  elevationOverlay: '0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40)',
+  elevationFloating: '0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55)',
   cardHighlight: '',
   ribbonGradient: 'linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%)',
   userBubble: 'rgba(141,68,174,0.18)',
@@ -538,6 +836,18 @@ const DARK_COLORS: ThemeColors = {
   inputBg: '#1E2433',
   textOnAccent: '#FFFFFF',
   textOnCyan: '#04141B',
+  accentText: color.cyan,
+  textMutedOnGlass: '#B0B7C3',
+  accentFill: '#007897',
+  onAccentFill: '#FFFFFF',
+  dangerFill: '#C53030',
+  successText: '#34D399',
+  warningText: '#FBBF24',
+  dangerOnGlass: color.danger,
+  selectionThumb: '#2A3245',
+  focusRing: 'rgba(0,213,255,0.5)',
+  focusHalo: '#FFFFFF',
+  selectionInactive: '#3A4150',
   success: '#34D399',
   warning: '#FBBF24',
   // 8.6:1 on the dark ground, and a hue nobody mistakes for the amber alarm.
@@ -581,15 +891,19 @@ const SILVER_COLORS: ThemeColors = {
   // Text — Graphite
   text: '#1E2530',           // Graphite Text (primary) — 14.5:1 on white
   textMuted: '#4B5563',      // Cool grey — 7.0:1 on white (AA)
-  textDim: '#6B7585',        // Titanium Gray — 4.9:1 on white (AA body text)
+  // A8: was #6B7585 — 4.45:1 on the pearl bg. Now 4.86:1 on bg, 5.08 on white.
+  textDim: '#656F7F',        // Titanium Gray
   // Semantic
   danger: '#DC2626',
   dangerStrong: '#DC2626',
   // Elevation — soft shadow + glass edge (cards MUST float via shadow, not color)
-  cardShadow: '0 2px 12px rgba(30,37,48,0.10), 0 1px 4px rgba(30,37,48,0.06)',
-  elevationRaised: '0 4px 16px rgba(30,37,48,0.10)',
-  elevationOverlay: '0 8px 24px rgba(30,37,48,0.13)',
-  elevationFloating: '0 20px 52px rgba(30,37,48,0.17)',
+  // A7: spec §2.4 light values in graphite. Silver keeps a touch more contact
+  // shadow than the spec's 0.04 because a white card sits on a near-white
+  // page; the old 0 2px 12px lift was content-layer elevation (D13 forbids).
+  cardShadow: '0 1px 2px rgba(30,37,48,0.06), 0 1px 4px rgba(30,37,48,0.04)',
+  elevationRaised: '0 1px 2px rgba(30,37,48,0.08), 0 4px 12px rgba(30,37,48,0.10)',
+  elevationOverlay: '0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18)',
+  elevationFloating: '0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28)',
   cardHighlight: 'inset 0 1px 0 rgba(255,255,255,0.9)',
   // Brand ribbon — weighted so text sits over blue→violet (AA large text)
   ribbonGradient: 'linear-gradient(135deg, #00BFEF 0%, #3A7BFF 30%, #8B5CFF 100%)',
@@ -598,6 +912,18 @@ const SILVER_COLORS: ThemeColors = {
   inputBg: '#EEF2F7',       // Chrome Mist (recessed)
   textOnAccent: '#FFFFFF',
   textOnCyan: '#04141B',    // Deep ink — ~12:1 on #00BFEF (white would be ~1.9:1)
+  accentText: '#007897',    // A8: cyan as text, 4.86:1 on white (#00BFEF is 2.17)
+  textMutedOnGlass: '#4B5563', // = textMuted: 4.7:1 on the bar tier over black
+  accentFill: '#007897',
+  onAccentFill: '#FFFFFF',
+  dangerFill: '#DC2626',       // white 4.83:1
+  successText: '#047857',      // 4.88:1 on bgDeeper (success #059669 is 3.77 on white)
+  warningText: '#92400E',      // warning #D97706 is 3.2:1 on white
+  dangerOnGlass: '#991B1B',    // 5.17:1 on the bar tier over black
+  selectionThumb: '#FFFFFF',
+  focusRing: 'rgba(0,120,151,0.8)', // accentText at 80%: 3.4:1 on bg (50% is 2.1)
+  focusHalo: '#111827',
+  selectionInactive: '#D9DDE3',
   success: '#059669',
   warning: '#D97706',
   // Amber-700 — 4.9:1 on white (AA), a step deeper than the warning amber so
@@ -617,15 +943,63 @@ const SILVER_COLORS: ThemeColors = {
   veil: 'rgba(30,37,48,0.40)',
 };
 
+// ── Colour at an opacity ─────────────────────────────────────────────
+
+/**
+ * Parse `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()` / `rgba()` (comma or space
+ * syntax) into channels plus alpha. `null` for anything else — a `var()`, a
+ * gradient, a named colour.
+ */
+function _channels(color: string): [number, number, number, number] | null {
+  const c = color.trim();
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(c);
+  if (hex) {
+    const h = hex[1].length === 3 ? hex[1].split('').map(x => x + x).join('') : hex[1];
+    const a = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), a];
+  }
+  const fn = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)\s*(?:[,/]\s*([\d.]+%?))?\s*\)$/i.exec(c);
+  if (fn) {
+    const raw = fn[4];
+    const a = raw === undefined ? 1 : raw.endsWith('%') ? parseFloat(raw) / 100 : parseFloat(raw);
+    return [Number(fn[1]), Number(fn[2]), Number(fn[3]), a];
+  }
+  return null;
+}
+
+/** Three decimals: enough for 8-bit alpha (1/255 = 0.0039), no float noise. */
+const _a3 = (a: number) => Math.round(Math.min(1, Math.max(0, a)) * 1000) / 1000;
+
+/**
+ * A colour at an opacity, whatever format the colour is written in (step A2).
+ *
+ * Replaces the hex-suffix idiom — 186 sites (154 template strings, 32 string
+ * concatenations) that appended two hex digits to a token, e.g. cyan + "22",
+ * and so silently assumed every token is a bare `#RRGGBB`. The day one became `rgba()`, `rgb()` or a P3 value, each of
+ * those produced an invalid colour and the declaration vanished without an
+ * error. `alpha(colors.cyan, 0.133)` gives the same pixels for a hex token
+ * and the right ones for any other format.
+ *
+ * `a` multiplies an alpha the colour already has, so a translucent token
+ * gets fainter rather than snapping to `a`. An unparseable colour (a `var()`)
+ * falls back to `color-mix()`, which WebKit has from 16.2; every token in
+ * this file parses, so that branch is for callers passing their own.
+ */
+export function alpha(color: string, a: number): string {
+  const ch = _channels(color);
+  if (!ch) return `color-mix(in srgb, ${color} ${_a3(a) * 100}%, transparent)`;
+  const [r, g, b, own] = ch;
+  return `rgba(${r},${g},${b},${_a3(own * a)})`;
+}
+
 // ── Glass ────────────────────────────────────────────────────────────
 
-/** `#RRGGBB` -> `rgba(r,g,b,a)`. Solid hex only; the theme surfaces all are. */
+/** `#RRGGBB` -> `rgba(r,g,b,a)` at exactly `alpha`, the format the glass and
+ *  rail tokens (and their pinned tests) are written in. */
 function _rgba(hex: string, alpha: number): string {
-  const s = hex.replace('#', '');
-  const r = parseInt(s.substring(0, 2), 16);
-  const g = parseInt(s.substring(2, 4), 16);
-  const b = parseInt(s.substring(4, 6), 16);
-  return `rgba(${r},${g},${b},${alpha})`;
+  const ch = _channels(hex);
+  if (!ch) throw new Error(`_rgba: not a solid colour: ${hex}`);
+  return `rgba(${ch[0]},${ch[1]},${ch[2]},${alpha})`;
 }
 
 /**
@@ -642,56 +1016,96 @@ function _rgba(hex: string, alpha: number): string {
  * but on a pearl ground the bottom edge softens instead of darkening, and the
  * ambient shadow is cool graphite, because black is invisible on white.
  */
-/** Specular top edge, then shaded bottom edge — the two halves of the rim. */
-function _rim(light: boolean): [string, string] {
+/**
+ * The rim, spec §2.4/§6.2: a bright specular top edge, a darker bottom edge
+ * (the macOS 27 look) and a 0.5px hairline all round — one device pixel at
+ * 2x. CSS cannot draw the spec's masked-gradient `::before` from an inline
+ * style, so the two edges are inset shadows: the cheap stand-in for lensing.
+ * Silver keeps graphite (30,37,48) where the spec writes black, as the light
+ * theme's shadows always have.
+ */
+function _rim(light: boolean): [specular: string, shaded: string, hairline: string] {
   return light
-    ? ['inset 0 1px 0 rgba(255,255,255,0.90)', 'inset 0 -1px 0 rgba(30,37,48,0.06)']
-    : ['inset 0 1px 0 rgba(255,255,255,0.14)', 'inset 0 -1px 0 rgba(0,0,0,0.22)'];
+    ? ['inset 0 0.5px 0 rgba(255,255,255,0.80)', 'inset 0 -0.5px 0 rgba(30,37,48,0.07)', 'inset 0 0 0 0.5px rgba(255,255,255,0.50)']
+    : ['inset 0 0.5px 0 rgba(255,255,255,0.28)', 'inset 0 -0.5px 0 rgba(0,0,0,0.30)', 'inset 0 0 0 0.5px rgba(255,255,255,0.14)'];
 }
 
-function _ambient(light: boolean, spread: string): string {
-  return light ? `0 ${spread} rgba(30,37,48,0.12)` : `0 ${spread} rgba(0,0,0,0.28)`;
+/** Ambient depth per tier (spec §2.4): a control floats a little, a panel
+ *  floats further; a bar is docked and casts nothing. */
+function _ambient(light: boolean, tier: 'control' | 'bar' | 'panel'): string[] {
+  const ink = light ? '30,37,48' : '0,0,0';
+  if (tier === 'bar') return [];
+  if (tier === 'control') {
+    return light
+      ? [`0 1px 2px rgba(${ink},0.08)`, `0 4px 12px rgba(${ink},0.10)`]
+      : [`0 1px 2px rgba(${ink},0.20)`, `0 4px 12px rgba(${ink},0.28)`];
+  }
+  return light
+    ? [`0 0 0 0.5px rgba(${ink},0.12)`, `0 10px 30px rgba(${ink},0.18)`]
+    : [`0 0 0 0.5px rgba(${ink},0.40)`, `0 10px 30px rgba(${ink},0.40)`];
 }
 
-/** Each variant's ambient spread — it floats further, so it throws further. */
-const _GLASS_SPREAD: Record<keyof ThemeGlass, string> = { glass: '8px 32px', glassHi: '16px 48px' };
+/**
+ * Build a theme's glass tiers from its own opaque surface colour.
+ *
+ * Derived, not hand-written: glass must read as the same material family as
+ * the flat surfaces beside it, so a theme that retunes `surface` takes its
+ * glass with it. (Aurora shares dark's surface, so it shares dark's glass.)
+ * `opaque` — the Reduce Transparency fill — is the flat surface for every tier:
+ * under that setting the distinction between tiers was a distinction in
+ * translucency, and it goes.
+ */
+/**
+ * Increase Contrast (spec §1.1: "makes elements predominantly black or white
+ * and highlights them with a contrasting border"; §6.1 values, (D)): the tint
+ * rises to near-opaque and the soft specular rim becomes a 1px solid border.
+ */
+const GLASS_TIERS_IC = { control: 0.92, bar: 0.95, panel: 0.96, glassHi: 0.97 } as const;
+function _rimIC(light: boolean): string[] {
+  return [light ? 'inset 0 0 0 1px rgba(30,37,48,0.55)' : 'inset 0 0 0 1px rgba(255,255,255,0.60)'];
+}
 
-function _glass(surface: string, border: string, light: boolean): ThemeGlass {
-  const rim = _rim(light);
-  const ambient = (spread: string) => _ambient(light, spread);
-  const shell = (spread: string) => [...rim, `inset 0 0 0 1px ${border}`, ambient(spread)].join(', ');
+function _glass(surface: string, light: boolean, ic = false): ThemeGlass {
+  const tier = (key: keyof typeof GLASS_TIERS, depth: 'control' | 'bar' | 'panel'): GlassSurface => {
+    const t = GLASS_TIERS[key];
+    return {
+      background: _rgba(surface, ic ? GLASS_TIERS_IC[key] : light ? t.light : t.dark),
+      backdropFilter: `blur(${t.blur}px) saturate(${t.saturate}%)`,
+      boxShadow: [...(ic ? _rimIC(light) : _rim(light)), ..._ambient(light, depth)].join(', '),
+      opaque: surface,
+    };
+  };
+  const panel = tier('panel', 'panel');
   return {
-    // Default floating control layer — toolbars, popovers, toasts, launchers.
-    glass: {
-      background: _rgba(surface, 0.82),
-      backdropFilter: 'blur(20px) saturate(180%)',
-      boxShadow: shell(_GLASS_SPREAD.glass),
-      opaque: surface,
-    },
-    // Large floating surfaces — sidebars, inspectors. More opaque (D6), and a
-    // wider blur and deeper ambient because it floats further off the content.
-    glassHi: {
-      background: _rgba(surface, 0.90),
-      backdropFilter: 'blur(24px) saturate(170%)',
-      boxShadow: shell(_GLASS_SPREAD.glassHi),
-      opaque: surface,
-    },
+    glass: panel,
+    glassHi: tier('glassHi', 'panel'),
+    control: tier('control', 'control'),
+    bar: tier('bar', 'bar'),
+    panel,
   };
 }
 
 /**
- * `saturate()` is doing real work in both filters and is not decoration:
+ * `saturate()` is doing real work in every filter and is not decoration:
  * `blur()` alone averages the backdrop toward grey haze, and it is the
  * saturation boost that makes the result read as glass rather than as fog.
- * Dropping it is the single most common way a web recreation looks wrong.
  */
 export const THEME_GLASS: Record<ThemeId, ThemeGlass> = {
-  dark: _glass(DARK_COLORS.surface, DARK_COLORS.border, false),
-  aurora: _glass(AURORA_COLORS.surface, AURORA_COLORS.border, false),
-  silver: _glass(SILVER_COLORS.surface, SILVER_COLORS.border, true),
+  dark: _glass(DARK_COLORS.surface, false),
+  aurora: _glass(AURORA_COLORS.surface, false),
+  silver: _glass(SILVER_COLORS.surface, true),
 };
 
-export function getThemedGlass(): ThemeGlass { return THEME_GLASS[_activeTheme]; }
+/** The glass tiers under Increase Contrast, derived the same way. */
+export const THEME_GLASS_IC: Record<ThemeId, ThemeGlass> = {
+  dark: _glass(DARK_COLORS.surface, false, true),
+  aurora: _glass(AURORA_COLORS.surface, false, true),
+  silver: _glass(SILVER_COLORS.surface, true, true),
+};
+
+export function getThemedGlass(): ThemeGlass {
+  return (getIncreaseContrast() ? THEME_GLASS_IC : THEME_GLASS)[_activeTheme];
+}
 
 /** The one edge of a docked glass surface that meets another surface. */
 export type GlassSeam = 'right' | 'bottom';
@@ -715,19 +1129,22 @@ export type GlassSeam = 'right' | 'bottom';
  * stays only when the bottom IS the seam. Same colours as `THEME_GLASS`, so it
  * is still the same material, just cut to fit where it is mounted.
  */
-export function glassSeamShadow(theme: ThemeId, variant: keyof ThemeGlass, seam: GlassSeam): string {
+export function glassSeamShadow(theme: ThemeId, _variant: 'glass' | 'glassHi' | 'bar', seam: GlassSeam): string {
   const { border } = THEME_COLORS[theme];
   const light = theme === 'silver';
   const [specular, shaded] = _rim(light);
   const hairline = seam === 'right' ? `inset -1px 0 0 0 ${border}` : `inset 0 -1px 0 0 ${border}`;
   const parts = seam === 'bottom' ? [specular, shaded, hairline] : [specular, hairline];
-  return [...parts, _ambient(light, _GLASS_SPREAD[variant])].join(', ');
+  // L5: a DOCKED surface (the rail, the view header) casts nothing — the
+  // spec's toolbar band and edge-to-edge sidebar are hairlines, not lifts
+  // (§2.1, §2.4, §6.4). The parameter stays so callers name their material.
+  return parts.join(', ');
 }
 
 /**
- * The sidebar rail's tint for the day the window is TRANSPARENT and macOS's
+ * The sidebar rail's tint now that the main window is TRANSPARENT and macOS's
  * own `sidebar` material (NSVisualEffectView, via Tauri `windowEffects`) is
- * what sits behind it. Not used while `NATIVE_WINDOW_IS_OPAQUE` is true.
+ * what sits behind it (since 2026-09-19; `NATIVE_WINDOW_IS_OPAQUE` is false).
  *
  * Why a separate token and not `glassHi`: glassHi is 90% opaque because it has
  * to carry legibility on its own over web content. Over the native material
@@ -736,8 +1153,10 @@ export function glassSeamShadow(theme: ThemeId, variant: keyof ThemeGlass, seam:
  * `gradient.sidebar` was 60%). The native material already blurs and dims the
  * wallpaper, so the rail only needs enough of the theme's own surface to keep
  * the theme's identity — and to keep dark labels readable when the app theme
- * and the SYSTEM appearance disagree (the native material follows the system,
- * not our theme picker), which is why the pearl theme keeps more.
+ * and the native appearance disagree. The material follows `NSApp.appearance`,
+ * which App.tsx sets from the theme (`setTheme`; `null` under System), so they
+ * agree in normal use; the pearl theme keeps more for the moments they do not
+ * (an external appearance flip before the app re-applies its own).
  *
  * Provisional numbers, to be confirmed by eye on the real window alongside the
  * GPU re-measurement that gates the transparent window itself.
@@ -793,7 +1212,36 @@ const THEME_COLORS: Record<ThemeId, ThemeColors> = {
   silver: SILVER_COLORS,
 };
 
-export function getThemedColors(): ThemeColors { return THEME_COLORS[_activeTheme]; }
+/**
+ * Each theme under Increase Contrast (step A9; spec §1.1, §6.1). Secondary and
+ * dim text move most of the way to primary, hairlines become real borders,
+ * and the focus ring goes solid. Derived from the base theme so a retuned
+ * theme carries its high-contrast twin with it.
+ */
+function _increaseContrast(c: ThemeColors, light: boolean): ThemeColors {
+  return {
+    ...c,
+    textMuted: light ? '#374151' : '#B9BFCA',
+    textDim: c.textMuted,
+    textMutedOnGlass: light ? '#374151' : '#C8CDD6',
+    border: light ? 'rgba(30,37,48,0.45)' : 'rgba(255,255,255,0.40)',
+    borderHi: light ? 'rgba(0,100,128,0.75)' : 'rgba(0,213,255,0.60)',
+    accentText: light ? '#006480' : c.accentText,
+    accentFill: '#006480',
+    focusRing: light ? '#006480' : c.cyan,
+    focusHalo: light ? '#000000' : '#FFFFFF',
+    selectionInactive: light ? '#C3C8D0' : '#4A5263',
+  };
+}
+const THEME_COLORS_IC: Record<ThemeId, ThemeColors> = {
+  dark: _increaseContrast(DARK_COLORS, false),
+  aurora: _increaseContrast(AURORA_COLORS, false),
+  silver: _increaseContrast(SILVER_COLORS, true),
+};
+
+export function getThemedColors(): ThemeColors {
+  return (getIncreaseContrast() ? THEME_COLORS_IC : THEME_COLORS)[_activeTheme];
+}
 
 // ── Reactive appearance prefs ────────────────────────────────────────
 // Persisted to localStorage, reactive via listener set.
@@ -867,13 +1315,67 @@ function _hex(h: string): string {
   return `${parseInt(s.substring(0, 2), 16)} ${parseInt(s.substring(2, 4), 16)} ${parseInt(s.substring(4, 6), 16)}`;
 }
 
+/** `controlSmall` -> `control-small`, for CSS custom-property names. */
+function _kebab(k: string): string {
+  return k.replace(/[A-Z]/g, m => `-${m.toLowerCase()}`);
+}
+
+/**
+ * The CSS half of the token system (Liquid Glass phase 2, step A1).
+ *
+ * Until this existed only COLOURS reached CSS: radius, space, type, font and
+ * motion were JS numbers, so `index.css`, the component stylesheets and every
+ * Tailwind `rounded-*` / `text-*` / `font-*` class carried their own copies
+ * and never moved when a token did. Every scale is now also written to
+ * `<html>` as a custom property, named `--pa-<scale>-<key>`:
+ *
+ *   --pa-radius-md: 8px        --pa-space-xl: 12px
+ *   --pa-text-body: 14px       --pa-leading-body: 21px   --pa-weight-body: 400
+ *   --pa-font-mono: …          --pa-dur-fast: 160ms      --pa-ease-out: …
+ *
+ * Generated from the token objects, not listed, so a key added to a scale is
+ * bridged by adding it. `tailwind.config.js` and `index.css` read these with
+ * a literal fallback for the frame before this module runs;
+ * `cssBridge.test.ts` fails if a fallback ever disagrees with the token.
+ *
+ * The spring easings are not here: `index.css` defines `--pa-ease-smooth`
+ * and friends itself, with the bezier rung for WebKit before `linear()`.
+ */
+export function cssScaleVars(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, px] of Object.entries(radius)) out[`--pa-radius-${_kebab(k)}`] = `${px}px`;
+  for (const [k, px] of Object.entries(shape)) out[`--pa-shape-${_kebab(k)}`] = `${px}px`;
+  for (const [k, px] of Object.entries(space)) out[`--pa-space-${_kebab(k)}`] = `${px}px`;
+  for (const [k, t] of Object.entries(type)) {
+    out[`--pa-text-${_kebab(k)}`] = `${t.fontSize}px`;
+    out[`--pa-leading-${_kebab(k)}`] = t.lineHeight;
+    out[`--pa-weight-${_kebab(k)}`] = String(t.fontWeight);
+  }
+  for (const [k, stack] of Object.entries(font)) out[`--pa-font-${_kebab(k)}`] = stack;
+  for (const [k, ms] of Object.entries(duration)) out[`--pa-dur-${_kebab(k)}`] = `${ms}ms`;
+  for (const [k, n] of Object.entries(z)) out[`--pa-z-${_kebab(k)}`] = String(n);
+  for (const [size, c] of Object.entries(control)) {
+    out[`--pa-control-${size}-height`] = `${c.height}px`;
+    out[`--pa-control-${size}-pad-x`] = `${c.padX}px`;
+    out[`--pa-control-${size}-radius`] = `${c.radius}px`;
+    out[`--pa-control-${size}-font`] = `${c.fontSize}px`;
+  }
+  out['--pa-focus-width'] = `${focusRing.width}px`;
+  out['--pa-focus-offset'] = `${focusRing.offset}px`;
+  out['--pa-ease-out'] = ease.out;
+  out['--pa-ease-in-out'] = ease.inOut;
+  out['--pa-ease-in'] = ease.in;
+  out['--pa-ease-press'] = ease.press;
+  return out;
+}
+
 // Sync CSS custom properties for Tailwind theme-aware colors.
 // Solid colors are stored as RGB channel triplets so Tailwind /NN alpha modifiers
 // compose correctly: rgb(var(--tw-dark-muted) / 0.5). Colors with intrinsic alpha
 // (border, glow) are stored as full rgba values and don't support further alpha.
 function _syncCssVars() {
   if (typeof document === 'undefined') return;
-  const c = THEME_COLORS[_activeTheme];
+  const c = getThemedColors();
   const root = document.documentElement.style;
   // Channel triplets (support Tailwind /NN alpha modifiers)
   root.setProperty('--tw-dark-bg', _hex(c.bg));
@@ -895,6 +1397,16 @@ function _syncCssVars() {
   // Full rgba values (intrinsic alpha, no Tailwind alpha modifier support)
   root.setProperty('--tw-dark-border', c.border);
   root.setProperty('--tw-accent-glow', c.cyanSoft);
+  // Full colours (not triplets), for stylesheets (A8).
+  root.setProperty('--pa-focus-ring', c.focusRing);
+  root.setProperty('--pa-focus-halo', c.focusHalo);
+  root.setProperty('--pa-selection-inactive', c.selectionInactive);
+  root.setProperty('--pa-selection-inactive-fg', c.text);
+  // R2-M1: secondary ink on that grey (a selected row's muted/dim text in an
+  // inactive window) — textMutedOnGlass holds AA on it in every theme and
+  // under Increase Contrast (semanticContrast.test).
+  root.setProperty('--pa-selection-inactive-muted', c.textMutedOnGlass);
+  root.setProperty('--pa-accent-text', c.accentText);
   // Scrollbar colors per theme (aligned with tokens.ts dark bg/surface)
   const scrollThumb = _activeTheme === 'silver' ? '#C8CDD5' : '#1E2433';
   const scrollThumbHover = _activeTheme === 'silver' ? '#A0A8B4' : '#262D3F';
@@ -903,9 +1415,27 @@ function _syncCssVars() {
   // Sync color-scheme + body background so macOS native title bar matches theme
   const scheme = _activeTheme === 'silver' ? 'light' : 'dark';
   root.setProperty('color-scheme', scheme);
+  // The non-colour scales (A1). Theme-independent today, but written on every
+  // sync so a scale that later varies with a preference needs no new wiring.
+  for (const [name, value] of Object.entries(cssScaleVars())) root.setProperty(name, value);
+  // The accessibility state, as attributes stylesheets can key on (A9). CSS
+  // cannot see Reduce Transparency at all in WebKit, and Increase Contrast
+  // may arrive natively, so both are mirrored here from the one place that
+  // knows. `'true'`/`'false'`, like useTheme's `data-reduce-motion`.
+  const ds = document.documentElement.dataset;
+  ds.reduceTransparency = getReduceTransparency() ? 'true' : 'false';
+  ds.increaseContrast = getIncreaseContrast() ? 'true' : 'false';
+  // Glass tiers for stylesheets (A5): `--pa-glass-<tier>-{bg,filter,shadow}`,
+  // already collapsed to the flat surface with no filter under Reduce
+  // Transparency — a CSS file cannot call getReduceTransparency().
+  const glass = getThemedGlass();
+  const flat = getReduceTransparency();
+  for (const tier of ['control', 'bar', 'panel'] as const) {
+    root.setProperty(`--pa-glass-${tier}-bg`, flat ? glass[tier].opaque : glass[tier].background);
+    root.setProperty(`--pa-glass-${tier}-filter`, flat ? 'none' : glass[tier].backdropFilter);
+    root.setProperty(`--pa-glass-${tier}-shadow`, glass[tier].boxShadow);
+  }
 }
-_syncCssVars(); // initial sync
-_listeners.add(_syncCssVars); // re-sync on theme change
 
 // Cross-window theme sync: listen for localStorage changes from other windows
 // (e.g., chat window picks up theme change made in main window's Settings)
@@ -984,4 +1514,48 @@ export function getReduceTransparency(): boolean {
 }
 export function setReduceTransparency(v: boolean) { _set('permagent-reduce-transparency', String(v)); }
 
+// Increase contrast (step A9)
+//
+// Two sources, either one turns it on: `prefers-contrast: more` (WebKit has
+// it since 14.1 — whether it fires inside WKWebView when the macOS setting is
+// on is unverified, spec §8 item 11) and the native
+// `NSWorkspace.accessibilityDisplayShouldIncreaseContrast`, pushed in through
+// `setNativeIncreaseContrast` by the same bridge as Reduce Transparency once
+// the Rust side reads it (proposed; not in this branch). No in-app override:
+// unlike motion and transparency there is no Settings toggle for it yet.
+let _nativeIncreaseContrast = false;
+
+/** Called by the native bridge. Notifies theme listeners so colours re-derive. */
+export function setNativeIncreaseContrast(v: boolean) {
+  if (_nativeIncreaseContrast === v) return;
+  _nativeIncreaseContrast = v;
+  _notify();
+}
+
+let _contrastQuery: MediaQueryList | null | undefined;
+function _prefersMoreContrast(): boolean {
+  // One MediaQueryList, created on first use — this runs on every useTheme().
+  if (_contrastQuery === undefined) {
+    _contrastQuery = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-contrast: more)')
+      : null;
+  }
+  return Boolean(_contrastQuery?.matches);
+}
+
+export function getIncreaseContrast(): boolean {
+  return _nativeIncreaseContrast || _prefersMoreContrast();
+}
+
+if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+  window.matchMedia('(prefers-contrast: more)').addEventListener?.('change', () => _notify());
+}
+
 export function onThemeChange(fn: () => void) { _listeners.add(fn); return () => { _listeners.delete(fn); }; }
+
+// Initial CSS-variable sync, and re-sync on every theme/preference change.
+// At the END of the module: the sync reads preference state declared above
+// (Reduce Transparency, and later Increase Contrast), which is in its
+// temporal dead zone until the module has finished evaluating its lets.
+_syncCssVars();
+_listeners.add(_syncCssVars);

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useState, useRef, type CSSProperties, type RefObject } from 'react';
-import { FiPlus, FiTrash2, FiMessageSquare, FiX, FiSearch, FiGitBranch } from 'react-icons/fi';
+import { FiPlus, FiTrash2, FiMessageSquare, FiX, FiGitBranch } from 'react-icons/fi';
 import { useCommandCenter, type SessionState } from '../../lib/store';
 import { api, extractText, type Session } from '../../lib/api';
 import {
@@ -10,9 +10,11 @@ import {
   sessionSearchText,
   type SessionKind,
 } from '../../lib/sessionLabel';
-import { font, radius, space, tabularNums, textSize } from '../../styles/tokens';
+import { font, radius, space, tabularNums, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { SearchField, TextField } from '../common/Field';
+import { IconButton } from '../common/IconButton';
 import { Chip } from '../common/Chip';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { StateBlock } from '../common/StateBlock';
@@ -171,7 +173,6 @@ function EditableName({ value, editing, onStartEdit, onStopEditing, onSave }: {
   onStopEditing: () => void;
   onSave: (name: string) => void;
 }) {
-  const { colors } = useTheme();
   const [draft, setDraft] = useState(value);
   const inputRef = useRef<HTMLInputElement>(null);
   // R3: the label is shown in full (SessionsList passes { maxChars: Infinity
@@ -230,26 +231,32 @@ function EditableName({ value, editing, onStartEdit, onStopEditing, onSave }: {
     );
   }
 
+  // C8: the rename-in-place field is the Field primitive (rim, hover rim, the
+  // global ring hard on its edge) — Finder's rename is a bordered field too —
+  // instead of a bare input with a cyan underline. Handlers unchanged.
   return (
-    <input
+    <TextField
       ref={inputRef}
       value={draft}
       onChange={e => setDraft(e.target.value)}
       onBlur={commit}
       onKeyDown={e => {
-        if (e.key === 'Enter') commit();
+        // R3: keys that drive an IME composition (Enter commits it, Escape
+        // cancels it) are the composition's, not the rename's — the chat
+        // composer's guard. Escape is still stopped either way (below).
+        const composing = e.nativeEvent.isComposing || e.keyCode === 229;
+        if (e.key === 'Enter' && !composing) commit();
         if (e.key === 'Escape') {
           // C5: cancel ONLY the rename — without stopPropagation the overlay's
           // window-level Escape handler also fires and closes the whole
           // surface on the same keypress (the confirmDelete guard is the
           // sibling pattern; editing state lives here, so stop the event).
           e.stopPropagation();
-          onStopEditing();
+          if (!composing) onStopEditing();
         }
       }}
       onClick={e => e.stopPropagation()}
-      className="bg-transparent outline-none w-full"
-      style={{ borderBottom: `1px solid ${colors.cyan}80`, color: colors.text }}
+      style={{ width: '100%' }}
     />
   );
 }
@@ -417,7 +424,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
       >
         <span className="flex items-baseline" style={{ gap: space.sm }}>
           <span
-            className="text-[11px] uppercase tracking-wider"
+            className="text-pa-micro uppercase tracking-wider"
             style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
           >
             Sessions
@@ -439,13 +446,12 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
             colors={colors}
             variant="bare"
             onClick={handleNewSession}
+            // C8: the medium control box (was '4px 8px' with a 10px label).
+            size="medium"
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': colors.cyanSoft,
-              '--pa-btn-pad': '4px 8px',
-              '--pa-btn-radius': `${radius.xs}px`,
               fontFamily: font.mono,
-              fontSize: 10,
               gap: space.xs,
             } as CSSProperties}
           >
@@ -453,21 +459,14 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
           </Button>
           {onClose && (
             <Tooltip content="Close (Esc)">
-              <Button
+              <IconButton
                 colors={colors}
-                variant="bare"
+                size="medium"
                 onClick={onClose}
-                aria-label="Close"
-                style={{
-                  '--pa-btn-fg': colors.textMuted,
-                  '--pa-btn-fg-hover': colors.text,
-                  '--pa-btn-bg-hover': colors.border,
-                  '--pa-btn-pad': '4px',
-                  '--pa-btn-radius': `${radius.xs}px`,
-                } as CSSProperties}
+                label="Close"
               >
                 <FiX size={14} />
-              </Button>
+              </IconButton>
             </Tooltip>
           )}
         </div>
@@ -481,25 +480,17 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
             padding: `${space.md}px ${space.xxl}px`, borderBottom: `1px solid ${colors.border}`,
           }}
         >
-          <label style={{
-            display: 'flex', alignItems: 'center', gap: space.sm, flex: '1 1 200px', minWidth: 0, maxWidth: 360,
-            padding: `${space.xs}px ${space.lg}px`, borderRadius: radius.sm,
-            border: `1px solid ${colors.border}`, color: colors.textMuted,
-          }}>
-            <FiSearch size={12} style={{ flexShrink: 0 }} />
-            <input
-              type="search"
-              data-testid="sessions-search"
-              aria-label="Search sessions"
-              value={query}
-              onChange={e => setQuery(e.target.value)}
-              placeholder="Search sessions…"
-              style={{
-                flex: 1, minWidth: 0, fontSize: textSize.caption, fontFamily: font.body,
-                background: 'transparent', border: 'none', outline: 'none', color: colors.text,
-              }}
-            />
-          </label>
+          {/* C8: the Field primitive's SearchField (it was already type=search):
+              the glyph inside, rim, hover rim, and the ring on the group (the
+              bare input's own was suppressed inline). */}
+          <SearchField
+            data-testid="sessions-search"
+            aria-label="Search sessions"
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            placeholder="Search sessions…"
+            style={{ flex: '1 1 200px', minWidth: 0, maxWidth: 360 }}
+          />
           <div role="group" aria-label="Session kind" style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
             {SESSION_FILTERS.map(f => (
               <Chip
@@ -551,7 +542,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
               className="hover:underline"
               onClick={() => loadSessions()}
               style={{
-                '--pa-btn-fg': colors.cyan,
+                '--pa-btn-fg': colors.accentText,
                 '--pa-btn-bg-hover': 'transparent',
                 '--pa-btn-pad': '0',
                 '--pa-btn-weight': 600,
@@ -579,7 +570,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
               className="hover:underline"
               onClick={handleNewSession}
               style={{
-                '--pa-btn-fg': colors.cyan,
+                '--pa-btn-fg': colors.accentText,
                 '--pa-btn-bg-hover': 'transparent',
                 '--pa-btn-pad': '0',
                 fontSize: 'inherit',
@@ -738,42 +729,33 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
                 </div>
               </div>
 
-              <div className="flex items-center opacity-0 group-hover:opacity-100" style={{ gap: space.xxs }}>
+              {/* Revealed by the row's hover AND by keyboard focus inside it
+                  (C8) — a Tab to Fork / Delete used to land on an invisible
+                  control. */}
+              <div className="flex items-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100" style={{ gap: space.xxs }}>
                 <Tooltip content="Fork — copy into a new session">
-                  <Button
+                  <IconButton
                     colors={colors}
-                    variant="bare"
+                    size="medium"
                     disabled={forking === s.id}
                     onClick={(e) => { e.stopPropagation(); handleFork(s.id); }}
-                    aria-label="Fork session"
+                    label="Fork session"
                     data-testid="session-row-fork"
-                    style={{
-                      '--pa-btn-fg': colors.textMuted,
-                      '--pa-btn-fg-hover': colors.cyan,
-                      '--pa-btn-bg-hover': 'transparent',
-                      '--pa-btn-pad': '4px',
-                      '--pa-btn-radius': `${radius.xs}px`,
-                    } as CSSProperties}
+                    style={{ '--pa-btn-fg-hover': colors.accentText } as CSSProperties}
                   >
                     <FiGitBranch size={12} />
-                  </Button>
+                  </IconButton>
                 </Tooltip>
                 <Tooltip content="Delete session">
-                  <Button
+                  <IconButton
                     colors={colors}
-                    variant="bare"
+                    size="medium"
                     onClick={(e) => { e.stopPropagation(); setConfirmDelete(s.id); }}
-                    aria-label="Delete session"
-                    style={{
-                      '--pa-btn-fg': colors.textMuted,
-                      '--pa-btn-fg-hover': colors.danger,
-                      '--pa-btn-bg-hover': 'transparent',
-                      '--pa-btn-pad': '4px',
-                      '--pa-btn-radius': `${radius.xs}px`,
-                    } as CSSProperties}
+                    label="Delete session"
+                    style={{ '--pa-btn-fg-hover': colors.danger } as CSSProperties}
                   >
                     <FiTrash2 size={12} />
-                  </Button>
+                  </IconButton>
                 </Tooltip>
               </div>
             </div>
@@ -993,47 +975,44 @@ function SessionPreviewPane({ row, onOpen, onFork, onDelete, onRename, onOpenGoa
               still goes through the same ConfirmDialog before anything
               happens. */}
           <div style={{ display: 'flex', gap: space.sm, marginTop: space.md }}>
-            <Button
+            <Button size="large"
               colors={colors}
               variant="primary"
               onClick={() => onOpen(s.id)}
-              style={{ '--pa-btn-pad': '6px 14px', '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption } as CSSProperties}
+              style={{ '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption } as CSSProperties}
             >
               Open
             </Button>
-            <Button
+            <Button size="large"
               colors={colors}
               variant="bare"
               disabled={forking === s.id}
               onClick={() => onFork(s.id)}
               style={{
-                '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.cyan, '--pa-btn-bg-hover': colors.cyanSoft,
-                '--pa-btn-border': colors.border, '--pa-btn-border-hover': colors.borderHi,
-                '--pa-btn-pad': '6px 14px', '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption,
+                '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.accentText, '--pa-btn-bg-hover': colors.cyanSoft,
+                '--pa-btn-border': colors.border, '--pa-btn-border-hover': colors.borderHi, '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption,
               } as CSSProperties}
             >
               <FiGitBranch size={12} /> Fork
             </Button>
-            <Button
+            <Button size="large"
               colors={colors}
               variant="bare"
               onClick={onRename}
               style={{
-                '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.cyan, '--pa-btn-bg-hover': colors.cyanSoft,
-                '--pa-btn-border': colors.border, '--pa-btn-border-hover': colors.borderHi,
-                '--pa-btn-pad': '6px 14px', '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption,
+                '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.accentText, '--pa-btn-bg-hover': colors.cyanSoft,
+                '--pa-btn-border': colors.border, '--pa-btn-border-hover': colors.borderHi, '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption,
               } as CSSProperties}
             >
               Rename
             </Button>
-            <Button
+            <Button size="large"
               colors={colors}
               variant="bare"
               onClick={() => onDelete(s.id)}
               style={{
-                '--pa-btn-fg': colors.danger, '--pa-btn-bg-hover': `${colors.danger}1A`, '--pa-btn-bg-active': `${colors.danger}26`,
-                '--pa-btn-border': `${colors.danger}40`, '--pa-btn-border-hover': colors.danger,
-                '--pa-btn-pad': '6px 14px', '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption,
+                '--pa-btn-fg': colors.danger, '--pa-btn-bg-hover': alpha(colors.danger, 0.102), '--pa-btn-bg-active': alpha(colors.danger, 0.149),
+                '--pa-btn-border': alpha(colors.danger, 0.251), '--pa-btn-border-hover': colors.danger, '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption,
               } as CSSProperties}
             >
               <FiTrash2 size={12} /> Delete

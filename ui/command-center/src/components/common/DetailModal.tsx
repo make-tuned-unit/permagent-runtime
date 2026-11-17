@@ -17,13 +17,15 @@
  */
 
 import { LAUNCHER_FOOTER_ATTR } from '../chat/ChatLauncher';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { CSSProperties, ReactNode } from 'react';
 import { FiX } from 'react-icons/fi';
-import { duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { duration, ease, font, icon, radius, shape, space, textSize, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Tooltip } from './Tooltip';
+import { IconButton } from './IconButton';
+import { isPopoverOpen } from './Popover';
 
 interface Props {
   title: string;
@@ -207,7 +209,8 @@ export function DetailModal({
     const panel = panelRef.current;
     // A consumer that autofocuses its own field has already made the better
     // choice — don't take it back.
-    if (panel && !panel.contains(document.activeElement)) {
+    // Focus already inside a popover that belongs to this modal stays there.
+    if (panel && !panel.contains(document.activeElement) && !document.activeElement?.closest('[data-popover]')) {
       // Coordinator finding: focusing the bare panel (a <div tabindex="-1">,
       // not a naturally focusable element) makes Chromium's :focus-visible
       // heuristic assume the focus MUST be keyboard/assistive-tech-driven —
@@ -228,11 +231,16 @@ export function DetailModal({
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // A popover or menu open over this modal takes the Escape (H1).
+        if (isPopoverOpen()) return;
         if (stopEscapePropagation) e.stopPropagation();
         onClose();
         return;
       }
       if (e.key !== 'Tab' || !modal) return;
+      // A popover inside this modal already took this Tab (R2-M2: it closed
+      // and put focus back on its anchor) — don't move focus a second time.
+      if (e.defaultPrevented) return;
 
       // Tab containment. A modal that lets focus walk out to the page behind it
       // is operating a screen the user cannot see. A DOCK is the opposite case:
@@ -241,6 +249,8 @@ export function DetailModal({
       if (!panel) return;
       const items = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE));
       const active = document.activeElement;
+      // Focus inside a popover opened FROM this modal is inside the modal.
+      if (active?.closest('[data-popover]')) return;
       if (items.length === 0 || !panel.contains(active)) {
         e.preventDefault();
         (items[0] ?? panel).focus();
@@ -254,6 +264,85 @@ export function DetailModal({
     document.addEventListener('keydown', handleKey);
     return () => document.removeEventListener('keydown', handleKey);
   }, [onClose, stopEscapePropagation, modal]);
+
+  /*
+   * Exit (B8). React removes the modal the moment its owner stops rendering
+   * it, so there is nothing left to animate — modals appeared with
+   * pa-modal-in and vanished. The exit is therefore played on a SNAPSHOT:
+   * as the shell unmounts (layout-effect cleanup runs before React detaches
+   * the nodes) it clones the scrim and panel, strips everything a test or an
+   * assistive technology could find (ids, roles, aria-*, test ids; inert,
+   * aria-hidden, no pointer events), puts the clone where the modal was, and
+   * fades it out with the Web Animations API — opacity on the scrim, a
+   * 0.98 scale on the panel, --pa-dur-base 200ms ease-in (spec §4.2 "sheet
+   * out 200ms ease-in"). `onClose` stays synchronous for every caller.
+   *
+   * Skipped under Reduce Motion, for docks, and wherever WAAPI is missing
+   * (jsdom), so no test sees a ghost. Embedded frames, video and canvases
+   * are replaced by empty boxes in the clone so a PDF is not reloaded for
+   * 200ms of fade.
+   */
+  const scrimRef = useRef<HTMLDivElement>(null);
+  const reduceMotionRef = useRef(reduceMotion);
+  reduceMotionRef.current = reduceMotion;
+  useLayoutEffect(() => {
+    if (!modal) return;
+    return () => {
+      const scrim = scrimRef.current;
+      if (!scrim || reduceMotionRef.current || typeof scrim.animate !== 'function') return;
+      // H3: read scroll positions now, while the real nodes are attached —
+      // a clone starts every scroller at the top, so the body jumped.
+      const scrolled = [scrim, ...Array.from(scrim.querySelectorAll<HTMLElement>('*'))]
+        .map((el, i) => ({ i, top: el.scrollTop, left: el.scrollLeft }))
+        .filter(p => p.top > 0 || p.left > 0);
+      const ghost = scrim.cloneNode(true) as HTMLElement;
+      for (const el of [ghost, ...Array.from(ghost.querySelectorAll<HTMLElement>('*'))]) {
+        for (const attr of Array.from(el.attributes)) {
+          if (attr.name === 'id' || attr.name === 'role' || attr.name === 'tabindex'
+            || attr.name.startsWith('aria-') || attr.name.startsWith('data-')) el.removeAttribute(attr.name);
+        }
+      }
+      // R2-L: a clone copies every field's CURRENT value (cloning steps
+      // propagate it), so a provider's API key would sit in the fading ghost
+      // and its DOM. Blank them all — value property and attribute.
+      for (const field of Array.from(ghost.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea'))) {
+        field.removeAttribute('value');
+        field.value = '';
+        if (field instanceof HTMLTextAreaElement) field.textContent = '';
+      }
+      for (const media of Array.from(ghost.querySelectorAll<HTMLElement>('iframe, video, audio, canvas, object, embed'))) {
+        const box = document.createElement('div');
+        box.style.cssText = media.style.cssText;
+        media.replaceWith(box);
+      }
+      ghost.setAttribute('aria-hidden', 'true');
+      ghost.setAttribute('inert', '');
+      // H3: no replayed entrance animations inside the clone (index.css
+      // [data-pa-ghost]), and BELOW the modal layer, so a dialog opened in the
+      // same moment sits on top of the ghost, not under it.
+      ghost.setAttribute('data-pa-ghost', '');
+      ghost.style.pointerEvents = 'none';
+      ghost.style.zIndex = String(z.modal - 1);
+      ghost.classList.remove('pa-scrim-in');
+      const ghostPanel = ghost.firstElementChild as HTMLElement | null;
+      ghostPanel?.classList.remove('pa-modal-in');
+      // StrictMode (main.tsx) runs this cleanup once at MOUNT in development
+      // and re-runs the effect on the same nodes; only a real unmount leaves
+      // the scrim detached, so the ghost is appended only then.
+      queueMicrotask(() => {
+        if (scrim.isConnected) return;
+        document.body.appendChild(ghost);
+        const nodes = [ghost, ...Array.from(ghost.querySelectorAll<HTMLElement>('*'))];
+        for (const p of scrolled) { const n = nodes[p.i]; if (n) { n.scrollTop = p.top; n.scrollLeft = p.left; } }
+        const timing = { duration: duration.base, easing: ease.in, fill: 'forwards' as const };
+        const runs = [ghost.animate([{ opacity: 1 }, { opacity: 0 }], timing)];
+        if (ghostPanel) runs.push(ghostPanel.animate([{ transform: 'scale(1)' }, { transform: 'scale(0.98)' }], timing));
+        const done = () => ghost.remove();
+        Promise.all(runs.map(r => r.finished)).then(done, done);
+        setTimeout(done, duration.base + 100);
+      });
+    };
+  }, [modal]);
 
   const panel = (
       <div
@@ -279,15 +368,20 @@ export function DetailModal({
               width, height,
               maxHeight: height ?? (align === 'top' ? `calc(100vh - ${TOP_ANCHOR_OFFSET * 2}px)` : '86vh'),
               marginTop: align === 'top' ? TOP_ANCHOR_OFFSET : undefined,
-              borderRadius: radius.lg,
-              border: `1px solid ${colors.border}`,
+              // B8: the sheet corner (spec §2.3, 24) — was radius.lg 12.
+              borderRadius: shape.sheet,
+              // L5: no border — the sheet shadow's own 0.5px ring is the edge
+              // (a border beside it drew a doubled outline).
             }
             // A dock fills the box the caller gave it and meets the window
             // edge, so it has no corner of its own to round and only the one
             // edge to draw.
             : { width: '100%', height: '100%', borderLeft: `1px solid ${colors.border}` }),
           background: colors.surface,
-          boxShadow: [colors.cardShadow, colors.cardHighlight].filter(Boolean).join(', '),
+          // B8: a modal floats, so it takes the sheet elevation (spec §2.4
+          // shadow-sheet = elevationFloating), not the content card's
+          // contact shadow; a dock sits in the layout and casts none.
+          boxShadow: modal ? [colors.elevationFloating, colors.cardHighlight].filter(Boolean).join(', ') : 'none',
           overflow: 'hidden',
           display: 'flex', flexDirection: 'column',
         }}
@@ -295,7 +389,12 @@ export function DetailModal({
         {/* Header */}
         <div style={{
           display: 'flex', alignItems: 'center', gap: space.lg,
-          padding: '14px 18px', flexShrink: 0,
+          // B8: token padding (was the off-scale '14px 18px'). 16 at the
+          // sides is what makes a medium control in the corner concentric:
+          // 24 − 16 = 8 = shape.control (spec §2.3 example 2).
+          // M5: 16 all round with a MEDIUM close button (24px, radius 8):
+          // in the sheet's corner that is concentric — 24 − 16 = 8.
+          padding: `${space.xxl}px`, flexShrink: 0,
           borderBottom: '1px solid', ...edge(edges.top),
         }}>
           {headerLeft}
@@ -310,8 +409,9 @@ export function DetailModal({
           {titleClamped ? <Tooltip content={title}>{titleEl}</Tooltip> : titleEl}
           {badge && (
             <span style={{
-              fontFamily: font.mono, fontSize: 10, letterSpacing: '0.04em',
-              textTransform: 'uppercase', borderRadius: radius.pill, padding: `${space.xxs}px ${space.md}px`,
+              // R1-D1: no uppercase, no tracking.
+              fontFamily: font.mono, fontSize: textSize.micro,
+              borderRadius: radius.pill, padding: `${space.xxs}px ${space.md}px`,
               flexShrink: 0, color: badge.color, background: badge.bg,
             }}>
               {badge.label}
@@ -319,25 +419,12 @@ export function DetailModal({
           )}
           {headerRight}
           <Tooltip content="Close">
-            {/* `.pa-btn` for the hover and press states every control on a Mac
-                owes the pointer (D10). It had neither: the only feedback on the
-                one control every modal in the app ships was the cursor. */}
-            <button
-              className="pa-btn"
-              aria-label="Close"
-              onClick={onClose}
-              style={{
-                '--pa-btn-fg': colors.textMuted,
-                '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-bg-hover': colors.fillHover,
-                '--pa-btn-bg-active': colors.fillActive,
-                '--pa-btn-pad': '4px',
-                '--pa-btn-radius': `${radius.sm}px`,
-                display: 'flex',
-              } as CSSProperties}
-            >
-              <FiX size={16} />
-            </button>
+            {/* B8: the shared IconButton — hover, press, focus ring and a
+                required name, at the 28px hit target (spec §2.2), instead of
+                a raw .pa-btn with a 4px pad. */}
+            <IconButton colors={colors} label="Close" onClick={onClose} size="medium">
+              <FiX size={icon.md} />
+            </IconButton>
           </Tooltip>
         </div>
 
@@ -345,7 +432,7 @@ export function DetailModal({
         <div
           ref={bodyRef}
           onScroll={measure}
-          style={{ overflow: 'auto', overscrollBehavior: 'contain', padding: `${space.xxl}px 18px`, flex: 1, ...bodyStyle }}
+          style={{ overflow: 'auto', overscrollBehavior: 'contain', padding: `${space.xxl}px`, flex: 1, ...bodyStyle }}
         >
           {children}
         </div>
@@ -356,7 +443,7 @@ export function DetailModal({
           // exactly where the floating chat pill sits — it covered "Merge into…"
           // in the person panel. Opt the footer in so the pill rises clear of it.
           <div {...(modal ? {} : { [LAUNCHER_FOOTER_ATTR]: '' })} style={{
-            padding: `${space.xl}px 18px`, flexShrink: 0,
+            padding: `${space.xl}px ${space.xxl}px`, flexShrink: 0,
             borderTop: '1px solid', ...edge(edges.bottom),
             display: 'flex', alignItems: 'center', gap: space.lg, justifyContent: 'flex-end',
             ...footerStyle,
@@ -379,13 +466,14 @@ export function DetailModal({
   // React events still bubble through the React tree, not the DOM.
   return createPortal(
     <div
+      ref={scrimRef}
       onClick={onClose}
       // R8 item 6: scale-from-origin + fade in, faster out. The scrim fades
       // in behind it; both are CSS keyframes (`index.css`), so they inherit
       // the app-wide Reduce Motion collapse with no extra branch here.
       className="pa-scrim-in"
       style={{
-        position: 'fixed', inset: 0, zIndex: 120,
+        position: 'fixed', inset: 0, zIndex: z.modal,
         // `veil` is the token for exactly this layer — the thing glass would
         // sit on — and it is theme-aware, which a flat 50% black is not: on the
         // silver theme it reads as a blackout rather than as a recede.

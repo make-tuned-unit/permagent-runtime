@@ -1,6 +1,6 @@
 /** One summary and one review entry point for the canonical decision queue. */
 import { useEffect, useState } from 'react';
-import { font, radius, space, textSize } from '../../../styles/tokens';
+import { font, space, textSize } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { useDecisions } from '../decisions/useDecisions';
 import { DecisionInbox } from '../decisions/DecisionInbox';
@@ -9,6 +9,7 @@ import { useCommandCenter } from '../../../lib/store';
 import { Button } from '../../common/Button';
 import { CardScrollBody, EmptyNote, SectionTitle } from '../atoms';
 
+import { cardSurface } from '../../common/Card';
 interface Props { activeCount?: number }
 
 export function DecisionsCard({ activeCount }: Props = {}) {
@@ -29,9 +30,7 @@ export function DecisionsCard({ activeCount }: Props = {}) {
     <>
       <section data-testid="decisions-card" aria-label="Decisions" style={{
         height: '100%', minHeight: 0, boxSizing: 'border-box',
-        borderRadius: radius.lg, background: colors.surface,
-        border: `1px solid ${colors.border}`,
-        boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
+        ...cardSurface(colors),
         padding: space.xxl, display: 'flex', flexDirection: 'column', overflow: 'hidden',
       }}>
         <SectionTitle title="Decisions" right={data ? `${summary.count} waiting` : undefined} />
@@ -59,9 +58,9 @@ export function DecisionsCard({ activeCount }: Props = {}) {
         </CardScrollBody>
         <div data-testid="decisions-card-review" style={{ flexShrink: 0, paddingTop: space.lg }}>
           {error ? (
-            <Button colors={colors} type="button" flashSuccess={false} onClick={() => void inbox.refresh()}>Retry</Button>
+            <Button colors={colors} type="button" size="medium" flashSuccess={false} onClick={() => void inbox.refresh()}>Retry</Button>
           ) : data ? (
-            <Button colors={colors} type="button" variant={summary.count > 0 ? 'primary' : 'ghost'}
+            <Button colors={colors} type="button" size="medium" variant={summary.count > 0 ? 'primary' : 'ghost'}
               aria-label="Open the decision inbox" flashSuccess={false} onClick={() => setOpen(true)}>
               {summary.count > 0 ? 'Review decisions' : 'Open inbox'}
             </Button>

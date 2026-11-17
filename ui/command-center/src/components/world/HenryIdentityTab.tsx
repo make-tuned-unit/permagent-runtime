@@ -3,7 +3,7 @@ import { Section, StatRow } from './HudShell';
 import { useIdentityStore } from '../../stores/identityStore';
 import { computePortalEligibility } from '../../utils/portalEligibility';
 import { IdentityUnlinked } from './IdentityUnlinked';
-import { duration, ease, radius, space, textSize } from '../../styles/tokens';
+import { duration, ease, radius, space, textSize, alpha, font } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { pressable } from '../common/pressable';
@@ -57,7 +57,7 @@ function arweaveUrl(txId: string): string {
 // ── Theme-derived identity ink (was hardcoded greens/reds) ─────────
 
 function sealedPill(success: string) {
-  return { bg: `${success}1f`, text: success, border: success };
+  return { bg: alpha(success, 0.122), text: success, border: success };
 }
 function connectivityColor(c: { success: string; warning: string; dangerStrong: string }, state: string): string {
   if (state === 'ok') return c.success;
@@ -103,7 +103,7 @@ export function HenryIdentityTab() {
           <img
             src={id.avatarUrl}
             alt={id.name}
-            style={{ width: 36, height: 36, borderRadius: radius.sm, border: `1px solid ${colors.success}40` }}
+            style={{ width: 36, height: 36, borderRadius: radius.sm, border: `1px solid ${alpha(colors.success, 0.251)}` }}
           />
         )}
         <div style={{ flex: 1 }}>
@@ -113,7 +113,8 @@ export function HenryIdentityTab() {
             </span>
             {connectivity !== 'ok' && (
               <Tooltip content={`Chain: ${connectivity}`}>
-                <span tabIndex={0} style={{ outline: 'none' }}>
+                {/* A tooltip tab stop: it shows the global ring (C9). */}
+                <span tabIndex={0}>
                   <span style={{
                     width: 6,
                     height: 6,
@@ -273,7 +274,7 @@ function LinkRow({ label, value, href }: { label: string; value: string; href?: 
         {value}
         {clickable && (
           <span style={{
-            color: hovered ? colors.cyan : colors.textDim,
+            color: hovered ? colors.accentText : colors.textDim,
             marginLeft: space.xs,
             fontSize: textSize.micro,
             transition: `color ${duration.snappy}ms ${ease.snappy}`,
@@ -322,7 +323,7 @@ function ActionButton({ label, disabled, onClick }: {
       onClick={onClick}
       style={{
         '--pa-btn-fg': disabled ? colors.textDim : colors.textMuted,
-        '--pa-btn-fg-hover': colors.cyan,
+        '--pa-btn-fg-hover': colors.accentText,
         '--pa-btn-bg-hover': colors.fillHover,
         '--pa-btn-bg-active': colors.fillActive,
         '--pa-btn-pad': '5px 0',
@@ -330,7 +331,7 @@ function ActionButton({ label, disabled, onClick }: {
         '--pa-btn-weight': 600,
         flex: 1,
         fontSize: textSize.micro,
-        fontFamily: 'monospace',
+        fontFamily: font.mono,
         letterSpacing: '0.04em',
       } as CSSProperties}
     >

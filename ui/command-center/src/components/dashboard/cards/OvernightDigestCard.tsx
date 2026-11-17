@@ -6,7 +6,7 @@
  * presentation pass). A quiet night is said as one, not rendered as blank
  * rows (P8 calm tech).
  */
-import { radius, space, font, textSize } from '../../../styles/tokens';
+import { space, font, textSize } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { SectionTitle, EmptyNote } from '../atoms';
 import { useCommandCenter } from '../../../lib/store';
@@ -15,6 +15,7 @@ import { DecisionInbox } from '../decisions/DecisionInbox';
 import { useDashboardInsights, type DigestItem } from './useDashboardInsights';
 import { useCallback, useState } from 'react';
 
+import { cardSurface } from '../../common/Card';
 export function OvernightDigestCard() {
   const { colors } = useTheme();
   const { data, loading, error, refresh } = useDashboardInsights();
@@ -33,10 +34,7 @@ export function OvernightDigestCard() {
   return (
     <div style={{
       height: '100%', boxSizing: 'border-box',
-      borderRadius: radius.lg,
-      background: colors.surface,
-      border: `1px solid ${colors.border}`,
-      boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
+      ...cardSurface(colors),
       padding: space.xxl,
       display: 'flex', flexDirection: 'column',
       overflow: 'hidden',

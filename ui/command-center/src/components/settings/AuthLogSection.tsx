@@ -52,7 +52,7 @@ export function AuthLogSection() {
       sub="Every request that used your daemon's credential, admitted or refused — for actions that run code, touch secrets, spend money, or write your data. This cannot tell same-user processes apart; treat a row as evidence and an empty log as no evidence either way, not as a guarantee."
     >
       <Row label="Auth events" hint={`${log?.length ?? 0} recorded`}>
-        <Button
+        <Button size="medium"
           colors={colors}
           onClick={refresh}
           style={{
@@ -62,9 +62,6 @@ export function AuthLogSection() {
             '--pa-btn-border-hover': colors.borderHi,
             '--pa-btn-bg-hover': colors.surfaceHi,
             '--pa-btn-bg-active': colors.surface,
-            '--pa-btn-pad': '4px 10px',
-            '--pa-btn-radius': `${radius.sm}px`,
-            fontSize: textSize.caption,
           } as CSSProperties}
         >Refresh</Button>
       </Row>

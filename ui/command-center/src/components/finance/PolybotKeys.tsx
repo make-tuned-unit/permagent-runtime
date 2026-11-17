@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api';
-import { font, radius, space, type, textSize } from '../../styles/tokens';
+import { font, space, textSize, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button, MIN_PENDING_MS, SUCCESS_FLASH_MS } from '../common/Button';
+import { TextField } from '../common/Field';
 import { requiredKeysSet } from './financeLabs';
 
 import { Tooltip } from '../common/Tooltip';
@@ -132,6 +133,7 @@ export function PolybotKeys({
               </span>
               <Button
                 colors={colors}
+                size="medium"
                 type="button"
                 onClick={() => setEditing(open ? null : f.key)}
                 style={{ flexShrink: 0 }}
@@ -141,6 +143,7 @@ export function PolybotKeys({
               {saved && !open && (
                 <Button
                   colors={colors}
+                  size="medium"
                   type="button"
                   onClick={() => remove(f.key)}
                   style={{ flexShrink: 0 }}
@@ -151,23 +154,30 @@ export function PolybotKeys({
             </div>
             {open && (
               <div data-testid="polybot-key-editor" style={{ display: 'flex', gap: space.sm }}>
-                <input
+                {/* C6: the Field primitive (the 11px mono value it had):
+                    rim, hover rim, the global ring (it was suppressed
+                    inline). R3: the medium box, 24 as Save beside it (it
+                    was the 22px small field); the 11px kept. */}
+                <TextField
+                  size="medium"
                   type="password"
                   autoComplete="off"
                   spellCheck={false}
                   value={r.input}
                   onChange={(e) => patch(f.key, { input: e.target.value })}
                   placeholder={f.hint}
-                  style={{
-                    flex: 1, fontFamily: font.mono, fontSize: textSize.micro, color: colors.text,
-                    background: colors.inputBg, border: `1px solid ${colors.border}`,
-                    borderRadius: radius.sm, padding: `${space.sm}px ${space.md}px`, outline: 'none',
-                  }}
+                  // R3: a name of its own — the hint is a placeholder, gone
+                  // once typed into, and no <label> points here.
+                  aria-label={f.label}
+                  style={{ flex: 1, fontFamily: font.mono, fontSize: textSize.micro }}
                 />
+                {/* A tab stop only while Save is disabled (R2); it shows the
+                    ring (its inline suppression is gone). */}
                 <Tooltip content={!r.input.trim() ? 'Enter a value first' : undefined}>
-                  <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
+                  <span tabIndex={!r.input.trim() ? 0 : -1} style={{ display: 'inline-flex' }}>
                     <Button
                       colors={colors}
+                      size="medium"
                       variant="ghostOn"
                       type="button"
                       disabled={!r.input.trim()}

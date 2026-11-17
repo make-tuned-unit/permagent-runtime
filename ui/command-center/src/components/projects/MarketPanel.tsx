@@ -216,9 +216,9 @@ export function MarketPanel({ project }: { project: Project }) {
 
                 <div style={{ display: 'flex', gap: space.md, alignItems: 'center', marginTop: space.xxs, fontFamily: font.mono, fontSize: 9, color: colors.textDim }}>
                   <span>{row.points} pts · {row.cadence}</span>
-                  {row.snapshotOnly && <Tooltip content="This source cannot hand over history; it accumulates one point per sweep."><span tabIndex={0} style={{ outline: 'none' }}><span>snapshot-only</span></span></Tooltip>}
-                  {!row.officialSource && <Tooltip content="Not a supported API; used anyway, and said out loud."><span tabIndex={0} style={{ outline: 'none' }}><span>unofficial source</span></span></Tooltip>}
-                  {row.lastError && <Tooltip content={row.lastError}><span tabIndex={0} style={{ outline: 'none' }}><span style={{ color: colors.danger }}>collector error</span></span></Tooltip>}
+                  {row.snapshotOnly && <Tooltip content="This source cannot hand over history; it accumulates one point per sweep."><span tabIndex={0}><span>snapshot-only</span></span></Tooltip>}
+                  {!row.officialSource && <Tooltip content="Not a supported API; used anyway, and said out loud."><span tabIndex={0}><span>unofficial source</span></span></Tooltip>}
+                  {row.lastError && <Tooltip content={row.lastError}><span tabIndex={0}><span style={{ color: colors.danger }}>collector error</span></span></Tooltip>}
                 </div>
               </div>
             );

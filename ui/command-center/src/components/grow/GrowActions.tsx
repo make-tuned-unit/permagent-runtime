@@ -9,7 +9,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
@@ -208,7 +208,6 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
 
   const actionGroups = groupActionsByCategory(actions?.actions ?? []);
   const [categoryTab, setCategoryTab] = useState<string | null>(null);
-  const [focusCategory, setFocusCategory] = useState<string | null>(null);
   const groupKeys = actionGroups.map((g) => g.key).join(',');
   useEffect(() => {
     if (!groupKeys) {
@@ -261,15 +260,14 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
             onClick={() => generate(project.id)}
             disabled={busyGenerating}
             pending={busyGenerating}
+            size="medium"
             style={{
               '--pa-btn-bg': colors.surface,
               '--pa-btn-fg': colors.text,
               '--pa-btn-border': colors.border,
               '--pa-btn-bg-hover': colors.surfaceHi,
               '--pa-btn-border-hover': colors.borderHi,
-              '--pa-btn-pad': `${space.sm}px ${space.xl}px`,
-              '--pa-btn-radius': `${radius.md}px`,
-              fontFamily: font.body, fontSize: textSize.caption, gap: space.sm,
+              fontFamily: font.body, gap: space.sm,
             } as CSSProperties}
           >
             {busyGenerating
@@ -366,12 +364,11 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
                     () => setCategoryTab(group.key),
                     { direction: segmentDirection(actionGroups.map(g => g.key), categoryTab ?? group.key, group.key) },
                   )}
-                  onFocus={() => setFocusCategory(group.key)}
-                  onBlur={() => setFocusCategory(null)}
-                  style={{
-                    ...segmentedTab(colors, selected),
-                    boxShadow: focusCategory === group.key ? `0 0 0 2px ${colors.borderHi}` : 'none',
-                  }}
+                  // R3: no JS focus ring (a 2px borderHi box-shadow from
+                  // onFocus/onBlur state — a second ring beside the global
+                  // one, drawn on mouse focus too, and it wiped the selected
+                  // tab's contact shadow), as the lens tabs above (C6).
+                  style={segmentedTab(colors, selected)}
                 >
                   {group.label} ({group.actions.length})
                 </button>

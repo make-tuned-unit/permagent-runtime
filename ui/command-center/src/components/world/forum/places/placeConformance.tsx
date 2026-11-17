@@ -6,6 +6,7 @@
  */
 import type { ComponentType } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { duration } from '../../../../styles/tokens';
 import { placeSchema } from '../data/placeSchema';
 import type { WorldPlaceId } from '../data/identity';
 import type { PlaceSections, Section } from '../data/types';
@@ -183,14 +184,17 @@ export function runPlaceConformance(placeId: WorldPlaceId, Place: ComponentType<
       const dialog = mounted.host.querySelector<HTMLElement>('[role="dialog"]')!;
       expect(dialog.getAttribute('data-reduced-motion')).toBe('true');
       expect(dialog.style.transform).toBe('');
-      expect(dialog.style.transition).toMatch(/^opacity 160ms/);
+      // Reduce Motion fades on the `fast` token (120ms since A6; was 160).
+      expect(dialog.style.transition).toMatch(new RegExp(`^opacity ${duration.fast}ms`));
       mounted.unmount();
       mounted = null;
       localStorage.setItem('permagent-reduce-motion', 'false');
       mounted = await mount(<Place {...h.props} />);
       const moving = mounted.host.querySelector<HTMLElement>('[role="dialog"]')!;
       expect(moving.getAttribute('data-reduced-motion')).toBe('false');
-      expect(moving.style.transition).toMatch(/opacity 320ms .*transform 320ms/);
+      // R1-L7: the smooth spring at its own settle time (was 320ms, a clipped
+      // spring).
+      expect(moving.style.transition).toMatch(new RegExp(`opacity ${duration.smooth}ms .*transform ${duration.smooth}ms`));
     });
 
     it('lays out for 1280×800 (two columns) and 1024×640 (one column, secondary evidence collapsed)', async () => {

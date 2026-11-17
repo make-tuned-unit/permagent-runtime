@@ -12,10 +12,11 @@ import { Canvas, useThree } from '@react-three/fiber';
 import { Html, Line, OrbitControls } from '@react-three/drei';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter } from '../../lib/store';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import type { DirectoryPerson } from '../projects/types';
 import { ErrorBoundary } from '../common/ErrorBoundary';
+import { TextField } from '../common/Field';
 import { CanvasLegend } from '../common/CanvasLegend';
 import { PEOPLE_GESTURES, PEOPLE_VOCABULARY } from './peopleLegend';
 import { isBridge, isYou, layoutPeopleGraph, type GraphNode } from './peopleGraph';
@@ -151,7 +152,7 @@ export function PeopleGraph() {
 
   return (
     <div ref={hostRef} style={{ position: 'relative', width: '100%', height: '100%', background: gradient.workspace }}>
-      <input
+      <TextField
         value={query}
         onChange={e => setQuery(e.target.value)}
         placeholder="Filter people…"
@@ -162,14 +163,6 @@ export function PeopleGraph() {
           left: space.huge,
           zIndex: 2,
           width: 'min(240px, calc(100% - 64px))',
-          fontSize: textSize.caption,
-          fontFamily: font.body,
-          padding: `${space.sm}px ${space.lg}px`,
-          borderRadius: radius.sm,
-          border: `1px solid ${colors.border}`,
-          background: colors.inputBg,
-          color: colors.text,
-          outline: 'none',
         }}
       />
       {status === 'loading' && (
@@ -414,7 +407,7 @@ function PersonNode({
             whiteSpace: 'nowrap',
             pointerEvents: 'none',
             opacity: pillVisible ? 1 : 0,
-            transition: 'opacity 120ms ease',
+            transition: transition('hover', 'opacity'),
           }}>
             {node.name}
           </div>
@@ -446,9 +439,9 @@ export function YouMarker({ name, color }: { name: string; color: string }) {
       fontSize: textSize.micro,
       fontWeight: 600,
       color: '#fff',
-      background: `radial-gradient(circle at 35% 30%, ${color}88, ${color}22)`,
+      background: `radial-gradient(circle at 35% 30%, ${alpha(color, 0.533)}, ${alpha(color, 0.133)})`,
       border: `2px solid ${color}`,
-      boxShadow: `0 0 12px ${color}55`,
+      boxShadow: `0 0 12px ${alpha(color, 0.333)}`,
       borderRadius: '50%',
       whiteSpace: 'nowrap',
     }}>

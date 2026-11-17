@@ -34,8 +34,9 @@ import {
   type AgentGate,
   type LabelTone,
 } from '../agentsPanel';
-import { font, radius, space, textSize, type } from '../../../styles/tokens';
+import { font, radius, space, textSize, type, alpha } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
+import { SearchField } from '../../common/Field';
 import { api } from '../../../lib/api';
 import { useCommandCenter } from '../../../lib/store';
 import { timeAgo } from '../format';
@@ -131,7 +132,7 @@ function WorldLink({ agentId }: { agentId: string }) {
         className="hover:underline"
         onClick={() => setUnreachable(!useCommandCenter.getState().focusWorldAgent(worldId))}
         style={{
-          '--pa-btn-fg': colors.cyan,
+          '--pa-btn-fg': colors.accentText,
           '--pa-btn-bg-hover': 'transparent',
           '--pa-btn-pad': '0',
           '--pa-btn-weight': 600,
@@ -231,7 +232,7 @@ function SecretsEditor({
               <span style={{ color: colors.text, fontFamily: font.mono }}>{item.name}</span>
               <span style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
                 <StatusText text={label.text} tone={label.tone} />
-                <Button
+                <Button size="small"
                   colors={colors}
                   type="button"
                   disabled={busy}
@@ -239,11 +240,9 @@ function SecretsEditor({
                   style={{
                     '--pa-btn-fg': colors.danger,
                     '--pa-btn-border': colors.border,
-                    '--pa-btn-border-hover': `${colors.danger}4D`,
-                    '--pa-btn-bg-hover': `${colors.danger}1A`,
-                    '--pa-btn-bg-active': `${colors.danger}26`,
-                    '--pa-btn-pad': '2px 8px',
-                    '--pa-btn-radius': `${radius.sm}px`,
+                    '--pa-btn-border-hover': alpha(colors.danger, 0.302),
+                    '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
+                    '--pa-btn-bg-active': alpha(colors.danger, 0.149),
                   } as CSSProperties}
                 >
                   Remove
@@ -379,22 +378,20 @@ function GrantsEditor({
           )}
         </div>
       )}
-      <Button
+      <Button size="large"
         colors={colors}
         type="button"
         disabled={busy || listTruncated}
         onClick={() => save()}
         style={{
           '--pa-btn-bg': colors.surface,
-          '--pa-btn-fg': listTruncated ? colors.textDim : colors.cyan,
+          '--pa-btn-fg': listTruncated ? colors.textDim : colors.accentText,
           '--pa-btn-border': colors.border,
           '--pa-btn-border-hover': colors.borderHi,
           '--pa-btn-bg-hover': colors.surfaceHi,
           '--pa-btn-bg-active': colors.surface,
-          '--pa-btn-pad': '7px 14px',
-          '--pa-btn-radius': `${radius.sm}px`,
           '--pa-btn-weight': 600,
-          fontSize: textSize.caption, fontFamily: font.body,
+          fontFamily: font.body,
         } as CSSProperties}
       >
         {busy ? 'Saving…' : 'Save grants'}
@@ -658,7 +655,7 @@ function AgentDetailPane({
         className="hover:underline"
         onClick={onBack}
         style={{
-          '--pa-btn-fg': colors.cyan,
+          '--pa-btn-fg': colors.accentText,
           '--pa-btn-bg-hover': 'transparent',
           '--pa-btn-pad': '0',
           '--pa-btn-weight': 600,
@@ -877,7 +874,7 @@ export function AgentsPanel({ goto }: PanelProps) {
   }, [selectedId]);
 
   if (error && !roster) {
-    return <div role="status" style={{ color: colors.textMuted, fontSize: textSize.small }}>{error}<Button colors={colors} onClick={loadRoster}>Retry</Button></div>;
+    return <div role="status" style={{ color: colors.textMuted, fontSize: textSize.small }}>{error}<Button colors={colors} size="medium" onClick={loadRoster}>Retry</Button></div>;
   }
   if (!roster) {
     return <div style={{ color: colors.textDim, fontSize: textSize.small }}>Loading agents…</div>;
@@ -906,7 +903,7 @@ export function AgentsPanel({ goto }: PanelProps) {
           className="hover:underline"
           onClick={() => { setSelectedId(null); setDetailError(null); }}
           style={{
-            '--pa-btn-fg': colors.cyan,
+            '--pa-btn-fg': colors.accentText,
             '--pa-btn-bg-hover': 'transparent',
             '--pa-btn-pad': '0',
             '--pa-btn-weight': 600,
@@ -928,9 +925,8 @@ export function AgentsPanel({ goto }: PanelProps) {
         Agents
       </H1>
 
-      <input type="search" aria-label="Search agents" placeholder="Search agents" value={query}
-        onChange={e => setQuery(e.target.value)} style={{ padding: space.md, marginBottom: space.xl,
-          color: colors.text, background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: radius.md }} />
+      <SearchField aria-label="Search agents" placeholder="Search agents" value={query}
+        onChange={e => setQuery(e.target.value)} style={{ marginBottom: space.xl }} />
       {unknownFocus && (
         <div
           data-testid="unknown-agent"
@@ -1038,7 +1034,7 @@ function GateChip({ id, gate }: { id: string; gate: AgentGate | null }) {
       style={{
         ...type.label, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.pill,
         border: `1px solid ${gate.enabled ? colors.borderHi : colors.border}`,
-        color: gate.enabled ? colors.cyan : colors.textDim,
+        color: gate.enabled ? colors.accentText : colors.textDim,
         fontFamily: font.body,
       }}
     >
@@ -1133,7 +1129,7 @@ function CapabilityRow({
       testId={`capability-row-${capability.key}`}
       title={capability.display_name}
       status={
-        <span style={{ fontSize: textSize.micro, color: capability.enabled ? colors.cyan : colors.textDim }}>
+        <span style={{ fontSize: textSize.micro, color: capability.enabled ? colors.accentText : colors.textDim }}>
           {capability.enabled ? 'enabled' : 'disabled'}
         </span>
       }
@@ -1158,7 +1154,7 @@ function CapabilityRow({
           className="hover:underline"
           onClick={onManage}
           style={{
-            '--pa-btn-fg': colors.cyan,
+            '--pa-btn-fg': colors.accentText,
             '--pa-btn-bg-hover': 'transparent',
             '--pa-btn-pad': '0',
             '--pa-btn-weight': 600,

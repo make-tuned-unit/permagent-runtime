@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '../../../lib/api';
 import { useTheme } from '../../../styles/useTheme';
-import { space, radius, textSize } from '../../../styles/tokens';
+import { TextArea } from '../../common/Field';
+import { space, textSize } from '../../../styles/tokens';
 import { Button } from '../../common/Button';
 import { Chip } from '../../common/Chip';
 import { StateBlock } from '../../common/StateBlock';
@@ -49,9 +50,8 @@ function ContextAnswer({ row, onSaved }: { row: Request; onSaved: () => void }) 
   return <div style={{ display: 'grid', gap: space.md, fontSize: textSize.caption }}>
     <div style={{ display: 'flex', gap: space.md, alignItems: 'center' }}><strong>{row.name}</strong><Chip kind="static">{row.entity_type}</Chip></div>
     <span>{row.why_thin}</span>
-    <textarea aria-label={`Context for ${row.name}`} value={text} onChange={e => setText(e.target.value)} maxLength={10000} disabled={saving}
-      style={{ padding: space.md, borderRadius: radius.sm, color: colors.text, background: colors.surface, border: `1px solid ${colors.border}`, resize: 'vertical' }} />
+    <TextArea aria-label={`Context for ${row.name}`} value={text} onChange={e => setText(e.target.value)} maxLength={10000} disabled={saving} />
     {error && <span role="alert" style={{ color: colors.danger }}>{error}</span>}
-    <Button colors={colors} disabled={saving || !text.trim()} onClick={save}>Save answer</Button>
+    <Button colors={colors} size="medium" disabled={saving || !text.trim()} onClick={save}>Save answer</Button>
   </div>;
 }

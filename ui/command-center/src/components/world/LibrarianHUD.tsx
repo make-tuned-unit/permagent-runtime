@@ -3,7 +3,7 @@ import { COLORS } from './constants';
 import { api, eventsWsUrl } from '../../lib/api';
 import { wireEventType } from '../../lib/wireEvent';
 import { HudShell, Section, StatRow } from './HudShell';
-import { duration, ease, radius, space, textSize } from '../../styles/tokens';
+import { duration, ease, radius, space, textSize, alpha, font } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -48,7 +48,7 @@ function phaseColors(c: {
     warming: { bg: c.staleSoft, text: c.warning, border: c.warning },
     describing: { bg: c.cyanSoft, text: c.cyan, border: c.borderHi },
     batch_complete: { bg: c.cyanSoft, text: c.cyan, border: c.borderHi },
-    error: { bg: `${c.dangerStrong}26`, text: c.dangerStrong, border: c.dangerStrong },
+    error: { bg: alpha(c.dangerStrong, 0.149), text: c.dangerStrong, border: c.dangerStrong },
   } as const;
 }
 
@@ -325,7 +325,7 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
           <div style={{
             height: '100%',
             width: `${descPct}%`,
-            background: `linear-gradient(90deg, ${COLORS.neonCyan}80, ${COLORS.neonCyan})`,
+            background: `linear-gradient(90deg, ${alpha(COLORS.neonCyan, 0.502)}, ${COLORS.neonCyan})`,
             borderRadius: radius.xs,
             transition: `width ${duration.smooth}ms ${ease.smooth}`,
           }} />
@@ -384,18 +384,18 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
 // ── Styles ───────────────────────────────────────────────────────────
 
 const actionBtnVars = {
-  '--pa-btn-bg': `${COLORS.neonCyan}15`,
+  '--pa-btn-bg': alpha(COLORS.neonCyan, 0.082),
   '--pa-btn-fg': COLORS.neonCyan,
-  '--pa-btn-border': `${COLORS.neonCyan}40`,
-  '--pa-btn-bg-hover': `${COLORS.neonCyan}26`,
-  '--pa-btn-border-hover': `${COLORS.neonCyan}70`,
-  '--pa-btn-bg-active': `${COLORS.neonCyan}15`,
+  '--pa-btn-border': alpha(COLORS.neonCyan, 0.251),
+  '--pa-btn-bg-hover': alpha(COLORS.neonCyan, 0.149),
+  '--pa-btn-border-hover': alpha(COLORS.neonCyan, 0.439),
+  '--pa-btn-bg-active': alpha(COLORS.neonCyan, 0.082),
   '--pa-btn-pad': '6px 0',
   '--pa-btn-radius': `${radius.xs}px`,
   '--pa-btn-weight': 600,
   width: '100%',
   fontSize: textSize.micro,
-  fontFamily: 'monospace',
+  fontFamily: font.mono,
   letterSpacing: '0.05em',
 } as CSSProperties;
 

@@ -173,7 +173,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
             variant="bare"
             onClick={load}
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': 'transparent',
               '--pa-btn-pad': '0',
               '--pa-btn-weight': 600,
@@ -203,27 +203,34 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
               tabIndex={openable ? 0 : undefined}
               aria-label={openable ? `Open details for ${r.name}` : undefined}
               onClick={openable ? () => onOpenSchedule!(r.id) : undefined}
-              onKeyDown={openable ? e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpenSchedule!(r.id); } } : undefined}
-              onMouseEnter={openable ? e => { e.currentTarget.style.borderColor = colors.borderHi; e.currentTarget.style.background = colors.fillHover; } : undefined}
-              onMouseLeave={openable ? e => { e.currentTarget.style.borderColor = colors.border; e.currentTarget.style.background = colors.bgDeeper; } : undefined}
-              onFocus={openable ? e => { e.currentTarget.style.boxShadow = `0 0 0 2px ${colors.cyanGlow}`; } : undefined}
-              onBlur={openable ? e => { e.currentTarget.style.boxShadow = 'none'; } : undefined}
+              // R2-H1: only keys aimed at the row itself — Enter/Space on its
+              // Settings / Resume / Stop bubbled here and opened the row.
+              onKeyDown={openable ? e => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpenSchedule!(r.id); } } : undefined}
+              // C6: the row recipe's states (.pa-row, index.css) instead of
+              // four JS handlers writing the row's style — an instant fill on
+              // hover/press of an openable row, and the global focus ring
+              // drawn inside it in place of the 2px cyanGlow halo (the ring
+              // itself was suppressed inline). A row that opens nothing has
+              // no hover, as before.
+              className="pa-row"
+              data-interactive={openable ? 'true' : undefined}
               style={{
                 display: 'flex', alignItems: 'center', gap: space.lg, padding: `${space.sm}px ${space.lg}px`,
-                borderRadius: radius.md, background: colors.bgDeeper,
+                borderRadius: radius.md,
+                '--pa-row-bg': colors.bgDeeper,
+                '--pa-row-hover': colors.fillHover,
+                '--pa-row-active': colors.fillActive,
                 border: `1px solid ${colors.border}`,
                 cursor: openable ? 'pointer' : undefined,
-                outline: 'none',
-                transition: openable ? `border-color 120ms ease, background 120ms ease, box-shadow 120ms ease` : undefined,
-              }}
+              } as CSSProperties}
             >
               <Tooltip content={r.status}>
-                <span tabIndex={0} style={{ outline: 'none' }}>
+                <span tabIndex={0}>
+                  {/* No glow (A7/D13): the dot's colour is the status. */}
                   <span
                     style={{
                       width: 8, height: 8, borderRadius: '50%', flexShrink: 0,
                       background: dotColor(r.status),
-                      boxShadow: r.status === 'working' ? `0 0 6px ${colors.cyanGlow}` : 'none',
                     }}
      />
                 </span>
@@ -259,7 +266,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
                               below — one way to read a cron on this page). */}
                           {d.raw ? (
                             <Tooltip content={`cron: ${d.raw}`}>
-                              <span data-testid="roster-cron" tabIndex={0} style={{ outline: 'none' }}>{d.words}</span>
+                              <span data-testid="roster-cron" tabIndex={0}>{d.words}</span>
                             </Tooltip>
                           ) : d.words}
                         </div>
@@ -270,7 +277,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
                             data-testid="roster-problem"
                             tabIndex={0}
                             style={{
-                              fontSize: textSize.micro, fontFamily: font.body, outline: 'none',
+                              fontSize: textSize.micro, fontFamily: font.body,
                               color: r.status === 'error' ? colors.danger : colors.warning,
                               whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
                             }}
@@ -297,15 +304,13 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
                       colors={colors}
                       type="button"
                       onClick={() => openAgentSettings(r.id)}
+                      size="small"
                       style={{
-                        '--pa-btn-fg': colors.cyan,
+                        '--pa-btn-fg': colors.accentText,
                         '--pa-btn-border': colors.border,
                         '--pa-btn-bg-hover': colors.surfaceHi,
                         '--pa-btn-border-hover': colors.borderHi,
-                        '--pa-btn-pad': '3px 7px',
-                        '--pa-btn-radius': `${radius.sm}px`,
                         fontFamily: font.body,
-                        fontSize: 10,
                         gap: space.xs,
                       } as CSSProperties}
                     >
@@ -318,15 +323,13 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
                     <Button
                       colors={colors}
                       onClick={() => resume(r)}
+                      size="small"
                       style={{
-                        '--pa-btn-fg': colors.cyan,
+                        '--pa-btn-fg': colors.accentText,
                         '--pa-btn-border': colors.border,
                         '--pa-btn-bg-hover': colors.surfaceHi,
                         '--pa-btn-border-hover': colors.borderHi,
-                        '--pa-btn-pad': '3px 7px',
-                        '--pa-btn-radius': `${radius.sm}px`,
                         fontFamily: font.body,
-                        fontSize: 10,
                         gap: space.xs,
                       } as CSSProperties}
                     >
@@ -345,15 +348,13 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
                       colors={colors}
                       onClick={() => interrupt(r)}
                       flashSuccess={false}
+                      size="small"
                       style={{
                         '--pa-btn-fg': colors.danger,
                         '--pa-btn-border': colors.border,
                         '--pa-btn-bg-hover': colors.surfaceHi,
                         '--pa-btn-border-hover': colors.danger,
-                        '--pa-btn-pad': '3px 7px',
-                        '--pa-btn-radius': `${radius.sm}px`,
                         fontFamily: font.body,
-                        fontSize: 10,
                         gap: space.xs,
                       } as CSSProperties}
                     >

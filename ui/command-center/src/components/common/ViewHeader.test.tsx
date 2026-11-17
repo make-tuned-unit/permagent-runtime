@@ -49,7 +49,9 @@ describe('ViewHeader', () => {
     const title = container.querySelector('[data-testid="view-title"]') as HTMLElement;
     expect(title.textContent).toBe('Projects');
     expect(title.style.fontSize).toBe(`${type.title.fontSize}px`);
-    expect(title.style.letterSpacing).toBe(type.title.letterSpacing);
+    // A3: the title role carries no manual tracking any more — SF tracks
+    // itself per size under system-ui (spec §3.2), so none is written.
+    expect(title.style.letterSpacing).toBe('');
   });
 
   it('renders a subtitle when given', () => {
@@ -93,10 +95,10 @@ describe('ViewHeader', () => {
   // jsdom has no compositor, so this proves the MATERIAL IS REQUESTED — the
   // translucent fill, the rim, the opaque collapse under Reduce Transparency,
   // and the ABSENCE of a blur — not how any of it looks on screen.
-  it('wears the glass fill and rim with no `surface` prop', () => {
+  it('wears the bar glass fill and rim with no `surface` prop (C1: the toolbar-band tier)', () => {
     render(<ViewHeader title="Home" />);
     const header = container.querySelector('[data-testid="view-header"]') as HTMLElement;
-    const token = THEME_GLASS.dark.glass;
+    const token = THEME_GLASS.dark.bar;
     expect(header.style.background).toBe(normalised(token.background));
     expect(header.style.background).toMatch(/^rgba\(.*, 0\.\d+\)$/);
     expect(header.style.boxShadow).not.toBe('');

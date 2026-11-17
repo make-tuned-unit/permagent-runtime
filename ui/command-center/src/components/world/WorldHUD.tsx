@@ -50,7 +50,8 @@ export function WorldHUD({
   stationTooltip,
 }: WorldHUDProps) {
   const { colors, reduceMotion } = useTheme();
-  const glass = useGlass('glass');
+  // R1-M8: a toolbar band — the bar tier (20px blur), not the panel tier.
+  const glass = useGlass('bar');
 
   const hudStyle: CSSProperties = {
     position: 'absolute',
@@ -62,7 +63,7 @@ export function WorldHUD({
     gap: space.md,
     fontFamily: font.mono,
     fontSize: textSize.caption,
-    color: colors.cyan,
+    color: colors.accentText,
     pointerEvents: 'none',
     zIndex: 10,
   };
@@ -112,7 +113,7 @@ export function WorldHUD({
             left: '50%',
             transform: 'translate(-50%, -50%)',
             ...glass,
-            color: stationTooltip.includes('coming soon') ? colors.warning : colors.cyan,
+            color: stationTooltip.includes('coming soon') ? colors.warning : colors.accentText,
             padding: `${space.md}px ${space.xxl}px`,
             borderRadius: HUD_PANEL_RADIUS,
             fontFamily: font.mono,

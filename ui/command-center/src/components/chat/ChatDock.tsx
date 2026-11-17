@@ -18,7 +18,7 @@ import { CHAT_DRAFT_FINAL, CHAT_DRAFT_FINAL_ACK, CHAT_DRAFT_SYNC, applyFinalDraf
 import { CHAT_SETUP_INTENT_EVENT, receiveChatSetupIntentChange, type ChatSetupIntentChange } from '../../lib/wizardIntent';
 import { useTheme } from '../../styles/useTheme';
 import { setSpeakReplies, useSpeakReplies } from '../../lib/speakReplies';
-import { duration, ease, font, radius, space } from '../../styles/tokens';
+import { duration, ease, focusRing, font, radius, space, z } from '../../styles/tokens';
 
 import { Tooltip } from '../common/Tooltip';
 import { useForumReducedMotion } from '../world/forum/useForumReducedMotion';
@@ -259,7 +259,7 @@ export function ChatDock() {
         // instead of being covered. Narrow (<640): a full-width overlay sheet,
         // where there is no room to sit alongside anything.
         ...(narrow
-          ? { position: 'fixed' as const, top: 0, right: 0, bottom: 0, width: '100%', zIndex: 80 }
+          ? { position: 'fixed' as const, top: 0, right: 0, bottom: 0, width: '100%', zIndex: z.dock }
           : { position: 'relative' as const, width: entered ? width : 0, flexShrink: 0, height: '100%' }),
         overflow: 'hidden',
         // A width transition IS a layout animation, so it is deliberately the
@@ -397,6 +397,8 @@ function ResizeEdge({
   const { colors, reduceMotion } = useTheme();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
+  // R2 (pre-existing): KEYBOARD focus has its own look, distinct from hover.
+  const [focusVisible, setFocusVisible] = useState(false);
   const drag = useRef<{ id: number; startX: number; startWidth: number } | null>(null);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -445,6 +447,10 @@ function ResizeEdge({
   // invisible — the edge could not be found by eye (dagK walk, 2026-09-24).
   const lit = dragging || hovered || focused;
   const fill = dragging ? colors.textMuted : lit ? colors.textDim : 'transparent';
+  // A real tab stop needs a focus state that is not just "hovered": with
+  // keyboard focus the seam is the focus ring — the ring's colour at the
+  // ring's width — so a keyboard user can tell "focused" from "pointed at".
+  const keyboardFocus = focusVisible && !dragging;
   return (
     <div
       role="separator"
@@ -460,8 +466,13 @@ function ResizeEdge({
       onPointerCancel={endDrag}
       onKeyDown={onKeyDown}
       onDoubleClick={onDoubleClick}
-      onFocus={() => setFocused(true)}
-      onBlur={() => setFocused(false)}
+      onFocus={e => {
+        setFocused(true);
+        let visible = true;
+        try { visible = e.currentTarget.matches(':focus-visible'); } catch { /* no :focus-visible: treat as keyboard */ }
+        setFocusVisible(visible);
+      }}
+      onBlur={() => { setFocused(false); setFocusVisible(false); }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       style={{
@@ -484,12 +495,13 @@ function ResizeEdge({
       <div
         aria-hidden
         data-dock-seam
+        data-focus-visible={keyboardFocus ? 'true' : undefined}
         style={{
-          width: space.xxs,
+          width: keyboardFocus ? focusRing.width : space.xxs,
           height: '100%',
           borderRadius: radius.pill,
-          background: fill,
-          transition: reduceMotion ? 'none' : `background ${duration.fast}ms ${ease.smooth}`,
+          background: keyboardFocus ? colors.focusRing : fill,
+          transition: reduceMotion ? 'none' : `background ${duration.fast}ms ${ease.out}`,
         }}
       />
       {/* The grip: always faintly present mid-edge so the handle can be found
@@ -506,7 +518,7 @@ function ResizeEdge({
           height: space.huge + space.md,
           borderRadius: radius.pill,
           background: lit ? colors.textMuted : colors.border,
-          transition: reduceMotion ? 'none' : `background ${duration.fast}ms ${ease.smooth}`,
+          transition: reduceMotion ? 'none' : `background ${duration.fast}ms ${ease.out}`,
         }}
       />
     </div>
@@ -549,7 +561,7 @@ function SpeakToggle() {
         colors={colors}
         onClick={() => setSpeakReplies(!speaking)}
         aria-label={label}
-        style={{ ...iconBtn(colors), '--pa-btn-fg': speaking ? colors.cyan : colors.textMuted } as CSSProperties}
+        style={{ ...iconBtn(colors), '--pa-btn-fg': speaking ? colors.accentText : colors.textMuted } as CSSProperties}
       >
         {speaking ? (
           <FiVolume2 size={14} />

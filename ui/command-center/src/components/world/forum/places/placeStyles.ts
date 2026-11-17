@@ -79,10 +79,10 @@ export function placeStyles(colors: ThemeColors, compact: boolean) {
     preview: { ...type.caption, fontFamily: font.mono, whiteSpace: 'pre-wrap', margin: 0, padding: space.md, borderRadius: radius.sm, border: `1px solid ${border}`, maxHeight: compact ? 120 : 220, overflowY: 'auto' } satisfies CSSProperties,
     facts: { display: 'grid', gridTemplateColumns: compact ? 'repeat(2, minmax(0, 1fr))' : 'repeat(4, minmax(0, 1fr))', gap: space.md, margin: 0 } satisfies CSSProperties,
     fact: { display: 'flex', flexDirection: 'column', gap: space.xxs, minWidth: 0, margin: 0 } satisfies CSSProperties,
-    /** Panel entrance: 320 ms spring with a short rise; reduced motion fades only. */
+    /** Panel entrance: the smooth spring at its settle time with a short rise; reduced motion fades only. */
     enter: (shown: boolean, reduced: boolean): CSSProperties => (reduced
       ? { opacity: shown ? 1 : 0, transition: `opacity ${duration.fast}ms ${ease.out}` }
-      : { opacity: shown ? 1 : 0, transform: shown ? 'none' : `translateY(${space.md}px)`, transition: `opacity ${duration.slow}ms ${ease.smooth}, transform ${duration.slow}ms ${ease.smooth}` }),
+      : { opacity: shown ? 1 : 0, transform: shown ? 'none' : `translateY(${space.md}px)`, transition: `opacity ${duration.smooth}ms ${ease.smooth}, transform ${duration.smooth}ms ${ease.smooth}` }),
   };
 }
 

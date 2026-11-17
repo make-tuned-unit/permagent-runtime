@@ -18,10 +18,11 @@ import { LibrarianAwaiting } from './LibrarianAwaiting';
  */
 
 import { useEffect, useState, type CSSProperties } from 'react';
-import { Details, Row, Section, Block, ModelStateBadge, selectStyle } from '../atoms';
+import { Details, Row, Section, Block, ModelStateBadge } from '../atoms';
+import { Select, TextField } from '../../common/Field';
 import { Button } from '../../common/Button';
 import { Toggle } from '../../common/Toggle';
-import { font, radius, space, textSize } from '../../../styles/tokens';
+import { font, space, textSize } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { api, type CouncilMembers, type CouncilSeat } from '../../../lib/api';
 import { conciergePreconditionCopy, gmailTokenPresent, type IntegrationStatus } from '../workerGates';
@@ -38,12 +39,10 @@ import { conciergePreconditionCopy, gmailTokenPresent, type IntegrationStatus } 
  */
 export const AGENTS_WITH_SETTINGS = new Set(['strix', 'watcher', 'librarian', 'council', 'concierge']);
 
-const inputStyle = (colors: ReturnType<typeof useTheme>['colors']): CSSProperties => ({
-  // A cap, not a width: a fixed 260 ran past a narrow row's edge.
-  width: '100%', maxWidth: 260, fontFamily: font.body, fontSize: textSize.caption, color: colors.text,
-  background: colors.inputBg, border: `1px solid ${colors.border}`,
-  borderRadius: radius.sm, padding: `${space.sm}px ${space.lg}px`, outline: 'none',
-});
+/** Layout for the Watcher's text fields; the look is the Field primitive's
+ *  (C5 — was a hand-set box with its focus ring suppressed inline).
+ *  A cap, not a width: a fixed 260 ran past a narrow row's edge. */
+const FIELD_LAYOUT: CSSProperties = { width: '100%', maxWidth: 260 };
 
 // ── The Guard ───────────────────────────────────────────────────────────────
 
@@ -100,17 +99,17 @@ export function GuardSweepSettings() {
         not enough. Changes apply within about 15 minutes; no restart needed.
       </Details>
       <Row label="Sweep every" hint="How often the Guard scans the next project in the rotation. Daily is the cost-effective default.">
-        <select
+        <Select
           value={hours}
           data-testid="guard-sweep-hours"
           onChange={e => save(Number(e.target.value))}
-          style={{ ...selectStyle(colors), minWidth: 180, width: 'auto' }}
+          wrapperStyle={{ minWidth: 180 }}
         >
           <option value={12}>12 hours</option>
           <option value={24}>24 hours (recommended)</option>
           <option value={72}>3 days</option>
           <option value={168}>Weekly</option>
-        </select>
+        </Select>
       </Row>
       <Row
         label="Scanner host"
@@ -170,25 +169,25 @@ export function WatcherTopicSettings() {
         needed.
       </Details>
       <Row label="Topics to follow" hint="Comma-separated. Treated as relevant by your say-so, alongside subjects inferred from your active projects.">
-        <input
+        <TextField
           value={topics}
           data-testid="watcher-topics"
           onChange={e => setTopics(e.target.value)}
           onBlur={() => save('watcher_topics', topics)}
           onKeyDown={e => { if (e.key === 'Enter') save('watcher_topics', topics); }}
           placeholder="e.g. local-first software, prediction markets"
-          style={inputStyle(colors)}
+          style={FIELD_LAYOUT}
         />
       </Row>
       <Row label="Muted subjects" hint="Comma-separated. The Watcher never nudges about these again.">
-        <input
+        <TextField
           value={muted}
           data-testid="watcher-muted"
           onChange={e => setMuted(e.target.value)}
           onBlur={() => save('watcher_muted_subjects', muted)}
           onKeyDown={e => { if (e.key === 'Enter') save('watcher_muted_subjects', muted); }}
           placeholder="e.g. crypto prices"
-          style={inputStyle(colors)}
+          style={FIELD_LAYOUT}
         />
       </Row>
     </Section>
@@ -319,28 +318,30 @@ export function LibrarianScheduleSettings() {
       {schedule.enabled && (
         <>
           <Row label="Start time" hint="Daily start time (24h). The Librarian model will warm-load at this time.">
-            <input
+            <TextField
               type="time"
+              aria-label="Start time"
               value={schedule.start_time}
               onChange={e => change({ start_time: e.target.value })}
-              style={{ ...selectStyle(colors), minWidth: 120, width: 'auto' }}
+              style={{ minWidth: 120 }}
             />
           </Row>
           <Row label="Duration" hint="How long to keep the model loaded (minutes).">
-            <input
+            <TextField
               type="number"
+              aria-label="Duration"
               min={15}
               max={720}
               value={schedule.duration_minutes}
               onChange={e => change({ duration_minutes: Math.max(15, Math.min(720, parseInt(e.target.value) || 15)) })}
-              style={{ ...selectStyle(colors), minWidth: 100, width: 'auto' }}
+              style={{ minWidth: 100 }}
             />
             <span style={{ fontSize: textSize.micro, color: colors.textDim, marginLeft: space.sm }}>min</span>
           </Row>
           <Row label="Model" hint="Ollama model used by the Librarian. Installed models only.">
             <span style={{ fontSize: textSize.small, color: colors.text, display: 'flex', alignItems: 'center', gap: space.md }}>
-              <select
-                style={{ ...selectStyle(colors), width: 'auto', minWidth: 160 }}
+              <Select
+                wrapperStyle={{ minWidth: 160 }}
                 value={schedule.model}
                 onChange={e => change({ model: e.target.value })}
               >
@@ -348,7 +349,7 @@ export function LibrarianScheduleSettings() {
                   <option value={schedule.model}>{schedule.model} (not installed)</option>
                 )}
                 {installed.map(name => <option key={name} value={name}>{name}</option>)}
-              </select>
+              </Select>
               <ModelStateBadge state={modelState(schedule.model)} />
             </span>
           </Row>
@@ -371,25 +372,23 @@ export function LibrarianScheduleSettings() {
         </Row>
       )}
       <Row label="Needs your input" hint="Your answers become memories your agent can use.">
-        <Button colors={colors} onClick={() => setReviewContext(v => !v)}>{reviewContext ? 'Hide requests' : 'Review requests'}</Button>
+        <Button colors={colors} size="medium" onClick={() => setReviewContext(v => !v)}>{reviewContext ? 'Hide requests' : 'Review requests'}</Button>
       </Row>
       {reviewContext && <LibrarianAwaiting onCount={setAwaitingContext} />}
       <Row label="Run now" hint="Manually warm-load the model and trigger a Librarian run.">
-        <Button
+        <Button size="large"
           colors={colors}
           onClick={runNow}
           disabled={runningNow || modelState(schedule.model) === 'missing'}
           style={{
             '--pa-btn-bg': colors.cyanSoft,
-            '--pa-btn-fg': runningNow ? colors.textDim : colors.cyan,
+            '--pa-btn-fg': runningNow ? colors.textDim : colors.accentText,
             '--pa-btn-border': colors.borderHi,
             '--pa-btn-border-hover': colors.cyan,
             '--pa-btn-bg-hover': colors.cyanSoft,
             '--pa-btn-bg-active': colors.cyanGlow,
-            '--pa-btn-pad': '0 14px',
-            '--pa-btn-radius': `${radius.sm}px`,
             '--pa-btn-weight': 600,
-            height: 30, fontSize: textSize.caption, fontFamily: font.body,
+            fontFamily: font.body,
           } as CSSProperties}
         >
           {runningNow ? 'Warming...' : 'Run Librarian now'}

@@ -1,7 +1,7 @@
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { CodeBlock } from './CodeBlock';
-import { font } from '../../styles/tokens';
+import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useBrowserNavigate } from '../../hooks/useBrowserNavigate';
 import { stripVoiceDeliveryTags } from '../../lib/voiceDeliveryTags';
@@ -19,7 +19,7 @@ export function MarkdownContent({ content }: { content: string }) {
           if (inline) {
             return (
               <code
-                className="rounded px-1 py-0.5 text-[12px]"
+                className="rounded px-1 py-0.5 text-pa-caption"
                 style={{ backgroundColor: colors.codeBg, color: colors.codeText, wordBreak: 'break-all', fontFamily: font.mono }}
                 {...props}
               >
@@ -43,10 +43,8 @@ export function MarkdownContent({ content }: { content: string }) {
               target={isWeb ? undefined : '_blank'}
               rel="noopener noreferrer"
               onClick={isWeb ? (e) => { e.preventDefault(); openInBrowser(href!); } : undefined}
-              className="underline transition-colors cursor-pointer"
-              style={{ color: colors.cyan }}
-              onMouseEnter={e => (e.currentTarget.style.opacity = '0.8')}
-              onMouseLeave={e => (e.currentTarget.style.opacity = '1')}
+              className="underline transition-colors cursor-pointer hover:opacity-80"
+              style={{ color: colors.accentText }}
             >
               {children}
             </a>
@@ -55,7 +53,7 @@ export function MarkdownContent({ content }: { content: string }) {
         table({ children }) {
           return (
             <div className="overflow-x-auto my-2">
-              <table className="min-w-full text-[11px]" style={{ border: `1px solid ${colors.border}` }}>{children}</table>
+              <table className="min-w-full text-pa-micro" style={{ border: `1px solid ${colors.border}` }}>{children}</table>
             </div>
           );
         },
@@ -82,7 +80,7 @@ export function MarkdownContent({ content }: { content: string }) {
           return (
             <blockquote
               className="pl-3 my-2 italic"
-              style={{ borderLeft: `2px solid ${colors.cyan}66`, color: colors.textMuted }}
+              style={{ borderLeft: `2px solid ${alpha(colors.cyan, 0.4)}`, color: colors.textMuted }}
             >
               {children}
             </blockquote>

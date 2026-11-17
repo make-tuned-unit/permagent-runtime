@@ -6,8 +6,10 @@
   color-scheme: dark;
 }
 
-/* Spring easings — see SPRING_LINEAR in styles/tokens.ts for the physics that
-   produced these three strings and the durations they must be paired with.
+/* Spring easings — see SPRING_LINEAR in styles/tokens.ts: SwiftUI's own
+   .smooth/.snappy/.bouncy presets, sampled (Liquid Glass spec §4.2). Each is
+   only correct at its settle time, `--pa-dur-smooth/-snappy/-bouncy` (written
+   by tokens.ts); buttonMotion.test.ts fails any rule that pairs them wrong.
 
    Two rungs on purpose. The bare :root values are beziers, so a WKWebView
    without linear() (Safari < 17.2; our minimumSystemVersion is macOS 11) falls
@@ -25,9 +27,9 @@
 
 @supports (transition-timing-function: linear(0, 1)) {
   :root {
-    --pa-ease-smooth: linear(0, 0.0493, 0.1576, 0.2855, 0.4117, 0.526, 0.6243, 0.7061, 0.7724, 0.8253, 0.8668, 0.8991, 0.9239, 0.9429, 0.9574, 0.9683, 0.9764, 0.9826, 0.9871, 0.9905, 0.993, 0.9949, 0.9963, 0.9973, 1);
-    --pa-ease-snappy: linear(0, 0.0466, 0.1541, 0.2869, 0.4226, 0.5485, 0.658, 0.749, 0.8218, 0.8781, 0.9203, 0.9509, 0.9724, 0.9869, 0.9962, 1.0018, 1.0048, 1.0061, 1.0063, 1.0059, 1.0051, 1.0043, 1.0034, 1.0027, 1);
-    --pa-ease-bouncy: linear(0, 0.0607, 0.2009, 0.3722, 0.5425, 0.6933, 0.8159, 0.9083, 0.9726, 1.0134, 1.0358, 1.045, 1.0453, 1.0405, 1.0331, 1.0251, 1.0176, 1.0113, 1.0063, 1.0027, 1.0003, 0.9988, 0.9981, 0.9979, 1);
+    --pa-ease-smooth: linear(0, 0.097, 0.282, 0.466, 0.619, 0.736, 0.821, 0.881, 0.921, 0.949, 0.967, 0.979, 0.986, 0.991, 0.995, 0.997, 1);
+    --pa-ease-snappy: linear(0, 0.13, 0.37, 0.595, 0.766, 0.879, 0.946, 0.982, 0.999, 1.005, 1.006, 1.005, 1.004, 1.002, 1.001, 1.001, 1);
+    --pa-ease-bouncy: linear(0, 0.168, 0.475, 0.745, 0.922, 1.013, 1.044, 1.043, 1.03, 1.016, 1.006, 1.001, 0.998, 0.998, 0.998, 0.999, 1);
   }
 }
 
@@ -39,7 +41,7 @@ body,
 
 body {
   margin: 0;
-  font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: var(--pa-font-body, system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif);
   background: rgb(var(--tw-dark-bg, 11 18 32));
 }
 
@@ -64,7 +66,7 @@ html.native-vibrancy #root {
 
 ::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb, #1E2433);
-  border-radius: 3px;
+  border-radius: var(--pa-radius-pill, 999px);
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -91,20 +93,19 @@ html.native-vibrancy #root {
   animation: statusPulse 2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
-/* Data grid lines */
-.grid-line {
-  background-image: linear-gradient(rgba(30, 41, 59, 0.5) 1px, transparent 1px);
-  background-size: 100% 2rem;
-}
-
-/* Mobile touch targets */
-@media (max-width: 768px) {
+/* Mobile touch targets — touch screens only (R1-L4). Width alone also matched
+   the 480px detached chat window on a Mac and forced 14px text and 44px
+   controls there. */
+@media (max-width: 768px) and (pointer: coarse) {
   .text-xs,
   .text-sm,
   .text-\[10px\],
   .text-\[11px\],
   .text-\[12px\],
-  .text-\[13px\] {
+  .text-\[13px\],
+  .text-pa-micro,
+  .text-pa-caption,
+  .text-pa-small {
     font-size: 14px !important;
     line-height: 1.4;
   }
@@ -115,273 +116,12 @@ html.native-vibrancy #root {
   }
 }
 
-@keyframes slideIn {
-  0% {
-    transform: translateX(100%);
-    opacity: 0.6;
-  }
-  60% {
-    transform: translateX(-2%);
-    opacity: 1;
-  }
-  100% {
-    transform: translateX(0);
-    opacity: 1;
-  }
-}
-
-.animate-slide-in {
-  animation: slideIn 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-
-/* Station glow pulse for active stations */
-@keyframes stationGlowPulse {
-  0%, 100% { opacity: 0.6; }
-  50% { opacity: 0; }
-}
-
-.station-pulse-border {
-  animation: stationGlowPulse 3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
-/* Asymmetric glow: 0.6s fade-out by default, 0.3s fade-in when active */
-.station-glow-transition {
-  transition: box-shadow 0.6s cubic-bezier(0.4, 0, 0.2, 1),
-              border-color 0.6s cubic-bezier(0.4, 0, 0.2, 1),
-              background-color 0.6s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.station-glow-active {
-  transition: box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1),
-              border-color 0.3s cubic-bezier(0.4, 0, 0.2, 1),
-              background-color 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-/* Event strip badge slide-in from right */
-@keyframes eventBadgeSlideIn {
-  from {
-    transform: translateX(12px);
-    opacity: 0;
-  }
-  to {
-    transform: translateX(0);
-    opacity: 1;
-  }
-}
-
-.event-badge-enter {
-  animation: eventBadgeSlideIn 0.2s cubic-bezier(0.4, 0, 0.2, 1) both;
-}
-
-/* View crossfade */
-@keyframes viewCrossfade {
-  from { opacity: 0; }
-  to   { opacity: 1; }
-}
-
-.view-crossfade {
-  animation: viewCrossfade 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-/* ── Station prop animations (active only) ── */
-
-/* Mission Control: pulsing concentric circles */
-@keyframes propConcentricPulse {
-  0%   { transform: scale(0.6); opacity: 0.5; }
-  50%  { transform: scale(1);   opacity: 0.25; }
-  100% { transform: scale(0.6); opacity: 0.5; }
-}
-.prop-concentric-ring {
-  animation: propConcentricPulse 3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-.prop-concentric-ring:nth-child(2) { animation-delay: -1s; }
-.prop-concentric-ring:nth-child(3) { animation-delay: -2s; }
-
-/* Research Bay: magnifying glass glow */
-@keyframes propMagGlow {
-  0%, 100% { filter: drop-shadow(0 0 2px currentColor); opacity: 0.35; }
-  50%      { filter: drop-shadow(0 0 8px currentColor); opacity: 0.6; }
-}
-.prop-mag-glow {
-  animation: propMagGlow 2.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
-/* Build Bench: blinking cursor */
-@keyframes propCursorBlink {
-  0%, 100% { opacity: 1; }
-  50%      { opacity: 0; }
-}
-.prop-cursor-blink {
-  animation: propCursorBlink 1s steps(1) infinite;
-}
-
-/* QA Chamber: progress ring fill */
-@keyframes propRingFill {
-  0%   { stroke-dashoffset: 88; }
-  80%  { stroke-dashoffset: 0; }
-  100% { stroke-dashoffset: 0; }
-}
-@keyframes propRingReset {
-  0%   { opacity: 0.6; }
-  100% { opacity: 0.6; }
-}
-.prop-ring-fill {
-  animation: propRingFill 3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
-/* Memory Vault: pulse from center */
-@keyframes propVaultPulse {
-  0%   { transform: scale(0.4); opacity: 0.5; }
-  100% { transform: scale(1.8); opacity: 0; }
-}
-.prop-vault-pulse {
-  animation: propVaultPulse 2.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
-/* Comms Desk: envelope slide */
-@keyframes propEnvelopeSlide {
-  0%   { transform: translateX(-12px); opacity: 0; }
-  20%  { transform: translateX(0);     opacity: 0.5; }
-  80%  { transform: translateX(0);     opacity: 0.5; }
-  100% { transform: translateX(12px);  opacity: 0; }
-}
-.prop-envelope-slide {
-  animation: propEnvelopeSlide 3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
-/* Budget Console: bar height adjust */
-@keyframes propBar1 {
-  0%, 100% { height: 8px; }
-  50%      { height: 16px; }
-}
-@keyframes propBar2 {
-  0%, 100% { height: 14px; }
-  50%      { height: 6px; }
-}
-@keyframes propBar3 {
-  0%, 100% { height: 10px; }
-  50%      { height: 18px; }
-}
-@keyframes propBar4 {
-  0%, 100% { height: 18px; }
-  50%      { height: 10px; }
-}
-.prop-bar-1 { animation: propBar1 2.5s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
-.prop-bar-2 { animation: propBar2 2.5s cubic-bezier(0.4, 0, 0.2, 1) infinite 0.3s; }
-.prop-bar-3 { animation: propBar3 2.5s cubic-bezier(0.4, 0, 0.2, 1) infinite 0.6s; }
-.prop-bar-4 { animation: propBar4 2.5s cubic-bezier(0.4, 0, 0.2, 1) infinite 0.9s; }
-
-/* Approval Gate: lock unlocking */
-@keyframes propLockUnlock {
-  0%, 70% { transform: translateY(0); }
-  85%     { transform: translateY(-3px); }
-  100%    { transform: translateY(0); }
-}
-.prop-lock-shackle {
-  animation: propLockUnlock 2.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
-/* Idle Lounge: breathing scale */
-@keyframes propIdleBreathe {
-  0%, 100% { transform: scale(1); }
-  50%      { transform: scale(1.08); }
-}
-.prop-idle-breathe {
-  animation: propIdleBreathe 4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
-/* ── Event-driven visual effects ── */
-
-/* task_completed: subtle green flash on station (1.5s) */
-@keyframes eventGreenFlash {
-  0%   { box-shadow: inset 0 0 30px rgba(34, 197, 94, 0.5), 0 0 20px rgba(34, 197, 94, 0.3); }
-  100% { box-shadow: inset 0 0 0 transparent, 0 0 0 transparent; }
-}
-.event-task-completed {
-  animation: eventGreenFlash 1.5s cubic-bezier(0.4, 0, 0.2, 1) forwards;
-}
-
-/* task_failed: red flash on station (2s) */
-@keyframes eventRedFlash {
-  0%   { box-shadow: inset 0 0 30px rgba(239, 68, 68, 0.5), 0 0 20px rgba(239, 68, 68, 0.3); }
-  100% { box-shadow: inset 0 0 0 transparent, 0 0 0 transparent; }
-}
-.event-task-failed {
-  animation: eventRedFlash 2s cubic-bezier(0.4, 0, 0.2, 1) forwards;
-}
-
-/* approval_required: glows brighter, persists until resolved */
-@keyframes eventApprovalGlow {
-  0%, 100% { box-shadow: 0 0 20px rgba(251, 191, 36, 0.4), inset 0 0 15px rgba(251, 191, 36, 0.15); }
-  50%      { box-shadow: 0 0 30px rgba(251, 191, 36, 0.6), inset 0 0 20px rgba(251, 191, 36, 0.25); }
-}
-.event-approval-required {
-  animation: eventApprovalGlow 2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
-/* approval_granted: green pulse (1s) */
-@keyframes eventApprovalGranted {
-  0%   { box-shadow: 0 0 25px rgba(34, 197, 94, 0.6), inset 0 0 15px rgba(34, 197, 94, 0.2); }
-  100% { box-shadow: 0 0 0 transparent, inset 0 0 0 transparent; }
-}
-.event-approval-granted {
-  animation: eventApprovalGranted 1s cubic-bezier(0.4, 0, 0.2, 1) forwards;
-}
-
-/* model_switched: amber pulse on budget_console (1s) */
-@keyframes eventModelSwitched {
-  0%   { box-shadow: 0 0 20px rgba(245, 158, 11, 0.5), inset 0 0 15px rgba(245, 158, 11, 0.2); }
-  100% { box-shadow: 0 0 0 transparent, inset 0 0 0 transparent; }
-}
-.event-model-switched {
-  animation: eventModelSwitched 1s cubic-bezier(0.4, 0, 0.2, 1) forwards;
-}
-
-/* receipt_logged: budget console tick-up flash (0.5s) */
-@keyframes eventReceiptTick {
-  0%   { box-shadow: inset 0 0 15px rgba(249, 115, 22, 0.35); }
-  100% { box-shadow: inset 0 0 0 transparent; }
-}
-.event-receipt-logged {
-  animation: eventReceiptTick 0.5s cubic-bezier(0.4, 0, 0.2, 1) forwards;
-}
-
-/* service_health_changed to down: red ring pulse on health dot */
-@keyframes eventHealthDown {
-  0%   { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
-  70%  { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
-}
-.event-health-down {
-  animation: eventHealthDown 1s cubic-bezier(0.4, 0, 0.2, 1) 3;
-  border-radius: 9999px;
-}
-
-/* Agent checkmark badge pop-in */
-@keyframes eventCheckmarkPop {
-  0%   { transform: scale(0); }
-  60%  { transform: scale(1.2); }
-  100% { transform: scale(1); }
-}
-.event-checkmark-badge {
-  animation: eventCheckmarkPop 0.3s cubic-bezier(0.4, 0, 0.2, 1) forwards;
-}
-
-/* Notification badge pulse (approval gate) */
-@keyframes eventNotifPulse {
-  0%, 100% { transform: scale(1); }
-  50%      { transform: scale(1.2); }
-}
-.event-notif-badge {
-  animation: eventNotifPulse 2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
-/* Model change badge */
-@keyframes eventModelBadgeFade {
-  0%   { opacity: 1; transform: translateY(0); }
-  80%  { opacity: 1; transform: translateY(0); }
-  100% { opacity: 0; transform: translateY(-4px); }
-}
+/* 2026-11-17 (Liquid Glass phase 2, step 0.2): ~265 lines of legacy keyframes
+   and classes were deleted here — slideIn/animate-slide-in, station-*,
+   event-badge-enter, view-crossfade, every prop-* station animation and every
+   event-* flash. None had a single class reference in src/ or index.html
+   (the audit's rg sweep; prefixes that still match are prose and
+   `data-event-key`). `status-pulse` above and `density-*` below are live. */
 
 /* ── UI Density ── */
 .density-comfortable { font-size: 14px; }
@@ -416,21 +156,97 @@ html.native-vibrancy #root {
    `true` but `getComputedStyle(el).outlineStyle` was `'none'` — the ring
    never painted anywhere in the app (#1178 flagged this on toast buttons,
    but it was global). Fix: wrap it in `rgb()`, the same pattern
-   tailwind.config.js already uses for this exact variable. */
+   tailwind.config.js already uses for this exact variable. (Superseded in
+   A8: the ring now reads `--pa-focus-ring`, a full colour, not a triplet.) */
 :focus-visible {
-  outline: 2px solid rgb(var(--tw-accent, 0 213 255));
-  outline-offset: 2px;
-  border-radius: 4px;
+  outline: var(--pa-focus-width, 3px) solid var(--pa-focus-ring, rgb(0 213 255 / 0.5));
+  outline-offset: var(--pa-focus-offset, 1px);
 }
 /* Buttons/links that opted out of the native outline still get the ring. */
 button:focus-visible,
 a:focus-visible,
 [role='button']:focus-visible,
+[role='tab']:focus-visible,
+[role='menuitem']:focus-visible,
+[role='option']:focus-visible,
+[role='switch']:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible {
-  outline: 2px solid rgb(var(--tw-accent, 0 213 255));
-  outline-offset: 2px;
+  outline: var(--pa-focus-width, 3px) solid var(--pa-focus-ring, rgb(0 213 255 / 0.5));
+  outline-offset: var(--pa-focus-offset, 1px);
+}
+/* Text entry shows the ring hard against its own edge (spec §6.7). */
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline-offset: 0;
+}
+/* L8 (review R1): the two-tone ring, ONLY where the ring alone can vanish —
+   a primary (accent-filled) button, a selected row on the accent fill, the
+   segments beside the raised thumb, and anything focused on a popover's
+   glass. The ring is unchanged; a 1px hairline in --pa-focus-halo (the
+   theme's opposite extreme, tokens.ts `focusHalo`) fills the 1px gap between
+   it and the control, so one of the two tones always clears 3:1
+   (semanticContrast.test.ts). Applied, never animated: the controls that
+   transition box-shadow take a 0s box-shadow duration just below. Menu rows
+   are excluded — their highlight IS the focus indicator — and so are fields,
+   whose ring sits hard on their edge. Everywhere else the ring stays single. */
+.pa-btn--primary:focus-visible,
+[data-segmented] [role='tab']:focus-visible,
+[data-segmented] [role='radio']:focus-visible,
+[data-popover] :focus-visible:not([role='menuitem']):not(.pa-menuitem):not(.pa-field):not(.pa-field__input):not(.pa-row[data-selected='true']) {
+  box-shadow: 0 0 0 var(--pa-focus-offset, 1px) var(--pa-focus-halo, transparent);
+}
+/* R2-M3: a popover's panel is a tabIndex −1 focus SINK — it holds focus only
+   while nothing inside is a safe first stop (a menu whose items are all
+   destructive, until ↓ reaches one; the event popover, whose first control is
+   Close). Its ring would outline the whole glass panel; the panel's content
+   and its arrow keys are the indicator, and the next stop rings as usual. */
+[data-popover]:focus-visible { outline-color: transparent; }
+/* R3: the two-tone ring drawn INSIDE a control whose ring would otherwise be
+   clipped — a button filling an overflow:hidden glass pill (World's "Return
+   to the rotunda"), a handle flush against the window's edge (the forum's
+   rail handle). The 3px ring sits within the box (offset = −its width) and
+   the halo hairline just inside it, so one of the two tones clears 3:1 on the
+   glass under it (the ring alone is 2.95:1 on the forum's dark glass over
+   white content — semanticContrast.test.ts). */
+.pa-ring-inset:focus-visible {
+  outline-offset: calc(-1 * var(--pa-focus-width, 3px));
+  box-shadow: inset 0 0 0 calc(var(--pa-focus-width, 3px) + 1px) var(--pa-focus-halo, transparent);
+}
+/* A selected row draws its ring inside (offset −2px), over the accent fill:
+   the hairline goes just inside the ring. */
+.pa-row[data-selected='true']:focus-visible {
+  box-shadow: inset 0 0 0 calc(2px + var(--pa-focus-offset, 1px)) var(--pa-focus-halo, transparent);
+}
+[data-segmented] .pa-btn,
+[data-popover] .pa-btn,
+.pa-btn.pa-btn--primary {
+  /* Same list as .pa-btn (background, border, colour, box-shadow, opacity,
+     transform), box-shadow at 0s: the halo appears and goes with the ring. */
+  transition-duration: var(--pa-dur-fast, 120ms), var(--pa-dur-fast, 120ms), var(--pa-dur-fast, 120ms), 0s, var(--pa-dur-fast, 120ms), var(--pa-dur-snappy, 462ms);
+}
+/* A8 (Liquid Glass spec §6.2, §2.6): one ring for everything — 3px, offset
+   1px, in `colors.focusRing` (the accent at 50% on the dark themes, the
+   accent-text colour at 80% on silver; both clear 3:1 against the page,
+   WCAG 1.4.11). Was 2px/offset 2 in the raw accent, which on silver was
+   #00BFEF at 2.1:1. The old `border-radius: 4px` on :focus-visible is gone:
+   it squared off every focused rounded control, and WebKit's outline follows
+   border-radius by itself. Increase Contrast: solid, see A9 below.
+
+   An INLINE `outline: 'none'` still beats all of this — inline style
+   outranks any selector. The primitives no longer write one; the remaining
+   sites are listed for the surface passes (bypassBudget `inlineOutlineNone`). */
+
+/* Increase Contrast (A9; spec §1.1 "a contrasting border", §6.5). The
+   colours themselves already arrive in their high-contrast form from
+   tokens.ts (solid focus ring, stronger hairlines and secondary text); this
+   adds the border every non-prominent control is owed. Keyed on the
+   attribute tokens.ts mirrors from `prefers-contrast: more` and the native
+   setting, so both sources reach it. */
+:root[data-increase-contrast='true'] .pa-btn:not(.pa-btn--primary):not(:disabled) {
+  border-color: currentColor;
 }
 
 /* Honor the OS reduced-motion preference app-wide. The in-app `reduceMotion`
@@ -463,6 +279,32 @@ select:focus-visible {
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;
   scroll-behavior: auto !important;
+}
+/* Spec §4.4: under Reduce Motion "the press scale is removed (keep the colour
+   change)". The collapse above only made it instant; this takes it away. */
+@media (prefers-reduced-motion: reduce) {
+  .pa-btn:active,
+  button:active,
+  [role='button']:active,
+  [role='tab']:active,
+  [role='menuitem']:active,
+  [role='option']:active,
+  summary:active,
+  a[href]:active,
+  .pa-pressable:active {
+    transform: none !important;
+  }
+}
+:root[data-reduce-motion='true'] .pa-btn:active,
+:root[data-reduce-motion='true'] button:active,
+:root[data-reduce-motion='true'] [role='button']:active,
+:root[data-reduce-motion='true'] [role='tab']:active,
+:root[data-reduce-motion='true'] [role='menuitem']:active,
+:root[data-reduce-motion='true'] [role='option']:active,
+:root[data-reduce-motion='true'] summary:active,
+:root[data-reduce-motion='true'] a[href]:active,
+:root[data-reduce-motion='true'] .pa-pressable:active {
+  transform: none !important;
 }
 
 /* Spinner utility — used for in-progress affordances (e.g. dictation
@@ -511,8 +353,8 @@ select:focus-visible {
   justify-content: center;
   gap: 5px;
   font-family: inherit;
-  font-size: 11px;
-  line-height: 14px;
+  font-size: var(--pa-text-micro, 11px);
+  line-height: var(--pa-leading-micro, 14px);
   font-weight: var(--pa-btn-weight, 500);
   padding: var(--pa-btn-pad, 6px 10px);
   border-radius: var(--pa-btn-radius, 6px);
@@ -521,17 +363,18 @@ select:focus-visible {
   border: 1px solid var(--pa-btn-border, transparent);
   cursor: pointer;
   box-shadow: 0 0 0 0 transparent;
+  /* Hover is 120ms ease-out (spec §4.2); `filter` is applied, never
+     animated (spec §4.3: composited properties only). */
   transition:
-    background-color 160ms var(--pa-ease-smooth),
-    border-color 160ms var(--pa-ease-smooth),
-    color 160ms var(--pa-ease-smooth),
-    box-shadow 160ms var(--pa-ease-smooth),
-    opacity 160ms var(--pa-ease-smooth),
-    filter 160ms var(--pa-ease-smooth),
+    background-color var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+    border-color var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+    color var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+    box-shadow var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+    opacity var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
     /* Governs the RELEASE (the spring back to rest). The press-IN overrides
-       this to 60ms on `:active` below, so going down is near-instant and
-       coming back up is the felt spring — see R8. */
-    transform 220ms var(--pa-ease-snappy);
+       this to --pa-dur-press on `:active` below, so going down is near-
+       instant and coming back up is the felt spring — see R8. */
+    transform var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy);
 }
 /* Text color is part of hover, not just fill: the commonest resting pattern in
    this app is a muted icon that comes up to full on hover, and expressing that
@@ -556,10 +399,11 @@ select:focus-visible {
   transform: scale(0.96);
   filter: brightness(0.96);
   background: var(--pa-btn-bg-active, var(--pa-btn-bg-hover, var(--pa-btn-bg, transparent)));
-  /* Fast in. The base rule's `transform 220ms var(--pa-ease-snappy)` still
-     governs the RELEASE, because removing `:active` reverts to it — only the
-     press-in itself needs to be quicker than a spring can read. */
-  transition-duration: 60ms;
+  /* Fast in. The base rule's snappy spring still governs the RELEASE,
+     because removing `:active` reverts to it — only the press-in itself
+     needs to be quicker than a spring can read (spec §4.2: 60ms). */
+  transition-duration: var(--pa-dur-press, 60ms);
+  transition-timing-function: var(--pa-ease-press, cubic-bezier(0.3, 0, 0.5, 1));
 }
 .pa-btn--primary:active:not(:disabled) {
   filter: brightness(0.9);
@@ -590,7 +434,7 @@ select:focus-visible {
 .pa-btn[data-state='failure'] {
   border-color: var(--pa-btn-danger, #ffb4a2);
   color: var(--pa-btn-danger, #ffb4a2);
-  animation: pa-btn-shake 320ms var(--pa-ease-snappy);
+  animation: pa-btn-shake var(--pa-dur-slow, 320ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
 }
 @keyframes pa-btn-shake {
   0%, 100% { transform: translateX(0); }
@@ -629,6 +473,88 @@ select:focus-visible {
   font-weight: 700;
 }
 
+/* ── Field primitive (components/common/Field.tsx, step B4) ────────────────
+   Text, search, multi-line and select fields share one recipe (Liquid Glass
+   spec §6.7): field height from the control metrics, the field corner
+   (--pa-shape-field, 6), a 0.5px rim instead of a 1px border, and every
+   state in CSS — hover, focus, invalid, disabled — where the nine hand-
+   rolled recipes it replaces used JS focus handlers and inline
+   `outline: 'none'`. Colours arrive per instance as custom properties
+   (like .pa-btn) so the theme and Increase Contrast reach them. Focus is
+   the global ring (input:focus-visible, offset 0); a field with a prefix or
+   suffix draws it on the group via :focus-within. */
+.pa-field,
+.pa-field--group {
+  box-sizing: border-box;
+  height: var(--pa-field-h, 24px);
+  border: 0;
+  border-radius: var(--pa-shape-field, 6px);
+  background: var(--pa-field-bg, transparent);
+  color: var(--pa-field-fg, inherit);
+  font-family: inherit;
+  font-size: var(--pa-field-font, var(--pa-text-small, 13px));
+  line-height: var(--pa-leading-small, 16px);
+  box-shadow: inset 0 0 0 0.5px var(--pa-field-rim, currentColor), inset 0 0.5px 1px rgba(0, 0, 0, 0.05);
+  transition: box-shadow var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.pa-field { padding: 0 var(--pa-space-md, 8px); min-width: 0; }
+textarea.pa-field { height: auto; min-height: var(--pa-field-h, 24px); padding: var(--pa-space-sm, 6px) var(--pa-space-md, 8px); resize: vertical; }
+.pa-field::placeholder { color: var(--pa-field-placeholder, inherit); opacity: 1; }
+.pa-field:hover:not(:disabled):not(:focus):not([aria-invalid='true']),
+.pa-field--group:hover:not([data-disabled='true']):not(:focus-within):not([data-invalid='true']) {
+  box-shadow: inset 0 0 0 1px var(--pa-field-rim-hover, currentColor), inset 0 0.5px 1px rgba(0, 0, 0, 0.05);
+}
+.pa-field[aria-invalid='true'],
+.pa-field--group[data-invalid='true'] {
+  box-shadow: inset 0 0 0 1px var(--pa-field-invalid, currentColor);
+}
+.pa-field:disabled,
+.pa-field--group[data-disabled='true'] { opacity: 0.45; cursor: not-allowed; }
+/* Increase Contrast: the spec's strong field rim (§6.1: .55 light / .60 dark),
+   unless the field is in its error state. */
+:root[data-increase-contrast='true'] .pa-field:not([aria-invalid='true']),
+:root[data-increase-contrast='true'] .pa-field--group:not([data-invalid='true']) {
+  box-shadow: inset 0 0 0 1px var(--pa-field-rim-ic, currentColor);
+}
+.pa-field--group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pa-space-sm, 6px);
+  padding: 0 var(--pa-space-md, 8px);
+  min-width: 0;
+}
+.pa-field--group:focus-within {
+  outline: var(--pa-focus-width, 3px) solid var(--pa-focus-ring, rgb(0 213 255 / 0.5));
+  outline-offset: 0;
+}
+/* R2-L: the group rings only while its TEXT has focus. When focus is on a
+   control inside it (a composer's Send / Cancel), that control draws its own
+   ring, so the two never draw at once. Where :has() is unknown (WebKit
+   before 15.4) this whole rule drops and the group keeps the ring above. */
+.pa-field--group:focus-within:not(:has(.pa-field__input:focus-visible)) { outline-color: transparent; }
+.pa-field--group > .pa-field__input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+/* The group draws the ring; the bare input inside it must not draw a second. */
+.pa-field--group > .pa-field__input:focus-visible { outline-color: transparent; }
+.pa-field--group > .pa-field__input::placeholder { color: var(--pa-field-placeholder, inherit); opacity: 1; }
+.pa-field__affix { display: inline-flex; align-items: center; flex: none; color: var(--pa-field-placeholder, inherit); }
+/* FieldGroup (C2): the multi-line group — a composer's textarea plus its
+   buttons. It grows with the text instead of holding the field height; the
+   textarea inside never resizes by hand and keeps any inline (auto-grow)
+   height. Focus: the group's :focus-within ring above. */
+.pa-field--multiline { display: flex; height: auto; min-height: var(--pa-field-h, 24px); align-items: flex-end; }
+.pa-field--group > textarea.pa-field__input { height: auto; resize: none; }
+.pa-field--select { appearance: none; -webkit-appearance: none; padding-right: calc(var(--pa-space-md, 8px) + 16px); cursor: pointer; }
+.pa-field__chevron { position: absolute; right: var(--pa-space-sm, 6px); top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--pa-field-placeholder, inherit); display: inline-flex; }
+
 /* ── Global press feedback (R8) ───────────────────────────────────────────
    Every native interactive role gets the same felt press as `.pa-btn`, even
    when it never runs through the `Button` component — a native `<a href>` or
@@ -647,7 +573,7 @@ button,
 summary,
 a[href],
 .pa-pressable {
-  transition: transform 220ms var(--pa-ease-snappy), filter 160ms var(--pa-ease-smooth);
+  transition: transform var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy);
 }
 button:active:not(:disabled),
 [role='button']:active,
@@ -658,7 +584,8 @@ summary:active,
 a[href]:active,
 .pa-pressable:active {
   transform: scale(0.97);
-  transition-duration: 60ms;
+  transition-duration: var(--pa-dur-press, 60ms);
+  transition-timing-function: var(--pa-ease-press, cubic-bezier(0.3, 0, 0.5, 1));
 }
 /* Row/card affordance (D13: no shadow-elevation, anti-slop #8: no glow as
    depth) — a luminance lift on hover, a filter dip on press. `filter` never
@@ -673,8 +600,158 @@ a[href]:active,
   filter: brightness(0.94);
 }
 .pa-pressable:focus-visible {
-  outline: 2px solid rgb(var(--tw-accent, 0 213 255));
-  outline-offset: 2px;
+  outline: var(--pa-focus-width, 3px) solid var(--pa-focus-ring, rgb(0 213 255 / 0.5));
+  outline-offset: var(--pa-focus-offset, 1px);
+}
+
+/* ── List rows (components/common/ListRow.tsx, step B6) ────────────────────
+   Hover is INSTANT — "frequent interactions such as row hover … are
+   instant, not animated" (spec §4.2/§7) — so `.pa-row` sets no transition.
+   The hover/press fills are layered as a background-image over the row's own
+   background-color, so an inset row keeps its fill and darkens on top of it.
+   A full-width row never scales on press: the fill is the feedback. Focus is
+   the global ring, drawn inside the row. */
+.pa-row {
+  background-color: var(--pa-row-bg, transparent);
+  border-radius: var(--pa-row-radius, 6px);
+  transition: none;
+  cursor: default;
+}
+.pa-row[data-interactive='true'] { cursor: pointer; }
+.pa-row[data-interactive='true']:hover:not(:disabled):not([aria-disabled='true']) {
+  background-image: linear-gradient(var(--pa-row-hover), var(--pa-row-hover));
+  filter: none;
+}
+.pa-row[data-interactive='true']:active:not(:disabled):not([aria-disabled='true']) {
+  background-image: linear-gradient(var(--pa-row-active), var(--pa-row-active));
+  transform: none;
+  filter: none;
+}
+.pa-row[data-selected='true'] { background-color: var(--pa-row-selected, transparent); }
+.pa-row:focus-visible { outline-offset: -2px; }
+/* L2: the body button of a row whose controls sit beside it. */
+.pa-row__hit {
+  display: block; width: 100%; padding: 0; border: 0; background: transparent;
+  color: inherit; font: inherit; text-align: left; cursor: inherit;
+}
+.pa-row__hit:active { transform: none; }
+.pa-row:disabled,
+.pa-row[aria-disabled='true'] { opacity: 0.45; cursor: not-allowed; }
+
+/* R2-L: a full-width row that is a Button takes the row's feedback (its
+   fill), never the 3% press scale — a scaled row shifts against its
+   neighbours (spec §4.2: no press scale on a full-width row). */
+.pa-btn.pa-btn--row:active:not(:disabled) { transform: none; }
+
+/* C7: a panel separator (react-resizable-panels' <Separator>) lights its 1px
+   rule from the library's own state attribute — data-separator = hover |
+   focus | active (dragging) | inactive — instead of four JS mouse handlers
+   writing the rule's style. Keyboard focus lights it as hover does (the
+   global ring marks the separator itself); the colours arrive per instance
+   (--pa-sep-*), so the theme reaches them.
+   R3: the library reports 'focus' whenever the element holds DOM focus
+   (react-resizable-panels 4.10: `focused ? 'focus' : hover|inactive` unless
+   dragging) — and a mouse press focuses it (tabIndex 0), so after a drag the
+   rule stayed lit until focus went elsewhere. 'focus' lights it only for
+   keyboard focus (:focus-visible) or while the pointer is over it (where the
+   library would have said 'hover'). Separate rules: before WebKit 15.4 an
+   unknown :focus-visible drops the whole selector list. */
+.pa-separator > .pa-separator__rule { background-color: var(--pa-sep-rest, transparent); }
+.pa-separator[data-separator='hover'] > .pa-separator__rule,
+.pa-separator[data-separator='focus']:hover > .pa-separator__rule { background-color: var(--pa-sep-hover, currentColor); }
+.pa-separator[data-separator='focus']:focus-visible > .pa-separator__rule { background-color: var(--pa-sep-hover, currentColor); }
+.pa-separator[data-separator='active'] > .pa-separator__rule { background-color: var(--pa-sep-active, currentColor); }
+
+/* ── Hover groups (C2) ─────────────────────────────────────────────────────
+   An element that is NOT itself one control — a row whose title is a button
+   and which carries a dismiss, a drag handle that is a tab stop only for its
+   tooltip — but lights up as a unit and reveals its secondary controls.
+   These were JS hover flags: no keyboard path (a `visibility: hidden`
+   dismiss could not even be tabbed to) and no Reduce Motion path. Now the
+   group lights on :hover AND while keyboard focus is in it, instantly (spec
+   §4.2: row hover is 0ms), from --pa-hover-bg to --pa-hover-fill, and
+   `.pa-reveal` children fade in on the same condition — opacity, not
+   visibility, so they stay in the tab order and focusing one reveals it. */
+.pa-hover-group { background-color: var(--pa-hover-bg, transparent); }
+.pa-hover-group:hover,
+.pa-hover-group:focus-within { background-color: var(--pa-hover-fill, transparent); }
+.pa-reveal { opacity: 0; transition: opacity var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)); }
+.pa-hover-group:hover .pa-reveal,
+.pa-hover-group:focus-within .pa-reveal { opacity: 1; }
+.pa-hover-group:hover .pa-hover-underline { text-decoration: underline; }
+
+/* ── Menu items (components/common/Popover.tsx MenuItem, step B7) ─────────
+   The macOS highlight: hover and keyboard focus are the same instant accent
+   fill (spec §6.10, §4.2 "0ms (instant, as macOS menus do)"). The highlight
+   IS the focus indicator, so the global ring is made transparent here rather
+   than drawn twice; menu rows never scale on press. */
+.pa-menuitem {
+  color: var(--pa-menu-fg, inherit);
+  background: transparent;
+  transition: none;
+}
+.pa-menuitem:hover:not([aria-disabled='true']) {
+  background: var(--pa-menu-hl, transparent);
+  color: var(--pa-menu-hl-fg, inherit);
+}
+/* Separate rule on purpose: before WebKit 15.4 `:focus-visible` is unknown,
+   and an unknown selector drops the WHOLE list — hover included. */
+.pa-menuitem:focus-visible {
+  background: var(--pa-menu-hl, transparent);
+  color: var(--pa-menu-hl-fg, inherit);
+  outline-color: transparent;
+}
+.pa-menuitem:active { transform: none; }
+/* R3: a listbox option that is the CHOSEN value keeps its wash at rest and
+   on focus (the Wizard's Select), so the highlight cannot show focus there —
+   the chosen option had no focus indicator at all. It takes the ring instead,
+   drawn inside like a selected row's (offset −2px), with the halo hairline
+   just inside it so one of the two tones shows on the wash. */
+.pa-menuitem[aria-selected='true']:focus-visible {
+  outline-color: var(--pa-focus-ring, rgb(0 213 255 / 0.5));
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 calc(2px + var(--pa-focus-offset, 1px)) var(--pa-focus-halo, transparent);
+}
+.pa-menuitem[aria-disabled='true'] { opacity: 0.45; }
+
+/* ── Toggle (components/common/Toggle.tsx) ─────────────────────────────────
+   Colours as custom properties so hover can land over the track (inline
+   backgrounds beat :hover). The knob's travel is its inline transform; the
+   press adds the spec's lift with the independent `scale` property, which
+   composes with it — scale 1.15 while pressed (§4.2). WebKit 14.1+; on
+   11.0–11.2 there is simply no lift. Reduce Motion drops the lift. */
+.pa-toggle { background-color: var(--pa-toggle-bg, transparent); }
+.pa-toggle:hover:not(:disabled) {
+  background-image: linear-gradient(var(--pa-toggle-hover, transparent), var(--pa-toggle-hover, transparent));
+}
+.pa-toggle:active:not(:disabled) .pa-toggle__knob { scale: 1.15; }
+@media (prefers-reduced-motion: reduce) {
+  .pa-toggle:active:not(:disabled) .pa-toggle__knob { scale: none; }
+}
+:root[data-reduce-motion='true'] .pa-toggle:active:not(:disabled) .pa-toggle__knob { scale: none; }
+
+/* ── Sidebar rail rows (C1) ────────────────────────────────────────────────
+   The icon's hover nudge, moved out of a JS hover flag so keyboard focus gets
+   it too. Transform only, on the hover timing; Reduce Motion: none. */
+.pa-rail-glyph { transition: transform var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)); }
+.pa-rail-row:hover .pa-rail-glyph,
+.pa-rail-row:focus-visible .pa-rail-glyph { transform: scale(1.09); }
+@media (prefers-reduced-motion: reduce) {
+  .pa-rail-row:hover .pa-rail-glyph,
+  .pa-rail-row:focus-visible .pa-rail-glyph { transform: none; }
+}
+:root[data-reduce-motion='true'] .pa-rail-row:hover .pa-rail-glyph,
+:root[data-reduce-motion='true'] .pa-rail-row:focus-visible .pa-rail-glyph { transform: none; }
+/* A label that appears with its container (the rail opening): opacity only. */
+@keyframes pa-fade-in { from { opacity: 0; } to { opacity: 1; } }
+.pa-fade-in { animation: pa-fade-in var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both; }
+
+/* The modal exit snapshot (DetailModal, H3): nothing inside it may replay an
+   entrance animation or a transition while it fades out. */
+[data-pa-ghost],
+[data-pa-ghost] * {
+  animation: none !important;
+  transition: none !important;
 }
 
 /* ── Enter/exit (R8) ───────────────────────────────────────────────────────
@@ -689,7 +766,7 @@ a[href]:active,
   to   { opacity: 1; transform: translateY(0); }
 }
 .pa-enter {
-  animation: pa-enter 220ms var(--pa-ease-snappy) both;
+  animation: pa-enter var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy) both;
   animation-delay: var(--pa-enter-delay, 0ms);
 }
 
@@ -722,7 +799,16 @@ a[href]:active,
   to   { opacity: 1; transform: scale(1); }
 }
 .pa-modal-in {
-  animation: pa-modal-in 180ms var(--pa-ease-snappy) both;
+  animation: pa-modal-in var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth) both;
+}
+/* Exits (step A6/B8). Faster than the entrance and on an ease-in, the way
+   Apple's sheets and menus leave (spec §4.2: sheet out 200ms, menu 150ms). */
+@keyframes pa-modal-out {
+  from { opacity: 1; transform: scale(1); }
+  to   { opacity: 0; transform: scale(0.98); }
+}
+.pa-modal-out {
+  animation: pa-modal-out var(--pa-dur-base, 200ms) var(--pa-ease-in, cubic-bezier(0.4, 0, 1, 1)) both;
 }
 @keyframes pa-popover-in {
   from { opacity: 0; transform: scale(0.94); }
@@ -730,14 +816,29 @@ a[href]:active,
 }
 .pa-popover-in {
   transform-origin: var(--pa-pop-origin, top center);
-  animation: pa-popover-in 140ms var(--pa-ease-snappy) both;
+  animation: pa-popover-in var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy) both;
+}
+@keyframes pa-popover-out {
+  from { opacity: 1; transform: scale(1); }
+  to   { opacity: 0; transform: scale(0.98); }
+}
+.pa-popover-out {
+  transform-origin: var(--pa-pop-origin, top center);
+  animation: pa-popover-out var(--pa-dur-exit, 150ms) var(--pa-ease-in, cubic-bezier(0.4, 0, 1, 1)) both;
 }
 @keyframes pa-scrim-in {
   from { opacity: 0; }
   to   { opacity: 1; }
 }
 .pa-scrim-in {
-  animation: pa-scrim-in 160ms var(--pa-ease-smooth) both;
+  animation: pa-scrim-in var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth) both;
+}
+@keyframes pa-scrim-out {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+.pa-scrim-out {
+  animation: pa-scrim-out var(--pa-dur-base, 200ms) var(--pa-ease-in, cubic-bezier(0.4, 0, 1, 1)) both;
 }
 
 /* ── Agent-activity pulse (R8 item 7) ──────────────────────────────────────
@@ -749,23 +850,23 @@ a[href]:active,
   50% { opacity: 0.55; }
 }
 .pa-agent-pulse {
-  animation: pa-agent-pulse 1.8s var(--pa-ease-smooth) infinite;
+  animation: pa-agent-pulse 1.8s ease-in-out infinite;
 }
 
 /* Toast (components/common/Toast.tsx) enter/exit springs. */
 @keyframes pa-toast-in {
-  from { opacity: 0; transform: translateY(12px) scale(0.98); }
-  to   { opacity: 1; transform: translateY(0) scale(1); }
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
 @keyframes pa-toast-out {
-  from { opacity: 1; transform: translateY(0) scale(1); }
-  to   { opacity: 0; transform: translateY(6px) scale(0.98); }
+  from { opacity: 1; transform: translateY(0); }
+  to   { opacity: 0; transform: translateY(4px); }
 }
 .pa-toast-in {
-  animation: pa-toast-in 220ms var(--pa-ease-snappy) both;
+  animation: pa-toast-in var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy) both;
 }
 .pa-toast-out {
-  animation: pa-toast-out 140ms var(--pa-ease-smooth) both;
+  animation: pa-toast-out var(--pa-dur-exit, 150ms) var(--pa-ease-in, cubic-bezier(0.4, 0, 1, 1)) both;
 }
 
 /* ── Same-document View Transitions (R8 item 5) ────────────────────────────
@@ -785,8 +886,8 @@ a[href]:active,
 }
 ::view-transition-old(root),
 ::view-transition-new(root) {
-  animation-duration: 220ms;
-  animation-timing-function: var(--pa-ease-smooth);
+  animation-duration: var(--pa-dur-base, 200ms);
+  animation-timing-function: var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
 }
 ::view-transition-old(root) {
   animation-name: pa-vt-out;
@@ -803,14 +904,6 @@ a[href]:active,
   to   { opacity: 0; transform: translateX(calc(-1 * var(--pa-vt-slide))); }
 }
 
-/* Sidebar hover tooltip — a short rise-and-fade so the label reads as attached
-   to the row being pointed at rather than appearing from nowhere. Paired with
-   a portal (see SidebarTooltip.tsx): the rail clips its own overflow. */
-@keyframes sidebarTooltipIn {
-  from { opacity: 0; transform: translateY(-50%) translateX(-4px); }
-  to   { opacity: 1; transform: translateY(-50%) translateX(0); }
-}
-
 /* Isolate xterm from Tailwind preflight (`*, ::before, ::after { box-sizing:
    border-box }` and `html { line-height: 1.5 }`). xterm measures cells with
    content-box metrics; inherited 1.5× leading makes glyphs taller than the
@@ -819,3 +912,30 @@ a[href]:active,
 .pty-terminal .xterm * {
   box-sizing: content-box;
 }
+
+/* ── Inactive window (X3) ──────────────────────────────────────────────────
+   When the window is not key (`<html data-inactive="true">`, from
+   styles/windowFocus.ts), Mac selection turns grey and prominent controls
+   go neutral (spec §1.1 "Window focus", §6.8, §7): the accent is a signal
+   for the window you are working in. Text stays on its AA pair (`text` on
+   `selectionInactive`, gated in semanticContrast). Placed last so it wins
+   over the hover rules of the same weight. */
+:root[data-inactive='true'] .pa-row[data-selected='true'] {
+  background-color: var(--pa-selection-inactive, transparent);
+  --pa-row-selected-fg: var(--pa-selection-inactive-fg, inherit);
+  /* R2-M1: a row body that colours its own secondary text (Brain's memory
+     and entity rows read --pa-row-muted / --pa-row-dim) would sit below AA
+     on the grey; both take the on-grey secondary ink. */
+  --pa-row-muted: var(--pa-selection-inactive-muted, inherit);
+  --pa-row-dim: var(--pa-selection-inactive-muted, inherit);
+}
+/* R2-M1: disabled too — a disabled primary must never look more active than
+   an enabled one while the window is not key. */
+:root[data-inactive='true'] .pa-btn--primary {
+  background: var(--pa-selection-inactive, transparent);
+  color: var(--pa-selection-inactive-fg, inherit);
+  filter: none;
+}
+/* The rail's selection (cyanSoft wash, accent label, cyan marker) greys as
+   one: a luminance-preserving desaturation, so its contrast is unchanged. */
+:root[data-inactive='true'] .pa-rail-row[aria-current='page'] { filter: grayscale(1); }

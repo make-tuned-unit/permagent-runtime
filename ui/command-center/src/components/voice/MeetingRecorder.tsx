@@ -32,7 +32,7 @@ import { createPortal } from 'react-dom';
 import { useCommandCenter } from '../../lib/store';
 import { apiFetch } from '../../lib/api';
 import { toast } from '../../lib/notifications';
-import { duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { duration, ease, font, radius, space, textSize, alpha, shape, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import {
   useMeetingDictation, formatElapsed, describeSources, appAvailability, unavailableAppMessage,
@@ -41,10 +41,13 @@ import {
 import type { SystemAudioApp } from '../../lib/systemAudio';
 import { FiChevronDown, FiMic } from 'react-icons/fi';
 import { Button } from '../common/Button';
+import { IconButton } from '../common/IconButton';
+import { Select, TextArea, TextField } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 import { useGlass } from '../common/Glass';
 import type { Project } from '../projects/types';
 
+import { isPopoverOpen } from '../common/Popover';
 /** Above this many projects the picker gets a filter field — scrolling a long
  *  list to start a recording is friction at exactly the wrong moment. */
 const FILTER_THRESHOLD = 6;
@@ -297,7 +300,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   useEffect(() => {
     if (!pickerOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.stopPropagation(); setPickerOpen(false); setFilter(''); }
+      if (e.key === 'Escape' && !isPopoverOpen()) { e.stopPropagation(); setPickerOpen(false); setFilter(''); }
       // Native controls own Enter. In particular Cancel/Retry must never
       // have their activation intercepted into acquiring microphone access.
       const shortcutTarget = e.target === filterRef.current || e.target === dialogRef.current;
@@ -367,22 +370,21 @@ export function MeetingRecorder({ open }: { open: boolean }) {
    *  an inline style cannot express hover or press. Same three faces, now fed
    *  to `.pa-btn` as custom properties so the states come with them. */
   const btnVars = (kind: 'primary' | 'quiet' | 'danger'): CSSProperties => {
-    const fill = kind === 'primary' ? colors.cyanSoft : kind === 'danger' ? colors.danger + '24' : 'transparent';
+    const fill = kind === 'primary' ? colors.cyanSoft : kind === 'danger' ? alpha(colors.danger, 0.141) : 'transparent';
     const line = kind === 'primary' ? colors.borderHi : kind === 'danger' ? colors.danger : colors.border;
     const ink = kind === 'primary' ? colors.cyan : kind === 'danger' ? colors.danger : colors.textMuted;
     return {
       '--pa-btn-bg': fill,
       '--pa-btn-fg': ink,
       '--pa-btn-border': line,
-      '--pa-btn-bg-hover': kind === 'quiet' ? colors.surfaceHi : kind === 'danger' ? colors.danger + '38' : fill,
+      '--pa-btn-bg-hover': kind === 'quiet' ? colors.surfaceHi : kind === 'danger' ? alpha(colors.danger, 0.22) : fill,
       '--pa-btn-border-hover': kind === 'quiet' ? colors.borderHi : kind === 'primary' ? colors.cyan : line,
       '--pa-btn-fg-hover': kind === 'quiet' ? colors.text : ink,
       '--pa-btn-bg-active': fill,
-      '--pa-btn-pad': `${space.sm}px ${space.xl}px`,
-      '--pa-btn-radius': `${radius.sm}px`,
+      // C8: colours only — the box (24px, 13px label; was a 6px-pad box with
+      // an 11px label) is the caller's size="medium".
       '--pa-btn-weight': kind === 'primary' ? 600 : 400,
       fontFamily: font.body,
-      fontSize: textSize.micro,
     } as CSSProperties;
   };
 
@@ -405,7 +407,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   const cardStyle = (accent: string, floating: boolean) => ({
     ...(floating
       ? {
-          position: 'fixed' as const, right: space.xxl, bottom: space.xxl, zIndex: 999,
+          position: 'fixed' as const, right: space.xxl, bottom: space.xxl, zIndex: z.recorder,
           ...floatingGlass,
         }
       : { background: colors.surface }),
@@ -440,18 +442,17 @@ export function MeetingRecorder({ open }: { open: boolean }) {
           onClick={onButton}
           aria-label="Record meeting"
           style={{
-            '--pa-btn-bg': state === 'recording' ? colors.danger + '24' : active ? colors.cyanSoft : 'transparent',
-            '--pa-btn-fg': state === 'recording' ? colors.danger : active ? colors.cyan : colors.textMuted,
+            '--pa-btn-bg': state === 'recording' ? alpha(colors.danger, 0.141) : active ? colors.cyanSoft : 'transparent',
+            '--pa-btn-fg': state === 'recording' ? colors.danger : active ? colors.accentText : colors.textMuted,
             '--pa-btn-border': state === 'recording' ? colors.danger : active ? colors.borderHi : 'transparent',
-            '--pa-btn-bg-hover': state === 'recording' ? colors.danger + '24' : active ? colors.cyanSoft : colors.borderHi,
+            '--pa-btn-bg-hover': state === 'recording' ? alpha(colors.danger, 0.141) : active ? colors.cyanSoft : colors.borderHi,
             '--pa-btn-border-hover': state === 'recording' ? colors.danger : active ? colors.borderHi : 'transparent',
-            '--pa-btn-fg-hover': state === 'recording' ? colors.danger : colors.cyan,
-            '--pa-btn-bg-active': state === 'recording' ? colors.danger + '24' : active ? colors.cyanSoft : colors.borderHi,
+            '--pa-btn-fg-hover': state === 'recording' ? colors.danger : colors.accentText,
+            '--pa-btn-bg-active': state === 'recording' ? alpha(colors.danger, 0.141) : active ? colors.cyanSoft : colors.borderHi,
             '--pa-btn-pad': open ? `0 ${space.xl}px` : '0',
-            // 10px, deliberately not `radius.md`: this row IS a SidebarRow
-            // visually, and that radius is written at Sidebar.tsx:129. It moves
-            // when the rail moves, not before.
-            '--pa-btn-radius': '10px',
+            // This row IS a SidebarRow visually, so it takes the same role
+            // radius the rail rows do (shape.selection, Sidebar.tsx).
+            '--pa-btn-radius': `${shape.selection}px`,
             '--pa-btn-weight': active ? 600 : 500,
             width: open ? `calc(100% - ${space.xxl}px)` : 40,
             height: 40,
@@ -527,7 +528,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             }
           }}
           style={{
-            position: 'fixed', inset: 0, zIndex: 1000,
+            position: 'fixed', inset: 0, zIndex: z.recorderPicker,
             // The theme's own scrim. `rgba(0,0,0,0.45)` is a blackout on the
             // pearl theme and the wrong weight on the void; `veil` is the
             // token that knows which ground it is dimming.
@@ -565,7 +566,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             <div role="status" style={{ fontSize: textSize.micro, color: dictationReadiness.status === 'ready' ? colors.textMuted : colors.danger, lineHeight: 1.5, marginBottom: space.lg }}>
               {dictationReadiness.message || (dictationReadiness.status === 'checking' ? 'Checking local transcription…' : 'Local transcription setup needs attention.')}
               {dictationReadiness.status !== 'ready' && dictationReadiness.status !== 'checking' && (
-                <Button colors={colors} flashSuccess={false} onClick={() => { void dictationReadiness.retry(); }} style={btnVars('quiet')}>
+                <Button size="medium" colors={colors} flashSuccess={false} onClick={() => { void dictationReadiness.retry(); }} style={btnVars('quiet')}>
                   Retry transcription setup
                 </Button>
               )}
@@ -647,7 +648,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                       <span style={{ fontSize: textSize.micro, color: colors.textMuted, lineHeight: 1.5 }}>
                         Chosen: {chosenApp.name} — can't be captured by this build.
                       </span>
-                      <Button colors={colors} flashSuccess={false} onClick={() => setSystemAudioApp(null)} style={btnVars('quiet')}>
+                      <Button size="medium" colors={colors} flashSuccess={false} onClick={() => setSystemAudioApp(null)} style={btnVars('quiet')}>
                         Use all system audio
                       </Button>
                     </div>
@@ -659,7 +660,9 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                 ) : (
                   <label style={{ display: 'flex', flexDirection: 'column', gap: space.xs, fontSize: textSize.micro, color: colors.textMuted }}>
                     Capture from
-                    <select
+                    {/* C8: the Field primitive's Select (24px, rim, hover rim,
+                        the invalid rim, the ring; its token chevron). */}
+                    <Select
                       value={systemAudioApp?.bundleId ?? ''}
                       onChange={e => {
                         const v = e.target.value;
@@ -667,12 +670,9 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                         if (chosenApp && v === chosenApp.bundleId) return;
                         setSystemAudioApp(captureApps.find(a => a.bundleId === v) ?? null);
                       }}
-                      aria-invalid={chosenAppState === 'unavailable'}
-                      style={{
-                        padding: `${space.sm}px ${space.md}px`, borderRadius: radius.sm,
-                        background: colors.inputBg, color: colors.text,
-                        border: `1px solid ${colors.border}`, fontFamily: font.body, fontSize: textSize.caption,
-                      }}
+                      invalid={chosenAppState === 'unavailable'}
+                      style={{ fontFamily: font.body }}
+                      wrapperStyle={{ display: 'flex', width: '100%' }}
                     >
                       <option value="">All system audio — everything this Mac plays</option>
                       {captureApps.map(a => (
@@ -681,7 +681,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                       {chosenApp && chosenAppState === 'unavailable' && (
                         <option value={chosenApp.bundleId}>{chosenApp.name} — not running</option>
                       )}
-                    </select>
+                    </Select>
                   </label>
                 )
               )}
@@ -711,7 +711,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                   variant="bare"
                   onClick={loadProjects}
                   style={{
-                    '--pa-btn-fg': colors.cyan,
+                    '--pa-btn-fg': colors.accentText,
                     '--pa-btn-bg-hover': 'transparent',
                     '--pa-btn-pad': '0',
                     '--pa-btn-weight': 600,
@@ -725,18 +725,15 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             )}
 
             {projects !== null && projects.length > FILTER_THRESHOLD && (
-              <input
+              // C8: the Field primitive (24px, rim, hover rim, the global
+              // ring hard on its edge — its own ring was suppressed inline).
+              <TextField
                 ref={filterRef}
                 value={filter}
                 onChange={e => setFilter(e.target.value)}
                 placeholder="Filter projects…"
                 aria-label="Filter projects"
-                style={{
-                  marginBottom: space.md, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.sm,
-                  background: colors.inputBg, color: colors.text,
-                  border: `1px solid ${colors.border}`, outline: 'none',
-                  fontFamily: font.body, fontSize: textSize.caption,
-                }}
+                style={{ marginBottom: space.md }}
               />
             )}
 
@@ -754,24 +751,29 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                     onClick={() => setSelectedId(p.id)}
                     onDoubleClick={() => { setSelectedId(p.id); void handleStart(); }}
                     aria-pressed={selectedId === p.id}
+                    // C8: the large control box (an 8px pad), keeping its row
+                    // corner — a full-width row, not a capsule; no press scale.
+                    size="large"
+                    className="pa-btn--row"
                     style={{
                       '--pa-btn-bg': selectedId === p.id ? colors.cyanSoft : 'transparent',
-                      '--pa-btn-fg': selectedId === p.id ? colors.cyan : colors.text,
+                      '--pa-btn-fg': selectedId === p.id ? colors.accentText : colors.text,
                       '--pa-btn-border': selectedId === p.id ? colors.borderHi : colors.border,
                       '--pa-btn-bg-hover': selectedId === p.id ? colors.cyanSoft : colors.surfaceHi,
                       '--pa-btn-border-hover': selectedId === p.id ? colors.borderHi : colors.borderHi,
-                      '--pa-btn-fg-hover': selectedId === p.id ? colors.cyan : colors.text,
+                      '--pa-btn-fg-hover': selectedId === p.id ? colors.accentText : colors.text,
                       '--pa-btn-bg-active': selectedId === p.id ? colors.cyanSoft : colors.surface,
-                      '--pa-btn-pad': `${space.md}px ${space.lg}px`,
                       '--pa-btn-radius': `${radius.md}px`,
                       '--pa-btn-weight': selectedId === p.id ? 600 : 400,
                       // The list is a column of full-width rows: the name reads
                       // from the left edge, not from the middle of the row.
                       justifyContent: 'flex-start',
-                      textAlign: 'left', fontSize: textSize.caption, fontFamily: font.body,
+                      textAlign: 'left', fontFamily: font.body,
                     } as CSSProperties}
                   >
-                    {p.name}
+                    {/* R3: one line in the 28px row — a long project name
+                        ellipsizes instead of wrapping out of the box. */}
+                    <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</span>
                   </Button>
                 ))}
               </div>
@@ -784,6 +786,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
               <Button
                 colors={colors}
                 onClick={() => { setPickerOpen(false); setFilter(''); }}
+                size="large"
                 style={{
                   '--pa-btn-bg': 'transparent',
                   '--pa-btn-fg': colors.textMuted,
@@ -791,9 +794,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                   '--pa-btn-bg-hover': colors.surfaceHi,
                   '--pa-btn-border-hover': colors.borderHi,
                   '--pa-btn-fg-hover': colors.text,
-                  '--pa-btn-pad': `${space.md}px ${space.xl}px`,
-                  '--pa-btn-radius': `${radius.sm}px`,
-                  fontFamily: font.body, fontSize: textSize.caption,
+                  fontFamily: font.body,
                 } as CSSProperties}
               >
                 Cancel
@@ -804,17 +805,16 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                 disabled={!selectedId || !canStart}
                 aria-disabled={!selectedId || !canStart}
                 data-testid="meeting-start"
+                size="large"
                 style={{
                   '--pa-btn-bg': colors.cyanSoft,
-                  '--pa-btn-fg': colors.cyan,
+                  '--pa-btn-fg': colors.accentText,
                   '--pa-btn-border': colors.borderHi,
                   '--pa-btn-bg-hover': colors.cyanSoft,
                   '--pa-btn-border-hover': colors.cyan,
                   '--pa-btn-bg-active': colors.cyanSoft,
-                  '--pa-btn-pad': `${space.md}px ${space.xl}px`,
-                  '--pa-btn-radius': `${radius.sm}px`,
                   '--pa-btn-weight': 600,
-                  fontFamily: font.body, fontSize: textSize.caption,
+                  fontFamily: font.body,
                 } as CSSProperties}
               >
                 Start recording
@@ -855,7 +855,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             <div role="alert" style={{ fontSize: textSize.micro, color: colors.danger, lineHeight: 1.4 }}>{draftPersistenceError}</div>
           )}
           <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap' }}>
-            <Button
+            <Button size="medium"
               colors={colors}
               onClick={async () => {
                 setRecovering(newestDraft.startedAt);
@@ -871,10 +871,10 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             >
               {recovering === newestDraft.startedAt ? 'Saving…' : 'Save recovered note'}
             </Button>
-            <Button colors={colors} onClick={() => dismissDraft(newestDraft)} style={btnVars('quiet')}>
+            <Button size="medium" colors={colors} onClick={() => dismissDraft(newestDraft)} style={btnVars('quiet')}>
               Discard
             </Button>
-            <Button
+            <Button size="medium"
               colors={colors}
               onClick={() => {
                 const url = URL.createObjectURL(new Blob([meetingDraftExportJson(newestDraft)], { type: 'application/json' }));
@@ -924,14 +924,14 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                 <div style={{ fontSize: textSize.micro, color: colors.danger, lineHeight: 1.4 }}>{triage.error}</div>
               )}
               <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap' }}>
-                <Button
+                <Button size="medium"
                   colors={colors}
                   flashSuccess={false}
                   onClick={() => useCommandCenter.getState().focusProjectNote(projectId, noteId)}
                   style={btnVars('quiet')}
                 >Open note</Button>
                 {firstCard && (
-                  <Button
+                  <Button size="medium"
                     colors={colors}
                     flashSuccess={false}
                     onClick={() => useCommandCenter.getState().openCardOnBoard(projectId, firstCard)}
@@ -939,7 +939,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                   >Open board</Button>
                 )}
                 {r?.sessionId && (
-                  <Button
+                  <Button size="medium"
                     colors={colors}
                     flashSuccess={false}
                     onClick={() => {
@@ -950,12 +950,12 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                   >Open triage session</Button>
                 )}
                 {canRetry && (
-                  <Button colors={colors} onClick={retryTriage} style={btnVars('primary')}>Retry triage</Button>
+                  <Button size="medium" colors={colors} onClick={retryTriage} style={btnVars('primary')}>Retry triage</Button>
                 )}
                 {triage.stalled && (
-                  <Button colors={colors} flashSuccess={false} onClick={refreshTriage} style={btnVars('quiet')}>Check again</Button>
+                  <Button size="medium" colors={colors} flashSuccess={false} onClick={refreshTriage} style={btnVars('quiet')}>Check again</Button>
                 )}
-                <Button colors={colors} flashSuccess={false} onClick={dismissTriage} style={btnVars('quiet')}>Dismiss</Button>
+                <Button size="medium" colors={colors} flashSuccess={false} onClick={dismissTriage} style={btnVars('quiet')}>Dismiss</Button>
               </div>
             </div>
           );
@@ -1001,24 +1001,20 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                 → {target.projectName}
               </span>
             )}
+            {/* C8: the expand toggle is a glyph button — IconButton small
+                (20px; was a 2px-pad bare box round the 14px chevron). */}
             {state === 'recording' && !docked && (
               <Tooltip content={expanded ? 'Collapse the notepad' : 'Give the notepad more room'}>
-                <Button
+                <IconButton
                   colors={colors}
-                  variant="bare"
+                  size="small"
                   onClick={() => setExpanded(v => !v)}
-                  aria-label={expanded ? 'Collapse the notepad' : 'Expand the notepad'}
-                  style={{
-                    '--pa-btn-fg': colors.textMuted,
-                    '--pa-btn-fg-hover': colors.text,
-                    '--pa-btn-pad': `${space.xs / 2}px`,
-                    '--pa-btn-radius': `${radius.xs}px`,
-                    marginLeft: 'auto',
-                  } as CSSProperties}
+                  label={expanded ? 'Collapse the notepad' : 'Expand the notepad'}
+                  style={{ marginLeft: 'auto' }}
                 >
                   <FiChevronDown size={14}
                     style={{ transform: expanded ? 'rotate(180deg)' : 'none', transition: reduceMotion ? 'none' : `transform ${duration.snappy}ms ${ease.snappy}` }} />
-                </Button>
+                </IconButton>
               </Tooltip>
             )}
           </div>
@@ -1068,7 +1064,10 @@ export function MeetingRecorder({ open }: { open: boolean }) {
               it. Sparse by design; empty is fine and changes nothing. */}
           {(state === 'recording' || state === 'paused') && (
             <>
-              <textarea
+              {/* C8: the Field primitive's TextArea (rim, hover rim, the global
+                  ring; its own ring was suppressed inline). Its expand height
+                  and that height's transition stay as they were. */}
+              <TextArea
                 ref={notepadRef}
                 value={userNotes}
                 onChange={e => setUserNotes(e.target.value)}
@@ -1077,10 +1076,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                 style={{
                   width: '100%', resize: 'vertical',
                   height: expanded ? 260 : 96,
-                  background: colors.inputBg, color: colors.text,
-                  border: `1px solid ${colors.border}`, borderRadius: radius.md,
-                  padding: `${space.md}px ${space.lg}px`, fontFamily: font.body, fontSize: textSize.caption,
-                  lineHeight: 1.6, outline: 'none',
+                  fontFamily: font.body, lineHeight: 1.6,
                   transition: reduceMotion ? 'none' : `height ${duration.smooth}ms ${ease.smooth}`,
                 }}
               />
@@ -1112,16 +1108,16 @@ export function MeetingRecorder({ open }: { open: boolean }) {
           <div style={{ display: 'flex', gap: space.md }}>
             {state === 'recording' && (
               <>
-                <Button colors={colors} onClick={() => { void pause(); }} flashSuccess={false} style={btnVars('quiet')}>
+                <Button size="medium" colors={colors} onClick={() => { void pause(); }} flashSuccess={false} style={btnVars('quiet')}>
                   Pause
                 </Button>
                 {/* Stopping is confirmed by the panel changing to "Transcribing
                     & writing your notes…" and then going away — a tick on top
                     of that would be a second, later claim about the same act. */}
-                <Button colors={colors} onClick={handleStop} flashSuccess={false} style={btnVars('primary')}>
+                <Button size="medium" colors={colors} onClick={handleStop} flashSuccess={false} style={btnVars('primary')}>
                   Stop &amp; save
                 </Button>
-                <Button
+                <Button size="medium"
                   colors={colors}
                   onClick={() => (confirmDiscard ? discard() : setConfirmDiscard(true))}
                   style={confirmDiscard ? btnVars('danger') : btnVars('quiet')}
@@ -1148,14 +1144,14 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             {(state === 'paused' || state === 'stop-unconfirmed') && (
               <>
                 {!stopRequested && !draftPersistenceError && !captureRecoveryWriteFailed && (
-                  <Button colors={colors} onClick={() => { void resume(); }} flashSuccess={false} style={btnVars('primary')}>
+                  <Button size="medium" colors={colors} onClick={() => { void resume(); }} flashSuccess={false} style={btnVars('primary')}>
                     {state === 'stop-unconfirmed' ? 'Confirm shutdown & resume' : 'Resume recording'}
                   </Button>
                 )}
-                <Button colors={colors} onClick={handleStop} flashSuccess={false} style={btnVars('quiet')}>
+                <Button size="medium" colors={colors} onClick={handleStop} flashSuccess={false} style={btnVars('quiet')}>
                   {stopRequested ? 'Retry stop & save' : 'Stop & save'}
                 </Button>
-                <Button
+                <Button size="medium"
                   colors={colors}
                   onClick={() => (confirmDiscard ? discard() : setConfirmDiscard(true))}
                   style={confirmDiscard ? btnVars('danger') : btnVars('quiet')}
@@ -1168,9 +1164,9 @@ export function MeetingRecorder({ open }: { open: boolean }) {
               <>
                 {hasUnsavedTranscript && (
                   <>
-                    <Button colors={colors} onClick={handleRetry} style={btnVars('primary')}>Retry save</Button>
+                    <Button size="medium" colors={colors} onClick={handleRetry} style={btnVars('primary')}>Retry save</Button>
                     {unsavedRecovery && (
-                      <Button
+                      <Button size="medium"
                         colors={colors}
                         onClick={() => {
                           const url = URL.createObjectURL(new Blob([unsavedMeetingExportJson(unsavedRecovery)], { type: 'application/json' }));
@@ -1190,7 +1186,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                 {/* With a transcript still unsaved, Dismiss deletes it — the
                     whole meeting — so it takes the same two steps as Discard. */}
                 {hasUnsavedTranscript ? (
-                  <Button
+                  <Button size="medium"
                     colors={colors}
                     onClick={() => (confirmDiscard ? discard() : setConfirmDiscard(true))}
                     style={confirmDiscard ? btnVars('danger') : btnVars('quiet')}
@@ -1198,7 +1194,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                     {confirmDiscard ? 'Delete transcript — sure?' : 'Dismiss'}
                   </Button>
                 ) : (
-                  <Button colors={colors} onClick={discard} style={btnVars('quiet')}>Dismiss</Button>
+                  <Button size="medium" colors={colors} onClick={discard} style={btnVars('quiet')}>Dismiss</Button>
                 )}
               </>
             )}

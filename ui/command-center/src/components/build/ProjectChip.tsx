@@ -1,10 +1,10 @@
 import { useState, useRef, useEffect, type CSSProperties } from 'react';
 import { FiChevronDown, FiFolder } from 'react-icons/fi';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, transition } from '../../styles/tokens';
 import { useProjects, Project } from './useProjects';
 import { useTheme } from '../../styles/useTheme';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
-import { Button } from '../common/Button';
+import { Button, sizeVars } from '../common/Button';
 import { launchTooltip, SUBSCRIPTION_FIRST_HINT } from '../grow/codingAgents';
 import { harnessLaunchDetail, harnessLaunchLine, useHarnessLaunchRoute } from './harnessRoute';
 
@@ -115,7 +115,7 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
           position: 'absolute', top: '100%', left: 0, marginTop: space.xs,
           minWidth: 280, maxHeight: 360, overflowY: 'auto',
           background: colors.surface, border: `1px solid ${colors.border}`,
-          borderRadius: radius.md, boxShadow: colors.cardShadow,
+          borderRadius: radius.md, boxShadow: colors.elevationOverlay,
           zIndex: 50, padding: '4px 0',
         }}>
           {loading && (
@@ -163,16 +163,14 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
                 colors={colors}
                 variant="bare"
                 onClick={() => setSortMode(mode)}
+                size="small"
                 style={{
                   '--pa-btn-bg': sortMode === mode ? colors.cyanSoft : 'transparent',
                   '--pa-btn-fg': sortMode === mode ? colors.text : colors.textDim,
                   '--pa-btn-bg-hover': sortMode === mode ? colors.cyanSoft : colors.surfaceHi,
                   '--pa-btn-fg-hover': colors.text,
                   '--pa-btn-bg-active': sortMode === mode ? colors.cyanSoft : colors.surfaceHi,
-                  '--pa-btn-pad': '2px 6px',
-                  '--pa-btn-radius': `${radius.xs}px`,
                   fontFamily: font.body,
-                  fontSize: 10,
                 } as CSSProperties}
               >
                 {mode === 'recent' ? 'Recent' : 'A-Z'}
@@ -218,7 +216,7 @@ project, isCurrent, onLaunch, onVisit }: {
           its name and chevron stay its own flex children. */}
       <button
         type="button"
-        className="pa-btn"
+        className="pa-btn pa-btn--row"
         aria-expanded={expanded}
         aria-controls={`project-agents-${project.id}`}
         onClick={() => setExpanded(!expanded)}
@@ -227,11 +225,14 @@ project, isCurrent, onLaunch, onVisit }: {
           '--pa-btn-fg': colors.text,
           '--pa-btn-bg-hover': expanded ? colors.cyanSoft : colors.surfaceHi,
           '--pa-btn-bg-active': expanded ? colors.cyanSoft : colors.surface,
-          '--pa-btn-pad': '7px 8px',
+          // C7: the large control box (a '7px 8px' pad), keeping its row
+          // corner — a full-width row, not a capsule, and no press scale
+          // (.pa-btn--row).
+          ...sizeVars('large'),
           '--pa-btn-radius': `${radius.sm}px`,
           display: 'flex', width: '100%', textAlign: 'left',
           justifyContent: 'flex-start', gap: space.md,
-          fontFamily: font.body, fontSize: textSize.caption,
+          fontFamily: font.body,
         } as CSSProperties}
       >
         <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -240,14 +241,14 @@ project, isCurrent, onLaunch, onVisit }: {
         {isCurrent && (
           <span
             data-testid="project-chip-current"
-            style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.cyan, flexShrink: 0 }}
+            style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.accentText, flexShrink: 0 }}
           >
             current
           </span>
         )}
         <FiChevronDown
           size={8} color={colors.textDim}
-          style={{ transform: expanded ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }}
+          style={{ transform: expanded ? 'rotate(180deg)' : 'none', transition: transition('hover', 'transform') }}
         />
       </button>
 
@@ -355,18 +356,20 @@ label, disabled, tooltip, onClick }: {
       <Button
         colors={colors}
         onClick={disabled ? undefined : onClick}
+        // R3: the state is stated as well as drawn — aria-disabled, not the
+        // DOM attribute, so it keeps its tab stop and its tooltip.
+        aria-disabled={disabled || undefined}
+        size="medium"
         style={{
           '--pa-btn-bg': disabled ? colors.border : colors.cyanSoft,
-          '--pa-btn-fg': disabled ? colors.textDim : colors.cyan,
+          '--pa-btn-fg': disabled ? colors.textDim : colors.accentText,
           '--pa-btn-border': disabled ? colors.border : colors.borderHi,
           '--pa-btn-bg-hover': disabled ? colors.border : colors.cyanGlow,
           '--pa-btn-border-hover': disabled ? colors.border : colors.cyan,
           '--pa-btn-bg-active': disabled ? colors.border : colors.cyanSoft,
-          '--pa-btn-pad': '0 8px',
-          '--pa-btn-radius': '5px',
-          height: 24,
+          // C7: the medium control box (it was '0 8px' pinned at 24px with a
+          // 10px label; the size's corner is the shape.control it had).
           fontFamily: font.body,
-          fontSize: 10,
           cursor: disabled ? 'not-allowed' : 'pointer',
           opacity: disabled ? 0.5 : 1,
         } as CSSProperties}

@@ -32,6 +32,8 @@ import { useDictationReadiness } from './lib/dictationReadiness';
 import { Button } from './components/common/Button';
 import { onRepaintRegain, forceCompositorRepaint } from './lib/repaintOnRegain';
 import { clearPageBackgroundForVibrancy, NATIVE_WINDOW_IS_OPAQUE, TITLEBAR_HEIGHT } from './lib/windowChrome';
+import { initReduceTransparencyBridge } from './styles/reduceTransparency';
+import { initWindowFocusBridge } from './styles/windowFocus';
 
 // Re-exported: the startup classifier lives with the connect loop's helpers.
 export { classifyStartupConfig } from './lib/startupConfig';
@@ -172,6 +174,14 @@ function App() {
     return clearPageBackgroundForVibrancy();
   }, []);
 
+  // Reduce Transparency is read natively (WebKit has no media query for it),
+  // and every surface — not only the ones that happen to mount `<Glass>` —
+  // has to honour it, so the bridge starts with the app rather than with the
+  // first glass surface. Idempotent; `useGlass` still calls it too.
+  useEffect(() => { initReduceTransparencyBridge(); }, []);
+  // Window focus -> <html data-inactive> (X3): inactive-window styling.
+  useEffect(() => initWindowFocusBridge(), []);
+
   // Colour only — the part that genuinely tracks the theme.
   useEffect(() => {
     if (!('__TAURI_INTERNALS__' in window)) return;
@@ -185,15 +195,13 @@ function App() {
         // flip instead of following it.
         await win.setTheme(themePref === 'system' ? null : theme === 'silver' ? 'light' : 'dark');
         // The NSWindow's own fill, which shows only in the frames between a
-        // resize and the webview repainting it. It is kept — and it is kept
-        // CONDITIONAL on the window being opaque, which it is and will stay:
-        // this paint is what blocks a vibrancy/`NSVisualEffectView` layer from
-        // being visible underneath, and A1a measured the transparent window
-        // that vibrancy requires at ~+6 points of whole-GPU utilisation at idle
-        // on a static page (0.12% -> 6.1%), on an always-on desktop agent. So
-        // the opaque fill is the correct choice, not a leftover. If the
-        // transparent path is ever taken, this call is the first thing that has
-        // to go — hence the named flag rather than a bare call.
+        // resize and the webview repainting it. It is CONDITIONAL on the
+        // window being opaque — and since 2026-09-19 it is not (windowChrome.ts
+        // `NATIVE_WINDOW_IS_OPAQUE = false`): the main window is transparent
+        // with macOS's `sidebar` material behind the rail, a cost A1a measured
+        // at ~+6 points of whole-GPU at idle (0.12% -> 6.1%) and the user
+        // accepted. This paint would bury that material, so it stays off while
+        // the flag is false; the named flag is what keeps the two in step.
         if (NATIVE_WINDOW_IS_OPAQUE) await win.setBackgroundColor(gradient.shell);
       } catch { /* older Tauri or permission not available */ }
     })();
@@ -377,8 +385,8 @@ function App() {
         {(dictationReadiness.status === 'unavailable' || dictationReadiness.status === 'error') && !dictationBannerDismissed && (
           <div role="status" style={{ padding: `${space.md}px ${space.xxl}px`, color: colors.text, background: colors.surface, fontSize: textSize.caption, display: 'flex', gap: space.xl, alignItems: 'center' }}>
             <span style={{ flex: 1 }}>{dictationReadiness.message} Recording is available after this check succeeds.</span>
-            <Button colors={colors} onClick={dictationReadiness.retry}>Retry transcription setup</Button>
-            <Button colors={colors} onClick={() => setDictationBannerDismissed(true)}>Dismiss</Button>
+            <Button colors={colors} size="medium" onClick={dictationReadiness.retry}>Retry transcription setup</Button>
+            <Button colors={colors} size="medium" onClick={() => setDictationBannerDismissed(true)}>Dismiss</Button>
           </div>
         )}
         <div className="flex flex-1 min-h-0">

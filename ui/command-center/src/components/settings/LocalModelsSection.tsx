@@ -10,7 +10,7 @@
  */
 
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { api, type LocalModelInfo } from '../../lib/api';
 import { ListRow, ModelStateBadge, Section } from './atoms';
@@ -108,9 +108,9 @@ export function LocalModelsSection() {
               <ListRow
                 key={m.id}
                 title={m.id}
-                chip={m.recommended && <span style={{ fontSize: textSize.micro, color: colors.cyan, fontWeight: 600 }}>Recommended</span>}
+                chip={m.recommended && <span style={{ fontSize: textSize.micro, color: colors.accentText, fontWeight: 600 }}>Recommended</span>}
                 status={state ? <ModelStateBadge state={state} /> : (
-                  <span style={{ fontSize: textSize.micro, fontWeight: 600, padding: `${space.xxs}px ${space.md}px`, borderRadius: radius.pill, background: colors.cyanSoft, color: colors.cyan }}>
+                  <span style={{ fontSize: textSize.micro, fontWeight: 600, padding: `${space.xxs}px ${space.md}px`, borderRadius: radius.pill, background: colors.cyanSoft, color: colors.accentText }}>
                     {pct}%
                   </span>
                 )}
@@ -128,7 +128,7 @@ export function LocalModelsSection() {
                         disabled={busyId === m.id}
                         onClick={() => download(m)}
                         style={{
-                          '--pa-btn-bg': colors.cyanSoft, '--pa-btn-fg': colors.cyan,
+                          '--pa-btn-bg': colors.cyanSoft, '--pa-btn-fg': colors.accentText,
                           '--pa-btn-border': colors.borderHi, '--pa-btn-border-hover': colors.cyan,
                           '--pa-btn-bg-hover': colors.cyanSoft, '--pa-btn-bg-active': colors.cyanGlow,
                           '--pa-btn-pad': '3px 10px', '--pa-btn-radius': `${radius.sm}px`,
@@ -145,8 +145,8 @@ export function LocalModelsSection() {
                         onClick={() => setConfirmDeleteId(m.id)}
                         style={{
                           '--pa-btn-fg': colors.danger, '--pa-btn-border': colors.border,
-                          '--pa-btn-border-hover': `${colors.danger}4D`, '--pa-btn-bg-hover': `${colors.danger}1A`,
-                          '--pa-btn-bg-active': `${colors.danger}26`,
+                          '--pa-btn-border-hover': alpha(colors.danger, 0.302), '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
+                          '--pa-btn-bg-active': alpha(colors.danger, 0.149),
                           '--pa-btn-pad': '3px 10px', '--pa-btn-radius': `${radius.sm}px`,
                           fontSize: textSize.micro, fontFamily: font.body,
                         } as CSSProperties}

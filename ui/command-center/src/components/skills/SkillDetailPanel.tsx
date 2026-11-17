@@ -1,9 +1,10 @@
 import { useState, type CSSProperties } from 'react';
 import { FiTrash2, FiEdit2, FiX, FiChevronDown, FiChevronRight } from 'react-icons/fi';
 import { useCommandCenter, type SkillState } from '../../lib/store';
-import { font, radius, space } from '../../styles/tokens';
+import { font, space, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { IconButton } from '../common/IconButton';
 import { SkillEditor } from './SkillEditor';
 import { SkillExecutionHistory } from './SkillExecutionHistory';
 
@@ -14,15 +15,14 @@ interface SkillDetailPanelProps {
 
 /** The header's three icon affordances all rest muted and come up to a colour
  *  on hover — the pattern the primitive's `-fg-hover`/`-bg-hover` exists for,
- *  and what the pair of mouse handlers here used to hand-roll. `rounded p-1.5`
- *  becomes the radius/pad custom properties so the resting box is unchanged. */
+ *  and what the pair of mouse handlers here used to hand-roll. C8: they are
+ *  IconButton large (the 28px box their 6px pad round a 13–14px glyph drew);
+ *  this carries their hover colours only. */
 function iconVars(fg: string, fgHover: string, bgHover: string): CSSProperties {
   return {
     '--pa-btn-fg': fg,
     '--pa-btn-fg-hover': fgHover,
     '--pa-btn-bg-hover': bgHover,
-    '--pa-btn-pad': '6px',
-    '--pa-btn-radius': `${radius.xs}px`,
   } as CSSProperties;
 }
 
@@ -50,12 +50,12 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
   };
 
   const dangerVars = {
-    '--pa-btn-bg': `${colors.danger}33`,
+    '--pa-btn-bg': alpha(colors.danger, 0.2),
     '--pa-btn-fg': colors.danger,
     '--pa-btn-border': 'transparent',
-    '--pa-btn-bg-hover': `${colors.danger}4D`,
+    '--pa-btn-bg-hover': alpha(colors.danger, 0.302),
     '--pa-btn-border-hover': 'transparent',
-    '--pa-btn-bg-active': `${colors.danger}33`,
+    '--pa-btn-bg-active': alpha(colors.danger, 0.2),
     fontFamily: font.mono,
   } as CSSProperties;
 
@@ -79,40 +79,40 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
         </div>
         <div className="flex items-center gap-1 shrink-0">
           <Tooltip content="Edit skill">
-            <Button
+            <IconButton
               colors={colors}
-              variant="bare"
+              size="large"
               type="button"
               onClick={() => setEditing(!editing)}
-              aria-label="Edit skill"
+              label="Edit skill"
               style={iconVars(colors.textMuted, colors.cyan, colors.cyanSoft)}
             >
               <FiEdit2 size={13} />
-            </Button>
+            </IconButton>
           </Tooltip>
           <Tooltip content="Delete skill">
-            <Button
+            <IconButton
               colors={colors}
-              variant="bare"
+              size="large"
               type="button"
               onClick={() => setConfirmDelete(true)}
-              aria-label="Delete skill"
-              style={iconVars(colors.textMuted, colors.danger, `${colors.danger}1A`)}
+              label="Delete skill"
+              style={iconVars(colors.textMuted, colors.danger, alpha(colors.danger, 0.102))}
             >
               <FiTrash2 size={13} />
-            </Button>
+            </IconButton>
           </Tooltip>
           <Tooltip content="Close">
-            <Button
+            <IconButton
               colors={colors}
-              variant="bare"
+              size="large"
               type="button"
               onClick={() => setSelectedSkillId(null)}
-              aria-label="Close skill detail"
-              style={iconVars(colors.textMuted, colors.text, 'rgba(255,255,255,0.05)')}
+              label="Close skill detail"
+              style={iconVars(colors.textMuted, colors.text, colors.fillHover)}
             >
               <FiX size={14} />
-            </Button>
+            </IconButton>
           </Tooltip>
         </div>
       </div>
@@ -122,13 +122,14 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
         <div className="mx-4 mt-3 rounded-lg border border-red-400/30 bg-red-400/5 p-3">
           <p className="text-xs text-red-300 mb-2" style={{ fontFamily: font.mono }}>Delete this skill permanently?</p>
           <div className="flex gap-2">
-            <Button colors={colors} type="button" onClick={handleDelete} style={dangerVars}>
+            <Button colors={colors} type="button" size="medium" onClick={handleDelete} style={dangerVars}>
               Delete
             </Button>
             <Button
               colors={colors}
               variant="bare"
               type="button"
+              size="medium"
               onClick={() => { setDeleteFailed(false); setConfirmDelete(false); }}
               style={{ fontFamily: font.mono, color: colors.textMuted }}
             >
@@ -136,7 +137,7 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
             </Button>
           </div>
           {deleteFailed && (
-            <p role="alert" className="text-[11px] mt-2" style={{ fontFamily: font.body, color: colors.danger }}>
+            <p role="alert" className="text-pa-micro mt-2" style={{ fontFamily: font.body, color: colors.danger }}>
               Couldn't delete this skill — it's still here. Try again.
             </p>
           )}
@@ -183,12 +184,12 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
                 </label>
                 <div className="space-y-1.5">
                   {skill.steps.map((step, i) => (
-                    <div key={i} className="flex items-start gap-2 rounded p-2" style={{ backgroundColor: `${colors.surface}80` }}>
+                    <div key={i} className="flex items-start gap-2 rounded p-2" style={{ backgroundColor: alpha(colors.surface, 0.502) }}>
                       <span className="text-[10px] shrink-0 mt-0.5" style={{ fontFamily: font.mono, color: colors.textMuted }}>{i + 1}.</span>
                       <div className="min-w-0">
                         <span className="text-xs" style={{ fontFamily: font.body, color: colors.text }}>{step.action}</span>
                         {step.tool && (
-                          <span className="ml-2 text-[10px]" style={{ fontFamily: font.mono, color: colors.cyan, opacity: 0.7 }}>{step.tool}</span>
+                          <span className="ml-2 text-[10px]" style={{ fontFamily: font.mono, color: colors.accentText, opacity: 0.7 }}>{step.tool}</span>
                         )}
                         {step.description && (
                           <p className="text-[10px] mt-0.5" style={{ fontFamily: font.body, color: colors.textMuted }}>{step.description}</p>
@@ -231,7 +232,7 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
                 <pre
                   id={definitionId}
                   className="mt-2 rounded p-3 text-[10px] overflow-x-auto max-h-64 overflow-y-auto"
-                  style={{ fontFamily: font.mono, backgroundColor: `${colors.surface}80`, color: colors.textMuted }}
+                  style={{ fontFamily: font.mono, backgroundColor: alpha(colors.surface, 0.502), color: colors.textMuted }}
                 >
                   {JSON.stringify(skill, null, 2)}
                 </pre>

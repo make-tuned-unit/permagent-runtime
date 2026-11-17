@@ -20,9 +20,10 @@ import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { FiDownload } from 'react-icons/fi';
 import { api } from '../../lib/api';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { IconButton as PaIconButton } from '../common/IconButton';
 import { DetailModal } from '../common/DetailModal';
 import type { ProjectDocument } from './types';
 
@@ -190,7 +191,7 @@ function renderContent(
           <div style={{ fontSize: textSize.small, color: colors.textMuted }}>
             No inline preview for <span style={{ fontFamily: font.mono }}>{doc.mime_type || 'this type'}</span>.
           </div>
-          <Button
+          <Button size="large"
             colors={colors}
             onClick={onDownload}
             style={{
@@ -198,9 +199,6 @@ function renderContent(
               '--pa-btn-bg-hover': colors.fillActive,
               '--pa-btn-border': colors.border,
               '--pa-btn-border-hover': colors.borderHi,
-              '--pa-btn-pad': '8px 14px',
-              '--pa-btn-radius': `${radius.md}px`,
-              fontSize: textSize.caption,
               gap: space.md,
             } as CSSProperties}
           >
@@ -235,7 +233,7 @@ function CsvTable({ text, colors }: { text: string; colors: ReturnType<typeof us
           {body.map((row, r) => (
             <tr key={r}>
               {row.map((cell, c) => (
-                <td key={c} style={{ padding: `${space.xs}px ${space.lg}px`, borderBottom: `1px solid ${colors.border}22` }}>{cell}</td>
+                <td key={c} style={{ padding: `${space.xs}px ${space.lg}px`, borderBottom: `1px solid ${colors.border}` }}>{cell}</td>
               ))}
             </tr>
           ))}
@@ -284,23 +282,15 @@ function IconButton({ title, onClick, colors, children }: {
 }) {
   return (
     <Tooltip content={title}>
-      <Button
+      <PaIconButton
+        size="medium"
         colors={colors}
-        variant="bare"
         // The only child is a glyph, so the title has to be said out loud too.
-        aria-label={title}
+        label={title}
         onClick={onClick}
-        style={{
-          '--pa-btn-fg': colors.textMuted,
-          '--pa-btn-fg-hover': colors.text,
-          '--pa-btn-bg-hover': 'transparent',
-          '--pa-btn-bg-active': 'transparent',
-          '--pa-btn-pad': '4px',
-          flexShrink: 0,
-        } as CSSProperties}
       >
         {children}
-      </Button>
+      </PaIconButton>
     </Tooltip>
   );
 }

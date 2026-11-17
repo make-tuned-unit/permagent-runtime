@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { eventsWsUrl } from '../lib/api';
-import { textSize } from '../styles/tokens';
+import { textSize, font, radius, z, duration, ease } from '../styles/tokens';
 import { copyText } from '../lib/clipboard';
 import { wireEventType } from '../lib/wireEvent';
 import { appendTraceRecord, claimTraceEventId, globalFrameToRecord } from '../lib/traceEvents';
@@ -511,12 +511,12 @@ function showNavigationCue(reason: string) {
     background: 'rgba(0, 213, 255, 0.15)',
     color: '#00D5FF', // canonical neon accent (tokens NEON_ACCENT, issue #193)
     border: '1px solid #0891B2',
-    borderRadius: '8px',
+    borderRadius: `${radius.md}px`,
     padding: '8px 16px',
     fontSize: `${textSize.small}px`,
-    fontFamily: 'monospace',
-    zIndex: '99999',
-    transition: 'opacity 0.3s',
+    fontFamily: font.mono,
+    zIndex: String(z.highlight),
+    transition: `opacity ${duration.slow}ms ${ease.out}`,
     pointerEvents: 'none',
   });
   document.body.appendChild(el);

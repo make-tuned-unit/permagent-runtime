@@ -56,7 +56,7 @@ function Fact({ icon, children }: { icon: ReactNode; children: ReactNode }) {
   const { colors } = useTheme();
   return (
     <div style={{ display: 'flex', gap: space.lg, alignItems: 'flex-start', marginTop: space.md }}>
-      <span aria-hidden style={{ color: colors.cyan, flexShrink: 0, marginTop: space.xxs, display: 'inline-flex' }}>{icon}</span>
+      <span aria-hidden style={{ color: colors.accentText, flexShrink: 0, marginTop: space.xxs, display: 'inline-flex' }}>{icon}</span>
       <span style={{ fontFamily: font.body, fontSize: textSize.small, lineHeight: 1.5, color: colors.text }}>{children}</span>
     </div>
   );

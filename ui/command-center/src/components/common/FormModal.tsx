@@ -30,7 +30,7 @@
 
 import { useCallback, useId, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
-import { font, space, type } from '../../styles/tokens';
+import { font, space, type, shape } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from './Button';
 import { DetailModal } from './DetailModal';
@@ -110,7 +110,7 @@ export function FormModal({
       footer={<>
         {secondaryAction}
         <div style={{ flex: 1 }} />
-        <Button colors={colors} variant="ghost" onClick={onCancel} disabled={pending}>
+        <Button colors={colors} variant="ghost" size="medium" onClick={onCancel} disabled={pending}>
           {cancelLabel}
         </Button>
         {/* `type="submit"` + `form` so the button lives in the footer and still
@@ -118,10 +118,13 @@ export function FormModal({
             code path rather than two that can disagree. */}
         {submitDisabled && disabledReason ? (
           <Tooltip content={disabledReason}>
-            <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
+            {/* Focusable so the reason is reachable by keyboard; it shows the
+                global ring like any other stop (B8: no inline outline). */}
+            <span tabIndex={0} style={{ display: 'inline-flex', borderRadius: shape.control }}>
               <Button
                 colors={colors}
                 variant="primary"
+                size="medium"
                 type="submit"
                 form={formId}
                 pending={pending}
@@ -136,6 +139,7 @@ export function FormModal({
           <Button
             colors={colors}
             variant="primary"
+            size="medium"
             type="submit"
             form={formId}
             pending={pending}

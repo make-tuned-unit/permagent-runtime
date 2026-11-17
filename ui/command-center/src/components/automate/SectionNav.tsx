@@ -12,7 +12,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, RefObject } from 'react';
-import { font, getReduceMotion, radius, space, textSize } from '../../styles/tokens';
+import { font, getReduceMotion, radius, space } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
 import { Button } from '../common/Button';
@@ -178,17 +178,15 @@ export function SectionNav({ items, scrollRoot }: { items: SectionNavItem[]; scr
             onClick={() => jump(item.id)}
             flashSuccess={false}
             minPendingMs={0}
+            size="medium"
             style={{
               '--pa-btn-bg': on ? colors.cyanSoft : 'transparent',
               '--pa-btn-fg': on ? colors.text : colors.textMuted,
               '--pa-btn-border': 'transparent',
               '--pa-btn-bg-hover': on ? colors.cyanSoft : colors.fillHover,
               '--pa-btn-fg-hover': colors.text,
-              '--pa-btn-pad': `${space.xs}px ${space.lg}px`,
-              '--pa-btn-radius': `${radius.sm}px`,
               '--pa-btn-weight': on ? 600 : 500,
               fontFamily: font.body,
-              fontSize: textSize.caption,
               gap: space.sm,
             } as CSSProperties}
           >

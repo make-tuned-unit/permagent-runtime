@@ -18,10 +18,10 @@ import {
 // one actions endpoint, and the list is refetched after it — the server's
 // effective state is the only state shown.
 
+/** Colours only (C6): the callers pass size="small" — the compact 20px box
+ *  (11px label) these '3px 8px' / 11px buttons were drawn at by hand. */
 function actionVars(colors: ThemeColors): CSSProperties {
   return {
-    '--pa-btn-pad': '3px 8px',
-    '--pa-btn-radius': `${radius.sm}px`,
     '--pa-btn-bg': colors.border,
     '--pa-btn-fg': colors.textMuted,
     '--pa-btn-border': colors.border,
@@ -29,7 +29,6 @@ function actionVars(colors: ThemeColors): CSSProperties {
     '--pa-btn-fg-hover': colors.text,
     '--pa-btn-border-hover': colors.borderHi,
     fontFamily: font.body,
-    fontSize: textSize.micro,
   } as CSSProperties;
 }
 
@@ -108,11 +107,11 @@ export function ModelReviewFindings() {
     <div role="group" aria-label="Snooze for" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.xs }}>
       <span style={{ fontSize: textSize.micro, color: colors.textDim }}>Snooze for</span>
       {SNOOZE_OPTIONS.map(opt => (
-        <Button key={opt.days} colors={colors} disabled={busy} style={actionVars(colors)}
+        <Button key={opt.days} colors={colors} disabled={busy} size="small" style={actionVars(colors)}
           onClick={() => act(keys, 'defer', snoozeUntil(opt.days))}>{opt.label}</Button>
       ))}
       <Button colors={colors} variant="bare" disabled={busy} flashSuccess={false}
-        style={{ fontSize: textSize.micro, '--pa-btn-fg': colors.textDim, '--pa-btn-pad': '3px 6px' } as CSSProperties}
+        size="small" style={{ '--pa-btn-fg': colors.textDim } as CSSProperties}
         onClick={() => setSnoozeFor(null)}>Cancel</Button>
     </div>
   );
@@ -126,7 +125,7 @@ export function ModelReviewFindings() {
           Couldn&apos;t load model findings: {loadError}
           {' '}
           <Button colors={colors} variant="bare" flashSuccess={false}
-            style={{ fontSize: textSize.caption, '--pa-btn-fg': colors.cyan, '--pa-btn-pad': '0' } as CSSProperties}
+            style={{ fontSize: textSize.caption, '--pa-btn-fg': colors.accentText, '--pa-btn-pad': '0' } as CSSProperties}
             onClick={() => load()}>Retry</Button>
         </div>
       )}
@@ -151,10 +150,10 @@ export function ModelReviewFindings() {
           background: colors.surface, border: `1px solid ${colors.borderHi}`,
         }}>
           <span style={{ fontSize: textSize.micro, color: colors.textMuted }}>{selectedKeys.length} selected</span>
-          <Button colors={colors} disabled={busy} style={actionVars(colors)}
+          <Button colors={colors} disabled={busy} size="small" style={actionVars(colors)}
             onClick={() => act(selectedKeys, 'dismiss')}>Dismiss selected</Button>
           {snoozeFor === 'bulk' ? snoozePicker(selectedKeys) : (
-            <Button colors={colors} disabled={busy} flashSuccess={false} style={actionVars(colors)}
+            <Button colors={colors} disabled={busy} flashSuccess={false} size="small" style={actionVars(colors)}
               onClick={() => setSnoozeFor('bulk')}>Snooze selected</Button>
           )}
         </div>
@@ -186,7 +185,7 @@ export function ModelReviewFindings() {
                     <span style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.text }}>{row.finding.consumer}</span>
                     <span style={{
                       fontSize: textSize.micro, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.xs,
-                      color: colors.cyan, background: withAlpha(colors.cyan, 0.1),
+                      color: colors.accentText, background: withAlpha(colors.cyan, 0.1),
                     }}>{tierLabel(row.finding.tier)}</span>
                     {d.stale && (
                       <span style={{
@@ -215,21 +214,21 @@ export function ModelReviewFindings() {
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'flex-end', gap: space.xs, flexShrink: 0 }}>
                   {row.decision_id !== null && (
-                    <Button colors={colors} flashSuccess={false} style={actionVars(colors)} onClick={openInReview}>
+                    <Button colors={colors} flashSuccess={false} size="small" style={actionVars(colors)} onClick={openInReview}>
                       Open in Decision Review
                     </Button>
                   )}
                   {isOpen ? (
                     <>
-                      <Button colors={colors} disabled={busy} style={actionVars(colors)}
+                      <Button colors={colors} disabled={busy} size="small" style={actionVars(colors)}
                         onClick={() => act([row.key], 'dismiss')}>Dismiss</Button>
                       {snoozeFor !== row.key && (
-                        <Button colors={colors} disabled={busy} flashSuccess={false} style={actionVars(colors)}
+                        <Button colors={colors} disabled={busy} flashSuccess={false} size="small" style={actionVars(colors)}
                           onClick={() => setSnoozeFor(row.key)}>Snooze</Button>
                       )}
                     </>
                   ) : (
-                    <Button colors={colors} disabled={busy} style={actionVars(colors)}
+                    <Button colors={colors} disabled={busy} size="small" style={actionVars(colors)}
                       onClick={() => act([row.key], 'reopen')}>Reopen</Button>
                   )}
                 </div>

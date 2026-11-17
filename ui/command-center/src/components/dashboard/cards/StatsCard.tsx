@@ -1,8 +1,9 @@
-import { radius, space } from '../../../styles/tokens';
+import { space } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { SectionTitle, StatCompact } from '../atoms';
 import type { DashboardStats } from '../useDashboard';
 
+import { cardSurface } from '../../common/Card';
 interface Props {
   stats: DashboardStats;
 }
@@ -17,10 +18,8 @@ export function StatsCard({ stats }: Props) {
   const { colors } = useTheme();
   return (
     <div style={{
-      padding: space.xxl, borderRadius: radius.lg,
-      background: colors.surface,
-      border: `1px solid ${colors.border}`,
-      boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
+      padding: space.xxl,
+      ...cardSurface(colors),
       height: '100%', boxSizing: 'border-box',
       overflow: 'hidden',
       display: 'flex', flexDirection: 'column',

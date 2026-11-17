@@ -93,7 +93,9 @@ export function ForumPlaceRail({
       <button
         type="button"
         ref={handleRef}
-        className="pa-btn forum-rail-handle"
+        // R3: flush with the window's left edge, its ring was clipped on
+        // that side — the two-tone ring drawn inside (index.css).
+        className="pa-btn pa-ring-inset forum-rail-handle"
         aria-expanded={open}
         aria-controls="forum-place-rail"
         onClick={() => onToggle(!open)}

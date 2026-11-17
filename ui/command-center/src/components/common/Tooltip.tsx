@@ -29,7 +29,7 @@ import { createPortal } from 'react-dom';
 
 import { useTheme } from '../../styles/useTheme';
 import {
-  concentric, duration, ease, font, radius, space, textSize,
+  concentric, duration, ease, font, radius, space, textSize, z,
 } from '../../styles/tokens';
 import { glassSurface } from './Glass';
 import {
@@ -141,7 +141,7 @@ export function TooltipBubble({
         position: 'fixed',
         top,
         left,
-        zIndex: 9999,
+        zIndex: z.tooltip,
         pointerEvents: 'none',
         display: 'flex',
         alignItems: 'center',
@@ -150,7 +150,9 @@ export function TooltipBubble({
         maxWidth,
         padding: `${PAD_Y}px ${PAD_X}px`,
         borderRadius: OUTER_R,
-        border: `1px solid ${colors.borderHi}`,
+        // The glass tier's own rim is the edge (A5); a cyan border on top of
+        // it was decoration. Transparent, so the bubble's box is unchanged.
+        border: '1px solid transparent',
         ...material,
         fontFamily: font.body,
         fontSize: textSize.caption,
@@ -168,7 +170,7 @@ export function TooltipBubble({
           fontSize: textSize.micro,
           fontWeight: 600,
           letterSpacing: '0.04em',
-          color: colors.textDim,
+          color: colors.textMutedOnGlass,
           border: `1px solid ${colors.border}`,
           borderRadius: INNER_R,
           padding: `1px ${space.xs}px`,

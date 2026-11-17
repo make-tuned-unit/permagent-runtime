@@ -33,6 +33,8 @@ import { contactLabel, isFollowUpDue, isQuiet } from './contactAge';
 import { isOrganisation, isSelf, noInteractionsRecorded } from './peopleKind';
 import type { DirectoryPerson } from '../projects/types';
 import { Button } from '../common/Button';
+import { TextField } from '../common/Field';
+import { IconButton } from '../common/IconButton';
 import { Chip } from '../common/Chip';
 import { StateBlock } from '../common/StateBlock';
 import { Tooltip } from '../common/Tooltip';
@@ -85,8 +87,8 @@ export function PeopleDirectory() {
    *  are ink on nothing, so hover brightens the ink rather than painting a box
    *  the label never had. */
   const linkVars = (): CSSProperties => ({
-    '--pa-btn-fg': colors.cyan,
-    '--pa-btn-fg-hover': colors.cyan,
+    '--pa-btn-fg': colors.accentText,
+    '--pa-btn-fg-hover': colors.accentText,
     '--pa-btn-bg-hover': 'transparent',
     '--pa-btn-bg-active': 'transparent',
     '--pa-btn-pad': '0',
@@ -240,22 +242,11 @@ export function PeopleDirectory() {
   return (
     <div style={{ padding: `${space.xxxl}px ${space.huge}px`, display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: space.xl }}>
-        <input
+        <TextField
           value={query}
           onChange={e => setQuery(e.target.value)}
           placeholder="Search people…"
-          style={{
-            flex: 1,
-            maxWidth: 320,
-            fontSize: textSize.caption,
-            fontFamily: font.body,
-            padding: `${space.sm}px ${space.lg}px`,
-            borderRadius: radius.sm,
-            border: `1px solid ${colors.border}`,
-            background: 'transparent',
-            color: colors.text,
-            outline: 'none',
-          }}
+          style={{ flex: 1, maxWidth: 320 }}
         />
         <span style={{ flex: 1 }} />
         <Button
@@ -274,24 +265,16 @@ export function PeopleDirectory() {
 
       {adding && (
         <div style={{ display: 'flex', gap: space.md, alignItems: 'center' }}>
-          <input
+          <TextField
             autoFocus
             value={newName}
             onChange={e => setNewName(e.target.value)}
             onKeyDown={e => {
+              // R3: Enter that commits an IME composition is not "add".
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Enter') addPerson();
             }}
             placeholder="Full name"
-            style={{
-              fontSize: textSize.caption,
-              fontFamily: font.body,
-              padding: `${space.sm}px ${space.lg}px`,
-              borderRadius: radius.sm,
-              border: `1px solid ${colors.border}`,
-              background: 'transparent',
-              color: colors.text,
-              outline: 'none',
-            }}
           />
           <Button
             colors={colors}
@@ -404,7 +387,12 @@ export function PeopleDirectory() {
                 colors={colors}
                 data-testid={isOrganisation(p) ? 'people-row-organisation' : 'people-row-person'}
                 onClick={() => openPersonDetail(null, p)}
-                                style={{
+                size="large"
+                className="pa-btn--row"
+                style={{
+                  // A full-width row: the row corner it had, not the large
+                  // size's capsule; no press scale (.pa-btn--row).
+                  '--pa-btn-radius': `${radius.sm}px`,
                   '--pa-btn-bg': rowVeil,
                   '--pa-btn-fg': colors.text,
                   '--pa-btn-border': colors.border,
@@ -412,8 +400,6 @@ export function PeopleDirectory() {
                   '--pa-btn-border-hover': colors.borderHi,
                   '--pa-btn-fg-hover': colors.text,
                   '--pa-btn-bg-active': colors.surface,
-                  '--pa-btn-pad': '8px 10px',
-                  '--pa-btn-radius': `${radius.sm}px`,
                   '--pa-btn-weight': 400,
                   flex: 1,
                   minWidth: 0,
@@ -490,29 +476,22 @@ export function PeopleDirectory() {
               </Button>
               {isSelf(p) && (
                 <Tooltip content="Edit in Settings">
-                  <Button
+                  {/* Sits beside the large (28px capsule) row as its square
+                      partner; keeps the row's hairline so the pair reads as
+                      one row. */}
+                  <IconButton
                     colors={colors}
-                    variant="bare"
-                    aria-label="Edit in Settings"
+                    size="large"
+                    label="Edit in Settings"
                     data-testid="people-row-self-edit-in-settings"
                     onClick={() => openOwnerPreferences()}
                     style={{
-                      '--pa-btn-fg': colors.textDim,
-                      '--pa-btn-fg-hover': colors.text,
-                      '--pa-btn-bg-hover': colors.surfaceHi,
                       '--pa-btn-border': colors.border,
                       '--pa-btn-border-hover': colors.borderHi,
-                      '--pa-btn-pad': '0',
-                      '--pa-btn-radius': `${radius.sm}px`,
-                      width: 32,
-                      flexShrink: 0,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
                     } as CSSProperties}
                   >
                     <FiSliders size={13} aria-hidden />
-                  </Button>
+                  </IconButton>
                 </Tooltip>
               )}
               </div>

@@ -1,7 +1,7 @@
 import { useRef, useEffect, useMemo, useState, useCallback, type CSSProperties } from 'react';
 import { FiChevronDown, FiMessageSquare, FiVolume2 } from 'react-icons/fi';
 import { useCommandCenter } from '../../lib/store';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { BUBBLE_MAX_WIDTH, MessageBubble } from './MessageBubble';
@@ -262,9 +262,9 @@ export function MessageList() {
             data-testid="daemon-auth-error"
             role="alert"
             className="flex items-start gap-2.5 rounded-lg px-3 py-2"
-            style={{ border: `1px solid ${colors.danger}44`, backgroundColor: colors.surface }}
+            style={{ border: `1px solid ${alpha(colors.danger, 0.267)}`, backgroundColor: colors.surface }}
           >
-            <span className="text-[12px]" style={{ color: colors.danger, fontFamily: font.body }}>
+            <span className="text-pa-caption" style={{ color: colors.danger, fontFamily: font.body }}>
               Not connected to your agent: {daemonAuthError}
             </span>
           </div>
@@ -273,9 +273,9 @@ export function MessageList() {
         {sessionLoadError && chatSessionId && (
           <div
             className="flex items-center gap-2.5 rounded-lg px-3 py-2"
-            style={{ border: `1px solid ${colors.danger}44`, backgroundColor: colors.surface }}
+            style={{ border: `1px solid ${alpha(colors.danger, 0.267)}`, backgroundColor: colors.surface }}
           >
-            <span className="text-[12px]" style={{ color: colors.danger, fontFamily: font.body }}>
+            <span className="text-pa-caption" style={{ color: colors.danger, fontFamily: font.body }}>
               Couldn't load this conversation: {sessionLoadError}
             </span>
             <Button
@@ -284,7 +284,7 @@ export function MessageList() {
               className="shrink-0 hover:underline"
               onClick={() => void loadSessionMessages(chatSessionId)}
               style={{
-                '--pa-btn-fg': colors.cyan,
+                '--pa-btn-fg': colors.accentText,
                 '--pa-btn-bg-hover': 'transparent',
                 '--pa-btn-pad': '0',
                 '--pa-btn-weight': 600,
@@ -313,7 +313,7 @@ export function MessageList() {
                 }}
               >
                 <div className="flex items-center gap-2 mb-1">
-                  <span className="text-[11px]" style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}>
+                  <span className="text-pa-micro" style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}>
                     {agentName}
                   </span>
                   <Tooltip content="Hear greeting">
@@ -323,8 +323,8 @@ export function MessageList() {
                       onClick={() => void speak(persona?.voice_id, greeting)}
                       aria-label="Hear greeting"
                       style={{
-                        '--pa-btn-fg': speaking ? colors.cyan : colors.textMuted,
-                        '--pa-btn-fg-hover': colors.cyan,
+                        '--pa-btn-fg': speaking ? colors.accentText : colors.textMuted,
+                        '--pa-btn-fg-hover': colors.accentText,
                         '--pa-btn-bg-hover': 'transparent',
                         '--pa-btn-pad': '0',
                         opacity: speaking ? 1 : 0.6,
@@ -334,14 +334,14 @@ export function MessageList() {
                     </Button>
                   </Tooltip>
                 </div>
-                <div className="text-[13px] leading-relaxed whitespace-pre-wrap" style={{ fontFamily: font.body, color: colors.text }}>
+                <div className="text-pa-small leading-relaxed whitespace-pre-wrap" style={{ fontFamily: font.body, color: colors.text }}>
                   {greeting}
                 </div>
               </div>
             </div>
           ) : (
             <div className="flex flex-col items-center justify-center h-full text-xs text-center gap-2" style={{ color: colors.textMuted, fontFamily: font.body }}>
-              <FiMessageSquare size={24} style={{ opacity: 0.3, color: colors.cyan }} />
+              <FiMessageSquare size={24} style={{ opacity: 0.3, color: colors.accentText }} />
               <div>Send a message to start a conversation with your agent.</div>
             </div>
           )
@@ -356,16 +356,15 @@ export function MessageList() {
 
       {showJump && (
         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10">
-          <Button
+          <Button size="medium"
             colors={colors}
             onClick={jumpToBottom}
             style={{
               '--pa-btn-bg': colors.surface,
-              '--pa-btn-fg': colors.cyan,
-              '--pa-btn-border': `${colors.cyan}33`,
+              '--pa-btn-fg': colors.accentText,
+              '--pa-btn-border': alpha(colors.cyan, 0.2),
               '--pa-btn-bg-hover': colors.surfaceHi,
               '--pa-btn-border-hover': colors.cyan,
-              '--pa-btn-pad': '4px 12px',
               '--pa-btn-radius': `${radius.pill}px`,
               fontFamily: font.mono,
               fontSize: textSize.micro,

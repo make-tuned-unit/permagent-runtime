@@ -75,3 +75,11 @@ it('lets the title wrap to two lines instead of one ellipsised nowrap line', () 
   expect(span.style.whiteSpace).not.toBe('nowrap');
   expect(span.getAttribute('style') ?? '').toMatch(/line-clamp: 2/);
 });
+
+it('gives the dismiss one tab stop per todo — the wrapper span only while the button is disabled (R2-M7)', () => {
+  act(() => root.render(<TodosCard todos={todos} />));
+  const dismiss = container.querySelector<HTMLButtonElement>('button[aria-label^="Dismiss"]')!;
+  const span = dismiss.parentElement as HTMLElement;
+  expect(dismiss.disabled).toBe(false);
+  expect(span.tabIndex).toBe(-1);
+});

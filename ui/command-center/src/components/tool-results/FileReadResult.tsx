@@ -15,7 +15,7 @@ export function FileReadResult({ filename, content, truncated }: FileReadResultP
   return (
     <div className="space-y-1.5">
       {filename && (
-        <div className="flex items-center gap-1.5 text-[11px]" style={{ fontFamily: font.mono, color: colors.text }}>
+        <div className="flex items-center gap-1.5 text-pa-micro" style={{ fontFamily: font.mono, color: colors.text }}>
           <FiFile size={12} style={{ color: colors.textMuted }} />
           {filename}
         </div>

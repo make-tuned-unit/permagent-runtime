@@ -1,6 +1,6 @@
 import { type CSSProperties } from 'react';
 import { useCommandCenter } from '../../lib/store';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -27,14 +27,20 @@ export function WorkspaceSaveErrorChip() {
 
   return (
     <Tooltip content={failure.message}>
-      <span tabIndex={0} style={{ outline: 'none' }}>
+      {/* C8: the tab stop that reaches the message shows the ring (its inline
+          suppression is gone). It carries the chip's fixed placement, so the
+          ring has the chip's box to draw round — an inline span round a fixed
+          child has none. The chip's look is unchanged. */}
+      <span tabIndex={0} style={{
+        position: 'fixed', bottom: 18, left: '50%', transform: 'translateX(-50%)',
+        zIndex: z.toast, display: 'block', borderRadius: radius.md,
+      }}>
         <div
           style={{
-            position: 'fixed', bottom: 18, left: '50%', transform: 'translateX(-50%)',
-            zIndex: 95, display: 'flex', alignItems: 'center', gap: space.lg,
+            display: 'flex', alignItems: 'center', gap: space.lg,
             padding: `${space.sm}px ${space.xl}px`, borderRadius: radius.md,
             background: colors.surface, border: `1px solid ${colors.border}`,
-            boxShadow: colors.cardShadow, fontFamily: font.body, fontSize: textSize.micro,
+            boxShadow: colors.elevationRaised, fontFamily: font.body, fontSize: textSize.micro,
           }}
         >
           <span style={{ color: colors.danger, fontWeight: 500 }}>{label}</span>
@@ -49,7 +55,7 @@ export function WorkspaceSaveErrorChip() {
             onClick={() => retry()}
             flashSuccess={false}
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': 'transparent',
               '--pa-btn-pad': '0',
               '--pa-btn-weight': 600,

@@ -125,7 +125,7 @@ function HarnessModelControl() {
     return (
       <div style={anchored} data-testid="statusline-model-default">
         <Tooltip content={`No harness session is running. This sets the model the NEXT harness run starts on — the same setting as Settings → Models → Harness.${launchRoute ? ' ' + harnessLaunchDetail(launchRoute) : ''}`}>
-          <span tabIndex={0} style={{ color: colors.textDim, whiteSpace: 'nowrap', outline: 'none' }}>
+          <span tabIndex={0} style={{ color: colors.textDim, whiteSpace: 'nowrap' }}>
             next run
           </span>
         </Tooltip>
@@ -304,7 +304,7 @@ export function CostStatusline() {
           room for prose. `budgetTitle` spends that room on the live projection
           when there is one and falls back to the glossary entry when there isn't. */}
       <Tooltip content={budgetTitle(codingSpend)}>
-        <span tabIndex={0} style={{ outline: 'none', minWidth: 0, overflow: 'hidden' }}>
+        <span tabIndex={0} style={{ minWidth: 0, overflow: 'hidden' }}>
           <div
             role="status"
             aria-label={meter.ariaLabel}

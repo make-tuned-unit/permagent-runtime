@@ -1,13 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useCallback, type CSSProperties } from 'react';
 import { FiMessageSquare } from 'react-icons/fi';
-import { duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize, transition, z } from '../../styles/tokens';
 import { api } from '../../lib/api';
 import { useTheme } from '../../styles/useTheme';
 import { useCommandCenter } from '../../lib/store';
 import { useGlass } from '../common/Glass';
 import { Tooltip } from '../common/Tooltip';
 import { Button } from '../common/Button';
-import { useForumReducedMotion } from '../world/forum/useForumReducedMotion';
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -132,8 +131,9 @@ export function scrollersUnderPill(pill: Element): Set<Element> {
 
 export function ChatLauncher() {
   const { colors } = useTheme();
-  const reduceMotion = useForumReducedMotion();
-  const glass = useGlass('glass');
+  // R1-M8: a floating control with no body copy — the control tier (12px
+  // blur; spec §2.5), not the 24px panel tier.
+  const glass = useGlass('control');
   const [agentName, setAgentName] = useState('Agent');
   // Store-tracked (not local): createChatWindow sets it on EVERY open path
   // (dock-detach, drop handler, navigate) — local state only learned about
@@ -142,8 +142,6 @@ export function ChatLauncher() {
   const chatWindowOpen = useCommandCenter(s => s.chatWindowOpen);
   const setChatWindowOpen = useCommandCenter(s => s.setChatWindowOpen);
   const chatDockOpen = useCommandCenter(s => s.chatDockOpen);
-  const [hovered, setHovered] = useState(false);
-  const [pressed, setPressed] = useState(false);
   const setChatLauncherSize = useCommandCenter(s => s.setChatLauncherSize);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const [pillHeight, setPillHeight] = useState<number | null>(null);
@@ -425,13 +423,17 @@ export function ChatLauncher() {
   // way to lighten a translucent fill without stacking a second
   // `backdrop-filter` on it. `fillHover`/`fillActive` carry the theme's ink, so
   // the same token reads as a lift on the void and as a shade on the pearl.
-  const lift = pressed ? colors.fillActive : hovered ? colors.fillHover : null;
+  // C3: hover and press are the Button primitive's CSS states (they were
+  // four mouse handlers driving React state): the glass fill stays the
+  // resting background and the theme's neutral ink is layered over it on
+  // :hover / :active through --pa-btn-bg-hover / -active.
+  //
   // `glass.background` is always set by `glassSurface()` — translucent normally,
   // the theme's flat surface under Reduce Transparency — but it is typed
   // optional, and a stray `undefined` in a background list would drop the fill
   // entirely rather than fail loudly.
   const base = glass.background ?? colors.surface;
-  const background = lift ? `linear-gradient(0deg, ${lift}, ${lift}), ${base}` : base;
+  const layered = (ink: string) => `linear-gradient(0deg, ${ink}, ${ink}), ${base}`;
 
   // The clearance itself: a trailing block on each marked region. `flex: none`
   // keeps a column flex box from shrinking it away; `grid-column: 1 / -1` makes
@@ -454,12 +456,8 @@ export function ChatLauncher() {
       ref={buttonRef}
       aria-label={`Chat with ${agentName}`}
       onClick={openChatWindow}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => { setHovered(false); setPressed(false); }}
-      onMouseDown={() => setPressed(true)}
-      onMouseUp={() => setPressed(false)}
       style={{
-      position: 'fixed', bottom: CHAT_LAUNCHER_MARGIN + footerInset, right: CHAT_LAUNCHER_MARGIN, zIndex: 9999,
+      position: 'fixed', bottom: CHAT_LAUNCHER_MARGIN + footerInset, right: CHAT_LAUNCHER_MARGIN, zIndex: z.launcher,
       display: 'flex', alignItems: 'center', gap: space.lg,
       padding: compact ? `${space.xl}px` : `${space.xl}px ${space.xxxl}px`,
       // Capsule, and it is the one control in the app that has earned one:
@@ -472,30 +470,31 @@ export function ChatLauncher() {
       // small — so the default `glass`, not the sidebar-weight `glassHi`.
       // It was already asking for blur(16px) over an opaque fill.
       ...glass,
-      background,
-      border: `1px solid ${hovered ? colors.cyan : colors.borderHi}`,
-      color: colors.cyan, cursor: 'pointer',
+      background: undefined,
+      '--pa-btn-bg': base,
+      '--pa-btn-bg-hover': layered(colors.fillHover),
+      '--pa-btn-bg-active': layered(colors.fillActive),
+      // The glass tier's own rim is the edge: no cyan border over it (a
+      // coloured border on glass is decoration — A5/D13), hover included.
+      // Transparent, so the box keeps its 1px.
+      '--pa-btn-border': 'transparent',
+      '--pa-btn-border-hover': 'transparent',
+      '--pa-btn-fg': colors.accentText,
+      cursor: 'pointer',
       fontFamily: font.body, fontSize: textSize.small, fontWeight: 600,
       // ONE ambient shadow, the glass token's own. It was stacked with
       // `colors.cardShadow`, which is a second ambient plus a second hairline
       // over the rim the material already draws — two shadows doing one job
       // (D13, and Apple.com ships exactly one drop shadow in its whole system).
       boxShadow: glass.boxShadow,
-      // Physicality, not a colour swap (D10): lift on hover, settle on press.
-      transform: pressed ? 'scale(0.97)' : hovered ? 'translateY(-2px)' : 'translateY(0)',
-      // Springs, and named properties rather than `all` — `all` would also
-      // animate the padding and border the store's published size is measured
-      // from. `snappy` (bounce 0.15, 240ms) is the control-state-change spring;
-      // `smooth` carries the border tint. Both under Apple's 500ms ceiling.
-      //
-      // The FILL is deliberately not in this list. A layered gradient cannot
-      // interpolate, so naming it would be a transition that silently does
-      // nothing — and an instant highlight under the pointer with the give
-      // animated is what a Mac control actually does.
-      transition: reduceMotion
-        ? 'none'
-        : `transform ${duration.fast}ms ${ease.out}, border-color ${duration.fast}ms ${ease.out}`,
-    }}>
+      // Hover is the fill (spec §4.2: pointer motion on glass is subdued, no
+      // lift); press is the primitive's dip. Named properties, never `all`:
+      // padding, border-width and font would change the published box. The
+      // fill is not in the list — a layered gradient cannot interpolate, and
+      // an instant highlight under the pointer is what a Mac control does.
+      // Reduce Motion: the global collapse zeroes these durations.
+      transition: transition('hover', 'transform', 'border-color'),
+    } as CSSProperties}>
       <FiMessageSquare size={16} />
       {!compact && <>Chat with {agentName}</>}
     </Button>

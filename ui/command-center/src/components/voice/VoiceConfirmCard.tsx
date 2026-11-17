@@ -15,7 +15,7 @@ import {
   type VoiceConfirm,
 } from '../../lib/voiceConfirm';
 import { subscribeWorldEvents } from '../world/shared/worldEvents';
-import { font, radius, space, type } from '../../styles/tokens';
+import { font, radius, space, type, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -67,8 +67,8 @@ function ConfirmRow({ card, now }: { card: VoiceConfirm; now: number }) {
       )}
       {failure && <div role="alert" style={{ ...type.caption, color: colors.danger }}>{failure}</div>}
       <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
-        <Button colors={colors} variant="primary" onClick={() => resolve('approve')}>Confirm</Button>
-        <Button colors={colors} variant="ghost" onClick={() => resolve('deny')}>Cancel</Button>
+        <Button colors={colors} variant="primary" size="medium" onClick={() => resolve('approve')}>Confirm</Button>
+        <Button colors={colors} variant="ghost" size="medium" onClick={() => resolve('deny')}>Cancel</Button>
         <span style={{ ...type.caption, color: colors.textMuted, marginLeft: 'auto' }} aria-live="off">
           {secondsLeft(card.expiresAtMs, now)}s
         </span>
@@ -104,7 +104,7 @@ export function VoiceConfirmCard() {
         left: '50%',
         transform: 'translateX(-50%)',
         bottom: space.huge * 3,
-        zIndex: 9000,
+        zIndex: z.voiceConfirm,
         display: 'flex',
         flexDirection: 'column',
         gap: space.md,

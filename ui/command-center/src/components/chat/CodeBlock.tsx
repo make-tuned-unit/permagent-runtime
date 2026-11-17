@@ -93,11 +93,11 @@ export function CodeBlock({ language, code }: { language: string; code: string }
       </div>
       {html ? (
         <div
-          className="overflow-x-auto p-3 text-[12px] leading-relaxed [&_pre]:!bg-transparent [&_pre]:!m-0 [&_pre]:!p-0 [&_code]:!text-[12px]"
+          className="overflow-x-auto p-3 text-pa-caption leading-relaxed [&_pre]:!bg-transparent [&_pre]:!m-0 [&_pre]:!p-0 [&_code]:!text-pa-caption"
           dangerouslySetInnerHTML={{ __html: html }}
         />
       ) : (
-        <pre className="overflow-x-auto p-3 text-[12px] leading-relaxed" style={{ fontFamily: font.mono, color: colors.text }}>
+        <pre className="overflow-x-auto p-3 text-pa-caption leading-relaxed" style={{ fontFamily: font.mono, color: colors.text }}>
           <code>{code}</code>
         </pre>
       )}

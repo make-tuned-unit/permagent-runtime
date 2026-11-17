@@ -12,7 +12,7 @@
  */
 
 import { useEffect, useId, useState, type CSSProperties } from 'react';
-import { font, radius, space, tabularNums, textSize, type } from '../../../styles/tokens';
+import { control, font, radius, space, tabularNums, textSize, type } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { useCommandCenter } from '../../../lib/store';
 import { Button } from '../../common/Button';
@@ -34,7 +34,7 @@ function OpenTranscriptButton({ sessionId }: { sessionId: string }) {
   const switchToSession = useCommandCenter(s => s.switchToSession);
   const openChatDock = useCommandCenter(s => s.openChatDock);
   return (
-    <Button
+    <Button size="small"
       colors={colors}
       variant="bare"
       type="button"
@@ -44,16 +44,14 @@ function OpenTranscriptButton({ sessionId }: { sessionId: string }) {
         openChatDock();
       }}
       style={{
-        '--pa-btn-fg': colors.cyan,
-        '--pa-btn-fg-hover': colors.cyan,
+        '--pa-btn-fg': colors.accentText,
+        '--pa-btn-fg-hover': colors.accentText,
         '--pa-btn-bg-hover': colors.cyanSoft,
         '--pa-btn-bg-active': colors.cyanGlow,
-        '--pa-btn-pad': '0 4px',
-        '--pa-btn-radius': `${radius.xs}px`,
-        marginLeft: -4,
+        // The label lines up with the text above: pull back by the pad.
+        marginLeft: -control.small.padX,
         alignSelf: 'flex-start',
         fontFamily: font.body,
-        fontSize: textSize.micro,
       } as CSSProperties}
     >
       Open transcript
@@ -251,10 +249,10 @@ function DispatchEvidenceView({ ev }: { ev: DispatchEvidenceData }) {
           onClick={() => setShowDetails(o => !o)}
           style={{
             '--pa-btn-bg': 'transparent',
-            '--pa-btn-fg': showDetails ? colors.cyan : colors.textDim,
+            '--pa-btn-fg': showDetails ? colors.accentText : colors.textDim,
             '--pa-btn-border': 'transparent',
             '--pa-btn-bg-hover': 'transparent',
-            '--pa-btn-fg-hover': showDetails ? colors.cyan : colors.textMuted,
+            '--pa-btn-fg-hover': showDetails ? colors.accentText : colors.textMuted,
             '--pa-btn-bg-active': 'transparent',
             '--pa-btn-pad': '0',
             '--pa-btn-radius': '0',
@@ -364,10 +362,10 @@ function DigestView({ digest }: { digest: EvidenceDigestData }) {
           onClick={() => setShowDetails(o => !o)}
           style={{
             '--pa-btn-bg': 'transparent',
-            '--pa-btn-fg': showDetails ? colors.cyan : colors.textDim,
+            '--pa-btn-fg': showDetails ? colors.accentText : colors.textDim,
             '--pa-btn-border': 'transparent',
             '--pa-btn-bg-hover': 'transparent',
-            '--pa-btn-fg-hover': showDetails ? colors.cyan : colors.textMuted,
+            '--pa-btn-fg-hover': showDetails ? colors.accentText : colors.textMuted,
             '--pa-btn-bg-active': 'transparent',
             '--pa-btn-pad': '0',
             '--pa-btn-radius': '0',

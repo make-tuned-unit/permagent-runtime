@@ -29,7 +29,7 @@ import { AgentPicker } from './AgentPicker';
 import { PerfProbe, perfProbeEnabled, devDprOverride } from './shared/PerfProbe';
 import { useWorldVisibility } from './atmosphere/useWorldVisibility';
 import { installDevHarness } from './atmosphere/devHarness';
-import { textSize } from '../../styles/tokens';
+import { textSize, font, alpha, concentric } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
 import { Button } from '../common/Button';
@@ -74,7 +74,7 @@ function LoadingShimmer() {
         width: '100%',
         height: '100%',
         background: COLORS.deepVoid,
-        fontFamily: 'monospace',
+        fontFamily: font.mono,
         color: COLORS.neonCyan,
         fontSize: textSize.body,
       }}
@@ -84,7 +84,7 @@ function LoadingShimmer() {
           style={{
             width: 40,
             height: 40,
-            border: `2px solid ${COLORS.neonCyan}30`,
+            border: `2px solid ${alpha(COLORS.neonCyan, 0.188)}`,
             borderTop: `2px solid ${COLORS.neonCyan}`,
             borderRadius: '50%',
             animation: 'spin 1s linear infinite',
@@ -572,7 +572,9 @@ export function WorldView({ visible = true }: { visible?: boolean }) {
           transform: 'translateX(-50%)',
           ...agoraGlass,
           borderRadius: HUD_PANEL_RADIUS,
-          border: `1px solid ${themeColors.borderHi}`,
+          // The glass tier's own rim is the edge: no cyan border over it
+          // (C0/C9 — same box, the 1px stays, transparent).
+          border: '1px solid transparent',
           overflow: 'hidden',
           transition: hudTransition(reduceMotion),
         }}>
@@ -582,6 +584,13 @@ export function WorldView({ visible = true }: { visible?: boolean }) {
             type="button"
             onClick={handleExitAgora}
             flashSuccess={false}
+            // C9: the large control box (C2 mapping for its 9px pad); the
+            // pill's own corner clips it, and its tracked 11px mono label is
+            // the HUD's voice, so those two stay pinned.
+            size="large"
+            // R3: the pill's overflow:hidden clipped the whole focus ring
+            // (it sat outside the button): drawn inside instead, two-tone.
+            className="pa-ring-inset"
             style={{
               '--pa-btn-bg': 'transparent',
               '--pa-btn-fg': themeColors.cyan,
@@ -589,9 +598,11 @@ export function WorldView({ visible = true }: { visible?: boolean }) {
               '--pa-btn-bg-hover': themeColors.fillHover,
               '--pa-btn-fg-hover': themeColors.cyan,
               '--pa-btn-bg-active': themeColors.fillActive,
-              '--pa-btn-pad': '9px 20px',
-              '--pa-btn-radius': '0',
-              fontFamily: 'JetBrains Mono, monospace',
+              // The pill's corner inside its 1px edge, so the inset ring
+              // follows the clip instead of being cut at the corners (the
+              // fill was clipped to the same shape before).
+              '--pa-btn-radius': `${concentric(HUD_PANEL_RADIUS, 1)}px`,
+              fontFamily: font.mono,
               fontSize: textSize.micro,
               letterSpacing: '0.18em',
             } as CSSProperties}

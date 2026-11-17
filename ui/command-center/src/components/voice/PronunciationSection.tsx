@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { api, type PronunciationEntry, type UnknownWord } from '../../lib/api';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Row, TextInput } from '../settings/atoms';
 import { Button } from '../common/Button';
@@ -16,11 +16,9 @@ const btnVars = (colors: C): CSSProperties => ({
   '--pa-btn-bg-hover': colors.surfaceHi,
   '--pa-btn-border-hover': colors.borderHi,
   '--pa-btn-bg-active': colors.surface,
-  '--pa-btn-pad': '0 12px',
-  '--pa-btn-radius': `${radius.md}px`,
-  height: 30,
+  // C8: colours only — the callers pass size="medium" (24px), the height of
+  // the settings fields these buttons sit beside (was '0 12px' at 30px).
   fontFamily: font.body,
-  fontSize: textSize.caption,
   whiteSpace: 'nowrap',
 } as CSSProperties);
 
@@ -107,6 +105,7 @@ export function PronunciationSection() {
               type="button"
               disabled={busy || !word.trim() || !soundsLike.trim()}
               onClick={() => teach(word, soundsLike)}
+              size="medium"
               style={btnVars(colors)}
             >
               Save
@@ -152,7 +151,8 @@ export function PronunciationSection() {
                   colors={colors}
                   type="button"
                   onClick={() => api.deletePronunciation(w).then(reload)}
-                  style={{ ...btnVars(colors), height: 26, '--pa-btn-pad': '0 8px', flexShrink: 0 } as CSSProperties}
+                  size="medium"
+                  style={{ ...btnVars(colors), flexShrink: 0 } as CSSProperties}
                 >
                   Remove
                 </Button>
@@ -191,10 +191,10 @@ function UnknownWordRow({
           {item.count === 1 ? 'said once' : `said ${item.count} times`}
         </span>
         <span style={{ flex: 1 }} />
-        <Button colors={colors} type="button" onClick={() => setOpen(o => !o)} style={btnVars(colors)}>
+        <Button colors={colors} type="button" size="medium" onClick={() => setOpen(o => !o)} style={btnVars(colors)}>
           Set pronunciation
         </Button>
-        <Button colors={colors} type="button" onClick={() => onDismiss(item.word)} style={btnVars(colors)}>
+        <Button colors={colors} type="button" size="medium" onClick={() => onDismiss(item.word)} style={btnVars(colors)}>
           Dismiss
         </Button>
       </div>
@@ -213,6 +213,7 @@ function UnknownWordRow({
             type="button"
             disabled={busy || !like.trim()}
             onClick={() => onTeach(like)}
+            size="medium"
             style={btnVars(colors)}
           >
             Save

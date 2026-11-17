@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react';
 import { font, radius, space, textSize, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { TextArea, TextField } from '../common/Field';
 import { ToggleLabelContext } from '../common/Toggle';
 
 /**
@@ -98,16 +99,15 @@ ensureSettingsStyles();
  * Watcher and Librarian panes moved out to Agents and needed the same
  * controls — one definition, so a relocated setting cannot look relocated.
  */
-export function selectStyle(colors: ReturnType<typeof useTheme>['colors']): CSSProperties {
-  return {
-    height: 30, padding: `0 ${space.lg}px`, borderRadius: radius.sm,
-    background: colors.inputBg, border: `1px solid ${colors.border}`,
-    color: colors.text, fontFamily: font.body, fontSize: textSize.small,
-    // `min(…, 100%)`: a select never asks for more room than its row has. A
-    // bare 240 pushed "Open on launch" past the card edge in a narrow column.
-    minWidth: 'min(240px, 100%)', maxWidth: '100%', cursor: 'pointer',
-  };
-}
+/**
+ * Layout for a Settings `<Select>` (its `wrapperStyle`). C5: the look — 30px
+ * box, 1px border, 6px corner, fill, type — is the Field primitive's now
+ * (24px field, rim, hover rim, the global focus ring); this was
+ * `selectStyle(colors)`, which carried all of it on a raw select element.
+ * `min(…, 100%)`: a select never asks for more room than its row has. A bare
+ * 240 pushed "Open on launch" past the card edge in a narrow column.
+ */
+export const SELECT_LAYOUT: CSSProperties = { minWidth: 'min(240px, 100%)', maxWidth: '100%' };
 
 /** Whether an Ollama model is loaded, on disk, or absent. Shared by the Models
  *  pane's model table and the Librarian's schedule, wherever it lives. */
@@ -239,25 +239,23 @@ export function Block({ children }: { children: React.ReactNode }) {
   return <div style={{ padding: `${space.xl}px ${space.xxl}px` }}>{children}</div>;
 }
 
+/**
+ * The Settings text field, on the Field primitive (C5): the 24px field (a
+ * textarea grows from 80px and resizes vertically), rim, hover rim,
+ * disabled, and the global focus ring — it suppressed its ring inline and
+ * drew a 1px border on a hand-set box. `mono` keeps the monospaced face for
+ * keys and references; size and colour are the field's.
+ */
 export function TextInput({ value, onChange, placeholder, mono, multi, disabled = false }: {
   value: string; onChange?: (v: string) => void; placeholder?: string; mono?: boolean; multi?: boolean; disabled?: boolean;
 }) {
-  const { colors } = useTheme();
-  const Tag = multi ? 'textarea' : 'input';
-  return (
-    <Tag
-      value={value} placeholder={placeholder} disabled={disabled}
-      onChange={e => onChange?.(e.target.value)}
-      style={{
-        width: '100%', padding: multi ? space.lg : `${space.md}px ${space.lg}px`,
-        background: colors.inputBg, border: `1px solid ${colors.border}`,
-        borderRadius: radius.sm, color: colors.text,
-        fontFamily: mono ? font.mono : font.body,
-        fontSize: mono ? textSize.caption : textSize.small, outline: 'none',
-        minHeight: multi ? 80 : 'auto', resize: multi ? 'vertical' : 'none',
-        cursor: disabled ? 'not-allowed' : 'text', opacity: disabled ? 0.55 : 1,
-      } as React.CSSProperties}
-    />
+  const layout: CSSProperties = { width: '100%', fontFamily: mono ? font.mono : font.body };
+  return multi ? (
+    <TextArea value={value} placeholder={placeholder} disabled={disabled}
+      onChange={e => onChange?.(e.target.value)} style={{ ...layout, minHeight: 80 }} />
+  ) : (
+    <TextField value={value} placeholder={placeholder} disabled={disabled}
+      onChange={e => onChange?.(e.target.value)} style={layout} />
   );
 }
 
@@ -269,22 +267,20 @@ export function TextInput({ value, onChange, placeholder, mono, multi, disabled 
 export function Chip({ on, onClick, children }: { on: boolean; onClick?: () => void; children: React.ReactNode }) {
   const { colors } = useTheme();
   return (
-    <Button
+    <Button size="medium"
       colors={colors}
       variant={on ? 'ghostOn' : 'ghost'}
       onClick={onClick}
       style={{
         '--pa-btn-bg': on ? colors.cyanSoft : 'transparent',
-        '--pa-btn-fg': on ? colors.cyan : colors.textMuted,
+        '--pa-btn-fg': on ? colors.accentText : colors.textMuted,
         '--pa-btn-border': on ? colors.borderHi : colors.border,
         '--pa-btn-bg-hover': on ? colors.cyanSoft : colors.fillHover,
-        '--pa-btn-fg-hover': on ? colors.cyan : colors.text,
+        '--pa-btn-fg-hover': on ? colors.accentText : colors.text,
         '--pa-btn-border-hover': on ? colors.cyan : colors.borderHi,
-        '--pa-btn-pad': '6px 12px',
         '--pa-btn-radius': `${radius.pill}px`,
         '--pa-btn-weight': 500,
         fontFamily: font.body,
-        fontSize: textSize.caption,
       } as CSSProperties}
     >
       {children}
@@ -336,7 +332,7 @@ export function SaveButton({ onClick, disabled, saving }: {
     // caller's handler, so it arrives as `pending` (the form-submit shape): the
     // button reads as busy rather than merely unavailable while it writes, and
     // the pending floor keeps a 30ms save from flashing past unreadably.
-    <Button
+    <Button size="large"
       colors={colors}
       variant="primary"
       onClick={onClick}
@@ -357,10 +353,7 @@ export function SaveButton({ onClick, disabled, saving }: {
         '--pa-btn-fg': disabled ? colors.textDim : colors.textOnCyan,
         '--pa-btn-bg-hover': disabled ? colors.cyanSoft : colors.cyan,
         '--pa-btn-bg-active': disabled ? colors.cyanSoft : colors.cyan,
-        '--pa-btn-pad': '8px 20px',
-        '--pa-btn-radius': `${radius.md}px`,
         fontFamily: font.body,
-        fontSize: textSize.small,
       } as CSSProperties}
     >
       {saving ? 'Saving...' : 'Save'}
@@ -410,48 +403,7 @@ export function Details({ summary, children }: { summary: string; children: Reac
  * support); omit it for a row that is display-only and let `trailing` carry
  * whatever action it needs instead.
  */
-export function ListRow({ icon, title, chip, status, detail, trailing, onOpen, tone, testId }: {
-  icon?: React.ReactNode;
-  title: string;
-  /** A short status pill next to the title — "on"/"off", "connected", etc. */
-  chip?: React.ReactNode;
-  /** The status text at the row's trailing edge (top line) — live state. */
-  status?: React.ReactNode;
-  /** The plain-language sentence under the title. */
-  detail?: React.ReactNode;
-  /** Buttons or controls on their own line, below detail. */
-  trailing?: React.ReactNode;
-  onOpen?: () => void;
-  /** Dims the row for something never seen / not yet real (R3 — honest, not hidden). */
-  tone?: 'default' | 'dim' | 'problem';
-  testId?: string;
-}) {
-  const { colors } = useTheme();
-  const border = tone === 'problem' ? colors.danger : colors.border;
-  const body = (
-    <div style={{ display: 'flex', alignItems: 'flex-start', gap: space.lg, opacity: tone === 'dim' ? 0.6 : 1 }}>
-      {icon}
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: space.xl, rowGap: space.xxs, marginBottom: space.xs }}>
-          <span style={{ display: 'flex', alignItems: 'center', gap: space.md, minWidth: 0 }}>
-            <span style={{ fontSize: textSize.small, fontWeight: 600, color: colors.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
-            {chip}
-          </span>
-          {status}
-        </div>
-        {detail && <div style={{ fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.45 }}>{detail}</div>}
-        {trailing && <div style={{ marginTop: space.md }}>{trailing}</div>}
-      </div>
-    </div>
-  );
-  const shared: CSSProperties = {
-    padding: `${space.xl}px 14px`, borderRadius: radius.md, background: colors.bgDeeper,
-    border: `1px solid ${border}`, fontFamily: font.body,
-  };
-  if (!onOpen) return <div data-testid={testId} style={shared}>{body}</div>;
-  return (
-    <button type="button" onClick={onOpen} data-testid={testId} style={{ ...shared, display: 'block', width: '100%', textAlign: 'left', cursor: 'pointer' }}>
-      {body}
-    </button>
-  );
-}
+/** The grouped-list row — promoted to `common/ListRow` in Liquid Glass
+ *  phase 2 (B6), where it gained hover, press, selected, disabled and focus
+ *  states. Re-exported so Settings' imports stay put. */
+export { ListRow } from '../common/ListRow';

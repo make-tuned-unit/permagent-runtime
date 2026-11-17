@@ -1,6 +1,9 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { getThemedColors, getThemePref, setTheme, type ThemeId } from './tokens';
+import { getThemedColors, getThemePref, setNativeIncreaseContrast, setTheme, THEME_GLASS, THEME_GLASS_IC, type ThemeId } from './tokens';
 
 const THEMES: ThemeId[] = ['dark', 'aurora', 'silver'];
 const READABLE_SURFACES = ['bg', 'surface'] as const;
@@ -74,5 +77,377 @@ describe('semantic text contrast', () => {
         `${theme}: textMuted must outrank textDim on ${surface}`,
       ).toBeGreaterThan(contrastRatio(colors.textDim, colors[surface]));
     }
+  });
+});
+
+/** `rgba(r,g,b,a)` composited over a solid `#RRGGBB` backdrop -> `#RRGGBB`. */
+function over(rgba: string, backdrop: string): string {
+  const m = /^rgba\((\d+),(\d+),(\d+),([\d.]+)\)$/.exec(rgba);
+  expect(m, rgba).not.toBeNull();
+  const [r, g, b, a] = m!.slice(1).map(Number);
+  const [br, bg, bb] = rgb(backdrop);
+  const mix = (f: number, k: number) => Math.round(f * a + k * (1 - a));
+  return '#' + [mix(r, br), mix(g, bg), mix(b, bb)].map(v => v.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Text on glass (Liquid Glass spec §2.5, §7 "Contrast"; step A5).
+ *
+ * Translucency means the backdrop is part of the colour, so each tier is
+ * composited over the worst cases — pure black and pure white content
+ * scrolled underneath — and over the theme's own content surfaces. The
+ * spec's floors were computed for Apple's label colours; these are this
+ * app's, so the check is re-run here rather than trusted.
+ *
+ *   - `text` must reach 4.5:1 on EVERY tier, over black and over white.
+ *   - `textMuted` on the text-bearing tiers (bar, panel = glass, glassHi):
+ *     3:1 worst case — the spec's own floor for secondary text on glass —
+ *     and 4.5:1 over the theme's own bg/surface, where it actually sits.
+ *   - The control tier carries no secondary text by rule (spec §2.5).
+ */
+describe('text on glass', () => {
+  const TEXT_TIERS = ['bar', 'panel', 'glass', 'glassHi'] as const;
+  const ALL_TIERS = ['control', ...TEXT_TIERS] as const;
+
+  it.each(THEMES)('keeps primary text at 4.5:1 on every tier over black and white in %s', theme => {
+    setTheme(theme);
+    const colors = getThemedColors();
+    for (const tier of ALL_TIERS) {
+      for (const backdrop of ['#000000', '#FFFFFF']) {
+        const fill = over(THEME_GLASS[theme][tier].background, backdrop);
+        expect(contrastRatio(colors.text, fill), `${theme} text on ${tier} over ${backdrop}`)
+          .toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it.each(THEMES)('keeps textMutedOnGlass at AA on the text tiers over black and white in %s', theme => {
+    setTheme(theme);
+    const colors = getThemedColors();
+    for (const tier of TEXT_TIERS) {
+      for (const backdrop of ['#000000', '#FFFFFF']) {
+        const fill = over(THEME_GLASS[theme][tier].background, backdrop);
+        expect(contrastRatio(colors.textMutedOnGlass, fill), `${theme} textMutedOnGlass on ${tier} over ${backdrop}`)
+          .toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it.each(THEMES)('keeps secondary text legible on the text-bearing tiers in %s', theme => {
+    setTheme(theme);
+    const colors = getThemedColors();
+    for (const tier of TEXT_TIERS) {
+      const fill = THEME_GLASS[theme][tier].background;
+      for (const backdrop of ['#000000', '#FFFFFF']) {
+        expect(contrastRatio(colors.textMuted, over(fill, backdrop)), `${theme} textMuted on ${tier} over ${backdrop}`)
+          .toBeGreaterThanOrEqual(3);
+      }
+      for (const surface of READABLE_SURFACES) {
+        expect(contrastRatio(colors.textMuted, over(fill, colors[surface])), `${theme} textMuted on ${tier} over ${surface}`)
+          .toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+});
+
+/**
+ * A8: the two text colours the audit measured failing AA (§2.3) — `textDim`
+ * at 2.60:1 on dark `surface`, cyan-as-text at 2.17:1 on silver — and the
+ * focus ring, which is non-text and needs 3:1 against what it sits on.
+ */
+describe('dim text, accent text and the focus ring', () => {
+  it.each(THEMES)('keeps textDim at AA on body/card surfaces in %s', theme => {
+    setTheme(theme);
+    const colors = getThemedColors();
+    for (const surface of READABLE_SURFACES) {
+      expect(contrastRatio(colors.textDim, colors[surface]), `${theme}: textDim on ${surface}`)
+        .toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it.each(THEMES)('keeps accentText at AA on every solid surface in %s', theme => {
+    setTheme(theme);
+    const colors = getThemedColors();
+    for (const surface of SOLID_SURFACES) {
+      expect(contrastRatio(colors.accentText, colors[surface]), `${theme}: accentText on ${surface}`)
+        .toBeGreaterThanOrEqual(4.5);
+    }
+    // ... including on the selected-tab wash it sits on in segmented controls.
+    expect(contrastRatio(colors.accentText, over(colors.cyanSoft.replace(/\s/g, ''), colors.surface)))
+      .toBeGreaterThanOrEqual(4.5);
+  });
+
+  it.each(THEMES)('draws the focus ring at 3:1 against the page in %s', theme => {
+    setTheme(theme);
+    const colors = getThemedColors();
+    for (const surface of READABLE_SURFACES) {
+      expect(contrastRatio(over(colors.focusRing, colors[surface]), colors[surface]), `${theme}: ring on ${surface}`)
+        .toBeGreaterThanOrEqual(3);
+    }
+  });
+});
+
+
+/**
+ * R1-H2 / M7: composite against the backdrops these colours actually sit on —
+ * bgDeeper (segment strips, wells), surfaceHi (modals, popovers), the
+ * selection fills, and each glass tier over worst-case light and dark content.
+ */
+describe('selection, status text and secondary text where they really sit', () => {
+  const ALL_SOLID = ['bg', 'surface', 'surfaceHi', 'bgDeeper'] as const;
+
+  it.each(THEMES)('puts white text on the accent and danger fills at AA in %s', theme => {
+    setTheme(theme);
+    const c = getThemedColors();
+    expect(contrastRatio(c.onAccentFill, c.accentFill)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(c.onAccentFill, c.dangerFill)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it.each(THEMES)('keeps the selected segment label at AA on its thumb in %s', theme => {
+    setTheme(theme);
+    const c = getThemedColors();
+    expect(contrastRatio(c.text, c.selectionThumb)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it.each(THEMES)('keeps status text and dim text at AA on every solid backdrop in %s', theme => {
+    setTheme(theme);
+    const c = getThemedColors();
+    for (const s of ALL_SOLID) {
+      expect(contrastRatio(c.successText, c[s]), `${theme} successText on ${s}`).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(c.warningText, c[s]), `${theme} warningText on ${s}`).toBeGreaterThanOrEqual(4.5);
+    }
+    for (const s of ['bg', 'surface', 'surfaceHi'] as const) {
+      expect(contrastRatio(c.textMuted, c[s]), `${theme} textMuted on ${s}`).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(c.textDim, c[s]), `${theme} textDim on ${s}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it.each(THEMES)('keeps danger text on glass at AA over black and white in %s', theme => {
+    setTheme(theme);
+    const c = getThemedColors();
+    for (const tier of ['bar', 'panel', 'glass', 'glassHi'] as const) {
+      for (const backdrop of ['#000000', '#FFFFFF']) {
+        expect(contrastRatio(c.dangerOnGlass, over(THEME_GLASS[theme][tier].background, backdrop)), `${theme} ${tier} ${backdrop}`)
+          .toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+});
+
+/**
+ * L8 (review R1): where the ring alone can vanish — drawn on the accent fill
+ * (a selected row's inset ring), beside the raised segment thumb, or over a
+ * popover's glass — the ring has a second tone, `focusHalo`, in the 1px gap.
+ * On every such backdrop at least one of the two tones clears 3:1 (WCAG
+ * 1.4.11 / 2.4.13), in every theme and under Increase Contrast.
+ */
+describe('the two-tone focus ring (L8)', () => {
+  function worstBackdrops(theme: ThemeId, c: ReturnType<typeof getThemedColors>, ic: boolean) {
+    const glass = ic ? THEME_GLASS_IC[theme] : THEME_GLASS[theme];
+    const out: [string, string][] = [['accentFill', c.accentFill], ['selectionThumb', c.selectionThumb]];
+    for (const tier of ['control', 'bar', 'panel', 'glass', 'glassHi'] as const) {
+      for (const backdrop of ['#000000', '#FFFFFF']) out.push([`${tier} over ${backdrop}`, over(glass[tier].background, backdrop)]);
+    }
+    return out;
+  }
+  for (const ic of [false, true]) {
+    it.each(THEMES)(`keeps one tone at 3:1 on every worst-case backdrop in %s${ic ? ' (Increase Contrast)' : ''}`, theme => {
+      setNativeIncreaseContrast(ic);
+      setTheme(theme);
+      const c = getThemedColors();
+      expect(c.focusHalo).toMatch(/^#[0-9A-F]{6}$/i);
+      for (const [name, b] of worstBackdrops(theme, c, ic)) {
+        // Under Increase Contrast the ring is solid.
+        const ring = contrastRatio(c.focusRing.startsWith('#') ? c.focusRing : over(c.focusRing, b), b);
+        const halo = contrastRatio(c.focusHalo, b);
+        expect(Math.max(ring, halo), `${theme}${ic ? ' IC' : ''}: ring ${ring.toFixed(2)} / halo ${halo.toFixed(2)} on ${name}`)
+          .toBeGreaterThanOrEqual(3);
+      }
+      setNativeIncreaseContrast(false);
+    });
+  }
+});
+
+/** X3: the inactive-window selection — `text` on `selectionInactive` at AA,
+ *  in every theme and under Increase Contrast (the fill a selected row and a
+ *  prominent button take while the window is not key). */
+describe('the inactive-window selection (X3)', () => {
+  for (const ic of [false, true]) {
+    it.each(THEMES)(`keeps text at AA on selectionInactive in %s${ic ? ' (Increase Contrast)' : ''}`, theme => {
+      setNativeIncreaseContrast(ic);
+      setTheme(theme);
+      const c = getThemedColors();
+      expect(c.selectionInactive).toMatch(/^#[0-9A-F]{6}$/i);
+      expect(contrastRatio(c.text, c.selectionInactive), `${theme}${ic ? ' IC' : ''}`).toBeGreaterThanOrEqual(4.5);
+      setNativeIncreaseContrast(false);
+    });
+    // R2-M1: the secondary ink a selected row's body takes on that grey
+    // (--pa-selection-inactive-muted = textMutedOnGlass; Brain's rows).
+    it.each(THEMES)(`keeps secondary text at AA on selectionInactive in %s${ic ? ' (Increase Contrast)' : ''}`, theme => {
+      setNativeIncreaseContrast(ic);
+      setTheme(theme);
+      const c = getThemedColors();
+      expect(contrastRatio(c.textMutedOnGlass, c.selectionInactive), `${theme}${ic ? ' IC' : ''}`).toBeGreaterThanOrEqual(4.5);
+      setNativeIncreaseContrast(false);
+    });
+  }
+});
+
+/**
+ * R3-N2: a selection thumb on a strip of its own colour is invisible.
+ * Automate's "When should it run?" strip sat on `surface`, which in silver
+ * IS the thumb (#FFFFFF) — the chosen schedule kind did not show at all.
+ * The token checks above could not see it: it is a pairing made at the call
+ * site. So the strip's own background token is read from source — for every
+ * code line that paints the thumb (`segmentedTab(colors, …)` or
+ * `colors.selectionThumb`), the nearest `background: colors.<token>` above it
+ * (the tab's own fill is a --pa-btn-* custom property, never `background:`)
+ * — and the thumb must stand apart from that token in every theme, under
+ * Increase Contrast too. The floor is "visibly a different surface", not a
+ * text or 3:1 floor: macOS draws its thumb only slightly lighter than the
+ * track (silver's #FFFFFF on bgDeeper #EEF2F7 is ~1.1:1, by design), and the
+ * contact shadow carries the rest; equal colours are 1.00. Today: 1.54 on
+ * the dark themes, 1.12 on silver.
+ */
+describe('the selection thumb against its own strip (R3-N2)', () => {
+  const SRC = fileURLToPath(new URL('..', import.meta.url));
+  const THUMB_FLOOR = 1.1;
+  const LOOKBACK = 40;
+  const THUMB = /segmentedTab\(colors\b|colors\.selectionThumb\b/;
+  const STRIP_BG = /\bbackground:\s*colors\.(\w+)/;
+  // The thumb's own definitions, not call sites.
+  const SKIP = new Set(['components/common/segmented.ts', 'styles/tokens.ts']);
+
+  function sources(dir: string, out: string[] = []): string[] {
+    for (const entry of readdirSync(dir)) {
+      const p = join(dir, entry);
+      if (statSync(p).isDirectory()) sources(p, out);
+      else if (/\.tsx?$/.test(entry) && !/\.(test|spec)\.tsx?$/.test(entry)) out.push(p);
+    }
+    return out;
+  }
+
+  /** Every strip that holds a thumb: `file:line` of its background, and its token. */
+  function strips(): Map<string, string> {
+    const found = new Map<string, string>();
+    for (const file of sources(SRC)) {
+      const rel = relative(SRC, file).split('\\').join('/');
+      if (SKIP.has(rel)) continue;
+      const lines = readFileSync(file, 'utf8').split('\n');
+      lines.forEach((line, i) => {
+        const code = line.trim();
+        if (!THUMB.test(code) || /^(\/\/|\*|\/\*|\{\/\*)/.test(code)) return;
+        // Handed to a stylesheet as a variable (ForumView's --forum-thumb):
+        // the strip is in the CSS, checked below.
+        if (/'--[\w-]+':\s*colors\.selectionThumb/.test(code)) return;
+        for (let j = i - 1; j >= Math.max(0, i - LOOKBACK); j--) {
+          const m = STRIP_BG.exec(lines[j]);
+          if (m) { found.set(`${rel}:${j + 1}`, m[1]); return; }
+        }
+        found.set(`${rel}:${i + 1}`, '(no strip background within ' + LOOKBACK + ' lines above)');
+      });
+    }
+    return found;
+  }
+
+  it('finds the hand-built strips (the scan is not silently empty)', () => {
+    // SegmentedControl, People, History, Automate, Grow x3, Calendar card x2.
+    expect(strips().size).toBeGreaterThanOrEqual(9);
+  });
+
+  /** The World forum's strips live in forum.css on --forum-* variables, which
+   *  ForumView maps from theme tokens: every `… .pa-btn[aria-pressed=true]`
+   *  rule with a background, paired with the rule for its strip (the same
+   *  selector without the tab) and its background, both as token names. */
+  function forumStrips(): [site: string, thumb: string, strip: string][] {
+    const css = readFileSync(join(SRC, 'components/world/forum/forum.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const view = readFileSync(join(SRC, 'components/world/forum/ForumView.tsx'), 'utf8');
+    const token = new Map(Array.from(view.matchAll(/'(--forum-[\w-]+)':\s*colors\.(\w+)/g), m => [m[1], m[2]] as const));
+    const rules = Array.from(css.matchAll(/([^{}]+)\{([^}]*)\}/g), m => [m[1].trim(), m[2]] as const);
+    const bg = (body: string) => /(?:^|[;\s])background:\s*var\((--forum-[\w-]+)\)/.exec(body)?.[1];
+    const out: [string, string, string][] = [];
+    for (const [selector, body] of rules) {
+      const tab = ' .pa-btn[aria-pressed=true]';
+      if (!selector.endsWith(tab) || !bg(body)) continue;
+      const stripSel = selector.slice(0, -tab.length);
+      // A pressed button with no filled strip behind it (the lesson steps'
+      // separate circles) is not a segmented control.
+      const stripBody = rules.find(([s, b]) => s === stripSel && bg(b))?.[1];
+      if (!stripBody) continue;
+      out.push([selector, token.get(bg(body)!) ?? bg(body)!, token.get(bg(stripBody)!) ?? bg(stripBody)!]);
+    }
+    return out;
+  }
+
+  it('finds the forum\'s segmented strip', () => {
+    expect(forumStrips().length).toBeGreaterThanOrEqual(1);
+  });
+
+  for (const ic of [false, true]) {
+    it.each(THEMES)(`keeps the forum's chosen tab distinct from its strip in %s${ic ? ' (Increase Contrast)' : ''}`, theme => {
+      setNativeIncreaseContrast(ic);
+      setTheme(theme);
+      const c = getThemedColors() as unknown as Record<string, string>;
+      for (const [site, thumb, strip] of forumStrips()) {
+        expect(c[thumb], `${site}: tab token ${thumb}`).toMatch(/^#[0-9a-f]{6}$/i);
+        expect(c[strip], `${site}: strip token ${strip}`).toMatch(/^#[0-9a-f]{6}$/i);
+        expect(contrastRatio(c[thumb], c[strip]), `${theme}${ic ? ' IC' : ''}: ${thumb} on ${strip} (${site})`)
+          .toBeGreaterThanOrEqual(THUMB_FLOOR);
+      }
+      setNativeIncreaseContrast(false);
+    });
+  }
+
+  for (const ic of [false, true]) {
+    it.each(THEMES)(`keeps the thumb distinct from every strip it sits on in %s${ic ? ' (Increase Contrast)' : ''}`, theme => {
+      setNativeIncreaseContrast(ic);
+      setTheme(theme);
+      const c = getThemedColors() as unknown as Record<string, string>;
+      for (const [site, token] of strips()) {
+        const strip = c[token];
+        expect(strip, `${site}: strip token ${token}`).toMatch(/^#[0-9a-f]{6}$/i);
+        expect(contrastRatio(c.selectionThumb, strip), `${theme}${ic ? ' IC' : ''}: selectionThumb on ${token} (${site})`)
+          .toBeGreaterThanOrEqual(THUMB_FLOOR);
+      }
+      setNativeIncreaseContrast(false);
+    });
+  }
+});
+
+/**
+ * R3: the forum's rail handle sits flush on the window's left edge, so its
+ * ring was clipped on that side; it — and World's "Return to the rotunda",
+ * whose pill's overflow clipped the whole ring — now draw the two-tone ring
+ * INSIDE (`.pa-ring-inset`, index.css). Inside, the ring lands on the
+ * control's own glass: the forum's material is glassHi, the return pill's
+ * is glass. Over worst-case content the ring alone is 2.95:1 on the dark
+ * forum glass over white — under 3:1 — so the halo hairline is what carries
+ * it; at least one tone must clear 3:1 everywhere (WCAG 1.4.11).
+ */
+describe('the inset two-tone ring on World glass (R3)', () => {
+  for (const ic of [false, true]) {
+    it.each(THEMES)(`keeps one tone at 3:1 on the rail handle and the return pill in %s${ic ? ' (Increase Contrast)' : ''}`, theme => {
+      setNativeIncreaseContrast(ic);
+      setTheme(theme);
+      const c = getThemedColors();
+      const glass = ic ? THEME_GLASS_IC[theme] : THEME_GLASS[theme];
+      for (const [site, tier] of [['rail handle', 'glassHi'], ['return pill', 'glass']] as const) {
+        for (const backdrop of ['#000000', '#FFFFFF']) {
+          const b = over(glass[tier].background, backdrop);
+          const ring = contrastRatio(c.focusRing.startsWith('#') ? c.focusRing : over(c.focusRing, b), b);
+          const halo = contrastRatio(c.focusHalo, b);
+          expect(Math.max(ring, halo), `${theme}${ic ? ' IC' : ''} ${site} over ${backdrop}: ring ${ring.toFixed(2)} / halo ${halo.toFixed(2)}`)
+            .toBeGreaterThanOrEqual(3);
+        }
+      }
+      setNativeIncreaseContrast(false);
+    });
+  }
+
+  it('draws both of them with the inset ring', () => {
+    const read = (p: string) => readFileSync(join(fileURLToPath(new URL('..', import.meta.url)), p), 'utf8');
+    expect(read('index.css')).toMatch(/\.pa-ring-inset:focus-visible\s*\{[^}]*outline-offset:\s*calc\(-1 \* var\(--pa-focus-width[^}]*box-shadow:\s*inset[^}]*--pa-focus-halo/);
+    expect(read('components/world/forum/ForumPlaceRail.tsx')).toMatch(/className="pa-btn pa-ring-inset forum-rail-handle"/);
+    expect(read('components/world/WorldView.tsx')).toMatch(/className="pa-ring-inset"/);
   });
 });

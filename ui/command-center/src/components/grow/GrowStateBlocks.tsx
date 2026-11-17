@@ -66,7 +66,8 @@ export function ErrorState({ colors, message, onRetry, inline }: { colors: Theme
       <Button
         colors={colors}
         onClick={onRetry}
-        style={{ ...growAccent(colors, `${space.sm}px ${space.xxl}px`), fontSize: textSize.caption }}
+        size="medium"
+        style={growAccent(colors)}
       >Retry</Button>
     </div>
   );

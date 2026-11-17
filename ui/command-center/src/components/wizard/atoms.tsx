@@ -1,13 +1,17 @@
 import { useState, useRef, useEffect, useLayoutEffect, useId, type CSSProperties, type ReactNode, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { FiArrowLeft, FiChevronDown, FiCheck } from 'react-icons/fi';
-import { font, ease, duration, radius, space, textSize, type } from '../../styles/tokens';
+import { font, ease, duration, radius, shape, space, textSize, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
-import { Button } from '../common/Button';
+import { Button, sizeVars } from '../common/Button';
+import { TextArea as FieldTextArea, TextField } from '../common/Field';
 import { useForumReducedMotion } from '../world/forum/useForumReducedMotion';
 
 // ── WizardHeading / WizardSubhead ──────────────────────────────────────
 // One heading scale for every step, so the flow reads as one designed object.
 // `tabIndex={-1}` lets a step move focus to its title when it has no field.
+// That makes the heading a tabIndex −1 focus SINK (programmatic focus only,
+// never a Tab stop, not a control), so it keeps its outline suppression on
+// purpose: a ring round a title would read as something to press (C8).
 export function WizardHeading({ children, id, style = {} }: { children: ReactNode; id?: string; style?: CSSProperties }) {
   const { colors } = useTheme();
   return (
@@ -72,20 +76,21 @@ export function PrimaryButton({
   type?: 'button' | 'submit'; pending?: boolean; autoFocus?: boolean; style?: CSSProperties;
 }) {
   const { colors } = useTheme();
-  // The glow is the one hover effect the primitive's custom properties cannot
-  // carry (there is no `--pa-btn-shadow`), so a hover flag drives only that.
-  const [hover, setHover] = useState(false);
+  // C8: the xl control box (36px capsule — the step's one prominent action;
+  // was a 10px-pad box held at 40px). No purple glow: the resting
+  // `0 4px 14px purpleGlow` and the hover halo + `0 8px 24px` glow were
+  // glow as depth (A7/D13), and the hover flag that drove the halo is gone
+  // with it — hover is the fill (`--pa-btn-bg-hover`), as on every button.
   return (
     <Button
       colors={colors}
       variant="primary"
+      size="xl"
       type={buttonType}
       onClick={onClick}
       disabled={disabled}
       pending={pending}
       {...(autoFocus ? { 'data-autofocus': '' } : {})}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
       style={{
         '--pa-btn-fg': disabled ? colors.textDim : colors.textOnAccent,
         '--pa-btn-bg': disabled ? colors.purpleSoft : colors.purple,
@@ -93,14 +98,9 @@ export function PrimaryButton({
         '--pa-btn-bg-active': colors.purple,
         '--pa-btn-border': 'transparent',
         '--pa-btn-border-hover': 'transparent',
-        '--pa-btn-pad': `${space.lg}px ${space.xxxl}px`,
-        '--pa-btn-radius': `${radius.md}px`,
         '--pa-btn-weight': 600,
-        fontFamily: font.body, fontSize: textSize.body, letterSpacing: '-0.01em',
-        minHeight: 40, minWidth: 132, width: full ? '100%' : 'auto',
-        boxShadow: disabled ? 'none' : hover
-          ? `0 0 0 4px ${colors.purpleSoft}, 0 8px 24px ${colors.purpleGlow}`
-          : `0 4px 14px ${colors.purpleGlow}`,
+        fontFamily: font.body, letterSpacing: '-0.01em',
+        minWidth: 132, width: full ? '100%' : 'auto',
         ...style,
       } as CSSProperties}
     >{children}</Button>
@@ -120,16 +120,18 @@ export function SecondaryButton({ children, onClick, disabled, style = {} }: {
       onClick={onClick}
       disabled={disabled}
       onErrorFeedback={false}
+      // C8: the medium control box (24px) — it sits beside the 24px fields
+      // ("Add", "Save & test"), as Settings' "Add folder" does (C5); was an
+      // 8px-pad box held at 36px.
+      size="medium"
       style={{
         '--pa-btn-bg': 'transparent',
         '--pa-btn-fg': colors.text,
         '--pa-btn-border': colors.border,
         '--pa-btn-bg-hover': colors.fillHover,
         '--pa-btn-border-hover': colors.borderHi,
-        '--pa-btn-pad': `${space.md}px ${space.xl}px`,
-        '--pa-btn-radius': `${radius.md}px`,
         '--pa-btn-weight': 500,
-        fontFamily: font.body, fontSize: textSize.small, minHeight: 36, whiteSpace: 'nowrap',
+        fontFamily: font.body, whiteSpace: 'nowrap',
         ...style,
       } as CSSProperties}
     >{children}</Button>
@@ -173,24 +175,19 @@ export function Input({
   onBlur?: () => void; autoFocus?: boolean; ariaLabel?: string; id?: string;
   describedBy?: string; invalid?: boolean; maxLength?: number; autoComplete?: string; style?: CSSProperties;
 }) {
-  const { colors } = useTheme();
-  const [focus, setFocus] = useState(false);
+  // C8: the Field primitive (24px, rim, hover rim, the invalid rim, the
+  // global ring hard on its edge). It was a hand-set box whose ring was
+  // suppressed inline, with a JS focus state painting a cyan border and a
+  // `0 0 0 3px cyanGlow` halo in its place. Every prop is passed through;
+  // aria-invalid now comes from the primitive's `invalid`.
   return (
-    <input type={inputType} value={value} onChange={e => onChange(e.target.value)}
+    <TextField type={inputType} value={value} onChange={e => onChange(e.target.value)}
       placeholder={placeholder} spellCheck={false} id={id}
       {...(autoFocus ? { 'data-autofocus': '' } : {})}
-      aria-label={ariaLabel} aria-describedby={describedBy} aria-invalid={invalid || undefined}
+      aria-label={ariaLabel} aria-describedby={describedBy} invalid={invalid}
       onKeyDown={onKeyDown} maxLength={maxLength} autoComplete={autoComplete}
-      onFocus={() => setFocus(true)} onBlur={() => { setFocus(false); onBlur?.(); }}
-      style={{
-        width: '100%', fontFamily: font.body, fontSize: textSize.body, fontWeight: 400,
-        color: colors.text,
-        background: colors.inputBg,
-        border: `1px solid ${invalid ? colors.danger : focus ? colors.cyan : colors.border}`,
-        borderRadius: radius.md, padding: `${space.lg}px ${space.xl}px`, outline: 'none',
-        boxShadow: focus ? `0 0 0 3px ${colors.cyanGlow}` : 'none',
-        transition: `border-color ${duration.fast}ms ${ease.out}, box-shadow ${duration.fast}ms ${ease.out}`, ...style,
-      }}
+      onBlur={() => { onBlur?.(); }}
+      style={{ width: '100%', fontFamily: font.body, ...style }}
     />
   );
 }
@@ -201,20 +198,13 @@ export function Textarea({
   value: string; onChange: (v: string) => void; placeholder?: string; rows?: number;
   id?: string; ariaLabel?: string; style?: CSSProperties;
 }) {
-  const { colors } = useTheme();
-  const [focus, setFocus] = useState(false);
+  // C8: the Field primitive's TextArea (rim, hover rim, the global ring);
+  // was a hand-set box with its ring suppressed inline and a JS focus glow.
+  // It keeps resize: none and its 1.55 leading.
   return (
-    <textarea value={value} onChange={e => onChange(e.target.value)} id={id} aria-label={ariaLabel}
+    <FieldTextArea value={value} onChange={e => onChange(e.target.value)} id={id} aria-label={ariaLabel}
       placeholder={placeholder} rows={rows} spellCheck
-      onFocus={() => setFocus(true)} onBlur={() => setFocus(false)}
-      style={{
-        width: '100%', fontFamily: font.body, fontSize: textSize.body, fontWeight: 400,
-        color: colors.text, background: colors.inputBg, resize: 'none', lineHeight: 1.55,
-        border: `1px solid ${focus ? colors.cyan : colors.border}`,
-        borderRadius: radius.md, padding: `${space.lg}px ${space.xl}px`, outline: 'none',
-        boxShadow: focus ? `0 0 0 3px ${colors.cyanGlow}` : 'none',
-        transition: `border-color ${duration.fast}ms ${ease.out}, box-shadow ${duration.fast}ms ${ease.out}`, ...style,
-      }}
+      style={{ width: '100%', fontFamily: font.body, resize: 'none', lineHeight: 1.55, ...style }}
     />
   );
 }
@@ -306,12 +296,14 @@ export function Select({
           '--pa-btn-bg-hover': colors.inputBg,
           '--pa-btn-border-hover': open ? colors.cyan : colors.borderHi,
           '--pa-btn-bg-active': colors.inputBg,
-          '--pa-btn-pad': `${space.lg}px ${space.xl}px`,
-          '--pa-btn-radius': `${radius.md}px`,
+          // C8: the field's box — the medium control height (24, as the
+          // fields beside it) with the field corner; the open state is the
+          // accent border, not a `0 0 0 3px cyanGlow` halo (A7/D13).
+          ...sizeVars('medium'),
+          '--pa-btn-radius': `${shape.field}px`,
           '--pa-btn-weight': 500,
           width: '100%', justifyContent: 'space-between',
-          fontFamily: font.body, fontSize: textSize.body, lineHeight: 1.5,
-          boxShadow: open ? `0 0 0 3px ${colors.cyanGlow}` : 'none',
+          fontFamily: font.body,
         } as CSSProperties}
       >
         <span>{current ? current.label : placeholder}</span>
@@ -335,15 +327,23 @@ export function Select({
                 tabIndex={-1}
                 onClick={() => choose(o.value)}
                 onKeyDown={e => onOptionKey(e, i)}
-                className="pa-wizard-option"
+                // C8: the menu-row recipe (.pa-menuitem, index.css) draws the
+                // highlight on hover and on keyboard focus — the same neutral
+                // fill these rows had — instead of onFocus/onBlur writing the
+                // row's style; that highlight is the focus indicator, so no
+                // inline outline suppression. The chosen option keeps its
+                // accent wash (and is not repainted on hover, as before).
+                // Focus still follows the pointer (its pointer-enter handler), unchanged.
+                className="pa-menuitem"
                 style={{
+                  '--pa-menu-fg': colors.text,
+                  '--pa-menu-hl': selected ? colors.cyanSoft : colors.fillHover,
+                  '--pa-menu-hl-fg': colors.text,
                   display: 'flex', alignItems: 'center', gap: space.lg, padding: `${space.md}px ${space.lg}px`, borderRadius: radius.sm,
-                  fontFamily: font.body, fontSize: textSize.small, color: colors.text,
-                  background: selected ? colors.cyanSoft : 'transparent', cursor: 'pointer', outline: 'none',
-                }}
+                  fontFamily: font.body, fontSize: textSize.small,
+                  ...(selected ? { background: colors.cyanSoft } : {}), cursor: 'pointer',
+                } as CSSProperties}
                 onMouseEnter={e => { e.currentTarget.focus(); }}
-                onFocus={e => { if (!selected) e.currentTarget.style.background = colors.fillHover; }}
-                onBlur={e => { if (!selected) e.currentTarget.style.background = 'transparent'; }}
               >
                 <span style={{ flex: 1 }}>{o.label}</span>
                 {o.note && <span style={{ fontSize: textSize.micro, color: colors.textMuted }}>{o.note}</span>}
@@ -420,15 +420,15 @@ export function BackChevron({ onClick, disabled }: { onClick: () => void; disabl
       disabled={disabled}
       flashSuccess={false}
       aria-label="Back to the previous step"
+      // C8: the medium control box (was a 6px-pad box with a 13px label).
+      size="medium"
       style={{
         '--pa-btn-fg': colors.textMuted,
         '--pa-btn-fg-hover': colors.text,
         '--pa-btn-bg-hover': colors.fillHover,
         '--pa-btn-bg-active': colors.fillActive,
-        '--pa-btn-pad': `${space.sm}px ${space.lg}px ${space.sm}px ${space.sm}px`,
-        '--pa-btn-radius': `${radius.md}px`,
         '--pa-btn-weight': 500,
-        fontFamily: font.body, fontSize: textSize.small, lineHeight: 1.5,
+        fontFamily: font.body,
       } as CSSProperties}
     >
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.sm }}>

@@ -204,11 +204,10 @@ export function WizardShell({ onComplete }: Props) {
             onClick={handleComplete}
             disabled={saving}
             onErrorFeedback={false}
+            size="medium"
             style={{
-              '--pa-btn-pad': `${space.xs}px ${space.xl}px`,
-              '--pa-btn-radius': `${radius.md}px`,
               '--pa-btn-weight': 600,
-              fontFamily: font.body, fontSize: textSize.small, flexShrink: 0,
+              fontFamily: font.body, flexShrink: 0,
             } as CSSProperties}
           >{saving ? 'Retrying…' : 'Retry'}</Button>
           <Tooltip content="Open the app now. Your agent's name and tone may not be saved, and setup will show again next launch.">

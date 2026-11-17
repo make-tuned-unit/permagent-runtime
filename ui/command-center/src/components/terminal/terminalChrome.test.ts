@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { concentric, radius, space, getThemedColors, setTheme } from '../../styles/tokens';
+import { concentric, radius, space, getThemedColors, setTheme, alpha } from '../../styles/tokens';
 import {
   CHIP_BTN_RADIUS,
   CHIP_RADIUS,
@@ -137,7 +137,8 @@ describe('PTY attach / reattach behaviour is frozen (gate 6)', () => {
 describe('glass language on chrome only (gates 1–4, 7)', () => {
   it('uses useGlass for chrome material and never names backdropFilter', () => {
     const manager = read('TerminalManager.tsx');
-    expect(manager).toContain("useGlass('glass')");
+    // R1-M8: the chrome strip is a toolbar band — the bar tier.
+    expect(manager).toContain("useGlass('bar')");
     expect(manager).toContain('chromeGlass');
     for (const name of CHROME_FILES) {
       const bare = withoutComments(read(name));
@@ -183,7 +184,10 @@ describe('glass language on chrome only (gates 1–4, 7)', () => {
   it('dangerWash is a theme-derived tint, not a Tailwind red', () => {
     setTheme('dark');
     const colors = getThemedColors();
-    expect(dangerWash(colors)).toBe(`${colors.danger}33`);
+    // A2: alpha() instead of the `#RRGGBB` + "33" suffix — same pixels
+    // (0x33 / 255 = 0.2), valid for any colour format.
+    expect(dangerWash(colors)).toBe(alpha(colors.danger, 0.2));
+    expect(dangerWash(colors)).toMatch(/^rgba\(\d+,\d+,\d+,0\.2\)$/);
     expect(withoutComments(read('TerminalManager.tsx'))).not.toMatch(/red-\d+|bg-white\/|text-dark-/);
   });
 

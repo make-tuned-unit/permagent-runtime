@@ -26,7 +26,7 @@ import { autonomyChip, goalHoldDetail, goalStateLabel } from '../../lib/goalStat
 import { removeRoadmapGoal, setGoalAutoApprove, setGoalDependencies } from '../../lib/roadmapClient';
 import { useCommandCenter } from '../../lib/store';
 import type { ActiveGoal } from '../../lib/useLiveGoals';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { control, font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { MarkdownContent } from '../chat/MarkdownContent';
 import { AsOf } from '../common/AsOf';
@@ -295,9 +295,9 @@ export function GoalDetailModal({
   };
 
   const badge = cancelledState
-    ? { label: 'Cancelled', color: colors.danger, bg: colors.danger + '24' }
+    ? { label: 'Cancelled', color: colors.danger, bg: alpha(colors.danger, 0.141) }
     : column
-      ? { label: stateLabel, color: colors.cyan, bg: colors.cyanSoft }
+      ? { label: stateLabel, color: colors.accentText, bg: colors.cyanSoft }
       : null;
 
   const doCancel = async () => {
@@ -325,7 +325,7 @@ export function GoalDetailModal({
         <span style={{ flex: 1, fontSize: textSize.caption, color: colors.textMuted }}>
           Cancel this goal? Its worker is killed immediately.
         </span>
-        <Button
+        <Button size="medium"
           colors={colors}
           type="button"
           onClick={() => setConfirming(false)}
@@ -334,7 +334,7 @@ export function GoalDetailModal({
         >
           Keep running
         </Button>
-        <Button
+        <Button size="medium"
           colors={colors}
           type="button"
           onClick={doCancel}
@@ -350,7 +350,7 @@ export function GoalDetailModal({
           Remove from roadmap? Dependents are rewired onto this goal's own dependencies
           {cancellable ? ' and the goal is cancelled' : ''}.
         </span>
-        <Button
+        <Button size="medium"
           colors={colors}
           type="button"
           onClick={() => setConfirmingRemove(false)}
@@ -359,7 +359,7 @@ export function GoalDetailModal({
         >
           Keep it
         </Button>
-        <Button
+        <Button size="medium"
           colors={colors}
           type="button"
           onClick={doRemove}
@@ -372,7 +372,7 @@ export function GoalDetailModal({
     ) : (
       <>
         {isGoal && !removed && !cancelledState && (
-          <Button
+          <Button size="medium"
             colors={colors}
             type="button"
             onClick={() => setConfirmingRemove(true)}
@@ -382,7 +382,7 @@ export function GoalDetailModal({
           </Button>
         )}
         {cancellable && (
-          <Button
+          <Button size="medium"
             colors={colors}
             type="button"
             onClick={() => setConfirming(true)}
@@ -490,16 +490,16 @@ export function GoalDetailModal({
                   type="button"
                   flashSuccess={false}
                   onClick={() => openTranscript(workerSessionId)}
+                  // C8: the small box (as C2's EvidenceDigest '0 4px' text
+                  // link); its optical pull-back follows the small pad.
+                  size="small"
                   style={{
-                    '--pa-btn-fg': colors.cyan,
-                    '--pa-btn-fg-hover': colors.cyan,
+                    '--pa-btn-fg': colors.accentText,
+                    '--pa-btn-fg-hover': colors.accentText,
                     '--pa-btn-bg-hover': colors.cyanSoft,
                     '--pa-btn-bg-active': colors.cyanGlow,
-                    '--pa-btn-pad': '0 4px',
-                    '--pa-btn-radius': `${radius.xs}px`,
-                    marginLeft: -4,
+                    marginLeft: -control.small.padX,
                     fontFamily: font.body,
-                    fontSize: textSize.caption,
                   } as CSSProperties}
                 >
                   Open transcript
@@ -518,7 +518,7 @@ export function GoalDetailModal({
             <div style={{
               fontSize: textSize.caption, color: colors.text,
               borderRadius: radius.md, border: `1px solid ${colors.warning}`,
-              background: colors.warning + '14', padding: `${space.md}px ${space.xl}px`,
+              background: alpha(colors.warning, 0.078), padding: `${space.md}px ${space.xl}px`,
             }}>
               {holdDetail}
             </div>
@@ -559,7 +559,7 @@ export function GoalDetailModal({
                 <div style={{
                   marginTop: space.sm, fontSize: textSize.caption, color: colors.danger,
                   borderRadius: radius.md, border: `1px solid ${colors.danger}`,
-                  background: colors.danger + '14', padding: `${space.md}px ${space.xl}px`,
+                  background: alpha(colors.danger, 0.078), padding: `${space.md}px ${space.xl}px`,
                 }}>
                   {autoApproveError}
                 </div>
@@ -585,16 +585,15 @@ export function GoalDetailModal({
                     variant="bare"
                     type="button"
                     onClick={startEditDeps}
+                    // C8: the small box; the pull-back follows its pad.
+                    size="small"
                     style={{
-                      '--pa-btn-fg': colors.cyan,
-                      '--pa-btn-fg-hover': colors.cyan,
+                      '--pa-btn-fg': colors.accentText,
+                      '--pa-btn-fg-hover': colors.accentText,
                       '--pa-btn-bg-hover': colors.cyanSoft,
                       '--pa-btn-bg-active': colors.cyanGlow,
-                      '--pa-btn-pad': '0 4px',
-                      '--pa-btn-radius': `${radius.xs}px`,
                       fontFamily: font.mono,
-                      fontSize: textSize.micro,
-                      marginLeft: -4,
+                      marginLeft: -control.small.padX,
                     } as CSSProperties}
                   >
                     Edit
@@ -624,7 +623,7 @@ export function GoalDetailModal({
                     ))
                   )}
                   <div style={{ display: 'flex', gap: space.md, marginTop: space.xs }}>
-                    <Button
+                    <Button size="medium"
                       colors={colors}
                       type="button"
                       onClick={() => setEditingDeps(false)}
@@ -633,7 +632,7 @@ export function GoalDetailModal({
                     >
                       Discard
                     </Button>
-                    <Button
+                    <Button size="medium"
                       colors={colors}
                       variant="ghostOn"
                       type="button"
@@ -641,8 +640,8 @@ export function GoalDetailModal({
                       disabled={savingDeps}
                       style={{
                         ...ghostVars(colors),
-                        '--pa-btn-fg': colors.cyan,
-                        '--pa-btn-fg-hover': colors.cyan,
+                        '--pa-btn-fg': colors.accentText,
+                        '--pa-btn-fg-hover': colors.accentText,
                         '--pa-btn-border': colors.cyan,
                         '--pa-btn-border-hover': colors.cyan,
                         '--pa-btn-weight': 500,
@@ -665,7 +664,7 @@ export function GoalDetailModal({
                 <div style={{
                   marginTop: space.sm, fontSize: textSize.caption, color: colors.danger,
                   borderRadius: radius.md, border: `1px solid ${colors.danger}`,
-                  background: colors.danger + '14', padding: `${space.md}px ${space.xl}px`,
+                  background: alpha(colors.danger, 0.078), padding: `${space.md}px ${space.xl}px`,
                 }}>
                   {depsError}
                 </div>
@@ -742,7 +741,7 @@ export function GoalDetailModal({
             <div style={{
               fontSize: textSize.caption, color: colors.text,
               borderRadius: radius.md, border: `1px solid ${colors.danger}`,
-              background: colors.danger + '14', padding: `${space.md}px ${space.xl}px`,
+              background: alpha(colors.danger, 0.078), padding: `${space.md}px ${space.xl}px`,
             }}>
               Goal cancelled — the worker was stopped.
             </div>
@@ -751,7 +750,7 @@ export function GoalDetailModal({
             <div style={{
               fontSize: textSize.caption, color: colors.danger,
               borderRadius: radius.md, border: `1px solid ${colors.danger}`,
-              background: colors.danger + '14', padding: `${space.md}px ${space.xl}px`,
+              background: alpha(colors.danger, 0.078), padding: `${space.md}px ${space.xl}px`,
             }}>
               {cancelError}
             </div>
@@ -795,28 +794,22 @@ function ghostVars(colors: ReturnType<typeof useTheme>['colors']): CSSProperties
   return {
     '--pa-btn-fg': colors.textMuted,
     '--pa-btn-fg-hover': colors.text,
-    '--pa-btn-pad': '6px 14px',
-    '--pa-btn-radius': `${radius.md}px`,
+    // C8: colours only — the box (24px, 13px; was '6px 14px' with a 12px
+    // label) is the caller's size="medium".
     fontFamily: font.body,
-    fontSize: textSize.caption,
-    lineHeight: '18px',
   } as CSSProperties;
 }
 
 function dangerVars(colors: ReturnType<typeof useTheme>['colors']): CSSProperties {
   return {
-    '--pa-btn-bg': colors.danger + '14',
+    '--pa-btn-bg': alpha(colors.danger, 0.078),
     '--pa-btn-fg': colors.danger,
     '--pa-btn-border': colors.danger,
-    '--pa-btn-bg-hover': colors.danger + '26',
+    '--pa-btn-bg-hover': alpha(colors.danger, 0.149),
     '--pa-btn-border-hover': colors.danger,
-    '--pa-btn-bg-active': colors.danger + '14',
-    '--pa-btn-pad': '6px 14px',
-    '--pa-btn-radius': `${radius.md}px`,
+    '--pa-btn-bg-active': alpha(colors.danger, 0.078),
     '--pa-btn-weight': 500,
     fontFamily: font.body,
-    fontSize: textSize.caption,
-    lineHeight: '18px',
   } as CSSProperties;
 }
 

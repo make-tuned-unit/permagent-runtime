@@ -9,33 +9,15 @@
   min-width: min(460px, 100%);
 }
 
-.project-collection-controls input,
-.project-collection-filter select {
-  min-height: 36px;
-  border: 1px solid var(--project-collection-border, currentColor);
-  border-radius: 8px;
-  background: var(--project-collection-surface, transparent);
-  color: var(--project-collection-text, inherit);
-  font: inherit;
-}
-
-.project-collection-controls input {
-  min-width: 0;
-  flex: 1;
-  padding: 7px 11px;
-}
+/* The search field and status select are the Field primitive (C4): their
+   box, rim, hover and focus ring come from .pa-field in index.css. */
 
 .project-collection-filter {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   color: var(--project-collection-muted, inherit);
-  font-size: 12px;
-}
-
-.project-collection-filter select {
-  padding: 6px 28px 6px 10px;
-  cursor: pointer;
+  font-size: var(--pa-text-caption, 12px);
 }
 
 .project-collection-scroll {
@@ -56,7 +38,7 @@
 
 .project-collection-group-heading h2 {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--pa-text-body, 14px);
   font-weight: 650;
   letter-spacing: 0.01em;
 }
@@ -64,7 +46,7 @@
 .project-collection-group-heading p {
   margin: 3px 0 0;
   color: var(--project-collection-muted, inherit);
-  font-size: 11px;
+  font-size: var(--pa-text-micro, 11px);
 }
 
 .project-collection-count {
@@ -75,9 +57,9 @@
   justify-content: center;
   padding: 0 7px;
   border: 1px solid var(--project-collection-border, currentColor);
-  border-radius: 999px;
+  border-radius: var(--pa-radius-pill, 999px);
   color: var(--project-collection-muted, inherit);
-  font-size: 11px;
+  font-size: var(--pa-text-micro, 11px);
   font-variant-numeric: tabular-nums;
 }
 
@@ -90,8 +72,8 @@
   min-width: 0;
   padding: 1px;
   border: 1px solid transparent;
-  border-radius: 12px;
-  transition: background-color 150ms ease, border-color 150ms ease;
+  border-radius: var(--pa-shape-card, 12px);
+  transition: background-color var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .project-card-grid.is-drop-target {
@@ -106,9 +88,9 @@
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--project-card-border);
-  border-radius: 12px;
+  border-radius: var(--pa-shape-card, 12px);
   background: var(--project-card-surface);
-  transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+  transition: border-color var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .project-collection-card:hover,
@@ -153,7 +135,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--project-card-text);
-  font-size: 14px;
+  font-size: var(--pa-text-body, 14px);
   font-weight: 650;
   line-height: 1.45;
   overflow-wrap: anywhere;
@@ -166,7 +148,7 @@
   min-height: 34px;
   overflow: hidden;
   color: var(--project-card-muted);
-  font-size: 12px;
+  font-size: var(--pa-text-caption, 12px);
   line-height: 1.55;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
@@ -199,10 +181,10 @@
   overflow: hidden;
   padding: 3px 8px;
   border: 1px solid var(--project-card-border);
-  border-radius: 999px;
+  border-radius: var(--pa-radius-pill, 999px);
   background: var(--project-card-inset);
   color: var(--project-card-muted);
-  font-size: 12px;
+  font-size: var(--pa-text-caption, 12px);
   line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -231,35 +213,19 @@
   justify-content: space-between;
   gap: 12px;
   color: var(--project-card-muted);
-  font-size: 11px;
+  font-size: var(--pa-text-micro, 11px);
 }
 
-.project-collection-card-status select {
-  min-width: 115px;
-  min-height: 31px;
-  appearance: none;
-  padding: 5px 31px 5px 10px;
-  border: 1px solid var(--project-card-border);
-  border-radius: 7px;
-  background-color: var(--project-card-surface);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='m3 4.5 3 3 3-3' fill='none' stroke='%23888' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  background-position: right 10px center;
-  background-repeat: no-repeat;
-  color: var(--project-card-text);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
 
 .project-collection-card-personal {
   color: var(--project-card-muted);
-  font-size: 11px;
+  font-size: var(--pa-text-micro, 11px);
 }
 
 .project-shelf {
   margin-top: 14px;
   border: 1px solid var(--project-collection-border, currentColor);
-  border-radius: 12px;
+  border-radius: var(--pa-shape-card, 12px);
   background: var(--project-collection-surface, transparent);
 }
 
@@ -275,10 +241,14 @@
   .project-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* R2-L: the search field's flex lives here, not inline, so the narrow rule's
+   flex-basis: 100% below can win (an inline `flex: 1` beat it). */
+.project-collection-controls > .pa-field--group { flex: 1; min-width: 0; }
+
 @container (max-width: 640px) {
   .project-card-grid { grid-template-columns: minmax(0, 1fr); }
   .project-collection-controls { min-width: 0; width: 100%; flex-wrap: wrap; }
-  .project-collection-controls input { flex-basis: 100%; }
+  .project-collection-controls > .pa-field--group { flex-basis: 100%; }
   .project-collection-filter { flex: 1; justify-content: space-between; }
   .project-collection-scroll { padding: 14px !important; }
 }

@@ -92,6 +92,8 @@ it('does not dismiss Chat through a higher dialog', async () => {
 for (const [width, height] of [[1280, 800], [1024, 640]]) for (const theme of ['dark', 'silver'] as const) for (const open of [false, true]) {
   it(`DOM Browser and Chat ${width}x${height} ${theme} dock-${open ? 'open' : 'closed'}`, async () => {
     viewport(width, height); act(() => { setTheme(theme); useCommandCenter.setState({ chatDockOpen: open }); });
+    // React's useId values in the snapshot are renumbered per snapshot by
+    // the suite's serializer (src/test/stableIdSerializer.ts, R3-N3).
     await render(); expect(host).toMatchSnapshot();
   });
 }

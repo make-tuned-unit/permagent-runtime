@@ -124,7 +124,7 @@ export function EgressAuditSection({ log, logError, onRefresh }: {
   return (
     <Section title="Egress audit" sub="Every cloud call, allowed or blocked — newest first. BLOCKED means sovereign mode refused it before anything left this machine.">
       <Row label="Cloud inference calls" hint={`${log?.length ?? 0} recorded`}>
-        <Button
+        <Button size="medium"
           colors={colors}
           onClick={onRefresh}
           style={{
@@ -134,9 +134,6 @@ export function EgressAuditSection({ log, logError, onRefresh }: {
             '--pa-btn-border-hover': colors.borderHi,
             '--pa-btn-bg-hover': colors.surfaceHi,
             '--pa-btn-bg-active': colors.surface,
-            '--pa-btn-pad': '4px 10px',
-            '--pa-btn-radius': `${radius.sm}px`,
-            fontSize: textSize.caption,
           } as CSSProperties}
         >Refresh</Button>
       </Row>

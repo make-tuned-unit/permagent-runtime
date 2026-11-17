@@ -88,12 +88,25 @@ describe('Home first action', () => {
     const custom = structuredClone(DEFAULT_LAYOUT); custom.cards.reverse();
     expect(isDefaultHomeLayout(custom)).toBe(false);
   });
+  it('opens the overflow menu on its panel, not on "Revert to previous layout" (acts at once; R2-M3)', async () => {
+    await render();
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="More actions"]')!.click());
+    const revert = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find(b => b.textContent === 'Revert to previous layout')!;
+    expect(revert).toBeTruthy();
+    expect(document.activeElement).not.toBe(revert);
+    expect(document.activeElement?.hasAttribute('data-popover')).toBe(true);
+    act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  });
   it('routes reset through confirmation and persists the shared daily default', async () => {
     fixture.layout!.cards[0].size.w = 6;
     await render();
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="dashboard-customize"]')!.click());
     act(() => host.querySelector<HTMLButtonElement>('[aria-label="More actions"]')!.click());
-    const reset = [...host.querySelectorAll('button')].find(b => b.textContent === 'Reset to default')!;
+    // B7: the overflow menu is the shared Menu primitive — portalled to <body>
+    // with role="menuitem" rows — not buttons inside the card.
+    const reset = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find(b => b.textContent === 'Reset to default')!;
     await act(async () => reset.click());
     expect(fixture.persist).not.toHaveBeenCalled();
     const dialog = [...document.body.querySelectorAll<HTMLElement>('[role="dialog"]')]

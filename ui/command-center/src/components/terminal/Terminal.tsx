@@ -797,7 +797,7 @@ function NativeTerminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChang
             color: colors.text,
             fontFamily: font.body,
             fontSize: textSize.caption,
-            transition: `opacity ${duration.fast}ms ${ease.smooth}`,
+            transition: `opacity ${duration.fast}ms ${ease.out}`,
           }}
         >
           <div className="flex items-start justify-between" style={{ gap: space.md }}>

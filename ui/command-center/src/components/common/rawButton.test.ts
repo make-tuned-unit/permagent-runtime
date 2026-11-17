@@ -109,16 +109,6 @@ const STANDING_EXCEPTIONS: Record<string, { count: number; why: string }> = {
     count: 2,
     why: 'a Vite-only manual audio check page (never in the production build) with two bare fixture buttons',
   },
-  'components/dashboard/AddCardPicker.tsx': {
-    count: 1,
-    why: 'the whole add-a-card row is the control: an icon tile beside a two-line '
-      + 'name and description',
-  },
-  'components/dashboard/cards/GrowthResultsCard.tsx': {
-    count: 1,
-    why: 'the whole project row is the control: truncating name, stats line and a '
-      + 'fixed-width sparkline',
-  },
   'components/dashboard/cards/ProjectHealthGridCard.tsx': {
     count: 1,
     why: 'the whole project row is the control: truncating name, a stats line and '
@@ -135,20 +125,9 @@ const STANDING_EXCEPTIONS: Record<string, { count: number; why: string }> = {
     why: 'the goal row is the control: a truncating title beside a fixed-width '
       + 'project name, laid out by the button itself',
   },
-  'components/dashboard/cards/TodayFocusCard.tsx': {
-    count: 1,
-    why: "the whole focus block is the control: a clamped title, the agent's "
-      + 'reason sentence and a trailing action link, stacked by the button',
-  },
   'components/dashboard/cards/TodosCard.tsx': {
     count: 1,
     why: 'the whole todo row is the control: a two-line title and provenance block',
-  },
-  'components/notifications/NotificationHost.tsx': {
-    count: 1,
-    why: 'the tray row is the control: title, body and timestamp stacked by '
-      + 'the button itself (R5: the toast moved to its own file, Toast.tsx, '
-      + 'below)',
   },
   'components/notifications/Toast.tsx': {
     count: 1,
@@ -162,25 +141,14 @@ const STANDING_EXCEPTIONS: Record<string, { count: number; why: string }> = {
       + 'transform inline, so an inline transform would beat the press give — and '
       + 'the same style object is reused by its non-interactive twin',
   },
-  'components/projects/MemoriesPanel.tsx': {
-    count: 1,
-    why: 'the whole memory row is the control: a clamped two-line description above '
-      + 'a meta row, top-aligned',
-  },
   'components/settings/SettingsView.tsx': {
     count: 1,
     why: 'the trust-level options are two-line cards: a title row with a badge '
       + 'above a description',
   },
-  'components/settings/atoms.tsx': {
-    count: 1,
-    why: "ListRow's clickable variant is the whole-card shape formerly "
-      + "hand-rolled per-component (AgentsPanel's worker/persona rows, "
-      + 'DevicesPanel\'s device rows): a portrait/icon, a status row, a '
-      + 'description, optional trailing controls, opening a detail page or '
-      + 'not. Converged here (dagK settings pass, R7) so a 4th card list '
-      + 'does not invent a 4th look',
-  },
+  // components/settings/atoms.tsx's ListRow exception is GONE (Liquid Glass
+  // phase 2, B6): the row was promoted to common/ListRow, which is exempt as
+  // a primitive, and gained real hover/press/selected/disabled states there.
   'components/skills/SkillCard.tsx': {
     count: 1,
     why: 'the whole skill card is the control, four nested rows of its own layout',

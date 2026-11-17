@@ -94,3 +94,46 @@ describe('focus ring: --tw-accent triplet must resolve through rgb()', () => {
     expect(offenders).toEqual([]);
   });
 });
+
+/**
+ * A8 (Liquid Glass spec §6.2): one ring, from tokens. Every `:focus-visible`
+ * rule in index.css draws `--pa-focus-width` / `--pa-focus-ring`, and none of
+ * them sets `border-radius` — the old `border-radius: 4px` squared off every
+ * focused rounded control (audit §1.9).
+ */
+describe('focus ring: one token-driven ring', () => {
+  const css = readFileSync(join(SRC_DIR, 'index.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const blocks = css.match(/[^{}]*:focus-visible[^{}]*\{[^}]*\}/g) ?? [];
+
+  it('draws every ring from the focus tokens', () => {
+    const drawing = blocks.filter(b => /outline\s*:/.test(b));
+    expect(drawing.length).toBeGreaterThan(1);
+    for (const b of drawing) {
+      expect(b).toMatch(/outline:\s*var\(--pa-focus-width[^)]*\)\s+solid\s+var\(--pa-focus-ring/);
+    }
+  });
+
+  it('never reshapes the focused element', () => {
+    for (const b of blocks) expect(b).not.toMatch(/border-radius/);
+  });
+});
+
+
+describe('the two-tone ring (L8)', () => {
+  const css = readFileSync(join(SRC_DIR, 'index.css'), 'utf8');
+  it('adds the halo only where the ring alone can vanish, never animated', () => {
+    const at = css.indexOf('L8 (review R1)');
+    expect(at).toBeGreaterThan(-1);
+    const block = css.slice(at, css.indexOf('/* ── ', at) > 0 ? css.indexOf('/* ── ', at) : at + 3000);
+    for (const sel of ['.pa-btn--primary:focus-visible', "[data-segmented] [role='tab']:focus-visible",
+      '[data-popover] :focus-visible', ".pa-row[data-selected='true']:focus-visible"]) {
+      expect(block).toContain(sel);
+    }
+    expect(block).toMatch(/box-shadow:[^;]*var\(--pa-focus-halo/);
+    // The controls that transition box-shadow take 0s for it: the halo comes
+    // and goes with the ring (4th entry of .pa-btn's list).
+    expect(block).toMatch(/transition-duration:[^;]*,[^;]*,[^;]*,\s*0s,/);
+    // Menu rows keep their highlight as the indicator; fields keep one ring.
+    expect(block).toContain(":not([role='menuitem'])");
+  });
+});

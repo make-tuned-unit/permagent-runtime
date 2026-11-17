@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback, useMemo, type CSSProperties } from 'react';
-import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { concentric, duration, ease, font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { apiFetch } from '../../lib/api';
 import { useCommandCenter, navigateToTool } from '../../lib/store';
@@ -86,7 +86,7 @@ export function BrainView() {
   // sits at this alpha — `cyanSoft` is 14%, `cyanGlow` is 45% — so this
   // derives the tint from `colors.cyan` itself rather than writing a fresh
   // hex literal (filed: a `cyanFaint` token for this and any future ~4% use).
-  const cyanWash = `radial-gradient(ellipse 70% 50% at 50% 45%, ${colors.cyan}0a 0%, transparent 70%)`;
+  const cyanWash = `radial-gradient(ellipse 70% 50% at 50% 45%, ${alpha(colors.cyan, 0.039)} 0%, transparent 70%)`;
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<BrainScene | null>(null);
   // Fit-to-visible-rect (QA 2026-09-25): the header, the bottom time-slider
@@ -306,7 +306,7 @@ export function BrainView() {
     '--pa-btn-bg': fill,
     '--pa-btn-fg': lit ? colors.text : colors.textDim,
     '--pa-btn-fg-hover': colors.text,
-    '--pa-btn-bg-hover': lit ? `${colors.cyan}33` : `${colors.cyan}12`,
+    '--pa-btn-bg-hover': lit ? alpha(colors.cyan, 0.2) : alpha(colors.cyan, 0.071),
     '--pa-btn-bg-active': fill,
     '--pa-btn-border': 'transparent',
     '--pa-btn-border-hover': 'transparent',
@@ -486,8 +486,8 @@ export function BrainView() {
         display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: space.lg,
         background: colors.surface, zIndex: 11 }}>
         <p>The graph could not start. Your saved memories are still available in List.</p>
-        <Button colors={colors} onClick={() => setViewMode('list')}>Open memory list</Button>
-        <Button colors={colors} onClick={() => setSceneRevision(value => value + 1)}>Retry graph</Button>
+        <Button colors={colors} size="medium" onClick={() => setViewMode('list')}>Open memory list</Button>
+        <Button colors={colors} size="medium" onClick={() => setSceneRevision(value => value + 1)}>Retry graph</Button>
       </div>}
       {/* Empty state overlay */}
       {error && !data && (
@@ -496,29 +496,27 @@ export function BrainView() {
           alignItems: 'center', justifyContent: 'center', zIndex: 11, gap: space.xl,
           background: cyanWash,
         }}>
-          <div style={{ fontSize: 26, color: colors.textMuted }}>◇</div>
+          <div style={{ fontSize: textSize.display, color: colors.textMuted }}>◇</div>
           <h2 style={{ fontFamily: font.display, fontSize: 18, fontWeight: 700, color: colors.text }}>
             Can't reach the Brain
           </h2>
           <p style={{ fontFamily: font.body, fontSize: textSize.small, color: colors.textMuted, maxWidth: 340, textAlign: 'center', lineHeight: 1.5 }}>
             The memory graph didn't load. It may be a brief hiccup — try again.
           </p>
-          <Button
+          <Button size="large"
             colors={colors}
             variant="ghostOn"
             type="button"
             onClick={() => refresh()}
             style={{
               '--pa-btn-bg': colors.cyanSoft,
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-border': colors.borderHi,
-              '--pa-btn-bg-hover': `${colors.cyan}26`,
+              '--pa-btn-bg-hover': alpha(colors.cyan, 0.149),
               '--pa-btn-border-hover': colors.cyan,
               '--pa-btn-bg-active': colors.cyanSoft,
-              '--pa-btn-pad': '8px 18px',
-              '--pa-btn-radius': `${radius.md}px`,
               '--pa-btn-weight': 600,
-              marginTop: space.xs, fontSize: textSize.small, lineHeight: 1.5,
+              marginTop: space.xs, lineHeight: 1.5,
             } as CSSProperties}
           >Try again</Button>
         </div>
@@ -546,7 +544,7 @@ export function BrainView() {
           background: cyanWash,
         }}>
           <Mobius size={200} state="idle" />
-          <h2 style={{ fontFamily: font.display, fontSize: 22, fontWeight: 700, color: colors.text, marginTop: space.huge }}>
+          <h2 style={{ fontFamily: font.display, fontSize: textSize.title, fontWeight: 700, color: colors.text, marginTop: space.huge }}>
             Your agent's memory grows here.
           </h2>
           <p style={{ fontFamily: font.body, fontSize: textSize.body, color: colors.textMuted, marginTop: space.md }}>
@@ -589,8 +587,12 @@ export function BrainView() {
             style={{
               width: '100%', fontFamily: font.body, fontSize: textSize.small, color: colors.text,
               ...glassMat,
-              border: `1px solid ${colors.borderHi}`, borderRadius: radius.pill,
-              padding: `${space.md}px ${space.xxl}px`, outline: 'none',
+              // The control glass's own rim is the edge: no cyan border over
+              // it (same box — the 1px stays, transparent; R2-L).
+              border: '1px solid transparent', borderRadius: radius.pill,
+              // The search pill floats on the scene (control glass); its ring is
+              // the global text-entry ring, hard on its edge (C6).
+              padding: `${space.md}px ${space.xxl}px`,
             }}
           />
         </div>
@@ -638,7 +640,11 @@ export function BrainView() {
               style={chipVars(
                 TOPIC_KEYS.every(k => filters[k])
                   ? colors.cyanSoft
-                  : TOPIC_KEYS.some(k => filters[k]) ? `${colors.cyanSoft}88` : 'transparent',
+                  // R1-L1: before A2 this appended '88' to cyanSoft — an rgba token with
+                  // two hex digits appended, an invalid colour, so the wash never
+                  // drew. Deliberate now: the "a topic filter is on" cue is the
+                  // faint wash it was written to be (cyanSoft at ~53%).
+                  : TOPIC_KEYS.some(k => filters[k]) ? alpha(colors.cyanSoft, 0.533) : 'transparent',
                 TOPIC_KEYS.some(k => filters[k]), '4px 8px', chipRadius, 11,
               )}
             >
@@ -658,7 +664,7 @@ export function BrainView() {
               style={{
                 '--pa-btn-fg': colors.textDim,
                 '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-bg-hover': `${colors.cyan}12`,
+                '--pa-btn-bg-hover': alpha(colors.cyan, 0.071),
                 '--pa-btn-pad': '2px 4px',
                 '--pa-btn-radius': `${radius.xs}px`,
                 fontFamily: font.mono, fontSize: 10,
@@ -799,7 +805,7 @@ export function BrainView() {
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.md }}>
               <span style={{
                 fontFamily: font.mono, fontSize: 10, fontWeight: 600,
-                color: colors.cyan, textTransform: 'uppercase', letterSpacing: '0.1em',
+                color: colors.accentText, textTransform: 'uppercase', letterSpacing: '0.1em',
               }}>
                 {selected.kind === 'memory' ? 'MEMORY' : (selected.data as GraphEntity)?.type?.toUpperCase() || selected.kind.toUpperCase()}
                 {selected.kind === 'memory' && (selected.data as GraphMemory)?.layer && (
@@ -813,7 +819,7 @@ export function BrainView() {
               </span>
               {selected.kind === 'memory' && selected.preview && (
                 <Tooltip content="Preview from the surface you came from. The saved memory has not been verified; this text may be truncated.">
-                  <span tabIndex={0} style={{ outline: 'none' }}>
+                  <span tabIndex={0}>
                     <span
                       style={{
                         fontFamily: font.mono, fontSize: 10, padding: `${space.xxs}px ${space.xs}px`, borderRadius: concentric(radius.sm, 3),
@@ -859,7 +865,7 @@ export function BrainView() {
                     {sourceInfo.phrase}
                   </Chip>
                   {forgettable && (
-                    <Button
+                    <Button size="small"
                       colors={colors}
                       variant="ghost"
                       type="button"
@@ -869,10 +875,8 @@ export function BrainView() {
                         '--pa-btn-fg-hover': colors.danger,
                         '--pa-btn-border': 'transparent',
                         '--pa-btn-border-hover': colors.danger,
-                        '--pa-btn-bg-hover': `${colors.danger}1a`,
-                        '--pa-btn-pad': '3px 10px',
-                        '--pa-btn-radius': `${radius.sm}px`,
-                        fontFamily: font.body, fontSize: textSize.caption,
+                        '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
+                        fontFamily: font.body,
                       } as CSSProperties}
                     >
                       Forget
@@ -904,12 +908,12 @@ export function BrainView() {
                         </span>
                         <span style={{ fontFamily: font.body, fontSize: textSize.caption, color: colors.text, flex: 1, overflowWrap: 'anywhere' }}>
                           {f.source_url ? (
-                            <a href={f.source_url} target="_blank" rel="noreferrer" style={{ color: colors.cyan, textDecoration: 'none' }}>{f.value}</a>
+                            <a href={f.source_url} target="_blank" rel="noreferrer" style={{ color: colors.accentText, textDecoration: 'none' }}>{f.value}</a>
                           ) : f.value}
                         </span>
                         <span style={{
                           fontFamily: font.mono, fontSize: 10, padding: `${space.xxs}px ${space.xs}px`, borderRadius: concentric(radius.sm, 3),
-                          color: f.source === 'manual' ? colors.cyan : colors.textMuted,
+                          color: f.source === 'manual' ? colors.accentText : colors.textMuted,
                           border: `1px solid ${f.source === 'manual' ? colors.cyan : colors.border}`,
                           textTransform: 'uppercase', letterSpacing: '0.08em', flexShrink: 0,
                         }}>{f.source}</span>
@@ -928,7 +932,7 @@ export function BrainView() {
                       Memories
                     </div>
                     {linkedMemories.slice(0, 12).map(m => (
-                      <Button
+                      <Button size="medium"
                         key={m.id}
                         colors={colors}
                         variant="bare"
@@ -938,11 +942,9 @@ export function BrainView() {
                           '--pa-btn-fg': colors.text,
                           '--pa-btn-bg-hover': colors.fillHover,
                           '--pa-btn-bg-active': colors.fillActive,
-                          '--pa-btn-pad': `${space.sm}px ${space.md}px`,
-                          '--pa-btn-radius': `${radius.sm}px`,
                           '--pa-btn-weight': 500,
                           justifyContent: 'flex-start', textAlign: 'left',
-                          fontFamily: font.body, fontSize: textSize.caption,
+                          fontFamily: font.body,
                         } as CSSProperties}
                       >
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
@@ -955,23 +957,21 @@ export function BrainView() {
 
                 {selected.kind === 'project' && projectMatch && (
                   <Tooltip content={`Open ${projectMatch.name} in Projects`}>
-                    <Button
+                    <Button size="medium"
                       colors={colors}
                       variant="ghostOn"
                       type="button"
                       onClick={openProjectWorkspace}
                       style={{
                         '--pa-btn-bg': colors.cyanSoft,
-                        '--pa-btn-fg': colors.cyan,
+                        '--pa-btn-fg': colors.accentText,
                         '--pa-btn-border': colors.borderHi,
                         '--pa-btn-bg-hover': colors.cyanGlow,
                         '--pa-btn-border-hover': colors.borderHi,
                         '--pa-btn-bg-active': colors.cyanSoft,
-                        '--pa-btn-pad': '6px 12px',
-                        '--pa-btn-radius': `${radius.md}px`,
                         '--pa-btn-weight': 600,
                         alignSelf: 'flex-start', marginBottom: space.xxl,
-                        fontFamily: font.body, fontSize: textSize.caption, lineHeight: 1.5,
+                        fontFamily: font.body, lineHeight: 1.5,
                       } as CSSProperties}
                     >
                       Open project →
@@ -994,7 +994,10 @@ export function BrainView() {
                     const interactive = !!stat.onClick;
                     return (
                       <Tooltip key={stat.label} content={interactive ? `Show memories that mention ${selected.label}` : undefined}>
-                        <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
+                        {/* Never a tab stop (R3): an enabled stat is its own
+                            button, and a disabled one has no tooltip to reach —
+                            the span was an empty stop on every inert stat. */}
+                        <span style={{ display: 'inline-flex' }}>
                           <button
                             type="button"
                             onClick={stat.onClick}
@@ -1012,7 +1015,7 @@ export function BrainView() {
                             onFocus={e => { if (interactive) (e.currentTarget as HTMLButtonElement).style.outline = `2px solid ${colors.cyan}`; }}
                             onBlur={e => { (e.currentTarget as HTMLButtonElement).style.outline = 'none'; }}
                           >
-                            <div style={{ fontFamily: font.display, fontSize: 18, fontWeight: 700, color: interactive ? colors.cyan : colors.text }}>{stat.value}</div>
+                            <div style={{ fontFamily: font.display, fontSize: 18, fontWeight: 700, color: interactive ? colors.accentText : colors.text }}>{stat.value}</div>
                             <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, letterSpacing: '0.08em' }}>{stat.label}</div>
                           </button>
                         </span>
@@ -1089,22 +1092,21 @@ export function BrainView() {
                           }
                           return (
                             <Tooltip key={id} content={`View ${ent.name}`}>
-                              <Button
+                              <Button size="medium"
                                 colors={colors}
                                 variant="ghostOn"
                                 type="button"
                                 onClick={() => selectEntity(ent)}
                                 style={{
                                   '--pa-btn-bg': colors.cyanSoft,
-                                  '--pa-btn-fg': colors.cyan,
+                                  '--pa-btn-fg': colors.accentText,
                                   '--pa-btn-border': colors.borderHi,
                                   '--pa-btn-bg-hover': colors.cyanGlow,
                                   '--pa-btn-border-hover': colors.borderHi,
                                   '--pa-btn-bg-active': colors.cyanSoft,
-                                  '--pa-btn-pad': '4px 10px',
                                   '--pa-btn-radius': `${radius.pill}px`,
                                   '--pa-btn-weight': 500,
-                                  fontFamily: font.body, fontSize: textSize.micro,
+                                  fontFamily: font.body,
                                 } as CSSProperties}
                               >{ent.name}</Button>
                             </Tooltip>
@@ -1127,7 +1129,7 @@ export function BrainView() {
                         The word and the gloss both come from the shared
                         vocabulary now, so the two surfaces cannot drift. */}
                     <Tooltip content={MEMORY_STRENGTH.gloss}>
-                      <span tabIndex={0} style={{ outline: 'none' }}>
+                      <span tabIndex={0}>
                         <Stat
                           label={MEMORY_STRENGTH.one}
                           value={`${Math.round(mem.weight * 100)}%`}
@@ -1138,7 +1140,7 @@ export function BrainView() {
                       const age = formatMemoryAge(mem.timestamp);
                       return (
                         <Tooltip content={mem.timestamp || undefined}>
-                          <span tabIndex={0} style={{ outline: 'none' }}>
+                          <span tabIndex={0}>
                             <Stat
                               label="recency"
                               value={age.label}
@@ -1151,7 +1153,7 @@ export function BrainView() {
                       );
                     })()}
                     <Tooltip content={mem.last_reinforced_at || 'Never reinforced since it was written'}>
-                      <span tabIndex={0} style={{ outline: 'none' }}>
+                      <span tabIndex={0}>
                         <Stat
                           label="referenced"
                           value={mem.last_reinforced_at ? formatMemoryAge(mem.last_reinforced_at).label : 'not yet'}
@@ -1202,7 +1204,7 @@ export function BrainView() {
         />
         <span style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim }}>all time</span>
         <Tooltip content="Imported memories are dated by import time, not original event time">
-          <span tabIndex={0} style={{ outline: 'none' }}>
+          <span tabIndex={0}>
             <span style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, opacity: 0.6 }}>
               *
             </span>
@@ -1223,9 +1225,12 @@ function Stat({ label, value, tone, title }: {
   const { colors } = useTheme();
   return (
     <Tooltip content={title}>
-      <span tabIndex={0} style={{ outline: 'none' }}>
+      <span tabIndex={0}>
         <div style={{ textAlign: 'center' }}>
-          <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, marginBottom: space.xxs, textTransform: 'uppercase' }}>{label}</div>
+          {/* The labels are single lowercase words ("recency", "strength"):
+              capitalised, not shouted (R1-D1, R2-L) — the DOM text is
+              unchanged. */}
+          <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, marginBottom: space.xxs, textTransform: 'capitalize' }}>{label}</div>
           <div style={{
             fontFamily: font.body, fontSize: textSize.small, fontWeight: 600,
             color: tone === 'stale' ? colors.stale : colors.text,

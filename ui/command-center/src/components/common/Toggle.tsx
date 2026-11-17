@@ -31,7 +31,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { ease, radius, space, textSize } from '../../styles/tokens';
+import { radius, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Tooltip } from './Tooltip';
 
@@ -116,28 +116,44 @@ export function Toggle({ on, onChange, disabled = false, disabledReason, label, 
       data-pending={busy ? 'true' : undefined}
       disabled={disabled}
       onClick={flip}
+      className="pa-toggle"
       style={{
         width: 36, height: 22, borderRadius: radius.pill, padding: space.xxs,
-        background: shown ? colors.cyan : colors.surfaceHi,
+        // Through a custom property, not `background`: an inline background
+        // would beat the stylesheet :hover, so the switch had no hover.
+        '--pa-toggle-bg': shown ? colors.cyan : colors.surfaceHi,
+        '--pa-toggle-hover': colors.fillHover,
         border: 'none',
         cursor: disabled ? 'not-allowed' : busy ? 'progress' : 'pointer',
         position: 'relative',
         opacity: disabled ? 0.55 : 1,
-        transition: `background 160ms ${ease.out}`,
-        boxShadow: shown ? `0 0 8px ${colors.cyanGlow}` : 'none',
-      }}
+        // B10: colour on the hover timing (was a literal 160ms); the neon
+        // glow on the ON state is gone (anti-slop item 8: no glow as depth).
+        // A hairline keeps the OFF track visible against its surface.
+        transition: transition('hover', 'background-color', 'box-shadow'),
+        boxShadow: shown ? 'none' : `inset 0 0 0 1px ${colors.border}`,
+      } as CSSProperties}
     >
       {/* The thumb carries the busy phase rather than a badge beside the
           track: the switch is 36px wide, and anything alongside it would
           move the row. Reuses the app's one spin keyframe, so it rides the
           global prefers-reduced-motion guard. */}
       <div
+        className="pa-toggle__knob"
         style={{
-          width: 18, height: 18, borderRadius: '50%', background: '#fff',
+          // B10: the knob is the theme's on-accent white with a contact
+          // shadow (was a '#fff' literal), and it travels on the snappy spring
+          // at its own settle time (spec §4.2 "Toggle knob: --spring-snappy";
+          // was 180ms on a hand-typed bouncy bezier).
+          width: 18, height: 18, borderRadius: '50%', background: colors.textOnAccent,
+          boxShadow: colors.cardShadow,
+          // Travel stays an inline transform; the press lift (scale 1.15 —
+          // spec §4.2) is the independent CSS `scale` property in
+          // .pa-toggle__knob, which composes with it.
           transform: shown ? 'translateX(14px)' : 'translateX(0)',
-          transition: 'transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1)',
+          transition: transition('release', 'transform', 'scale'),
           display: 'flex', alignItems: 'center', justifyContent: 'center',
-        }}
+        } as CSSProperties}
       >
         {busy && (
           <span
@@ -160,7 +176,7 @@ export function Toggle({ on, onChange, disabled = false, disabledReason, label, 
         // Disabled buttons are not focusable and often skip pointer events;
         // wrap so the reason stays reachable from keyboard and hover.
         <Tooltip content={disabledReason}>
-          <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
+          <span tabIndex={0} style={{ display: 'inline-flex', borderRadius: radius.pill }}>
             {switchEl}
           </span>
         </Tooltip>

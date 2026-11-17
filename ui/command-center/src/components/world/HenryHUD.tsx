@@ -1,10 +1,10 @@
-import { useState, useEffect, type CSSProperties } from 'react';
+import { useState, useEffect } from 'react';
 import { COLORS } from './constants';
 import { AGENT_TRIM } from './shared/palette';
 import { api } from '../../lib/api';
-import { radius, space, textSize } from '../../styles/tokens';
+import { radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
-import { Button } from '../common/Button';
+import { IconButton } from '../common/IconButton';
 import { HudShell, Section, StatRow, useTabReset } from './HudShell';
 import type { HudTab } from './HudShell';
 import { HenryIdentityTab } from './HenryIdentityTab';
@@ -239,27 +239,23 @@ function HenryStatusBody({ status }: { status: HenryStatus | null }) {
                     Wave-1 item 5: the unacked list previously grew forever —
                     no route, no button. */}
                 <Tooltip content="Mark as seen">
-                  <Button
+                  {/* C9: a glyph button on IconButton small (20px, the
+                      control corner, muted ink up to `text` over the fill
+                      ladder — the look it set by hand on a '2px 4px' pad). */}
+                  <IconButton
                     colors={themeColors}
-                    variant="bare"
+                    size="small"
                     type="button"
-                    aria-label="Mark as seen"
+                    label="Mark as seen"
                     onClick={() => api.ackBriefings([b.id])
                       .then(() => { setAckedIds((ids) => [...ids, b.id]); return true; })
                       // The row stays and the next status load retells the truth,
                       // so `false` keeps the button from ticking over a failure.
                       .catch(() => false)}
-                    style={{
-                      '--pa-btn-fg': themeColors.textMuted,
-                      '--pa-btn-fg-hover': themeColors.text,
-                      '--pa-btn-bg-hover': themeColors.fillHover,
-                      '--pa-btn-pad': '2px 4px',
-                      '--pa-btn-radius': `${radius.xs}px`,
-                      marginLeft: 'auto', fontSize: textSize.micro, lineHeight: 1,
-                    } as CSSProperties}
+                    style={{ marginLeft: 'auto', fontSize: textSize.micro, lineHeight: 1 }}
                   >
                     ✓
-                  </Button>
+                  </IconButton>
                 </Tooltip>
               </div>
               <div style={briefingSummaryStyle}>{b.summary}</div>
@@ -303,7 +299,7 @@ function HenryStatusBody({ status }: { status: HenryStatus | null }) {
 
 const briefingRowStyle: React.CSSProperties = {
   padding: '6px 0',
-  borderBottom: `1px solid ${COLORS.marbleVeining}22`,
+  borderBottom: `1px solid ${alpha(COLORS.marbleVeining, 0.133)}`,
 };
 
 const briefingSeverityStyle: React.CSSProperties = {

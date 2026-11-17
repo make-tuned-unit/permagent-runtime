@@ -13,14 +13,14 @@
  * additionally owns a dismiss timer, because unlike a tooltip it disappears on
  * its own.
  *
- * D9: spring, under 500ms (`duration.snappy` in, `duration.snappy` — or
- * `duration.fast` under Reduce Motion — out). D4: concentric radius, the
+ * D9 / spec §4.2: the snappy spring in (`duration.snappy`, its settle time),
+ * `duration.exit` on ease-in out — or `duration.fast` under Reduce Motion. D4: concentric radius, the
  * outer glass step and nothing invented. Reduce Motion collapses the
  * transform to nothing and animates opacity alone — a fade, not a slide.
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type FocusEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
+import { concentric, duration, ease, font, radius, space, textSize, shape } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
 import { Button } from '../common/Button';
@@ -34,7 +34,9 @@ import { Tooltip } from '../common/Tooltip';
 /** Outer radius is the floating-glass step (D4) — the same one Tooltip uses
  *  for its bubble. The dismiss button nests inside it: its own radius is
  *  derived, not chosen, from that outer step and its inset from the edge. */
-const OUTER_R = radius.glass;
+// R1-D2: the popover corner (16, spec §2.3) — a toast is a small floating
+// panel, often two lines, so not a capsule; was radius.glass (8).
+const OUTER_R = shape.popover;
 const DISMISS_INSET = space.sm; // 6 — top/right offset of the × button
 const DISMISS_R = concentric(OUTER_R, DISMISS_INSET);
 const DISMISS_SIZE = 18;
@@ -75,7 +77,8 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
     notification.onDismiss?.();
     // Reduce Motion still gets an exit — just the fast, fade-only one — so
     // the toast is never yanked off screen with no transition at all.
-    const exitMs = reduceMotion ? duration.fast : duration.snappy;
+    // B9 (spec §4.2): toasts leave faster than they arrive, on an ease-in.
+    const exitMs = reduceMotion ? duration.fast : duration.exit;
     setTimeout(() => onDismiss(notification.id), exitMs);
   }, [notification.id, notification.onDismiss, onDismiss, reduceMotion]);
 
@@ -169,8 +172,11 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
     ? Math.max(0.15, 1 - dragX / 240)
     : entered && !leaving ? 1 : 0;
 
-  const exitDuration = reduceMotion ? duration.fast : duration.snappy;
-  const exitEase = reduceMotion ? ease.smooth : ease.snappy;
+  // B9: the exit is `exit` (150ms) on ease-in, not the entrance spring; under
+  // Reduce Motion a plain 120ms fade. (Was snappy/snappy, and smooth at 120ms
+  // under Reduce Motion — a spring run far short of its settle time.)
+  const exitDuration = reduceMotion ? duration.fast : duration.exit;
+  const exitEase = reduceMotion ? ease.out : ease.in;
   const activeDuration = leaving ? exitDuration : duration.snappy;
   const activeEase = leaving ? exitEase : ease.snappy;
 
@@ -214,8 +220,10 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
       <div
         style={{
           ...glass,
-          border: `1px solid ${tone === 'neutral' ? colors.borderHi : toneColor}`, borderRadius: OUTER_R,
-          boxShadow: `${glass.boxShadow}, ${colors.elevationFloating}`,
+          border: `1px solid ${tone === 'neutral' ? 'transparent' : toneColor}`, borderRadius: OUTER_R,
+          // L5: the glass tier's own rim + panel shadow — not a second,
+          // floating shadow stacked under it.
+          boxShadow: glass.boxShadow,
           overflow: 'hidden',
         }}
       >
@@ -231,11 +239,16 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
             color: colors.text,
           } as CSSProperties}
         >
-          <div style={{ fontFamily: font.body, fontSize: textSize.caption, fontWeight: 600, color: toneColor }}>
+          {/* R1-H2: the title is text (a raw tone colour as text failed AA —
+              neutral cyan on silver 2.17:1); the tone is the dot beside it. */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, fontFamily: font.body, fontSize: textSize.caption, fontWeight: 600, color: colors.text }}>
+            {tone !== 'neutral' && (
+              <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: radius.pill, background: toneColor, flexShrink: 0 }} />
+            )}
             {notification.title}
           </div>
           {notification.body && (
-            <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xxs }}>
+            <div style={{ fontSize: textSize.micro, color: colors.textMutedOnGlass, marginTop: space.xxs }}>
               {notification.body}
             </div>
           )}

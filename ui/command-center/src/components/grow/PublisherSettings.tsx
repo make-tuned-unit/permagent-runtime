@@ -8,13 +8,14 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { radius, space, textSize } from '../../styles/tokens';
+import { font, radius, space, textSize } from '../../styles/tokens';
 import type { ThemeColors } from '../../styles/tokens';
 import { apiFetch } from '../../lib/api';
 import { Button } from '../common/Button';
+import { TextField } from '../common/Field';
 import { Tooltip } from '../common/Tooltip';
 import { growAccent, growLink } from './growStyles';
-import { FIELD_CLASS, LINK_CLASS, growField } from './growChrome';
+import { LINK_CLASS } from './growChrome';
 
 type ChannelBinding = {
   integrationId?: string;
@@ -73,7 +74,8 @@ export function PostizConnect({ colors }: { colors: ThemeColors }) {
       .then((s) => setConfigured(!!s && !Array.isArray(s) && s.configured))
       .catch(() => setConfigured(false));
   }, []);
-  const field = growField(colors, { mono: true });
+  // C6: the Field primitive (24px, rim, hover rim, the ring); keys stay mono.
+  const field: CSSProperties = { fontFamily: font.mono };
   const save = async () => {
     setBusy(true);
     try {
@@ -96,9 +98,9 @@ export function PostizConnect({ colors }: { colors: ThemeColors }) {
       </Button>
       {open && (
         <div style={{ display: 'flex', gap: space.sm, marginTop: space.md, flexWrap: 'wrap', alignItems: 'center' }}>
-          <input value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="Postiz API key" type="password" aria-label="Postiz API key" className={FIELD_CLASS} style={field} />
-          <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.postiz.com/public/v1" aria-label="Postiz base URL" className={FIELD_CLASS} style={{ ...field, minWidth: 220 }} />
-          <Button colors={colors} type="button" disabled={busy || !apiKey.trim()} onClick={() => save()} style={growAccent(colors, '4px 10px')}>Save</Button>
+          <TextField value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="Postiz API key" type="password" aria-label="Postiz API key" style={field} />
+          <TextField value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.postiz.com/public/v1" aria-label="Postiz base URL" style={{ ...field, minWidth: 220 }} />
+          <Button colors={colors} type="button" disabled={busy || !apiKey.trim()} onClick={() => save()} size="medium" style={growAccent(colors)}>Save</Button>
         </div>
       )}
     </div>
@@ -203,8 +205,8 @@ export function ProjectChannels({ projectId, colors }: { projectId: string; colo
                     ...growLink(colors),
                     // Muted until a key exists, so hover must not promise the
                     // accent this control does not yet earn.
-                    '--pa-btn-fg': configured ? colors.cyan : colors.textDim,
-                    '--pa-btn-fg-hover': configured ? colors.cyan : colors.text,
+                    '--pa-btn-fg': configured ? colors.accentText : colors.textDim,
+                    '--pa-btn-fg-hover': configured ? colors.accentText : colors.text,
                   } as CSSProperties}
                 >
                   {waiting ? 'Open login again' : `Connect ${n.label}`}
@@ -218,7 +220,7 @@ export function ProjectChannels({ projectId, colors }: { projectId: string; colo
       {loginUrl && (
         <div style={{ marginTop: space.sm }}>
           If a browser window did not open,{' '}
-          <a href={loginUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.cyan }}>open the {pending ? NETWORKS.find((n) => n.id === pending)?.label ?? '' : ''} login</a>.
+          <a href={loginUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.accentText }}>open the {pending ? NETWORKS.find((n) => n.id === pending)?.label ?? '' : ''} login</a>.
         </div>
       )}
       {error && <div role="alert" style={{ color: colors.danger, marginTop: space.sm }}>{error}</div>}
@@ -237,7 +239,8 @@ export function HiggsfieldConnect({ colors }: { colors: ThemeColors }) {
       .then((s) => setConfigured(s.configured))
       .catch(() => setConfigured(false));
   }, []);
-  const field = growField(colors, { mono: true });
+  // C6: the Field primitive (24px, rim, hover rim, the ring); keys stay mono.
+  const field: CSSProperties = { fontFamily: font.mono };
   const save = async () => {
     setBusy(true);
     try {
@@ -260,9 +263,9 @@ export function HiggsfieldConnect({ colors }: { colors: ThemeColors }) {
       </Button>
       {open && (
         <div style={{ display: 'flex', gap: space.sm, marginTop: space.md, flexWrap: 'wrap' }}>
-          <input value={keyId} onChange={(e) => setKeyId(e.target.value)} placeholder="Key ID" aria-label="Higgsfield key id" className={FIELD_CLASS} style={field} />
-          <input value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Secret" type="password" aria-label="Higgsfield secret" className={FIELD_CLASS} style={field} />
-          <Button colors={colors} type="button" disabled={busy} onClick={() => save()} style={growAccent(colors, '4px 10px')}>Save</Button>
+          <TextField value={keyId} onChange={(e) => setKeyId(e.target.value)} placeholder="Key ID" aria-label="Higgsfield key id" style={field} />
+          <TextField value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Secret" type="password" aria-label="Higgsfield secret" style={field} />
+          <Button colors={colors} type="button" disabled={busy} onClick={() => save()} size="medium" style={growAccent(colors)}>Save</Button>
         </div>
       )}
     </div>

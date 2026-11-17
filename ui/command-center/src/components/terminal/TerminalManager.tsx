@@ -4,7 +4,7 @@ import { Terminal } from './Terminal';
 import { useTheme } from '../../styles/useTheme';
 import { registerDropZone } from '../../lib/native-drag-drop';
 import { resolvePtyInjection } from './terminalDrop';
-import { font, radius, textSize } from '../../styles/tokens';
+import { font, radius, textSize, alpha } from '../../styles/tokens';
 import { Button } from '../common/Button';
 import { useGlass } from '../common/Glass';
 import { CycleTabsButton } from '../build/CycleTabsButton';
@@ -179,7 +179,8 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
   // One glass plane for the tab strip (D1/D3). Children use fillHover/fillActive,
   // never a second backdrop-filter (D2). Material via useGlass — never a
   // hand-rolled backdropFilter (D7).
-  const chromeGlass = useGlass('glass');
+  // R1-M8: the tab strip is a toolbar band — bar tier.
+  const chromeGlass = useGlass('bar');
   // Read the durable record ONCE, during the render phase, the same way the
   // module cache is read — a later effect would be too late, because `Terminal`
   // spawns on its own mount.
@@ -586,11 +587,11 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
             borderRadius: DROP_RADIUS,
             backgroundColor: colors.bg,
             opacity: 0.93,
-            border: `2px dashed ${colors.cyan}80`,
+            border: `2px dashed ${alpha(colors.cyan, 0.502)}`,
           }}
         >
-          <FiFilePlus size={32} className="mb-2" style={{ color: `${colors.cyan}99` }} />
-          <span className="text-sm" style={{ fontFamily: font.mono, color: `${colors.cyan}CC` }}>
+          <FiFilePlus size={32} className="mb-2" style={{ color: alpha(colors.accentText, 0.6) }} />
+          <span className="text-sm" style={{ fontFamily: font.mono, color: alpha(colors.accentText, 0.8) }}>
             Drop to add file path to the terminal
           </span>
         </div>

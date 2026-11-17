@@ -153,7 +153,8 @@ describe('kanban: the content layer stays opaque (D1)', () => {
     await act(async () => {
       container.querySelector<HTMLElement>('[data-testid="card-menu-c1"]')!.click();
     });
-    const menu = container.querySelector<HTMLElement>('[role="menu"]');
+    // C4: the menu is the Menu primitive, portalled to <body>.
+    const menu = document.querySelector<HTMLElement>('[role="menu"]');
     expect(menu, 'the card menu should be open').toBeTruthy();
     // The default (dark) theme's `glass` material, straight off the token — not
     // a hand-rolled blur, and not the opaque dropdown fill it used to use.

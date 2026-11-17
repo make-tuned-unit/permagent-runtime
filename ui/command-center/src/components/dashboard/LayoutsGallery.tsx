@@ -77,7 +77,7 @@ function CurrentBadge({ colors }: { colors: ReturnType<typeof useTheme>['colors'
   return (
     <span style={{
       fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em',
-      textTransform: 'uppercase', color: colors.cyan, background: colors.cyanSoft,
+      textTransform: 'uppercase', color: colors.accentText, background: colors.cyanSoft,
       padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.pill, flexShrink: 0,
     }}>
       Current
@@ -110,18 +110,16 @@ function TemplateTile({ template, current, onTry }: { template: DashboardTemplat
           Coming soon: {soon.map(cardDisplayName).join(', ')}
         </div>
       )}
-      <Button
+      <Button size="medium"
         colors={colors}
         type="button"
         onClick={onTry}
         style={{
           '--pa-btn-bg': colors.cyanSoft,
-          '--pa-btn-fg': colors.cyan,
+          '--pa-btn-fg': colors.accentText,
           '--pa-btn-border': colors.cyan,
           '--pa-btn-bg-hover': colors.cyanSoft,
-          '--pa-btn-fg-hover': colors.cyan,
-          '--pa-btn-pad': '6px 14px',
-          '--pa-btn-radius': `${radius.md}px`,
+          '--pa-btn-fg-hover': colors.accentText,
           '--pa-btn-weight': 600,
           alignSelf: 'flex-start',
         } as CSSProperties}
