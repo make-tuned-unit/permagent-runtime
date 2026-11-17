@@ -771,7 +771,9 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                       textAlign: 'left', fontFamily: font.body,
                     } as CSSProperties}
                   >
-                    {p.name}
+                    {/* R3: one line in the 28px row — a long project name
+                        ellipsizes instead of wrapping out of the box. */}
+                    <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</span>
                   </Button>
                 ))}
               </div>

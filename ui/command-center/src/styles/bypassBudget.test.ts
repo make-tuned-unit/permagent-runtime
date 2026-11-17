@@ -200,7 +200,6 @@ const BUDGET = {
   inlineZ: {
     'ChatApp.tsx': 1,
     'components/automate': 1,
-    'components/awareness': 1,
     'components/brain': 9,
     'components/build': 1,
     'components/chat': 2,

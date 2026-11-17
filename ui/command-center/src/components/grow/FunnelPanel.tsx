@@ -230,7 +230,9 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
 
   // C6: the builder's pickers are the Field primitive's Select, small (the
   // 11px mono they were drawn with), beside the medium buttons.
-  const controlStyle: React.CSSProperties = { fontFamily: font.mono };
+  // R3: the selects take the medium box (24, as the buttons on their rows —
+  // they were the 22px small field), their 11px mono label kept.
+  const controlStyle: React.CSSProperties = { fontFamily: font.mono, fontSize: textSize.micro };
   // The builder's controls sit on the same chrome as its selects, so the look
   // is expressed as `--pa-btn-*` rather than inline `background`/`color`: an
   // inline declaration outranks `.pa-btn:hover` and would kill the hover and
@@ -267,7 +269,7 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
           <div key={`step-${i}`} style={{ display: 'flex', gap: space.sm, alignItems: 'center', flexWrap: 'wrap' }}>
             <span style={{ ...growLabel(colors), width: 16 }}>{i + 1}</span>
             <Select
-              size="small"
+              size="medium"
               aria-label={`Step ${i + 1} type`}
               value={step.type}
               onChange={(e) => updateStep(i, { type: e.target.value as BuilderStep['type'], value: '' })}
@@ -277,7 +279,7 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
               <option value="path">page</option>
             </Select>
             <Select
-              size="small"
+              size="medium"
               aria-label={`Step ${i + 1}`}
               value={step.value}
               onChange={(e) => updateStep(i, { value: e.target.value })}
@@ -305,7 +307,7 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
       <div style={{ display: 'flex', gap: space.md, alignItems: 'center', flexWrap: 'wrap' }}>
         <Button colors={colors} onClick={addStep} disabled={steps.length >= MAX_STEPS} size="medium" style={buttonVars}>+ Add step</Button>
         <Select
-          size="small"
+          size="medium"
           aria-label="Count each step by"
           value={identity}
           onChange={(e) => setIdentity(e.target.value as FunnelIdentity)}

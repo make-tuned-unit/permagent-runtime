@@ -4,7 +4,7 @@ import type { ProbedMemoryRef, RecalledMemoryRef } from '../../lib/store';
 import { useCommandCenter } from '../../lib/store';
 import type { BrainMemoryTarget } from '../brain/brainMemoryFocus';
 import { probedFocusTarget, recalledFocusTarget } from './citationFocus';
-import { font, radius, space, type ThemeColors, textSize, alpha } from '../../styles/tokens';
+import { font, radius, shape, space, type ThemeColors, textSize, alpha, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { sizeVars } from '../common/Button';
 import { useGlass } from '../common/Glass';
@@ -68,22 +68,33 @@ export function CitationMarker({ probed, recalled }: Props) {
         based on {total} {total === 1 ? 'memory' : 'memories'}
       </button>
 
+      {/* R3: restyled in place, NOT moved onto Popover — Popover would add
+          Escape / outside-press dismissal, move focus into the panel and close
+          on Tab out, none of which this click-toggled disclosure does today.
+          The panel takes the menu's tokens instead: the glass rim is the edge
+          (no cyan borderHi over it — same box, the 1px stays, transparent),
+          the menu corner, a layer token (was a literal 100), and its section
+          labels in their written case with no tracking (R1-D1; the 10px size
+          is frozen for the product ruling). */}
       {expanded && (
         <div id={listId} style={{
           position: 'absolute', bottom: '100%', right: 0,
           marginBottom: space.sm, width: 320,
           ...glass,
-          border: `1px solid ${colors.borderHi}`,
-          borderRadius: radius.md, padding: '8px 0',
+          border: '1px solid transparent',
+          borderRadius: shape.menu, padding: `${space.md}px 0`,
           // The glass rim supersedes `cardHighlight`: the material carries its
           // own specular top edge, in both polarities, so the silver-only
           // highlight override is no longer needed here.
           boxShadow: `${glass.boxShadow}, ${colors.cardShadow}`,
-          zIndex: 100,
+          // z.dock, not z.popover: it is not portalled and has no dismissal
+          // of its own, so like the literal 100 it stays BELOW modals (120),
+          // the tray and toasts — and above the chat's own layers (≤ 70).
+          zIndex: z.dock,
           maxHeight: 280, overflow: 'auto',
         }}>
           {probed.length > 0 && (
-            <div style={{ padding: `${space.xs}px ${space.xl}px ${space.xxs}px`, fontSize: 10, fontWeight: 600, fontFamily: font.display, color: colors.textMuted, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+            <div style={{ padding: `${space.xs}px ${space.xl}px ${space.xxs}px`, fontSize: 10, fontWeight: 600, fontFamily: font.display, color: colors.textMutedOnGlass }}>
               Probed memories
             </div>
           )}
@@ -115,7 +126,7 @@ export function CitationMarker({ probed, recalled }: Props) {
             </Tooltip>
           ))}
           {recalled.length > 0 && (
-            <div style={{ padding: `${space.xs}px ${space.xl}px ${space.xxs}px`, fontSize: 10, fontWeight: 600, fontFamily: font.display, color: colors.textMuted, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+            <div style={{ padding: `${space.xs}px ${space.xl}px ${space.xxs}px`, fontSize: 10, fontWeight: 600, fontFamily: font.display, color: colors.textMutedOnGlass }}>
               Recalled memories
             </div>
           )}

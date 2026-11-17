@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api';
-import { font, space, type } from '../../styles/tokens';
+import { font, space, textSize, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button, MIN_PENDING_MS, SUCCESS_FLASH_MS } from '../common/Button';
 import { TextField } from '../common/Field';
@@ -154,11 +154,12 @@ export function PolybotKeys({
             </div>
             {open && (
               <div data-testid="polybot-key-editor" style={{ display: 'flex', gap: space.sm }}>
-                {/* C6: the Field primitive, small (the 11px mono value it
-                    had): rim, hover rim, the global ring (it was suppressed
-                    inline). */}
+                {/* C6: the Field primitive (the 11px mono value it had):
+                    rim, hover rim, the global ring (it was suppressed
+                    inline). R3: the medium box, 24 as Save beside it (it
+                    was the 22px small field); the 11px kept. */}
                 <TextField
-                  size="small"
+                  size="medium"
                   type="password"
                   autoComplete="off"
                   spellCheck={false}
@@ -168,7 +169,7 @@ export function PolybotKeys({
                   // R3: a name of its own — the hint is a placeholder, gone
                   // once typed into, and no <label> points here.
                   aria-label={f.label}
-                  style={{ flex: 1, fontFamily: font.mono }}
+                  style={{ flex: 1, fontFamily: font.mono, fontSize: textSize.micro }}
                 />
                 {/* A tab stop only while Save is disabled (R2); it shows the
                     ring (its inline suppression is gone). */}

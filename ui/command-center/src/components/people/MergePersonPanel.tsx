@@ -245,7 +245,9 @@ function PickStep({
           className="pa-btn--row"
           style={rowBtn(colors)}
         >
-          <span style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600 }}>{other.display_name}</span>
+          {/* R3: one line in the 24px row — a long name ellipsizes instead
+              of wrapping out of the box. */}
+          <span style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{other.display_name}</span>
           <span style={{ fontSize: textSize.micro, color: colors.accentText, fontFamily: font.mono, flexShrink: 0 }}>{Math.round(score * 100)}%</span>
           {reasons.length > 0 && (
             <span style={{ fontSize: textSize.micro, color: colors.textDim, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -322,7 +324,11 @@ function PreviewStep({
       </div>
       <div style={{ display: 'flex', gap: space.sm }}>
         <Button colors={colors} size="medium" onClick={onBack} style={miniBtn(colors)}>Back</Button>
-        <Button colors={colors} size="medium" onClick={onSwap} style={miniBtn(colors)}>Swap: keep {duplicate.display_name} instead</Button>
+        {/* R3: one line in the 24px box — a long name ellipsizes (the
+            button may shrink in the row; its label span truncates). */}
+        <Button colors={colors} size="medium" onClick={onSwap} style={{ ...miniBtn(colors), minWidth: 0 }}>
+          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Swap: keep {duplicate.display_name} instead</span>
+        </Button>
       </div>
 
       {status === 'loading' && <Small colors={colors}>Loading merge preview…</Small>}

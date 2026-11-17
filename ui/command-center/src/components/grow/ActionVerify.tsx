@@ -109,7 +109,9 @@ export function ActionVerify({
   // primitive's Select, small (their 11px label as before), the corner
   // concentric with the card.
   const button = growSmall(colors);
-  const select: CSSProperties = { borderRadius: CARD_INNER_R };
+  // R3: the selects take the medium box (24, as the button on their row —
+  // they were the 22px small field), their 11px label kept.
+  const select: CSSProperties = { borderRadius: CARD_INNER_R, fontSize: textSize.micro };
 
   // On the shelf there is nothing to say unless a check actually confirmed
   // something: the controls are gone, so "this can't be verified" would be a
@@ -331,7 +333,7 @@ export function ActionVerify({
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap' }}>
                 <Select
-                  size="small"
+                  size="medium"
                   aria-label="Target metric"
                   value={metric}
                   onChange={(e) => setMetric(e.target.value)}
@@ -343,7 +345,7 @@ export function ActionVerify({
                   ))}
                 </Select>
                 <Select
-                  size="small"
+                  size="medium"
                   aria-label="Target direction"
                   value={dir}
                   onChange={(e) => setDir(e.target.value)}

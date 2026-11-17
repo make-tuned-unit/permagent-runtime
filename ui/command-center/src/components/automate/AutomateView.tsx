@@ -23,7 +23,7 @@ import { usePersona } from '../settings/useSettings';
 import { RunRoster } from './RunRoster';
 import { ModelReviewFindings } from './ModelReviewFindings';
 import { Button, SUCCESS_FLASH_MS, sizeVars } from '../common/Button';
-import { IconButton } from '../common/IconButton';
+import { ICON_BUTTON, IconButton } from '../common/IconButton';
 import { Select, TextArea, TextField } from '../common/Field';
 import { JobProgress } from '../common/JobProgress';
 import { useLongRunningJob, type LongRunningJob } from '../../hooks/useLongRunningJob';
@@ -802,21 +802,22 @@ export function AutomateView() {
             )}
             {/* Disclosure, not action: its whole job is to show/hide the filter
                 box beside it, so it keeps the aria-expanded / aria-controls
-                pairing that describes it. A glyph button: IconButton large
-                (28x28 capsule, beside the large Create button) — its click
-                returns nothing, so no pending/success phase ever shows. */}
+                pairing that describes it. A glyph button — its click returns
+                nothing, so no pending/success phase ever shows. R3: the
+                header is one size, medium (24) — the filter field it opens
+                is 24; this and Create were large (28). */}
             <IconButton
               colors={colors}
-              size="large"
+              size="medium"
               type="button"
               label={`Filter ${AUTOMATION.many}`}
               aria-expanded={showSearch}
               aria-controls="automate-filter"
               onClick={() => setShowSearch(!showSearch)}
             >
-              <FiSearch size={16} />
+              <FiSearch size={ICON_BUTTON.medium.glyph} />
             </IconButton>
-            <Button size="large"
+            <Button size="medium"
               colors={colors}
               variant="primary"
               onClick={() => setShowModal(true)}

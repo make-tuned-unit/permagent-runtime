@@ -502,9 +502,10 @@ function CalendarPostRow({
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.md, marginTop: space.lg, alignItems: 'center' }}>
         <label style={{ fontSize: textSize.micro, color: colors.textDim, display: 'flex', alignItems: 'center', gap: space.sm }}>
           Schedule
-          {/* Small fields (C6): the 11px text these compact controls had. */}
+          {/* C6: the 11px text these compact controls had. R3: the medium
+              box (24, as Approve on this row — they were 22px small fields). */}
           <TextField
-            size="small"
+            size="medium"
             type="datetime-local"
             aria-label="Reschedule post"
             value={when}
@@ -514,19 +515,19 @@ function CalendarPostRow({
               if (when === toDatetimeLocalValue(meta.scheduledFor)) return;
               void saveSchedule(when, status);
             }}
-            style={{ borderRadius: ROW_INNER_R }}
+            style={{ borderRadius: ROW_INNER_R, fontSize: textSize.micro }}
           />
         </label>
         {status !== 'draft' && status !== 'publish_failed' && (
         <label style={{ fontSize: textSize.micro, color: colors.textDim, display: 'flex', alignItems: 'center', gap: space.sm }}>
           Status
           <Select
-            size="small"
+            size="medium"
             aria-label="Post status"
             value={status}
             disabled={busy}
             onChange={(e) => void saveSchedule(when, e.target.value as PostStatus)}
-            style={{ borderRadius: ROW_INNER_R }}
+            style={{ borderRadius: ROW_INNER_R, fontSize: textSize.micro }}
           >
             <option value="scheduled">scheduled</option>
             <option value="posted">posted</option>

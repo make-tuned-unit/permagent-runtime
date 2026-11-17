@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../lib/api';
-import { font, space, type } from '../../styles/tokens';
+import { font, space, textSize, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button, MIN_PENDING_MS, SUCCESS_FLASH_MS } from '../common/Button';
 import { TextField } from '../common/Field';
@@ -98,10 +98,12 @@ export function FundamentalsKey({
       </div>
       {editing && (
         <div style={{ display: 'flex', gap: space.sm }}>
-          {/* C6: the Field primitive, small (the 11px mono key it had): rim,
-              hover rim, the global ring (it was suppressed inline). */}
+          {/* C6: the Field primitive (the 11px mono key it had): rim, hover
+              rim, the global ring (it was suppressed inline). R3: the medium
+              box, 24 as Save beside it (it was the 22px small field); the
+              11px kept. */}
           <TextField
-            size="small"
+            size="medium"
             type="password"
             autoComplete="off"
             spellCheck={false}
@@ -109,7 +111,7 @@ export function FundamentalsKey({
             onChange={(e) => setInput(e.target.value)}
             placeholder="FINANCIAL_DATASETS_API_KEY"
             aria-label="financialdatasets.ai API key"
-            style={{ flex: 1, fontFamily: font.mono, minWidth: 0 }}
+            style={{ flex: 1, fontFamily: font.mono, fontSize: textSize.micro, minWidth: 0 }}
           />
           {/* The span is a tab stop only while Save is disabled (to keep the
               tip reachable); otherwise Save is the stop (R2). It shows the

@@ -402,16 +402,17 @@ export function ActionCard({
               size="medium"
               style={smallBtn}
             >{copied ? 'Copied ✓' : 'Copy'}</Button>
-            {/* C6: the Field primitive's Select (small: its 11px label as
-                before) — the token chevron replaces the hand-placed one; the
-                corner stays concentric with the card; dimmed (not disabled)
-                without a root path, as before. */}
+            {/* C6: the Field primitive's Select — the token chevron replaces
+                the hand-placed one; the corner stays concentric with the
+                card; dimmed (not disabled) without a root path, as before.
+                R3: the medium box (24, as Copy and Send beside it — it was
+                the 22px small field), its 11px label kept. */}
             <Select
-              size="small"
+              size="medium"
               aria-label="Coding agent"
               value={agentId}
               onChange={(e) => setAgentId(e.target.value)}
-              style={{ borderRadius: CARD_INNER_R, opacity: project.rootPath ? 1 : 0.5 }}
+              style={{ borderRadius: CARD_INNER_R, opacity: project.rootPath ? 1 : 0.5, fontSize: textSize.micro }}
               wrapperStyle={{ maxWidth: '100%' }}
             >
               {CODING_AGENTS.map((a) => (
