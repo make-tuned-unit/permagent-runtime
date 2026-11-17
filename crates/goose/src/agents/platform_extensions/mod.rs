@@ -47,6 +47,7 @@ pub mod librarian_entities;
 pub mod librarian_state;
 pub mod listen;
 pub(crate) mod local_routing_trial;
+pub mod media;
 pub mod model_manager;
 pub mod orchestrator;
 pub mod people;
@@ -443,6 +444,37 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
                 required_secrets: &[],
                 teaching: &[],
                 client_factory: |ctx| Box::new(apps::AppsManagerClient::new(ctx).unwrap()),
+            },
+        );
+
+        // Default OFF, by the codebase's own rule for tools that spend money or
+        // send data out on their own: Summarize (an extra paid model call) and
+        // Desktop Control are off; the always-on set is local or free. Each
+        // generate_image call is a paid request to a second vendor (possibly
+        // not the user's chat provider) carrying the prompt, and Auto mode asks
+        // nothing — so the user switches it on (Settings → Tools). The per-call
+        // ceiling, the session budget and the egress guard still gate every
+        // call once it is on, including when the agent enables it itself.
+        map.insert(
+            media::EXTENSION_NAME,
+            PlatformExtensionDef {
+                name: media::EXTENSION_NAME,
+                display_name: "Image generation",
+                description: "Make one new image from a text prompt with a paid cloud model and \
+                              show it in the chat (generate_image); text to image only, no \
+                              photo editing",
+                default_enabled: false,
+                unprefixed_tools: true,
+                hidden: false,
+                why_it_matters: "Each call costs money and sends only the prompt to OpenAI; \
+                                 refused above the per-image ceiling and in sovereign mode",
+                required_secrets: &[RequiredSecretDef {
+                    key: "OPENAI_API_KEY",
+                    impact: SecretImpact::Unavailable,
+                    unlocks: "Lets generate_image call OpenAI's image model (GPT Image 2.6).",
+                }],
+                teaching: &[],
+                client_factory: |ctx| Box::new(media::MediaClient::new(ctx).unwrap()),
             },
         );
 

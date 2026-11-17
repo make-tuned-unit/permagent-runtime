@@ -1354,7 +1354,14 @@ mod tests {
     /// prefix, so every call stops paying full price for it. The measured total
     /// here rose ~580 tokens (worst: 22,332, `qwen-local`), and this test pins
     /// `CAPABILITY_INVENTORY=full`, which is not what the desktop chat sends.
-    const UNSCOPED_PREFIX_TOKEN_CEILING: usize = 22_500;
+    ///
+    /// Raised 22_500 -> 22_600 (2026-11-17): the new default-off Image
+    /// generation extension (`media`) adds its one inventory line, 316 bytes /
+    /// ~79 tokens (worst: 22,550, `qwen-local`), and the headroom was 29
+    /// tokens. A default-off extension still renders ("available — enable to
+    /// use") so the agent can tell the user the ability exists and how to turn
+    /// it on; the desktop chat's default compact inventory pays one short line.
+    const UNSCOPED_PREFIX_TOKEN_CEILING: usize = 22_600;
 
     /// Hard ceiling on the SCOPED prefix — the `GooseCli` family: the
     /// interactive CLI, the coding harness, in-process goal workers and Summon

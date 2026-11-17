@@ -2784,6 +2784,10 @@ mod tests {
             ),
             (listen::EXTENSION_NAME, listen::ListenClient::get_tools()),
             (
+                crate::agents::platform_extensions::media::EXTENSION_NAME,
+                crate::agents::platform_extensions::media::MediaClient::get_tools(),
+            ),
+            (
                 model_manager::EXTENSION_NAME,
                 model_manager::ModelManagerClient::get_tools(),
             ),
