@@ -42094,6 +42094,14 @@ fn goal_review_task_spec(
             spec.push_str(&format!("\n\n{section}"));
         }
     }
+    spec.push_str(
+        "\n\nBehavior evidence rule: if this change alters runtime or user-visible behavior, \
+         CHECKED must name task-relevant behavioral assertions/tests inspected in the supplied \
+         repository context and connect them to the verification evidence for the reviewed \
+         commit. Request missing test/source context during the context stage. If relevant \
+         behavior evidence cannot be established, return UNCERTAIN. This rule does not require \
+         behavioral tests for changes that are strictly cosmetic or documentation-only.",
+    );
     // The reviewer sees only the committed diff; name what the checkpoint
     // kept out of it so a missing deliverable is not read as never written.
     if let Some(line) = set_aside_files_line(metadata) {
@@ -42117,14 +42125,6 @@ fn no_change_review_task_spec(
     if let Some(contract) = reviewer_task_contract_block(metadata)? {
         spec.push_str(&contract);
     }
-    spec.push_str(
-        "\n\nBehavior evidence rule: if this change alters runtime or user-visible behavior, \
-         CHECKED must name task-relevant behavioral assertions/tests inspected in the supplied \
-         repository context and connect them to the verification evidence for the reviewed \
-         commit. Request missing test/source context during the context stage. If relevant \
-         behavior evidence cannot be established, return UNCERTAIN. This rule does not require \
-         behavioral tests for changes that are strictly cosmetic or documentation-only.",
-    );
     Ok(spec)
 }
 
@@ -97686,6 +97686,25 @@ mod r65a_tests {
             );
             assert!(prompt.contains("Behavior evidence rule"));
         }
+    }
+
+    /// The behaviour-evidence rule is worded for a diff ("if this change
+    /// alters runtime ... behavior"): diff and salvage reviews carry it, a
+    /// no-change review (there is no change) does not.
+    #[test]
+    fn behavior_evidence_rule_is_on_diff_reviews_and_not_on_no_change_reviews() {
+        let metadata = serde_json::json!({
+            TASK_CONTRACT_METADATA_KEY: {"text": "Make the parser accept empty input."},
+        });
+        let criteria = vec!["empty input parses to an empty list".to_string()];
+        for salvage in [false, true] {
+            let spec =
+                goal_review_task_spec("Parse empty input", &criteria, &metadata, salvage).unwrap();
+            assert!(spec.contains("Behavior evidence rule"), "{spec}");
+        }
+        let spec = no_change_review_task_spec("Parse empty input", &criteria, &metadata).unwrap();
+        assert!(!spec.contains("Behavior evidence rule"), "{spec}");
+        assert!(spec.contains("empty input parses to an empty list"), "{spec}");
     }
 
     #[tokio::test]
