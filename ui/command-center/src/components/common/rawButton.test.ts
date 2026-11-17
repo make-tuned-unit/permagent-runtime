@@ -172,15 +172,9 @@ const STANDING_EXCEPTIONS: Record<string, { count: number; why: string }> = {
     why: 'the trust-level options are two-line cards: a title row with a badge '
       + 'above a description',
   },
-  'components/settings/atoms.tsx': {
-    count: 1,
-    why: "ListRow's clickable variant is the whole-card shape formerly "
-      + "hand-rolled per-component (AgentsPanel's worker/persona rows, "
-      + 'DevicesPanel\'s device rows): a portrait/icon, a status row, a '
-      + 'description, optional trailing controls, opening a detail page or '
-      + 'not. Converged here (dagK settings pass, R7) so a 4th card list '
-      + 'does not invent a 4th look',
-  },
+  // components/settings/atoms.tsx's ListRow exception is GONE (Liquid Glass
+  // phase 2, B6): the row was promoted to common/ListRow, which is exempt as
+  // a primitive, and gained real hover/press/selected/disabled states there.
   'components/skills/SkillCard.tsx': {
     count: 1,
     why: 'the whole skill card is the control, four nested rows of its own layout',

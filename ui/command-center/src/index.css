@@ -537,6 +537,34 @@ a[href]:active,
   outline-offset: var(--pa-focus-offset, 1px);
 }
 
+/* ── List rows (components/common/ListRow.tsx, step B6) ────────────────────
+   Hover is INSTANT — "frequent interactions such as row hover … are
+   instant, not animated" (spec §4.2/§7) — so `.pa-row` sets no transition.
+   The hover/press fills are layered as a background-image over the row's own
+   background-color, so an inset row keeps its fill and darkens on top of it.
+   A full-width row never scales on press: the fill is the feedback. Focus is
+   the global ring, drawn inside the row. */
+.pa-row {
+  background-color: var(--pa-row-bg, transparent);
+  border-radius: var(--pa-row-radius, 6px);
+  transition: none;
+  cursor: default;
+}
+.pa-row[data-interactive='true'] { cursor: pointer; }
+.pa-row[data-interactive='true']:hover:not(:disabled):not([aria-disabled='true']) {
+  background-image: linear-gradient(var(--pa-row-hover), var(--pa-row-hover));
+  filter: none;
+}
+.pa-row[data-interactive='true']:active:not(:disabled):not([aria-disabled='true']) {
+  background-image: linear-gradient(var(--pa-row-active), var(--pa-row-active));
+  transform: none;
+  filter: none;
+}
+.pa-row[data-selected='true'] { background-color: var(--pa-row-selected, transparent); }
+.pa-row:focus-visible { outline-offset: -2px; }
+.pa-row:disabled,
+.pa-row[aria-disabled='true'] { opacity: 0.45; cursor: not-allowed; }
+
 /* ── Enter/exit (R8) ───────────────────────────────────────────────────────
    `.pa-enter` — fade + small rise for anything that just appeared: a card on
    first paint, a list row, a chat message. `--pa-enter-delay` staggers a list

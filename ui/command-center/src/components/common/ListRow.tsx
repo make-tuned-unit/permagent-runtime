@@ -1,0 +1,132 @@
+/**
+ * ListRow — one row of a list (Liquid Glass phase 2, step B6).
+ *
+ * Promoted from `settings/atoms.tsx`, where it was the only shared row and
+ * had no interaction states at all: an interactive row was a `<button>` with
+ * an inline background, so hover could not land (inline beats `:hover`) and
+ * the only press feedback was the global 3% scale meant for buttons. Brain,
+ * Inbox, Decisions, Sessions and ProjectChip each hand-roll their own.
+ *
+ * Two variants, one behaviour:
+ *
+ *   inset  the bordered row of a grouped list (Settings): deeper fill,
+ *          hairline, the row corner concentric with its container
+ *   plain  a row IN a list (the spec's table/source-list row, §6.8): no
+ *          border, transparent until hovered, `metrics.row.table` (24) tall
+ *          at minimum
+ *
+ * States (CSS, `.pa-row` in index.css, colours fed as custom properties so
+ * hover can land): hover is INSTANT — "frequent interactions such as row
+ * hover … are instant, not animated" (spec §4.2, §7) — press darkens the fill
+ * and never scales a full-width row; selected is the accent wash with
+ * `aria-selected` (in a listbox) or `aria-current`; disabled dims and leaves
+ * the tab order; focus is the global ring, drawn inside the row.
+ */
+
+import type { CSSProperties, ReactNode } from 'react';
+
+import { font, metrics, radius, space, textSize } from '../../styles/tokens';
+import { useTheme } from '../../styles/useTheme';
+import { useConcentricRadius } from './Glass';
+import { pressable } from './pressable';
+
+export interface ListRowProps {
+  title: ReactNode;
+  icon?: ReactNode;
+  /** A short status pill next to the title — "on"/"off", "connected", etc. */
+  chip?: ReactNode;
+  /** Status text at the row's trailing edge (top line) — live state. */
+  status?: ReactNode;
+  /** The plain-language sentence under the title. */
+  detail?: ReactNode;
+  /** Buttons or controls on their own line, below detail. */
+  trailing?: ReactNode;
+  onOpen?: () => void;
+  selected?: boolean;
+  disabled?: boolean;
+  /** Dims the row for something never seen / not yet real (R3 — honest, not hidden). */
+  tone?: 'default' | 'dim' | 'problem';
+  variant?: 'inset' | 'plain';
+  /** `option` inside a listbox (selection becomes aria-selected). */
+  role?: 'button' | 'option' | 'link';
+  testId?: string;
+  style?: CSSProperties;
+}
+
+export function ListRow({
+  icon, title, chip, status, detail, trailing, onOpen, selected, disabled, tone,
+  variant = 'inset', role = 'button', testId, style,
+}: ListRowProps) {
+  const { colors } = useTheme();
+  const inset = variant === 'inset';
+  const r = useConcentricRadius(inset ? radius.md : radius.sm);
+  const interactive = Boolean(onOpen);
+  const control = onOpen && role !== 'button' ? pressable(onOpen, { role, enabled: !disabled }) : undefined;
+  const selectedAttr = selected === undefined ? {}
+    : role === 'option' ? { 'aria-selected': selected } : selected ? { 'aria-current': true as const } : {};
+
+  const body = (
+    <div style={{ display: 'flex', alignItems: 'flex-start', gap: space.lg, opacity: tone === 'dim' ? 0.6 : 1 }}>
+      {icon}
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{
+          display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between',
+          columnGap: space.xl, rowGap: space.xxs, marginBottom: detail || trailing ? space.xs : 0,
+        }}>
+          <span style={{ display: 'flex', alignItems: 'center', gap: space.md, minWidth: 0 }}>
+            <span style={{
+              fontSize: textSize.small, fontWeight: inset || selected ? 600 : 400, color: colors.text,
+              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            }}>{title}</span>
+            {chip}
+          </span>
+          {status}
+        </div>
+        {detail && <div style={{ fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.45 }}>{detail}</div>}
+        {trailing && <div style={{ marginTop: space.md }}>{trailing}</div>}
+      </div>
+    </div>
+  );
+
+  const rowStyle = {
+    '--pa-row-bg': inset ? colors.bgDeeper : 'transparent',
+    '--pa-row-hover': colors.fillHover,
+    '--pa-row-active': colors.fillActive,
+    '--pa-row-selected': colors.cyanSoft,
+    '--pa-row-radius': `${r}px`,
+    display: 'block',
+    width: '100%',
+    boxSizing: 'border-box',
+    textAlign: 'left',
+    minHeight: inset ? undefined : metrics.row.table,
+    padding: inset ? `${space.xl}px ${space.xxl}px` : `${space.xs}px ${space.md}px`,
+    border: inset ? `1px solid ${tone === 'problem' ? colors.danger : colors.border}` : 0,
+    color: 'inherit',
+    font: 'inherit',
+    fontFamily: font.body,
+    ...style,
+  } as CSSProperties;
+  const common = {
+    ...selectedAttr,
+    'data-interactive': interactive ? 'true' : undefined,
+    'data-selected': selected ? 'true' : undefined,
+    'data-testid': testId,
+    style: rowStyle,
+  };
+
+  // A row that opens something is a real <button> (native keyboard, native
+  // disabled); one that is an option in a listbox gets pressable()'s role.
+  if (onOpen && role === 'button') {
+    return (
+      <button {...common} type="button" className="pa-row" onClick={onOpen} disabled={disabled}
+        aria-disabled={disabled || undefined}>
+        {body}
+      </button>
+    );
+  }
+  return (
+    <div {...control} {...common} className={['pa-row', control?.className].filter(Boolean).join(' ')}>
+      {body}
+    </div>
+  );
+}

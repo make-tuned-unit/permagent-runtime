@@ -410,48 +410,7 @@ export function Details({ summary, children }: { summary: string; children: Reac
  * support); omit it for a row that is display-only and let `trailing` carry
  * whatever action it needs instead.
  */
-export function ListRow({ icon, title, chip, status, detail, trailing, onOpen, tone, testId }: {
-  icon?: React.ReactNode;
-  title: string;
-  /** A short status pill next to the title — "on"/"off", "connected", etc. */
-  chip?: React.ReactNode;
-  /** The status text at the row's trailing edge (top line) — live state. */
-  status?: React.ReactNode;
-  /** The plain-language sentence under the title. */
-  detail?: React.ReactNode;
-  /** Buttons or controls on their own line, below detail. */
-  trailing?: React.ReactNode;
-  onOpen?: () => void;
-  /** Dims the row for something never seen / not yet real (R3 — honest, not hidden). */
-  tone?: 'default' | 'dim' | 'problem';
-  testId?: string;
-}) {
-  const { colors } = useTheme();
-  const border = tone === 'problem' ? colors.danger : colors.border;
-  const body = (
-    <div style={{ display: 'flex', alignItems: 'flex-start', gap: space.lg, opacity: tone === 'dim' ? 0.6 : 1 }}>
-      {icon}
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: space.xl, rowGap: space.xxs, marginBottom: space.xs }}>
-          <span style={{ display: 'flex', alignItems: 'center', gap: space.md, minWidth: 0 }}>
-            <span style={{ fontSize: textSize.small, fontWeight: 600, color: colors.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
-            {chip}
-          </span>
-          {status}
-        </div>
-        {detail && <div style={{ fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.45 }}>{detail}</div>}
-        {trailing && <div style={{ marginTop: space.md }}>{trailing}</div>}
-      </div>
-    </div>
-  );
-  const shared: CSSProperties = {
-    padding: `${space.xl}px 14px`, borderRadius: radius.md, background: colors.bgDeeper,
-    border: `1px solid ${border}`, fontFamily: font.body,
-  };
-  if (!onOpen) return <div data-testid={testId} style={shared}>{body}</div>;
-  return (
-    <button type="button" onClick={onOpen} data-testid={testId} style={{ ...shared, display: 'block', width: '100%', textAlign: 'left', cursor: 'pointer' }}>
-      {body}
-    </button>
-  );
-}
+/** The grouped-list row — promoted to `common/ListRow` in Liquid Glass
+ *  phase 2 (B6), where it gained hover, press, selected, disabled and focus
+ *  states. Re-exported so Settings' imports stay put. */
+export { ListRow } from '../common/ListRow';
