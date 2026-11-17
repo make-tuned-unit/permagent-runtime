@@ -303,6 +303,16 @@ pub const PROPOSAL_CLASSES: &[ProposalClass] = &[
                 key: crate::cost_router::budget::KEY_SESSION_HARD,
                 shape: Shape::Number,
             },
+            // The most one generate_image call may be estimated to cost, and
+            // the most image generation may spend in one chat.
+            ProposalKey {
+                key: crate::agents::platform_extensions::media::MAX_COST_KEY,
+                shape: Shape::Number,
+            },
+            ProposalKey {
+                key: crate::agents::platform_extensions::media::SESSION_MAX_KEY,
+                shape: Shape::Number,
+            },
         ],
         why_gated: "these are the ceilings that stop you spending the user's money. \
                     Raising your own cap is not a decision you get to make.",

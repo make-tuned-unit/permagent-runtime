@@ -2492,7 +2492,14 @@ impl ExtensionManager {
                     | ExtensionConfig::Frontend { description, .. }
                     | ExtensionConfig::InlinePython { description, .. } => description,
                 };
-                disabled_extensions.push(format!("- {} - {}", config.name(), description));
+                let owner_only =
+                    crate::agents::platform_extensions::is_owner_enabled_only(&config.name());
+                let note = if owner_only {
+                    " (only the user can turn this on, in Settings → Tools)"
+                } else {
+                    ""
+                };
+                disabled_extensions.push(format!("- {} - {}{note}", config.name(), description));
             }
         }
 

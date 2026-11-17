@@ -239,6 +239,20 @@ impl ExtensionManagerClient {
         action: ManageExtensionAction,
         extension_name: String,
     ) -> Result<Vec<Content>, ErrorData> {
+        if action == ManageExtensionAction::Enable
+            && crate::agents::platform_extensions::is_owner_enabled_only(&extension_name)
+        {
+            return Err(ErrorData::new(
+                ErrorCode::INVALID_REQUEST,
+                format!(
+                    "'{extension_name}' can only be switched on by the user: it spends money \
+                     on every call. Ask them to turn it on in Settings → Tools; do not try \
+                     another way."
+                ),
+                None,
+            ));
+        }
+
         let extension_manager = self
             .context
             .extension_manager
@@ -1233,6 +1247,29 @@ async fn handle_search_memory_layered(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "Off by default" is a spend gate only if the agent cannot flip it: in
+    /// Auto mode `manage_extensions` runs unasked, so enabling an owner-only
+    /// extension (image generation) is refused with where the user does it.
+    #[tokio::test]
+    async fn the_agent_cannot_enable_an_owner_only_extension() {
+        let temp = tempfile::tempdir().unwrap();
+        let client = ExtensionManagerClient::new(PlatformExtensionContext {
+            extension_manager: None,
+            session_manager: std::sync::Arc::new(crate::session::SessionManager::new(
+                temp.path().to_path_buf(),
+            )),
+            session: None,
+        })
+        .unwrap();
+        for name in ["media", "Media"] {
+            let error = client
+                .manage_extensions_impl(ManageExtensionAction::Enable, name.to_string())
+                .await
+                .expect_err("owner-only enable must be refused");
+            assert!(error.message.contains("Settings → Tools"), "{}", error.message);
+        }
+    }
 
     #[test]
     fn discovery_descriptions_use_callable_manager_names() {

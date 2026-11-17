@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
 
 const allowed = vi.hoisted(() => ({
+  syncFeaturedLocalModels: vi.fn(),
   listLocalModels: vi.fn(),
   downloadLocalModel: vi.fn(),
   cancelLocalModelDownload: vi.fn(),
@@ -115,6 +116,47 @@ describe('LocalModelsSection', () => {
     const btn = container.querySelector('[data-testid="local-model-download-m1"]') as HTMLButtonElement;
     await act(async () => { btn.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
     expect(allowed.downloadLocalModel).toHaveBeenCalledWith('org/repo:Q4_K_M');
+  });
+
+  // Audit row 1 (2026-11-17): with no models/registry.json the registry loads
+  // empty, and the featured models were only ever added by a sync route
+  // nothing called — so a fresh install showed an empty list.
+  it('seeds the featured models before the first listing', async () => {
+    allowed.syncFeaturedLocalModels.mockResolvedValue(undefined);
+    allowed.listLocalModels.mockResolvedValue([{
+      id: 'org/repo:Q4_K_M', repo_id: 'org/repo', filename: 'x.gguf', quantization: 'Q4_K_M',
+      size_bytes: 1000, status: { state: 'NotDownloaded' }, recommended: true,
+      vision_capable: false, mmproj_status: null,
+    }]);
+    await mount();
+    await act(async () => { await Promise.resolve(); });
+    expect(allowed.syncFeaturedLocalModels).toHaveBeenCalledTimes(1);
+    expect(allowed.syncFeaturedLocalModels.mock.invocationCallOrder[0])
+      .toBeLessThan(allowed.listLocalModels.mock.invocationCallOrder[0]);
+    expect(container.textContent).toContain('org/repo:Q4_K_M');
+    expect(allowed.downloadLocalModel).not.toHaveBeenCalled();
+  });
+
+  it('still lists the registry when seeding fails', async () => {
+    allowed.syncFeaturedLocalModels.mockRejectedValue(new Error('offline'));
+    allowed.listLocalModels.mockResolvedValue([{
+      id: 'm1', repo_id: 'org/repo', filename: 'x.gguf', quantization: 'Q4_K_M', size_bytes: 1000,
+      status: { state: 'Downloaded' }, recommended: false, vision_capable: false, mmproj_status: null,
+    }]);
+    await mount();
+    await act(async () => { await Promise.resolve(); });
+    expect(container.textContent).toContain('m1');
+  });
+
+  it('says the size is unknown for a row seeded while offline, not 0 B', async () => {
+    allowed.listLocalModels.mockResolvedValue([{
+      id: 'm1', repo_id: 'org/repo', filename: 'x.gguf', quantization: 'Q4_K_M', size_bytes: 0,
+      status: { state: 'NotDownloaded' }, recommended: false, vision_capable: false, mmproj_status: null,
+    }]);
+    await mount();
+    await act(async () => { await Promise.resolve(); });
+    expect(container.textContent).toContain('size unknown');
+    expect(container.textContent).not.toContain('0 B');
   });
 
   it('confirms before deleting a downloaded model', async () => {

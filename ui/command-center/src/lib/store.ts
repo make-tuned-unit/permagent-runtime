@@ -39,6 +39,20 @@ export interface ToolCall {
   arguments: Record<string, unknown>;
   result?: string;
   success?: boolean;
+  /** Images the tool returned for the user (MCP `image` parts). */
+  images?: ToolResultImage[];
+}
+
+/** One image from a tool result. Either the bytes (`data`, base64) or, when
+ *  the daemon also saved it as a session attachment, a reference the card
+ *  fetches through the authed attachment route — so a multi-megabyte base64
+ *  string is not held in the store next to the file it duplicates. */
+export interface ToolResultImage {
+  mimeType: string;
+  data?: string;
+  attachment?: { sessionId: string; attachmentId: string };
+  /** Inline bytes over MAX_INLINE_TOOL_IMAGE_CHARS, dropped on purpose. */
+  tooLarge?: boolean;
 }
 
 export interface ChatMessageImage {
@@ -823,11 +837,61 @@ function readToolCallInner(toolCall: unknown): { name: string; arguments: Record
   return { name: inner?.name || 'unknown', arguments: inner?.arguments || {} };
 }
 
-/** Turn a toolResponse's `toolResult` into a display string + status.
+/** `_meta` key a tool sets on an image part it ALSO saved as a session
+ *  attachment (`{ session_id, attachment_id }`, see the daemon's `media`
+ *  extension). The card then loads the served file instead of the base64. */
+export const TOOL_IMAGE_ATTACHMENT_META = 'permagent/attachment';
+
+/** Inline base64 above this (~12 MB of image) is not kept in the store. */
+export const MAX_INLINE_TOOL_IMAGE_CHARS = 16 * 1024 * 1024;
+
+/** Raster image types only: never a `text/html` a tool labelled an image, and
+ *  not `image/svg+xml` (a document that can carry script, not a picture). */
+const DISPLAYABLE_IMAGE_MIME = /^image\/(png|jpeg|gif|webp|avif|bmp)$/i;
+
+export function isDisplayableImageMime(mime: string): boolean {
+  return DISPLAYABLE_IMAGE_MIME.test(mime.trim());
+}
+
+type ToolResultView = { result: string; success: boolean; images?: ToolResultImage[] };
+
+/** One MCP `image` part as the user should see it, or null. A part whose
+ *  `annotations.audience` excludes `user` was meant for the model only. */
+function readToolImage(part: unknown): ToolResultImage | null {
+  const img = part as {
+    type?: unknown; data?: unknown; mimeType?: unknown;
+    annotations?: { audience?: unknown } | null;
+    _meta?: Record<string, unknown> | null;
+    meta?: Record<string, unknown> | null;
+  } | null;
+  if (!img || img.type !== 'image' || typeof img.mimeType !== 'string') return null;
+  if (!isDisplayableImageMime(img.mimeType)) return null;
+  const audience = img.annotations?.audience;
+  if (Array.isArray(audience) && audience.length > 0 && !audience.includes('user')) return null;
+  const ref = (img._meta ?? img.meta)?.[TOOL_IMAGE_ATTACHMENT_META] as
+    { session_id?: unknown; attachment_id?: unknown } | undefined;
+  if (ref && typeof ref.session_id === 'string' && ref.session_id
+    && typeof ref.attachment_id === 'string' && ref.attachment_id) {
+    return { mimeType: img.mimeType, attachment: { sessionId: ref.session_id, attachmentId: ref.attachment_id } };
+  }
+  if (typeof img.data !== 'string' || !img.data) return null;
+  if (img.data.length > MAX_INLINE_TOOL_IMAGE_CHARS) return { mimeType: img.mimeType, tooLarge: true };
+  return { mimeType: img.mimeType, data: img.data };
+}
+
+/** JSON for the raw-result fallback with any long base64 `data` elided, so an
+ *  image-only result is not copied into `result` a second time. */
+function stringifyWithoutBytes(value: unknown): string {
+  return JSON.stringify(value ?? '', (key, v) =>
+    key === 'data' && typeof v === 'string' && v.length > 256 ? `[${v.length} base64 chars omitted]` : v);
+}
+
+/** Turn a toolResponse's `toolResult` into a display string + status, plus any
+ *  images meant for the user.
  *  Shape (tool_result_serde::call_tool_result):
- *    { status:'success', value:{ content:[{type:'text',text}] } | Content[] }
+ *    { status:'success', value:{ content:[{type:'text',text} | {type:'image',data,mimeType}] } | Content[] }
  *    { status:'error',   error: string } */
-function readToolResult(toolResult: unknown): { result: string; success: boolean } {
+function readToolResult(toolResult: unknown): ToolResultView {
   const tr = toolResult as { status?: string; error?: unknown; value?: unknown } | undefined;
   if (!tr || typeof tr !== 'object') return { result: '', success: true };
   if (tr.status === 'error') {
@@ -841,16 +905,24 @@ function readToolResult(toolResult: unknown): { result: string; success: boolean
         !!x && (x as { type?: string }).type === 'text' && typeof (x as { text?: unknown }).text === 'string')
       .map(x => x.text)
       .join('\n');
-    return { result: text || JSON.stringify(value), success: true };
+    const images = content.map(readToolImage).filter((x): x is ToolResultImage => x !== null);
+    // A tool that failed reports it with `isError: true` inside a success
+    // envelope (CallToolResult::error); the card must not show it as a pass.
+    const isError = (value as { isError?: unknown } | undefined)?.isError === true;
+    return {
+      result: text || stringifyWithoutBytes(value),
+      success: !isError,
+      ...(images.length > 0 ? { images } : {}),
+    };
   }
-  return { result: typeof value === 'string' ? value : JSON.stringify(value ?? ''), success: true };
+  return { result: typeof value === 'string' ? value : stringifyWithoutBytes(value), success: true };
 }
 
 /** Index every toolResponse block in a conversation by its request id, so each
  *  toolRequest can be joined to the result it produced (they arrive in
  *  different messages). */
-function indexToolResponses(messages: DaemonMessage[]): Map<string, { result: string; success: boolean }> {
-  const map = new Map<string, { result: string; success: boolean }>();
+function indexToolResponses(messages: DaemonMessage[]): Map<string, ToolResultView> {
+  const map = new Map<string, ToolResultView>();
   for (const m of messages) {
     for (const c of m.content) {
       if (c.type === 'toolResponse') {
@@ -887,7 +959,7 @@ function daemonMsgToChat(
   msg: DaemonMessage,
   index: number,
   sessionId: string,
-  responses?: Map<string, { result: string; success: boolean }>,
+  responses?: Map<string, ToolResultView>,
 ): ChatMessage {
   const toolCalls: ToolCall[] = [];
   const images: ChatMessageImage[] = [];
@@ -896,7 +968,10 @@ function daemonMsgToChat(
       const tr = c as { type: string; id: string; toolCall?: unknown };
       const { name, arguments: args } = readToolCallInner(tr.toolCall);
       const resp = tr.id ? responses?.get(tr.id) : undefined;
-      toolCalls.push({ id: tr.id, name, arguments: args, result: resp?.result, success: resp?.success });
+      toolCalls.push({
+        id: tr.id, name, arguments: args, result: resp?.result, success: resp?.success,
+        ...(resp?.images ? { images: resp.images } : {}),
+      });
     } else if (c.type === 'image') {
       const img = c as { type: string; data: string; mimeType: string };
       if (img.data && img.mimeType) {

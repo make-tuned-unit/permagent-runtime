@@ -657,8 +657,13 @@ impl SelfKnowledgeBuilder {
             // on by default and not explicitly disabled.
             let active =
                 crate::config::extensions::is_extension_enabled(def.name) || def.default_enabled;
+            // An owner-only extension (it spends money per call) must not be
+            // advertised as something the agent can enable itself.
+            let owner_only = crate::agents::platform_extensions::is_owner_enabled_only(def.name);
             let state = if active {
                 "active"
+            } else if owner_only {
+                crate::agents::platform_extensions::OWNER_ENABLED_ONLY_STATE
             } else {
                 "available — enable to use"
             };
@@ -667,6 +672,8 @@ impl SelfKnowledgeBuilder {
                 // the line's first one.
                 let tag = if active {
                     "active"
+                } else if owner_only {
+                    "off: only the user turns it on, in Settings → Tools"
                 } else {
                     "available: enable to use"
                 };
@@ -1191,6 +1198,8 @@ pub fn describe_capability(name: &str, flags: FeatureFlags) -> Option<String> {
                         .is_some_and(|def| def.default_enabled);
                 let state = if active {
                     "active"
+                } else if crate::agents::platform_extensions::is_owner_enabled_only(d.id) {
+                    crate::agents::platform_extensions::OWNER_ENABLED_ONLY_STATE
                 } else {
                     "available — enable to use"
                 };
@@ -2783,6 +2792,10 @@ mod tests {
                 harness_watch::HarnessWatchClient::get_tools(),
             ),
             (listen::EXTENSION_NAME, listen::ListenClient::get_tools()),
+            (
+                crate::agents::platform_extensions::media::EXTENSION_NAME,
+                crate::agents::platform_extensions::media::MediaClient::get_tools(),
+            ),
             (
                 model_manager::EXTENSION_NAME,
                 model_manager::ModelManagerClient::get_tools(),

@@ -36,7 +36,9 @@ function statusDetail(m: LocalModelInfo): { state: 'installed' | 'missing' | nul
     const speed = m.status.speed_bps ? ` · ${formatBytes(m.status.speed_bps)}/s` : '';
     return { state: null, pct, detail: `Downloading ${pct}% — ${formatBytes(m.status.bytes_downloaded)} of ${formatBytes(m.status.total_bytes)}${speed}` };
   }
-  return { state: 'missing', pct: null, detail: `${m.repo_id} · ${m.quantization} · ${formatBytes(m.size_bytes)} · not downloaded` };
+  // 0 is "not looked up yet" (seeded while Hugging Face was unreachable), not 0 B.
+  const size = m.size_bytes > 0 ? formatBytes(m.size_bytes) : 'size unknown';
+  return { state: 'missing', pct: null, detail: `${m.repo_id} · ${m.quantization} · ${size} · not downloaded` };
 }
 
 export function LocalModelsSection() {
@@ -54,9 +56,16 @@ export function LocalModelsSection() {
   }, []);
 
   useEffect(() => {
-    void refresh();
+    // Seed the featured models first (once per mount, never in the poll): on a
+    // fresh install there is no registry file and the list would be empty. A
+    // failed seed must not hide whatever the registry already holds.
+    let live = true;
+    const seed = async () => {
+      try { await api.syncFeaturedLocalModels(); } catch { /* list what is there anyway */ }
+    };
+    void seed().then(() => { if (live) void refresh(); });
     const id = setInterval(refresh, 4000);
-    return () => clearInterval(id);
+    return () => { live = false; clearInterval(id); };
   }, [refresh]);
 
   const download = async (m: LocalModelInfo) => {

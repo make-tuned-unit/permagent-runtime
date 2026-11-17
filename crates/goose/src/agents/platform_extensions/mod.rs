@@ -47,6 +47,7 @@ pub mod librarian_entities;
 pub mod librarian_state;
 pub mod listen;
 pub(crate) mod local_routing_trial;
+pub mod media;
 pub mod model_manager;
 pub mod orchestrator;
 pub mod people;
@@ -443,6 +444,38 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
                 required_secrets: &[],
                 teaching: &[],
                 client_factory: |ctx| Box::new(apps::AppsManagerClient::new(ctx).unwrap()),
+            },
+        );
+
+        // Default OFF, by the codebase's own rule for tools that spend money or
+        // send data out on their own: Summarize (an extra paid model call) and
+        // Desktop Control are off; the always-on set is local or free. Each
+        // generate_image call is a paid request to a second vendor (possibly
+        // not the user's chat provider) carrying the prompt, and Auto mode asks
+        // nothing — so only the user switches it on (Settings → Tools; it is in
+        // OWNER_ENABLED_ONLY, so manage_extensions refuses). Once on, the
+        // per-call ceiling, the per-chat image cap, the session budget and the
+        // egress guard still gate every call.
+        map.insert(
+            media::EXTENSION_NAME,
+            PlatformExtensionDef {
+                name: media::EXTENSION_NAME,
+                display_name: "Image generation",
+                description: "Make one new image from a text prompt with a paid cloud model and \
+                              show it in the chat (generate_image); text to image only, no \
+                              photo editing",
+                default_enabled: false,
+                unprefixed_tools: true,
+                hidden: false,
+                why_it_matters: "Each call costs money and sends only the prompt to OpenAI; \
+                                 refused above the per-image ceiling and in sovereign mode",
+                required_secrets: &[RequiredSecretDef {
+                    key: "OPENAI_API_KEY",
+                    impact: SecretImpact::Unavailable,
+                    unlocks: "Lets generate_image call OpenAI's image model (GPT Image 2.6).",
+                }],
+                teaching: &[],
+                client_factory: |ctx| Box::new(media::MediaClient::new(ctx).unwrap()),
             },
         );
 
@@ -1032,6 +1065,25 @@ pub static PLATFORM_EXTENSIONS: Lazy<HashMap<&'static str, PlatformExtensionDef>
     },
 );
 
+/// Extensions only the USER may switch on (Settings → Tools). The agent's
+/// `manage_extensions` refuses to enable them, and the capability inventory
+/// says who turns them on instead of inviting the agent to. Each one spends
+/// money per call on its own, so in Auto mode (which asks nothing) "off by
+/// default" is only a gate if the agent cannot flip it.
+pub const OWNER_ENABLED_ONLY: &[&str] = &["media"];
+
+/// Is `name` (any spelling `name_to_key` normalises) owner-enabled only?
+pub fn is_owner_enabled_only(name: &str) -> bool {
+    let key = crate::config::name_to_key(name);
+    OWNER_ENABLED_ONLY
+        .iter()
+        .any(|owner_only| *owner_only == key)
+}
+
+/// The inventory state for an owner-only extension that is off.
+pub const OWNER_ENABLED_ONLY_STATE: &str =
+    "off — only the user can turn it on, in Settings → Tools";
+
 /// Global SafeBrain handle, set once by the daemon at startup.
 /// Platform extensions can access this without plumbing Brain through every layer.
 static GLOBAL_BRAIN: std::sync::OnceLock<crate::brain_handle::SafeBrain> =
@@ -1180,6 +1232,20 @@ mod required_secret_tests {
                     secret.key
                 );
             }
+        }
+    }
+
+    #[test]
+    fn image_generation_is_owner_enabled_only() {
+        assert!(OWNER_ENABLED_ONLY.contains(&media::EXTENSION_NAME));
+        assert!(is_owner_enabled_only("media"));
+        assert!(is_owner_enabled_only("Media"));
+        assert!(!is_owner_enabled_only("developer"));
+        for name in OWNER_ENABLED_ONLY {
+            let def = PLATFORM_EXTENSIONS
+                .get(name)
+                .expect("a registered extension");
+            assert!(!def.default_enabled, "{name}: owner-only means off until the user acts");
         }
     }
 

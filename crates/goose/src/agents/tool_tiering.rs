@@ -148,6 +148,10 @@ pub const DEFAULT_TEXT_CHAT_TOOLS: &[&str] = &[
     "manage_schedule",
     // detail on demand for the compact capability inventory in the prompt
     "describe_capability",
+    // image generation: its extension is default-off, so this only matters
+    // once the user switched it on, and then "make me a picture" must not
+    // need a find_tools round trip first
+    "generate_image",
 ];
 
 fn enabled_by_session() -> &'static Mutex<HashMap<String, BTreeSet<String>>> {
