@@ -137,7 +137,8 @@ describe('PTY attach / reattach behaviour is frozen (gate 6)', () => {
 describe('glass language on chrome only (gates 1–4, 7)', () => {
   it('uses useGlass for chrome material and never names backdropFilter', () => {
     const manager = read('TerminalManager.tsx');
-    expect(manager).toContain("useGlass('glass')");
+    // R1-M8: the chrome strip is a toolbar band — the bar tier.
+    expect(manager).toContain("useGlass('bar')");
     expect(manager).toContain('chromeGlass');
     for (const name of CHROME_FILES) {
       const bare = withoutComments(read(name));

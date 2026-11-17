@@ -103,7 +103,8 @@ describe('syncBounds behaviour is frozen (gate 6)', () => {
 describe('glass language on chrome only (gates 1–4, 7)', () => {
   it('uses useGlass for chrome material and never names backdropFilter', () => {
     const browser = read('Browser.tsx');
-    expect(browser).toContain("useGlass('glass')");
+    // R1-M8: the chrome strip is a toolbar band — the bar tier.
+    expect(browser).toContain("useGlass('bar')");
     expect(browser).toContain('chromeGlass');
     for (const name of CHROME_FILES) {
       const bare = withoutComments(read(name));

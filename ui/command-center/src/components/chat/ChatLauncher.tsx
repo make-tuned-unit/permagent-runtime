@@ -133,7 +133,9 @@ export function scrollersUnderPill(pill: Element): Set<Element> {
 export function ChatLauncher() {
   const { colors } = useTheme();
   const reduceMotion = useForumReducedMotion();
-  const glass = useGlass('glass');
+  // R1-M8: a floating control with no body copy — the control tier (12px
+  // blur; spec §2.5), not the 24px panel tier.
+  const glass = useGlass('control');
   const [agentName, setAgentName] = useState('Agent');
   // Store-tracked (not local): createChatWindow sets it on EVERY open path
   // (dock-detach, drop handler, navigate) — local state only learned about

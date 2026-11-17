@@ -50,7 +50,8 @@ export function WorldHUD({
   stationTooltip,
 }: WorldHUDProps) {
   const { colors, reduceMotion } = useTheme();
-  const glass = useGlass('glass');
+  // R1-M8: a toolbar band — the bar tier (20px blur), not the panel tier.
+  const glass = useGlass('bar');
 
   const hudStyle: CSSProperties = {
     position: 'absolute',

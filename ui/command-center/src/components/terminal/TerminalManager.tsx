@@ -179,7 +179,8 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
   // One glass plane for the tab strip (D1/D3). Children use fillHover/fillActive,
   // never a second backdrop-filter (D2). Material via useGlass — never a
   // hand-rolled backdropFilter (D7).
-  const chromeGlass = useGlass('glass');
+  // R1-M8: the tab strip is a toolbar band — bar tier.
+  const chromeGlass = useGlass('bar');
   // Read the durable record ONCE, during the render phase, the same way the
   // module cache is read — a later effect would be too late, because `Terminal`
   // spawns on its own mount.

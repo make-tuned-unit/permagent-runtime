@@ -133,7 +133,9 @@ export function AgentCharacterV2({
   // is a reload away, which matches how the setting is surfaced elsewhere.
   const reduceMotion = useMemo(() => getReduceMotion(), []);
   const { colors } = useTheme();
-  const nameplateGlass = useGlass('glass');
+  // R1-M8: one per agent over the WebGL canvas — the control tier (12px
+  // blur), so N nameplates do not each pay a 24px panel blur.
+  const nameplateGlass = useGlass('control');
   // Damped look-at state (yaw/pitch), persisted across frames outside React.
   const look = useRef({ yaw: 0, pitch: 0 });
 

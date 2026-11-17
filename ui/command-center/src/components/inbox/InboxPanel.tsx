@@ -105,7 +105,8 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
   // Floating toolbar material — only painted when `!embedded`. Calling the
   // hook unconditionally keeps the Reduce-Transparency bridge warm and
   // satisfies the rules of hooks.
-  const glassToolbar = useGlass('glass');
+  // R1-M8: a toolbar band — the bar tier (20px blur).
+  const glassToolbar = useGlass('bar');
   const setActivePanel = useCommandCenter(s => s.setActivePanel);
   const focusBrainMemory = useCommandCenter(s => s.focusBrainMemory);
   const [files, setFiles] = useState<InboxFile[] | null>(null);

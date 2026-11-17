@@ -120,7 +120,9 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   // One glass plane for the top chrome stack + one for the status bar (D1/D3).
   // Content between them stays opaque. Material comes from the shared token
   // via useGlass — never a hand-rolled backdropFilter (D7).
-  const chromeGlass = useGlass('glass');
+  // R1-M8: the tab/address strip is a toolbar band — bar tier. (Outside
+  // the byte-hashed syncBounds region.)
+  const chromeGlass = useGlass('bar');
   const overlayBlocking = useCommandCenter(s => s.overlayBlockingBrowser);
   const chatLauncherSize = useCommandCenter(s => s.chatLauncherSize);
   const chatDockOpen = useCommandCenter(s => s.chatDockOpen);

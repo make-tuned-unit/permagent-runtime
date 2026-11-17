@@ -12,7 +12,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
       style="background-color: rgb(11, 18, 32);"
     >
       <div
-        style="background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); border-radius: 0;"
+        style="background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14); border-radius: 0;"
       >
         <div
           class="flex items-center"
@@ -464,7 +464,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
       <div
         class="flex items-center"
         data-pa-launcher-footer=""
-        style="background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(255, 255, 255, 0.07);"
+        style="background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(255, 255, 255, 0.07);"
       >
         <span
           class="text-[10px] flex-1 truncate"
@@ -491,7 +491,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
     aria-label="Chat with Agent"
     class="pa-btn pa-btn--ghost"
     data-chat-launcher=""
-    style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px; position: fixed; bottom: 48px; right: 20px; z-index: 9999; display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 999px; background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); border: 1px solid rgba(0, 213, 255, 0.18); color: rgb(0, 213, 255); cursor: pointer; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; font-weight: 600; transform: translateY(0); transition: none;"
+    style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px; position: fixed; bottom: 48px; right: 20px; z-index: 9999; display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 999px; background: rgba(30, 36, 51, 0.76); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 1px 2px rgba(0,0,0,0.20), 0 4px 12px rgba(0,0,0,0.28); border: 1px solid rgba(0, 213, 255, 0.18); color: rgb(0, 213, 255); cursor: pointer; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; font-weight: 600; transform: translateY(0); transition: none;"
   >
     <span
       class="pa-btn__label"
@@ -528,7 +528,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
       style="background-color: rgb(11, 18, 32);"
     >
       <div
-        style="background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); border-radius: 0;"
+        style="background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14); border-radius: 0;"
       >
         <div
           class="flex items-center"
@@ -980,7 +980,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
       <div
         class="flex items-center"
         data-pa-launcher-footer=""
-        style="background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(255, 255, 255, 0.07);"
+        style="background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(255, 255, 255, 0.07);"
       >
         <span
           class="text-[10px] flex-1 truncate"
@@ -1429,7 +1429,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
       style="background-color: rgb(248, 250, 252);"
     >
       <div
-        style="background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); border-radius: 0;"
+        style="background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50); border-radius: 0;"
       >
         <div
           class="flex items-center"
@@ -1881,7 +1881,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
       <div
         class="flex items-center"
         data-pa-launcher-footer=""
-        style="background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(167, 176, 190, 0.35);"
+        style="background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(167, 176, 190, 0.35);"
       >
         <span
           class="text-[10px] flex-1 truncate"
@@ -1908,7 +1908,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
     aria-label="Chat with Agent"
     class="pa-btn pa-btn--ghost"
     data-chat-launcher=""
-    style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px; position: fixed; bottom: 48px; right: 20px; z-index: 9999; display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 999px; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); border: 1px solid rgba(0, 191, 239, 0.4); color: rgb(0, 120, 151); cursor: pointer; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; font-weight: 600; transform: translateY(0); transition: none;"
+    style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px; position: fixed; bottom: 48px; right: 20px; z-index: 9999; display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 999px; background: rgba(255, 255, 255, 0.64); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 1px 2px rgba(30,37,48,0.08), 0 4px 12px rgba(30,37,48,0.10); border: 1px solid rgba(0, 191, 239, 0.4); color: rgb(0, 120, 151); cursor: pointer; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; font-weight: 600; transform: translateY(0); transition: none;"
   >
     <span
       class="pa-btn__label"
@@ -1945,7 +1945,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
       style="background-color: rgb(248, 250, 252);"
     >
       <div
-        style="background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); border-radius: 0;"
+        style="background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50); border-radius: 0;"
       >
         <div
           class="flex items-center"
@@ -2397,7 +2397,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
       <div
         class="flex items-center"
         data-pa-launcher-footer=""
-        style="background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(167, 176, 190, 0.35);"
+        style="background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(167, 176, 190, 0.35);"
       >
         <span
           class="text-[10px] flex-1 truncate"
@@ -2846,7 +2846,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
       style="background-color: rgb(11, 18, 32);"
     >
       <div
-        style="background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); border-radius: 0;"
+        style="background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14); border-radius: 0;"
       >
         <div
           class="flex items-center"
@@ -3298,7 +3298,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
       <div
         class="flex items-center"
         data-pa-launcher-footer=""
-        style="background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(255, 255, 255, 0.07);"
+        style="background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(255, 255, 255, 0.07);"
       >
         <span
           class="text-[10px] flex-1 truncate"
@@ -3325,7 +3325,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
     aria-label="Chat with Agent"
     class="pa-btn pa-btn--ghost"
     data-chat-launcher=""
-    style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px; position: fixed; bottom: 48px; right: 20px; z-index: 9999; display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 999px; background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); border: 1px solid rgba(0, 213, 255, 0.18); color: rgb(0, 213, 255); cursor: pointer; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; font-weight: 600; transform: translateY(0); transition: none;"
+    style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: #1E2433; --pa-btn-pad: 6px 10px; position: fixed; bottom: 48px; right: 20px; z-index: 9999; display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 999px; background: rgba(30, 36, 51, 0.76); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 1px 2px rgba(0,0,0,0.20), 0 4px 12px rgba(0,0,0,0.28); border: 1px solid rgba(0, 213, 255, 0.18); color: rgb(0, 213, 255); cursor: pointer; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; font-weight: 600; transform: translateY(0); transition: none;"
   >
     <span
       class="pa-btn__label"
@@ -3362,7 +3362,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
       style="background-color: rgb(11, 18, 32);"
     >
       <div
-        style="background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); border-radius: 0;"
+        style="background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14); border-radius: 0;"
       >
         <div
           class="flex items-center"
@@ -3814,7 +3814,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
       <div
         class="flex items-center"
         data-pa-launcher-footer=""
-        style="background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(255, 255, 255, 0.07);"
+        style="background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(255, 255, 255, 0.07);"
       >
         <span
           class="text-[10px] flex-1 truncate"
@@ -4284,7 +4284,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
       style="background-color: rgb(248, 250, 252);"
     >
       <div
-        style="background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); border-radius: 0;"
+        style="background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50); border-radius: 0;"
       >
         <div
           class="flex items-center"
@@ -4736,7 +4736,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
       <div
         class="flex items-center"
         data-pa-launcher-footer=""
-        style="background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(167, 176, 190, 0.35);"
+        style="background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(167, 176, 190, 0.35);"
       >
         <span
           class="text-[10px] flex-1 truncate"
@@ -4763,7 +4763,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
     aria-label="Chat with Agent"
     class="pa-btn pa-btn--ghost"
     data-chat-launcher=""
-    style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px; position: fixed; bottom: 48px; right: 20px; z-index: 9999; display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 999px; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); border: 1px solid rgba(0, 191, 239, 0.4); color: rgb(0, 120, 151); cursor: pointer; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; font-weight: 600; transform: translateY(0); transition: none;"
+    style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: rgba(167,176,190,0.35); --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: rgba(0,191,239,0.40); --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 6px 10px; position: fixed; bottom: 48px; right: 20px; z-index: 9999; display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 999px; background: rgba(255, 255, 255, 0.64); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 1px 2px rgba(30,37,48,0.08), 0 4px 12px rgba(30,37,48,0.10); border: 1px solid rgba(0, 191, 239, 0.4); color: rgb(0, 120, 151); cursor: pointer; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; font-weight: 600; transform: translateY(0); transition: none;"
   >
     <span
       class="pa-btn__label"
@@ -4800,7 +4800,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
       style="background-color: rgb(248, 250, 252);"
     >
       <div
-        style="background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); border-radius: 0;"
+        style="background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50); border-radius: 0;"
       >
         <div
           class="flex items-center"
@@ -5252,7 +5252,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
       <div
         class="flex items-center"
         data-pa-launcher-footer=""
-        style="background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(167, 176, 190, 0.35);"
+        style="background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(167, 176, 190, 0.35);"
       >
         <span
           class="text-[10px] flex-1 truncate"
