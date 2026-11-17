@@ -98,20 +98,29 @@ where
     tokio::spawn(crate::providers::inflight::background(work))
 }
 
+/// What a delegation returns when its sub-agent wrote no assistant text.
+const NO_SUBAGENT_ANSWER: &str = "The sub-agent produced no answer.";
+
+/// The sub-agent's answer: the text of its LAST assistant message that has
+/// any. Never a user-role message: the reply loop appends harness notices
+/// (turn-budget countdowns, continuation nudges) as user messages, sometimes
+/// after the final answer. 2026-11-17 (app E2E, S11b): a chat delegation
+/// returned "2 actions remain … `git commit` NOW" as its result because that
+/// notice was the last message.
+fn last_assistant_text(messages: &Conversation) -> Option<String> {
+    messages
+        .messages()
+        .iter()
+        .rev()
+        .filter(|message| message.role == rmcp::model::Role::Assistant)
+        .map(|message| message.as_concat_text())
+        .find(|text| !text.trim().is_empty())
+}
+
 fn extract_response_text(messages: &Conversation, return_last_only: bool) -> String {
     if return_last_only {
-        messages
-            .messages()
-            .last()
-            .and_then(|message| {
-                message.content.iter().find_map(|content| match content {
-                    crate::conversation::message::MessageContent::Text(text_content) => {
-                        Some(text_content.text.clone())
-                    }
-                    _ => None,
-                })
-            })
-            .unwrap_or_else(|| String::from("No text content in last message"))
+        last_assistant_text(messages)
+            .unwrap_or_else(|| NO_SUBAGENT_ANSWER.to_string())
     } else {
         let all_text_content: Vec<String> = messages
             .iter()
@@ -725,7 +734,40 @@ pub fn create_tool_notification(
 
 #[cfg(test)]
 mod tests {
+    use super::{extract_response_text, NO_SUBAGENT_ANSWER};
     use super::{next_subagent_event, parse_idle_secs, SubagentNext, DEFAULT_SUBAGENT_IDLE_SECS};
+    use crate::conversation::message::Message;
+    use crate::conversation::Conversation;
+
+    /// 2026-11-17 (app E2E, S11b): the reply loop appended the turn-budget
+    /// countdown after the child's answer. The delegation returns the
+    /// answer, never that user-role notice.
+    #[test]
+    fn delegate_result_is_the_last_assistant_text_not_a_trailing_notice() {
+        let conversation = Conversation::new_unvalidated(vec![
+            Message::user().with_text("Count the files."),
+            Message::assistant().with_text("There are 3 files."),
+            Message::user().with_text("2 actions remain. Commit NOW."),
+        ]);
+        assert_eq!(
+            extract_response_text(&conversation, true),
+            "There are 3 files."
+        );
+    }
+
+    /// No assistant text at all: say so, never echo a user-role message.
+    #[test]
+    fn delegate_without_assistant_text_says_it_produced_no_answer() {
+        let conversation = Conversation::new_unvalidated(vec![
+            Message::user().with_text("Count the files."),
+            Message::assistant().with_text("   "),
+            Message::user().with_text("2 actions remain. Commit NOW."),
+        ]);
+        assert_eq!(
+            extract_response_text(&conversation, true),
+            NO_SUBAGENT_ANSWER
+        );
+    }
 
     #[test]
     fn idle_window_default_override_and_disable() {

@@ -482,7 +482,7 @@ impl SummonClient {
                 "extensions": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Extensions to enable. Omit to inherit all, empty array for none."
+                    "description": "Extensions the sub-agent gets. Omit to give it all of yours (shell, files, etc.); an empty array gives it no tools at all."
                 },
                 "provider": {
                     "type": "string",
@@ -2286,6 +2286,20 @@ impl SummonClient {
             .map_err(|e| format!("Failed to build recipe from agent: {}", e))
     }
 
+    /// `delegate`'s `extensions` contract: omitted, the child gets every
+    /// extension the parent session has; an empty list, none; a list, only
+    /// those named. 2026-11-17 (app E2E, S11b): the parent passed `[]` for a
+    /// "read-only" count, so the child had no shell, only the tour loader
+    /// `list_tools` appends outside the extension manager. That was this
+    /// contract working as written, not a resolution bug.
+    fn apply_extension_filter(extensions: &mut Vec<ExtensionConfig>, filter: Option<&[String]>) {
+        match filter {
+            None => {}
+            Some([]) => extensions.clear(),
+            Some(names) => extensions.retain(|ext| names.contains(&ext.name())),
+        }
+    }
+
     async fn build_task_config(
         &self,
         params: &DelegateParams,
@@ -2299,13 +2313,7 @@ impl SummonClient {
             Config::global(),
         );
 
-        if let Some(filter) = &params.extensions {
-            if filter.is_empty() {
-                extensions = Vec::new();
-            } else {
-                extensions.retain(|ext| filter.contains(&ext.name()));
-            }
-        }
+        Self::apply_extension_filter(&mut extensions, params.extensions.as_deref());
 
         // F2: the recipe promises the `reviewer` persona is "scoped READ-ONLY
         // (developer + analyze, no editing)" (`permagent-coding.yaml`), but
@@ -4323,6 +4331,31 @@ mod tests {
             note.is_none(),
             "the reviewer persona is handled by restrict_reviewer_tools, not this gate"
         );
+    }
+
+    /// `delegate`'s `extensions` contract (2026-11-17 app E2E, S11b):
+    /// omitted inherits every parent extension, `[]` gives none, a list
+    /// keeps only those named.
+    #[test]
+    fn delegate_extensions_omitted_inherits_all_and_empty_means_none() {
+        fn names(exts: &[ExtensionConfig]) -> Vec<String> {
+            exts.iter().map(|ext| ext.name()).collect()
+        }
+        let all = sample_extensions_with_orchestrator_and_extras();
+
+        let mut inherited = all.clone();
+        SummonClient::apply_extension_filter(&mut inherited, None);
+        assert_eq!(names(&inherited), names(&all));
+
+        let empty: Vec<String> = Vec::new();
+        let mut none = all.clone();
+        SummonClient::apply_extension_filter(&mut none, Some(empty.as_slice()));
+        assert!(none.is_empty(), "{:?}", names(&none));
+
+        let keep = vec![orchestrator::EXTENSION_NAME.to_string()];
+        let mut some = all.clone();
+        SummonClient::apply_extension_filter(&mut some, Some(keep.as_slice()));
+        assert_eq!(names(&some), keep);
     }
 
     // ── R46a: delegate/delegate_many get R30a's lean worker profile ─────────

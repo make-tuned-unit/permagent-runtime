@@ -116,6 +116,9 @@ pub const DEFAULT_TEXT_CHAT_TOOLS: &[&str] = &[
     "view_session",
     "list_sessions",
     "check_worker",
+    // 2026-11-17 (app E2E, S11): deferred, it was never loaded; asked to
+    // delegate, the agent counted the files itself with `shell` instead.
+    "delegate",
     "send_message",
     "list_workers",
     "routing_roster",
@@ -1092,6 +1095,16 @@ mod tests {
                 "{needed} must stay in the default set"
             );
         }
+    }
+
+    /// 2026-11-17 (app E2E, S11): `delegate` is reachable without
+    /// `find_tools`/`enable_tools`, so using it never changes the tool list.
+    #[test]
+    fn delegate_is_core_by_default_20261117() {
+        let delegate = tool("delegate", "Delegate a task to a sub-agent.", 0);
+        assert!(plan().is_core(&delegate));
+        let many = tool("delegate_many", "Fan out to sub-agents.", 0);
+        assert!(!plan().is_core(&many), "only `delegate` was promoted");
     }
 
     #[test]

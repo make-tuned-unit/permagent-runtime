@@ -3895,6 +3895,22 @@ pub fn turn_budget_nudge_applies(
     max_turns.is_some() && matches!(session_type, crate::session::SessionType::SubAgent)
 }
 
+/// 2026-11-17 (app E2E, S11b): whether the "`git commit` NOW; uncommitted
+/// work is discarded" countdown ([`turn_budget_nudge_text`]) is true for this
+/// session. [`turn_budget_nudge_applies`] alone matches every capped
+/// `SubAgent`, so a read-only chat `delegate` child with `max_turns: 3` got
+/// "2 actions remain … commit NOW" after its first turn, and that notice came
+/// back as the delegation's result. Only a goal worker that owns a worktree
+/// (the write jail's goal-worker test) has work that is discarded uncommitted.
+pub fn turn_budget_commit_nudge_applies(
+    max_turns: Option<u32>,
+    session_type: crate::session::SessionType,
+    working_dir: &std::path::Path,
+) -> bool {
+    turn_budget_nudge_applies(max_turns, session_type)
+        && crate::security::write_jail::is_goal_worktree_path(working_dir)
+}
+
 // ── Progress-gated turn budget for dispatched goal workers (2026-09-28) ─────
 //
 // A flat 25-turn cap cut off every worker in our ledger that reached it while
@@ -5308,6 +5324,25 @@ mod turn_budget_nudge_tests {
             );
         }
         assert!(!turn_budget_nudge_applies(None, SessionType::SubAgent));
+    }
+
+    fn commit_nudge(max_turns: Option<u32>, kind: crate::session::SessionType, dir: &str) -> bool {
+        turn_budget_commit_nudge_applies(max_turns, kind, std::path::Path::new(dir))
+    }
+
+    /// 2026-11-17 (app E2E, S11b): a capped chat `delegate` child is a
+    /// `SubAgent` outside any goal worktree, and is never told to commit.
+    #[test]
+    fn commit_nudge_needs_a_goal_worktree_20261117() {
+        use crate::session::SessionType;
+        const WORKTREE: &str = "/repos/.permagent-goal-worktrees/run-1/src";
+        const SCRATCH: &str = "/tmp/permagent-e2e/scratch";
+        const NAMESPACE_ONLY: &str = "/repos/.permagent-goal-worktrees";
+        assert!(commit_nudge(Some(25), SessionType::SubAgent, WORKTREE));
+        assert!(!commit_nudge(Some(3), SessionType::SubAgent, SCRATCH));
+        assert!(!commit_nudge(Some(3), SessionType::SubAgent, NAMESPACE_ONLY));
+        assert!(!commit_nudge(Some(25), SessionType::User, WORKTREE));
+        assert!(!commit_nudge(None, SessionType::SubAgent, WORKTREE));
     }
 
     #[test]

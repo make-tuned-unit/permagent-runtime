@@ -3949,6 +3949,15 @@ impl Agent {
             session_config.max_turns,
             session.session_type,
         );
+        // The "`git commit` NOW; uncommitted work is discarded" countdown is
+        // only true for a goal worker that owns a worktree. A chat `delegate`
+        // child is a capped SubAgent too, and got it after its first turn
+        // (2026-11-17 app E2E, S11b).
+        let commit_nudge_eligible = crate::after_turn::turn_budget_commit_nudge_applies(
+            session_config.max_turns,
+            session.session_type,
+            &working_dir,
+        );
         // A soft budget with a progress-gated extension, for a dispatched
         // goal worker only (see `after_turn::WorkerTurnBudget`); every other
         // session keeps `max_turns` as a flat, hard cap.
@@ -6791,7 +6800,7 @@ impl Agent {
                         if let Some(nudge_text) = crate::after_turn::turn_budget_nudge_text(
                             turns_taken,
                             turn_budget.hard_limit(),
-                            turn_budget_nudge_eligible,
+                            commit_nudge_eligible,
                         ) {
                             turn_budget_nudged = true;
                             let nudge = Message::user().with_text(nudge_text);
@@ -9614,6 +9623,14 @@ mod tests {
         assert!(status.success(), "git {args:?} failed");
     }
 
+    /// A working dir inside a goal worktree, as a dispatched goal worker's
+    /// session has after Lane Y3's repoint (`.permagent-goal-worktrees/<run>`).
+    fn goal_worktree_fixture_dir(root: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+        let dir = root.join(".permagent-goal-worktrees").join("run-fixture");
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
     fn init_git_fixture(dir: &std::path::Path) {
         git_fixture(dir, &["init", "-q"]);
         std::fs::write(dir.join("tracked.txt"), "base\n").unwrap();
@@ -9625,8 +9642,11 @@ mod tests {
     /// and stopped only at the backstop, as the cap stops a run today.
     #[tokio::test]
     async fn turn_budget_progressing_worker_is_extended_to_the_backstop() -> anyhow::Result<()> {
-        let work = tempfile::tempdir()?;
-        let run = run_budget_fixture(|_| BudgetStep::Write, 3, Some(6), work.path()).await?;
+        // A goal worker owns a worktree; the commit countdown asserted below
+        // is only given inside one (`turn_budget_commit_nudge_applies`).
+        let tmp = tempfile::tempdir()?;
+        let work = goal_worktree_fixture_dir(tmp.path())?;
+        let run = run_budget_fixture(|_| BudgetStep::Write, 3, Some(6), &work).await?;
         assert!(run.tool_errors.is_empty(), "writes must succeed: {run:?}");
         assert_eq!(
             run.calls, 6,
@@ -9635,7 +9655,7 @@ mod tests {
         assert_eq!(run.last_assistant_text, MAX_TURNS_REACHED_TEXT, "{run:?}");
         assert_eq!(run.outcome, Some(AgentRuntimeOutcome::Failed));
         assert_eq!(
-            std::fs::read_to_string(work.path().join("progress.txt"))?,
+            std::fs::read_to_string(work.join("progress.txt"))?,
             "turn 6\n"
         );
         let extensions = run.notices_containing(EXTENSION_NOTICE_MARK);
@@ -9887,7 +9907,9 @@ mod tests {
     /// two), and neither costs a turn against a 2-turn cap.
     #[tokio::test]
     async fn h3_two_truncated_responses_are_resent_within_the_bound() -> anyhow::Result<()> {
-        let work = tempfile::tempdir()?;
+        // In a goal worktree, so the countdown this test reads is given.
+        let tmp = tempfile::tempdir()?;
+        let work = goal_worktree_fixture_dir(tmp.path())?;
         let run = run_budget_fixture(
             |n| match n {
                 1 | 2 => BudgetStep::ReasoningOnly,
@@ -9896,7 +9918,7 @@ mod tests {
             },
             2,
             None,
-            work.path(),
+            &work,
         )
         .await?;
         assert!(run.tool_errors.is_empty(), "{run:?}");

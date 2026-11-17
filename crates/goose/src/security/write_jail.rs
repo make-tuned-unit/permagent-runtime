@@ -366,6 +366,14 @@ fn goal_worktree_root(path: &Path) -> Option<PathBuf> {
     Some(root)
 }
 
+/// Whether `path` lies inside a goal worktree
+/// (`.permagent-goal-worktrees/<run_id>/…`): the path half of [`jail_role`]'s
+/// goal-worker test, for callers that must tell a goal worker from any other
+/// capped `SubAgent` (`after_turn::turn_budget_commit_nudge_applies`).
+pub(crate) fn is_goal_worktree_path(path: &Path) -> bool {
+    goal_worktree_root(path).is_some()
+}
+
 /// A session is a dispatched goal worker when it is a `SubAgent` AND it is
 /// running inside a goal worktree. Both halves are required: `SubAgent` alone
 /// is every summoned child (they legitimately work in the project root), and a
