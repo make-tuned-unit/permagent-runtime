@@ -924,31 +924,31 @@ async fn session_image_exposure(
     provider: ImageProvider,
 ) -> anyhow::Result<f64> {
     let pool = sessions.pool_clone().await?;
-    let models = provider.supported_models();
-    let placeholders = vec!["?"; models.len()].join(", ");
-    let settled_sql = format!(
-        "SELECT CAST(COALESCE(SUM(cost_usd), 0.0) AS REAL) FROM cost_ledger
-         WHERE session_id = ? AND provider = ? AND model IN ({placeholders})"
-    );
-    let mut settled = sqlx::query_scalar::<_, f64>(&settled_sql)
+    // One literal statement per sum, run once per supported model: sqlx only
+    // takes static SQL, and a model list of any length must not build a query.
+    let mut settled = 0.0_f64;
+    let mut held = 0.0_f64;
+    for model in provider.supported_models() {
+        settled += sqlx::query_scalar::<_, f64>(
+            "SELECT CAST(COALESCE(SUM(cost_usd), 0.0) AS REAL) FROM cost_ledger
+             WHERE session_id = ? AND provider = ? AND model = ?",
+        )
         .bind(session_id)
-        .bind(provider.id());
-    for model in models {
-        settled = settled.bind(*model);
-    }
-    let settled = settled.fetch_one(&pool).await?;
-    let held_sql = format!(
-        "SELECT CAST(COALESCE(SUM(amount_usd), 0.0) AS REAL) FROM cost_reservations
-         WHERE session_id = ? AND provider = ? AND model IN ({placeholders})
-           AND state IN ('pending', 'unknown')"
-    );
-    let mut held = sqlx::query_scalar::<_, f64>(&held_sql)
+        .bind(provider.id())
+        .bind(*model)
+        .fetch_one(&pool)
+        .await?;
+        held += sqlx::query_scalar::<_, f64>(
+            "SELECT CAST(COALESCE(SUM(amount_usd), 0.0) AS REAL) FROM cost_reservations
+             WHERE session_id = ? AND provider = ? AND model = ?
+               AND state IN ('pending', 'unknown')",
+        )
         .bind(session_id)
-        .bind(provider.id());
-    for model in models {
-        held = held.bind(*model);
+        .bind(provider.id())
+        .bind(*model)
+        .fetch_one(&pool)
+        .await?;
     }
-    let held = held.fetch_one(&pool).await?;
     anyhow::ensure!(
         settled.is_finite() && held.is_finite() && settled >= 0.0 && held >= 0.0,
         "image spend for this session is unreadable"
