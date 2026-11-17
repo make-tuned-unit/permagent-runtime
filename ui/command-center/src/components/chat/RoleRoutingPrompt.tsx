@@ -108,7 +108,7 @@ export function RoleRoutingPrompt({ variant = 'banner' }: { variant?: RoleRoutin
             <div className="text-pa-micro mb-2" style={{ color: colors.danger }}>{error}</div>
           )}
           <div className="flex items-center gap-2">
-            <Button
+            <Button size="medium"
               colors={colors}
               variant="ghostOn"
               type="button"
@@ -120,7 +120,6 @@ export function RoleRoutingPrompt({ variant = 'banner' }: { variant?: RoleRoutin
                 '--pa-btn-border': 'transparent',
                 '--pa-btn-bg-hover': alpha(colors.cyan, 0.302),
                 '--pa-btn-border-hover': 'transparent',
-                '--pa-btn-pad': '4px 12px',
                 '--pa-btn-radius': `${radius.sm}px`,
                 fontFamily: font.mono,
                 fontSize: textSize.micro,

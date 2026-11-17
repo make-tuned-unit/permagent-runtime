@@ -169,14 +169,13 @@ function ConnectTelegram({ onConnected }: { onConnected: () => void }) {
         <div style={{ flex: '1 1 220px', minWidth: 0 }}>
           <TextInput value={token} onChange={setToken} placeholder="123456:AA...bot token" mono />
         </div>
-        <Button
+        <Button size="medium"
           colors={colors}
           disabled={!token.trim()}
           onClick={() => setConfirming(true)}
           style={{
             '--pa-btn-bg': colors.cyanSoft, '--pa-btn-fg': colors.accentText, '--pa-btn-border': colors.borderHi,
-            '--pa-btn-border-hover': colors.cyan, '--pa-btn-bg-hover': colors.cyanSoft,
-            '--pa-btn-pad': '4px 12px', '--pa-btn-radius': `${radius.sm}px`, '--pa-btn-weight': 600,
+            '--pa-btn-border-hover': colors.cyan, '--pa-btn-bg-hover': colors.cyanSoft, '--pa-btn-radius': `${radius.sm}px`, '--pa-btn-weight': 600,
             fontSize: textSize.caption, fontFamily: font.body,
           } as CSSProperties}
         >

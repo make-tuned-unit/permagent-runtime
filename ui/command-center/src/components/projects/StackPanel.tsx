@@ -262,7 +262,7 @@ export function StackPanel({ project }: { project: Project }) {
             style={inputStyle}
           />
           <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
-            <Button
+            <Button size="large"
               colors={colors}
               variant="ghostOn"
               onClick={save}
@@ -270,7 +270,6 @@ export function StackPanel({ project }: { project: Project }) {
               style={{
                 '--pa-btn-bg': colors.cyanSoft,
                 '--pa-btn-border': colors.borderHi,
-                '--pa-btn-pad': '6px 14px',
                 '--pa-btn-radius': `${radius.md}px`,
                 '--pa-btn-weight': 600,
                 fontFamily: font.body,

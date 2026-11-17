@@ -871,7 +871,7 @@ function EditControls({ saving, error, onSave, onCancel }: {
       <div style={{ display: 'flex', gap: space.sm }}>
         {/* The work runs in the caller's `onSave`, so the in-flight state is
             handed in rather than awaited off the click. */}
-        <Button
+        <Button size="medium"
           colors={colors}
           variant="ghostOn"
           onClick={onSave}
@@ -882,7 +882,6 @@ function EditControls({ saving, error, onSave, onCancel }: {
             '--pa-btn-bg-hover': colors.cyanSoft,
             '--pa-btn-border': colors.borderHi,
             '--pa-btn-border-hover': colors.cyan,
-            '--pa-btn-pad': '4px 12px',
             '--pa-btn-radius': `${radius.sm}px`,
             '--pa-btn-weight': 600,
             fontSize: textSize.micro, fontFamily: font.body,
@@ -890,7 +889,7 @@ function EditControls({ saving, error, onSave, onCancel }: {
         >
           {saving ? 'Saving…' : 'Save'}
         </Button>
-        <Button
+        <Button size="medium"
           colors={colors}
           onClick={onCancel}
           disabled={saving}
@@ -900,7 +899,6 @@ function EditControls({ saving, error, onSave, onCancel }: {
             '--pa-btn-border': colors.border,
             '--pa-btn-border-hover': colors.borderHi,
             '--pa-btn-bg-hover': 'transparent',
-            '--pa-btn-pad': '4px 12px',
             '--pa-btn-radius': `${radius.sm}px`,
             fontSize: textSize.micro, fontFamily: font.body,
           } as CSSProperties}

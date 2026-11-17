@@ -124,7 +124,7 @@ function IncidentsStrip() {
             </span>
           </Tooltip>
           <span style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>{i.mechanism}</span>
-          <Button
+          <Button size="small"
             colors={colors}
             variant="ghostOn"
             onClick={() => resolve(i.id)}
@@ -132,7 +132,6 @@ function IncidentsStrip() {
             style={{
               '--pa-btn-border': colors.borderHi,
               '--pa-btn-border-hover': colors.cyan,
-              '--pa-btn-pad': '2px 10px',
               '--pa-btn-radius': `${radius.sm}px`,
             } as CSSProperties}
           >

@@ -822,12 +822,11 @@ export function AutomateView() {
             >
               <FiSearch size={16} />
             </button>
-            <Button
+            <Button size="large"
               colors={colors}
               variant="primary"
               onClick={() => setShowModal(true)}
               style={{
-                '--pa-btn-pad': '6px 14px',
                 '--pa-btn-radius': `${radius.md}px`,
                 fontFamily: font.body,
                 fontSize: textSize.caption,

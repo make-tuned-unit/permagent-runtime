@@ -356,7 +356,7 @@ export function MessageList() {
 
       {showJump && (
         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10">
-          <Button
+          <Button size="medium"
             colors={colors}
             onClick={jumpToBottom}
             style={{
@@ -365,7 +365,6 @@ export function MessageList() {
               '--pa-btn-border': alpha(colors.cyan, 0.2),
               '--pa-btn-bg-hover': colors.surfaceHi,
               '--pa-btn-border-hover': colors.cyan,
-              '--pa-btn-pad': '4px 12px',
               '--pa-btn-radius': `${radius.pill}px`,
               fontFamily: font.mono,
               fontSize: textSize.micro,

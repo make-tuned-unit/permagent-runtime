@@ -215,7 +215,7 @@ function ViewToggle({ lens, onChange }: { lens: ProjectLens; onChange: (l: Proje
       {tabs.map(t => {
         const active = lens === t.key;
         return (
-          <Button
+          <Button size="medium"
             key={t.key}
             colors={colors}
             variant="bare"
@@ -228,7 +228,6 @@ function ViewToggle({ lens, onChange }: { lens: ProjectLens; onChange: (l: Proje
               '--pa-btn-bg-hover': active ? colors.cyanSoft : colors.fillHover,
               '--pa-btn-fg-hover': active ? colors.accentText : colors.text,
               '--pa-btn-bg-active': active ? colors.cyanSoft : colors.fillActive,
-              '--pa-btn-pad': '4px 12px',
               '--pa-btn-radius': `${radius.sm}px`,
               '--pa-btn-weight': active ? 600 : 500,
               fontFamily: font.body, fontSize: textSize.caption,

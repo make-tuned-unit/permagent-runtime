@@ -85,7 +85,7 @@ export default function CyborgTest() {
         display: 'flex', gap: space.md, flexWrap: 'wrap',
       }}>
         {PRESETS.map((p, i) => (
-          <Button
+          <Button size="large"
             key={p.label}
             colors={colors}
             onClick={() => setPreset(i)}
@@ -97,7 +97,6 @@ export default function CyborgTest() {
               '--pa-btn-fg-hover': p.trimColor,
               '--pa-btn-border-hover': p.trimColor,
               '--pa-btn-bg-active': alpha(p.trimColor, 0.2),
-              '--pa-btn-pad': '6px 14px',
               '--pa-btn-radius': `${radius.sm}px`,
               fontFamily: font.mono,
               fontSize: textSize.small,

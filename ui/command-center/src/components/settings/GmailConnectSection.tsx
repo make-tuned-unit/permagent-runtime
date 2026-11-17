@@ -74,13 +74,12 @@ export function GmailConnectSection() {
       </Row>
       {connected ? (
         <Row label="Disconnect" hint="Forgets the stored Gmail token. The Concierge goes idle until reconnected.">
-          <Button
+          <Button size="medium"
             colors={colors}
             onClick={() => setConfirmDisconnect(true)}
             style={{
               '--pa-btn-fg': colors.danger, '--pa-btn-border': colors.border,
-              '--pa-btn-border-hover': alpha(colors.danger, 0.302), '--pa-btn-bg-hover': alpha(colors.danger, 0.102),
-              '--pa-btn-pad': '4px 12px', '--pa-btn-radius': `${radius.sm}px`,
+              '--pa-btn-border-hover': alpha(colors.danger, 0.302), '--pa-btn-bg-hover': alpha(colors.danger, 0.102), '--pa-btn-radius': `${radius.sm}px`,
               fontSize: textSize.caption, fontFamily: font.body,
             } as CSSProperties}
           >
@@ -96,14 +95,13 @@ export function GmailConnectSection() {
             <TextInput value={clientSecret} onChange={setClientSecret} placeholder="client secret" mono />
           </Row>
           <Row label="Connect" hint="Opens Google's consent screen in your browser to finish connecting.">
-            <Button
+            <Button size="medium"
               colors={colors}
               disabled={!clientId.trim() || !clientSecret.trim()}
               onClick={() => setConfirmConnect(true)}
               style={{
                 '--pa-btn-bg': colors.cyanSoft, '--pa-btn-fg': colors.accentText, '--pa-btn-border': colors.borderHi,
-                '--pa-btn-border-hover': colors.cyan, '--pa-btn-bg-hover': colors.cyanSoft,
-                '--pa-btn-pad': '4px 12px', '--pa-btn-radius': `${radius.sm}px`, '--pa-btn-weight': 600,
+                '--pa-btn-border-hover': colors.cyan, '--pa-btn-bg-hover': colors.cyanSoft, '--pa-btn-radius': `${radius.sm}px`, '--pa-btn-weight': 600,
                 fontSize: textSize.caption, fontFamily: font.body,
               } as CSSProperties}
             >

@@ -993,47 +993,44 @@ function SessionPreviewPane({ row, onOpen, onFork, onDelete, onRename, onOpenGoa
               still goes through the same ConfirmDialog before anything
               happens. */}
           <div style={{ display: 'flex', gap: space.sm, marginTop: space.md }}>
-            <Button
+            <Button size="large"
               colors={colors}
               variant="primary"
               onClick={() => onOpen(s.id)}
-              style={{ '--pa-btn-pad': '6px 14px', '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption } as CSSProperties}
+              style={{ '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption } as CSSProperties}
             >
               Open
             </Button>
-            <Button
+            <Button size="large"
               colors={colors}
               variant="bare"
               disabled={forking === s.id}
               onClick={() => onFork(s.id)}
               style={{
                 '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.accentText, '--pa-btn-bg-hover': colors.cyanSoft,
-                '--pa-btn-border': colors.border, '--pa-btn-border-hover': colors.borderHi,
-                '--pa-btn-pad': '6px 14px', '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption,
+                '--pa-btn-border': colors.border, '--pa-btn-border-hover': colors.borderHi, '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption,
               } as CSSProperties}
             >
               <FiGitBranch size={12} /> Fork
             </Button>
-            <Button
+            <Button size="large"
               colors={colors}
               variant="bare"
               onClick={onRename}
               style={{
                 '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.accentText, '--pa-btn-bg-hover': colors.cyanSoft,
-                '--pa-btn-border': colors.border, '--pa-btn-border-hover': colors.borderHi,
-                '--pa-btn-pad': '6px 14px', '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption,
+                '--pa-btn-border': colors.border, '--pa-btn-border-hover': colors.borderHi, '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption,
               } as CSSProperties}
             >
               Rename
             </Button>
-            <Button
+            <Button size="large"
               colors={colors}
               variant="bare"
               onClick={() => onDelete(s.id)}
               style={{
                 '--pa-btn-fg': colors.danger, '--pa-btn-bg-hover': alpha(colors.danger, 0.102), '--pa-btn-bg-active': alpha(colors.danger, 0.149),
-                '--pa-btn-border': alpha(colors.danger, 0.251), '--pa-btn-border-hover': colors.danger,
-                '--pa-btn-pad': '6px 14px', '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption,
+                '--pa-btn-border': alpha(colors.danger, 0.251), '--pa-btn-border-hover': colors.danger, '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption,
               } as CSSProperties}
             >
               <FiTrash2 size={12} /> Delete

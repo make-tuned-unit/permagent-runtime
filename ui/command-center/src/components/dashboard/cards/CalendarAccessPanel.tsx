@@ -56,7 +56,7 @@ export function CalendarAccessPanel({ view, onConnect, onOpenSettings, compact }
         // control becomes "Open System Settings". Reusing the same Button
         // would carry the finished request's pending spinner (and its click
         // guard) onto a control nobody has pressed yet.
-        <Button
+        <Button size="large"
           key={view.action}
           colors={colors}
           type="button"
@@ -69,7 +69,6 @@ export function CalendarAccessPanel({ view, onConnect, onOpenSettings, compact }
             '--pa-btn-fg-hover': colors.accentText,
             '--pa-btn-border-hover': colors.cyan,
             '--pa-btn-bg-active': colors.cyanGlow,
-            '--pa-btn-pad': '6px 14px',
             '--pa-btn-radius': `${radius.md}px`,
             '--pa-btn-weight': 600,
             fontFamily: font.body, fontSize: textSize.caption,

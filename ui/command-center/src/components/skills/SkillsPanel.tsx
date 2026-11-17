@@ -154,7 +154,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
             >
               <div style={{ color: colors.danger, fontWeight: 600 }}>Couldn't load your skills</div>
               <div className="text-[10px]">{skillsError}</div>
-              <Button
+              <Button size="medium"
                 colors={colors}
                 variant="ghostOn"
                 type="button"
@@ -172,7 +172,6 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
                   '--pa-btn-bg-hover': alpha(colors.cyan, 0.149),
                   '--pa-btn-border-hover': colors.cyan,
                   '--pa-btn-bg-active': colors.cyanSoft,
-                  '--pa-btn-pad': '4px 12px',
                   '--pa-btn-radius': `${radius.sm}px`,
                   '--pa-btn-weight': 600,
                   marginTop: space.xs,

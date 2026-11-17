@@ -287,7 +287,7 @@ function PersonaPanel() {
         {/* Failed initial load: offer a retry instead of leaving a form that
             reads as broken (#167). Saving still works from the form's values. */}
         {error === 'Failed to load persona' && !data && (
-          <Button
+          <Button size="large"
             colors={colors}
             // `reload` swallows its own failure into the form's `error` line and
             // resolves either way, so the promise is deliberately not handed
@@ -299,7 +299,6 @@ function PersonaPanel() {
               '--pa-btn-fg-hover': colors.text,
               '--pa-btn-border': colors.border,
               '--pa-btn-border-hover': colors.borderHi,
-              '--pa-btn-pad': '6px 14px',
               '--pa-btn-radius': `${radius.md}px`,
               fontSize: textSize.caption, fontFamily: font.body,
             } as CSSProperties}

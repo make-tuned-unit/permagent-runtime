@@ -87,7 +87,7 @@ export function CodeIndexPanel({ project }: { project: Project }) {
         symbols become recallable and described, the same way its documents and
         notes are.
       </div>
-      <Button
+      <Button size="large"
         colors={colors}
         variant="ghostOn"
         onClick={index}
@@ -95,7 +95,6 @@ export function CodeIndexPanel({ project }: { project: Project }) {
         style={{
           '--pa-btn-bg': colors.cyanSoft,
           '--pa-btn-border': colors.borderHi,
-          '--pa-btn-pad': '6px 14px',
           '--pa-btn-radius': `${radius.md}px`,
           '--pa-btn-weight': 600,
           fontFamily: font.body,

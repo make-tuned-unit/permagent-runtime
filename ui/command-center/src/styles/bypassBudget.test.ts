@@ -77,6 +77,15 @@ const INLINE_OUTLINE_NONE = /\boutline:\s*(?:'none'|"none"|0\b)/g;
 /** Tailwind `focus:outline-none` — (0,2,0) specificity, which beats the
  *  `input:focus-visible` ring (0,1,1). Plain `outline-none` does not. */
 const TW_FOCUS_OUTLINE_NONE = /\bfocus:outline-none\b/g;
+/** A literal Button padding string (`'--pa-btn-pad': '6px 14px'`) — a box
+ *  size chosen by hand instead of Button's `size` (B1). `'0'` (icon buttons,
+ *  IconButton territory) is not counted. */
+const BTN_PAD_LITERAL = /'--pa-btn-pad':\s*'(?!0')[^'$]+'/g;
+/** JS-driven hover: `onMouseEnter` handlers and `currentTarget.style` writes,
+ *  which have no keyboard parity and no Reduce Motion path (audit §1.9). */
+const JS_HOVER = /\bonMouseEnter\b|currentTarget\.style\./g;
+/** Raw form controls not going through common/Field (B4). */
+const RAW_INPUT = /<(?:input|textarea|select)\b/g;
 /** Inline `zIndex: 120` / `zIndex: '99999'` — a literal, not a `z.*` token. */
 const INLINE_Z = /zIndex:\s*['"]?\d+/g;
 
@@ -136,6 +145,74 @@ const BUDGET = {
     'components/settings': 9,
     'components/skills': 3,
   } as Record<string, number>,
+  btnPadLiteral: {
+    'components/automate': 25,
+    'components/awareness': 1,
+    'components/brain': 7,
+    'components/browser': 3,
+    'components/build': 9,
+    'components/chat': 4,
+    'components/common': 5,
+    'components/dashboard': 16,
+    'components/finance': 1,
+    'components/goals': 4,
+    'components/grow': 2,
+    'components/history': 1,
+    'components/inspection': 5,
+    'components/notifications': 1,
+    'components/people': 7,
+    'components/projects': 29,
+    'components/sessions': 4,
+    'components/settings': 40,
+    'components/skills': 4,
+    'components/terminal': 1,
+    'components/tool-results': 1,
+    'components/trace': 1,
+    'components/voice': 3,
+    'components/world': 7,
+  } as Record<string, number>,
+  jsHover: {
+    'components/automate': 18,
+    'components/awareness': 2,
+    'components/brain': 3,
+    'components/browser': 2,
+    'components/build': 1,
+    'components/chat': 9,
+    'components/common': 3,
+    'components/dashboard': 25,
+    'components/grow': 1,
+    'components/inbox': 12,
+    'components/notifications': 1,
+    'components/projects': 6,
+    'components/sessions': 1,
+    'components/settings': 20,
+    'components/sidebar': 1,
+    'components/skills': 7,
+    'components/wizard': 4,
+    'components/workspaces': 1,
+    'components/world': 1,
+  } as Record<string, number>,
+  rawInput: {
+    'components/automate': 13,
+    'components/brain': 2,
+    'components/browser': 3,
+    'components/chat': 2,
+    'components/dashboard': 5,
+    'components/finance': 22,
+    'components/goals': 2,
+    'components/grow': 34,
+    'components/history': 1,
+    'components/inbox': 1,
+    'components/people': 5,
+    'components/projects': 42,
+    'components/sessions': 2,
+    'components/settings': 31,
+    'components/skills': 3,
+    'components/trace': 3,
+    'components/voice': 6,
+    'components/wizard': 6,
+    'components/world': 14,
+  } as Record<string, number>,
   inlineZ: {
     'ChatApp.tsx': 1,
     'components/automate': 1,
@@ -179,6 +256,9 @@ const LIVE = {
   hexAlpha: count(TSX, HEX_ALPHA, bucket),
   inlineOutlineNone: count(TSX, INLINE_OUTLINE_NONE, bucket),
   twFocusOutlineNone: count(TSX, TW_FOCUS_OUTLINE_NONE, bucket),
+  btnPadLiteral: count(TSX, BTN_PAD_LITERAL, bucket),
+  jsHover: count(TSX, JS_HOVER, bucket),
+  rawInput: count(TSX.filter(f => !f.endsWith('common/Field.tsx')), RAW_INPUT, bucket),
   cssRadiusPx: count(CSS, CSS_RADIUS_PX, rel, stripCss),
   cssFontPx: count(CSS, CSS_FONT_PX, rel, stripCss),
   cssBackdrop: count(CSS, CSS_BACKDROP, rel, stripCss),

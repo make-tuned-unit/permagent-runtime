@@ -264,7 +264,7 @@ export function ManifestCard({ manifest }: Props) {
               </Button>
             </div>
           ) : (
-            <Button
+            <Button size="large"
               colors={colors}
               type="button"
               onClick={() => setConfigOpen(true)}
@@ -276,7 +276,6 @@ export function ManifestCard({ manifest }: Props) {
                 '--pa-btn-fg-hover': colors.accentText,
                 '--pa-btn-border-hover': colors.cyan,
                 '--pa-btn-bg-active': colors.cyanGlow,
-                '--pa-btn-pad': '6px 14px',
                 '--pa-btn-radius': `${radius.md}px`,
                 '--pa-btn-weight': 600,
                 alignSelf: 'center', fontFamily: font.body, fontSize: textSize.caption,
