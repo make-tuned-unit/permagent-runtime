@@ -1,0 +1,165 @@
+/**
+ * The bypass channels the other style gates cannot see, frozen at their count.
+ *
+ * `radiusScale`, `textScale`, `spaceScale` and `backdropFilter` scan inline
+ * `.ts`/`.tsx` property syntax only. Four channels walk straight past them
+ * (UI audit 2026-11-17, §2.6):
+ *
+ *   1. Tailwind arbitrary text sizes — `text-[10px]` is a font size no ramp
+ *      gate ever sees.
+ *   2. Tailwind arbitrary radii, backdrop blurs and z-index classes.
+ *   3. Every `.css` file — `border-radius: 7px`, `font: 11px …`, a raw
+ *      `backdrop-filter`, a `z-index: 35`.
+ *   4. Inline `zIndex:` literals, which have no scale at all yet.
+ *
+ * Named Tailwind classes (`rounded-lg`, `text-xs`, `font-mono`, `duration-*`)
+ * are NOT counted here: the CSS-variable bridge (tailwind.config.js, fed by
+ * `_syncCssVars` in tokens.ts) routes them through the tokens, so they move
+ * when the tokens move. Only the arbitrary forms and the literal CSS bypass.
+ *
+ * Each budget IS the current count, not a ceiling with headroom. A commit that
+ * removes a site lowers its number in the same diff; a commit that adds one
+ * fails here and has to say why. A file or directory that reaches zero loses
+ * its entry. The list only gets shorter.
+ */
+
+import { describe, expect, it } from 'vitest';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SRC = fileURLToPath(new URL('..', import.meta.url));
+
+function files(dir: string, ext: RegExp, out: string[] = []): string[] {
+  for (const entry of readdirSync(dir)) {
+    if (entry === 'node_modules') continue;
+    const full = join(dir, entry);
+    if (statSync(full).isDirectory()) { files(full, ext, out); continue; }
+    if (!ext.test(entry)) continue;
+    if (/\.(test|spec)\.tsx?$/.test(entry)) continue;
+    out.push(full);
+  }
+  return out;
+}
+
+const rel = (f: string) => relative(SRC, f).split(sep).join('/');
+/** Top two path segments: `components/chat`, `styles/tokens.ts`, `App.tsx`. */
+const bucket = (f: string) => rel(f).split('/').slice(0, 2).join('/');
+const stripCss = (t: string) => t.replace(/\/\*[\s\S]*?\*\//g, '');
+
+function count(paths: string[], re: RegExp, key: (f: string) => string, prep = (t: string) => t) {
+  const out: Record<string, number> = {};
+  for (const f of paths) {
+    const n = (prep(readFileSync(f, 'utf8')).match(re) ?? []).length;
+    if (n > 0) out[key(f)] = (out[key(f)] ?? 0) + n;
+  }
+  return out;
+}
+
+const TSX = files(SRC, /\.tsx?$/);
+const CSS = files(SRC, /\.css$/);
+
+/** Tailwind `text-[10px]` — arbitrary sizes, by directory. */
+const TW_TEXT_PX = /\btext-\[\d+(?:\.\d+)?px\]/g;
+/** Tailwind `rounded-[7px]` / `rounded-t-[…]` — arbitrary radii. */
+const TW_ROUNDED_ARB = /\brounded(?:-[a-z]{1,2})?-\[[^\]]+\]/g;
+/** Tailwind `backdrop-blur`, `backdrop-blur-sm`, … — glass outside Glass.tsx. */
+const TW_BACKDROP = /\bbackdrop-blur(?:-[a-z0-9]+)?\b/g;
+/** Tailwind `z-10`, `z-[60]`. */
+const TW_Z = /(?<![\w-])z-(?:\d+|\[[^\]]+\])/g;
+/** Inline `zIndex: 120` / `zIndex: '99999'` — a literal, not a `z.*` token. */
+const INLINE_Z = /zIndex:\s*['"]?\d+/g;
+
+/** CSS literal radii (a `var(` with a px fallback is still a token read). */
+const CSS_RADIUS_PX = /border-radius:\s*(?![^;]*var\()[^;]*\d+(?:px|%)/g;
+/** CSS literal font sizes, in `font-size:` or the `font:` shorthand. */
+const CSS_FONT_PX = /font(?:-size)?:\s*(?![^;]*var\(--pa-text)[^;]*?\b\d+(?:\.\d+)?px/g;
+const CSS_BACKDROP = /(?:-webkit-)?backdrop-filter\s*:/g;
+const CSS_Z = /z-index:\s*\d+/g;
+
+const BUDGET = {
+  twTextPx: {
+    'components/browser': 5,
+    'components/chat': 31,
+    'components/sessions': 1,
+    'components/settings': 26,
+    'components/skills': 25,
+    'components/tool-results': 21,
+    'components/trace': 3,
+  } as Record<string, number>,
+  twRoundedArb: {} as Record<string, number>,
+  twBackdrop: {
+    'components/chat/Lightbox.tsx': 1,
+  } as Record<string, number>,
+  twZ: {
+    'App.tsx': 3,
+    'components/browser': 1,
+    'components/chat': 6,
+    'components/settings': 2,
+    'components/terminal': 2,
+    'components/tool-results': 1,
+    'components/world': 10,
+  } as Record<string, number>,
+  inlineZ: {
+    'ChatApp.tsx': 1,
+    'components/automate': 1,
+    'components/awareness': 1,
+    'components/brain': 9,
+    'components/build': 1,
+    'components/chat': 5,
+    'components/common': 7,
+    'components/dashboard': 9,
+    'components/inspection': 1,
+    'components/notifications': 2,
+    'components/people': 3,
+    'components/projects': 4,
+    'components/settings': 1,
+    'components/sidebar': 2,
+    'components/voice': 7,
+    'components/wizard': 2,
+    'components/workspaces': 1,
+    'components/world': 5,
+    'hooks/useAppNavigate.ts': 1,
+  } as Record<string, number>,
+  cssRadiusPx: {
+    'components/projects/projectsCollection.css': 7,
+    'components/world/forum/forum.css': 21,
+    'index.css': 3,
+  } as Record<string, number>,
+  cssFontPx: {
+    'components/projects/projectsCollection.css': 9,
+    'components/world/forum/forum.css': 90,
+    'index.css': 4,
+  } as Record<string, number>,
+  cssBackdrop: {
+    'components/world/forum/forum.css': 10,
+  } as Record<string, number>,
+  cssZ: {
+    'components/people/peopleLayout.css': 1,
+    'components/world/forum/forum.css': 8,
+  } as Record<string, number>,
+};
+
+const LIVE = {
+  twTextPx: count(TSX, TW_TEXT_PX, bucket),
+  twRoundedArb: count(TSX, TW_ROUNDED_ARB, rel),
+  twBackdrop: count(TSX, TW_BACKDROP, rel),
+  twZ: count(TSX, TW_Z, bucket),
+  inlineZ: count(TSX, INLINE_Z, bucket),
+  cssRadiusPx: count(CSS, CSS_RADIUS_PX, rel, stripCss),
+  cssFontPx: count(CSS, CSS_FONT_PX, rel, stripCss),
+  cssBackdrop: count(CSS, CSS_BACKDROP, rel, stripCss),
+  cssZ: count(CSS, CSS_Z, rel, stripCss),
+};
+
+describe('style bypass channels (frozen at their count)', () => {
+  for (const channel of Object.keys(BUDGET) as (keyof typeof BUDGET)[]) {
+    it(`${channel}: matches its budget exactly`, () => {
+      expect(
+        LIVE[channel],
+        `${channel}: the budget is the live count. Lower it in the commit that `
+          + 'removes a site; a new site needs a token (tokens.ts) or a reason.',
+      ).toEqual(BUDGET[channel]);
+    });
+  }
+});
