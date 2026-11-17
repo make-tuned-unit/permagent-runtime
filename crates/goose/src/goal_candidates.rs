@@ -534,6 +534,49 @@ pub(crate) async fn has_native_binding(pool: &Pool<Sqlite>, goal: &str) -> Resul
     Ok(native != 0)
 }
 
+/// The `authority` of `goal`'s execution binding, `None` when it has no row.
+/// Every goal created by a roadmap and every goal dispatched through a native
+/// claim has a row (`claim_tx` writes `legacy_unverified` when none exists),
+/// so a row that is not `native` marks a tracked legacy/unverified goal.
+pub(crate) async fn execution_binding_authority(
+    pool: &Pool<Sqlite>,
+    goal: &str,
+) -> Result<Option<String>> {
+    let authority: Option<String> =
+        sqlx::query_scalar("SELECT authority FROM goal_execution_bindings WHERE goal_id=?")
+            .bind(goal)
+            .fetch_optional(pool)
+            .await?;
+    Ok(authority)
+}
+
+/// Card metadata key naming why an automatic path left a goal's
+/// `approve_review` open for the owner instead of landing or completing it:
+/// `{source, decision_id, reason, recorded_at}`.
+pub(crate) const OWNER_REVIEW_REQUIRED_METADATA_KEY: &str = "owner_review_required";
+
+/// Best-effort write of [`OWNER_REVIEW_REQUIRED_METADATA_KEY`] (the refusal
+/// itself never depends on it).
+pub(crate) async fn record_owner_review_required(
+    pool: &Pool<Sqlite>,
+    goal: &str,
+    source: &str,
+    decision_id: &str,
+    reason: &str,
+) {
+    let record = serde_json::json!({
+        OWNER_REVIEW_REQUIRED_METADATA_KEY: {
+            "source": source,
+            "decision_id": decision_id,
+            "reason": reason,
+            "recorded_at": chrono::Utc::now().to_rfc3339(),
+        }
+    });
+    if let Err(error) = crate::cards::merge_card_metadata(pool, goal, record, false).await {
+        tracing::warn!(goal_id = %goal, %error, "could not record why the owner must review");
+    }
+}
+
 /// Shared durable resolver for live and later boot recovery. It never consults
 /// worker/session/baseline projections, and cannot promote historical metadata.
 pub(crate) async fn resolve_candidate(

@@ -23094,6 +23094,43 @@ async fn auto_land_headless_goal(
         return;
     }
 
+    // Landing rule (owner, 2026-11-08): a goal in the execution journal with
+    // no native binding (a tracked legacy/unverified goal, which reaches Review
+    // since the native provenance fence no longer parks it) lands headless
+    // only on a filter Pass, above. In legacy acceptance mode, or when the
+    // filter could not read its candidate, the gates below could land it on a
+    // bare verify pass with no reviewer (none can approve a non-native goal),
+    // so it is left in Review with its approve_review open and the reason on
+    // the card. A failed lookup withholds too. Native goals and goals outside
+    // the journal are unchanged.
+    let authority = crate::goal_candidates::execution_binding_authority(pool, &card.id).await;
+    let withhold = match authority {
+        Ok(authority) => authority.is_some_and(|authority| authority != "native"),
+        Err(_) => true,
+    };
+    if withhold {
+        let reason = "headless auto-land withheld: this goal has no native review binding, so it \
+                      lands only on a filter Pass, and no filter Pass was reached; it stays in \
+                      Review for the owner";
+        tracing::warn!(
+            target: "permagentd::brain",
+            goal_id = %card.id,
+            decision_id = %decision_id,
+            "headless_approve_refused reason=no_filter_pass: goal '{}': {}",
+            card.title,
+            reason
+        );
+        crate::goal_candidates::record_owner_review_required(
+            pool,
+            &card.id,
+            "headless_auto_land",
+            decision_id,
+            reason,
+        )
+        .await;
+        return;
+    }
+
     let worker_session_id = card
         .metadata_json
         .get("worker_session_id")
@@ -72939,6 +72976,68 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         );
     }
 
+    /// R1 (landing rule): the same trivial verified change, on a goal in the
+    /// execution journal with no native binding (a tracked legacy goal), does
+    /// NOT land on its verify pass in legacy acceptance mode: no filter Pass
+    /// was reached and no reviewer can approve it. It stays in Review with its
+    /// approve_review open and the reason on the card.
+    #[tokio::test]
+    async fn r1_a_tracked_non_native_goal_is_withheld_without_a_filter_pass() {
+        let (repo, head) = n4_repo_with_goal_branch("r1-legacy-run", |root| {
+            n4_replace_in(
+                root,
+                "src/shipping/quote.ts",
+                "domestic: 200,",
+                "domestic: 210,",
+            );
+        });
+        let root = repo.path().to_string_lossy().into_owned();
+        let pool = test_pool().await;
+        sqlx::query("UPDATE projects SET root_path = ? WHERE id = ?")
+            .bind(&root)
+            .bind(crate::projects::PERSONAL_PROJECT_ID)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let card = setup_goal_in_state(&pool, "review", 1).await;
+        v1_stamp_dispatch_evidence(&pool, &card.id, "r1-legacy-run", &head).await;
+        stamp_successful_verify(&pool, &card.id).await;
+        sqlx::query(
+            "INSERT INTO goal_execution_bindings(goal_id,project_id,authority) \
+             VALUES(?,?,'legacy_unverified')",
+        )
+        .bind(&card.id)
+        .bind(&card.project_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let decision = v2_review_decision(&pool, &card.id, Some("coord-session-1")).await;
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        let trunk_before = git_v1(repo.path(), &["rev-parse", "HEAD"]);
+        assert_ne!(trunk_before, head);
+        assert!(!crate::agents::platform_extensions::acceptance_landing::filters_mode());
+
+        auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
+
+        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), trunk_before);
+        let updated = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        let column = cards::get_column(&pool, &updated.column_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(column.state_binding.as_deref(), Some("review"));
+        let open = decisions::find_open_decision_for_goal(&pool, &card.id, "approve_review")
+            .await
+            .unwrap()
+            .expect("the decision stays open for the owner");
+        assert_eq!(open.id, decision.id);
+        let note = updated
+            .metadata_json
+            .get(crate::goal_candidates::OWNER_REVIEW_REQUIRED_METADATA_KEY)
+            .expect("the reason is on the card");
+        assert_eq!(note["source"], "headless_auto_land", "{note}");
+    }
+
     #[tokio::test]
     #[serial_test::serial(headless_dispatch_policy)]
     async fn contract_bearing_trivial_goal_cannot_auto_land_without_its_required_review() {
@@ -93115,6 +93214,42 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let brief = after[REVIEW_FINDINGS_METADATA_KEY].to_string();
         assert!(brief.contains("ACCEPTANCE_UNVERIFIED_LOW_SCORE"), "{brief}");
         assert!(brief.contains("the reviewer would reject this"), "{brief}");
+    }
+
+    /// R1 (landing rule): a goal in the execution journal with no native
+    /// binding still lands headless on a filter Pass, exactly as a goal
+    /// outside the journal does.
+    #[tokio::test]
+    async fn r1_a_tracked_non_native_goal_still_lands_on_a_filter_pass() {
+        let _mode = ModeGuard::set(AcceptanceMode::Filters);
+        let (repo, head, pool, card, decision) = x4_fixture("r1-x4-pass").await;
+        sqlx::query(
+            "INSERT INTO goal_execution_bindings(goal_id,project_id,authority) \
+             VALUES(?,?,'legacy_unverified')",
+        )
+        .bind(&card.id)
+        .bind(&card.project_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        x4_merge(
+            &pool,
+            &card.id,
+            serde_json::json!({ "baseline_tests": x4_baseline("exit 0", &["t.py::old"]) }),
+        )
+        .await;
+        crate::agents::platform_extensions::developer::issue_observable::note_issue_reproducer_result(
+            &card.id,
+            x4_validated_reproducer(&card),
+        );
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+
+        auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
+
+        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), head);
+        let after = x4_meta(&pool, &card.id).await;
+        assert_eq!(after["acceptance_landing"]["basis"], "filter_pass");
+        assert!(after[crate::goal_candidates::OWNER_REVIEW_REQUIRED_METADATA_KEY].is_null());
     }
 
     /// Unverified, the reviewer approves: lands on the reviewed basis.
