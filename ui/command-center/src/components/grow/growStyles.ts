@@ -19,7 +19,7 @@ import type { ThemeColors } from '../../styles/tokens';
    than inline `background`/`color`/`border`: an inline declaration outranks
    `.pa-btn:hover`, which is exactly the state this view was missing. `ghost`
    already carries the hairline's resting colors, so the plain chip only names
-   its face; callers pass size="medium". */
+   its face; callers pass size="regular". */
 export const growChip = (): CSSProperties => ({
   fontFamily: font.body,
 } as CSSProperties);

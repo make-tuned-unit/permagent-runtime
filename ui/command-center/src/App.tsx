@@ -385,8 +385,8 @@ function App() {
         {(dictationReadiness.status === 'unavailable' || dictationReadiness.status === 'error') && !dictationBannerDismissed && (
           <div role="status" style={{ padding: `${space.md}px ${space.xxl}px`, color: colors.text, background: colors.surface, fontSize: textSize.caption, display: 'flex', gap: space.xl, alignItems: 'center' }}>
             <span style={{ flex: 1 }}>{dictationReadiness.message} Recording is available after this check succeeds.</span>
-            <Button colors={colors} size="medium" onClick={dictationReadiness.retry}>Retry transcription setup</Button>
-            <Button colors={colors} size="medium" onClick={() => setDictationBannerDismissed(true)}>Dismiss</Button>
+            <Button colors={colors} size="regular" onClick={dictationReadiness.retry}>Retry transcription setup</Button>
+            <Button colors={colors} size="regular" onClick={() => setDictationBannerDismissed(true)}>Dismiss</Button>
           </div>
         )}
         <div className="flex flex-1 min-h-0">

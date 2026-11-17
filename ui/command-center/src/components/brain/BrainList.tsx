@@ -405,7 +405,7 @@ export function BrainList({
               {isSearch ? `Could not search your Brain: ${displayError}` : "Couldn't load memories."}
             </div>
             {!isSearch && (
-              <Button size="medium"
+              <Button size="regular"
                 colors={colors}
                 variant="ghostOn"
                 type="button"

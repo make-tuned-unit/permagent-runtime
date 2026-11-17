@@ -49,7 +49,7 @@ export function SkillPromptBanner() {
               colors={colors}
               variant="ghostOn"
               type="button"
-              size="medium"
+              size="regular"
               onClick={save}
               style={{ fontFamily: font.mono }}
             >
@@ -59,7 +59,7 @@ export function SkillPromptBanner() {
               colors={colors}
               variant="bare"
               type="button"
-              size="medium"
+              size="regular"
               onClick={dismissSkillProposal}
               style={{ fontFamily: font.mono, color: colors.textMuted }}
             >

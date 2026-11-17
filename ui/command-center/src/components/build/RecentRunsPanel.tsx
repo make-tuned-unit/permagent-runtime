@@ -182,7 +182,7 @@ export function RecentRunsPanel() {
           </span>
         )}
         {!collapsed && state.kind === 'ready' && state.runs.length > PREVIEW_RUNS && (
-          <Button colors={colors} variant="bare" type="button" flashSuccess={false}
+          <Button size="legacy" colors={colors} variant="bare" type="button" flashSuccess={false}
             aria-expanded={showAll} aria-controls={listId} onClick={() => setShowAll(v => !v)}>
             {showAll ? 'Show fewer' : `View all ${state.runs.length}`}
           </Button>

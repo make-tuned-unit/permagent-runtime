@@ -85,7 +85,7 @@ export function MemoriesPanel({ project }: { project: Project }) {
               {memories.length} linked
             </span>
             <Tooltip content="Refresh">
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 variant="bare"
                 onClick={load}
@@ -111,7 +111,7 @@ export function MemoriesPanel({ project }: { project: Project }) {
       {status === 'error' && (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
           <span style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't load memories.</span>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"

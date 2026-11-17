@@ -137,7 +137,7 @@ export function SessionPicker() {
             colors={colors}
             variant="bare"
             type="button"
-            size="medium"
+            size="regular"
             data-no-autofocus
             onClick={handleNewSession}
             style={{
@@ -168,7 +168,7 @@ export function SessionPicker() {
           ) : sessionsError ? (
             <div style={{ ...note, color: colors.dangerOnGlass }}>
               Couldn't reach the daemon.{' '}
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 variant="bare"
                 type="button"

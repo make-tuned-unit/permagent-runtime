@@ -260,7 +260,7 @@ export function GrowActions({ project, colors }: { project: Project; colors: The
             onClick={() => generate(project.id)}
             disabled={busyGenerating}
             pending={busyGenerating}
-            size="medium"
+            size="regular"
             style={{
               '--pa-btn-bg': colors.surface,
               '--pa-btn-fg': colors.text,

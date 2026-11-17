@@ -241,7 +241,7 @@ function PickStep({
           key={other.entity_uuid}
           colors={colors}
           onClick={() => onPick(other)}
-          size="medium"
+          size="regular"
           className="pa-btn--row"
           style={rowBtn(colors)}
         >
@@ -278,7 +278,7 @@ function PickStep({
               key={p.entity_uuid}
               colors={colors}
               onClick={() => onPick({ entity_uuid: p.entity_uuid, display_name: p.display_name })}
-              size="medium"
+              size="regular"
               className="pa-btn--row"
               style={rowBtn(colors)}
             >
@@ -292,7 +292,7 @@ function PickStep({
       )}
 
       <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-        <Button colors={colors} size="medium" onClick={onCancel} style={ghostBtn(colors)}>Cancel</Button>
+        <Button colors={colors} size="regular" onClick={onCancel} style={ghostBtn(colors)}>Cancel</Button>
       </div>
     </>
   );
@@ -323,10 +323,10 @@ function PreviewStep({
         Keep <strong>{survivor.display_name}</strong>, absorb <strong>{duplicate.display_name}</strong>.
       </div>
       <div style={{ display: 'flex', gap: space.sm }}>
-        <Button colors={colors} size="medium" onClick={onBack} style={miniBtn(colors)}>Back</Button>
+        <Button colors={colors} size="regular" onClick={onBack} style={miniBtn(colors)}>Back</Button>
         {/* R3: one line in the 24px box — a long name ellipsizes (the
             button may shrink in the row; its label span truncates). */}
-        <Button colors={colors} size="medium" onClick={onSwap} style={{ ...miniBtn(colors), minWidth: 0 }}>
+        <Button colors={colors} size="regular" onClick={onSwap} style={{ ...miniBtn(colors), minWidth: 0 }}>
           <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Swap: keep {duplicate.display_name} instead</span>
         </Button>
       </div>
@@ -335,7 +335,7 @@ function PreviewStep({
       {status === 'error' && (
         <Small colors={colors}>
           Couldn't load the merge preview.{' '}
-          <Button colors={colors} variant="bare" onClick={onRetry} className="hover:underline" style={linkBtn(colors)}>Retry</Button>
+          <Button size="legacy" colors={colors} variant="bare" onClick={onRetry} className="hover:underline" style={linkBtn(colors)}>Retry</Button>
         </Small>
       )}
 
@@ -407,8 +407,8 @@ function PreviewStep({
       )}
 
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: space.md }}>
-        <Button colors={colors} size="medium" onClick={onCancel} disabled={confirming} style={ghostBtn(colors)}>Cancel</Button>
-        <Button colors={colors} size="medium" onClick={onConfirm} disabled={disabled} style={dangerBtn(colors)}>
+        <Button colors={colors} size="regular" onClick={onCancel} disabled={confirming} style={ghostBtn(colors)}>Cancel</Button>
+        <Button colors={colors} size="regular" onClick={onConfirm} disabled={disabled} style={dangerBtn(colors)}>
           {confirming ? 'Merging…' : `Merge and delete ${duplicate.display_name}`}
         </Button>
       </div>

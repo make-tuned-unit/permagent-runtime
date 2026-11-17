@@ -110,7 +110,7 @@ function TemplateTile({ template, current, onTry }: { template: DashboardTemplat
           Coming soon: {soon.map(cardDisplayName).join(', ')}
         </div>
       )}
-      <Button size="medium"
+      <Button size="regular"
         colors={colors}
         type="button"
         onClick={onTry}

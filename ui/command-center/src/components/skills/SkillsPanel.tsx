@@ -87,7 +87,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
             <Tooltip content={viewMode === 'list' ? 'Grid view' : 'List view'}>
               <IconButton
                 colors={colors}
-                size="medium"
+                size="regular"
                 type="button"
                 onClick={() => setViewMode(viewMode === 'list' ? 'grid' : 'list')}
                 label={viewMode === 'list' ? 'Grid view' : 'List view'}
@@ -99,7 +99,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
               <Tooltip content="Close (Esc)">
                 <IconButton
                   colors={colors}
-                  size="medium"
+                  size="regular"
                   type="button"
                   onClick={onClose}
                   label="Close skills library"
@@ -147,7 +147,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
             >
               <div style={{ color: colors.danger, fontWeight: 600 }}>Couldn't load your skills</div>
               <div className="text-pa-micro">{skillsError}</div>
-              <Button size="medium"
+              <Button size="regular"
                 colors={colors}
                 variant="ghostOn"
                 type="button"

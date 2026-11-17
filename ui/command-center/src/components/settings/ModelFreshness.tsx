@@ -55,7 +55,7 @@ export function ModelFreshness({ updatedAt, onRefreshed }: { updatedAt?: string 
     style={{ fontFamily: font.body, fontSize: textSize.micro, color: colors.textMuted }}
   >
     <span>{note ?? age ?? 'not fetched yet'}</span>
-    <Button
+    <Button size="legacy"
       colors={colors}
       variant="bare"
       type="button"

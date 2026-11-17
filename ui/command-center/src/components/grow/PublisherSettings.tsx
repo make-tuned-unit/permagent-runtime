@@ -93,14 +93,14 @@ export function PostizConnect({ colors }: { colors: ThemeColors }) {
     <div style={{ fontSize: textSize.micro, color: colors.textDim, marginBottom: space.md }}>
       Posting uses your Postiz account (Cloud by default). {configured ? 'API key saved.' : 'Not connected — Approve stays on this calendar until you save a key and log in to a network for this project.'}
       {' '}
-      <Button colors={colors} variant="bare" type="button" onClick={() => setOpen((v) => !v)} style={growLink(colors)}>
+      <Button size="legacy" colors={colors} variant="bare" type="button" onClick={() => setOpen((v) => !v)} style={growLink(colors)}>
         {configured ? 'Replace key' : 'Save API key'}
       </Button>
       {open && (
         <div style={{ display: 'flex', gap: space.sm, marginTop: space.md, flexWrap: 'wrap', alignItems: 'center' }}>
           <TextField value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="Postiz API key" type="password" aria-label="Postiz API key" style={field} />
           <TextField value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.postiz.com/public/v1" aria-label="Postiz base URL" style={{ ...field, minWidth: 220 }} />
-          <Button colors={colors} type="button" disabled={busy || !apiKey.trim()} onClick={() => save()} size="medium" style={growAccent(colors)}>Save</Button>
+          <Button colors={colors} type="button" disabled={busy || !apiKey.trim()} onClick={() => save()} size="regular" style={growAccent(colors)}>Save</Button>
         </div>
       )}
     </div>
@@ -190,12 +190,12 @@ export function ProjectChannels({ projectId, colors }: { projectId: string; colo
             <div key={n.id} style={{ display: 'flex', alignItems: 'center', gap: space.sm, border: `1px solid ${colors.border}`, borderRadius: radius.md, padding: `${space.xs}px ${space.md}px` }}>
               <span style={{ color: bound ? colors.text : colors.textDim }}>{waiting ? `Waiting for ${n.label} login…` : label}</span>
               {bound ? (
-                <Button colors={colors} variant="bare" type="button" disabled={busy === n.id} onClick={() => disconnect(n.id)} style={growLink(colors)}>
+                <Button size="legacy" colors={colors} variant="bare" type="button" disabled={busy === n.id} onClick={() => disconnect(n.id)} style={growLink(colors)}>
                   Disconnect
                 </Button>
               ) : (
                 <Tooltip content={configured ? `Connect ${n.label}` : 'Save a Postiz API key above first'}>
-                <Button
+                <Button size="legacy"
                   colors={colors}
                   variant="bare"
                   type="button"
@@ -258,14 +258,14 @@ export function HiggsfieldConnect({ colors }: { colors: ThemeColors }) {
     <div style={{ fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xl }}>
       Reels use your Higgsfield account. {configured ? 'Connected.' : 'Not connected — stills still generate locally.'}
       {' '}
-      <Button colors={colors} variant="bare" type="button" onClick={() => setOpen((v) => !v)} style={growLink(colors)}>
+      <Button size="legacy" colors={colors} variant="bare" type="button" onClick={() => setOpen((v) => !v)} style={growLink(colors)}>
         {configured ? 'Replace keys' : 'Connect'}
       </Button>
       {open && (
         <div style={{ display: 'flex', gap: space.sm, marginTop: space.md, flexWrap: 'wrap' }}>
           <TextField value={keyId} onChange={(e) => setKeyId(e.target.value)} placeholder="Key ID" aria-label="Higgsfield key id" style={field} />
           <TextField value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Secret" type="password" aria-label="Higgsfield secret" style={field} />
-          <Button colors={colors} type="button" disabled={busy} onClick={() => save()} size="medium" style={growAccent(colors)}>Save</Button>
+          <Button colors={colors} type="button" disabled={busy} onClick={() => save()} size="regular" style={growAccent(colors)}>Save</Button>
         </div>
       )}
     </div>

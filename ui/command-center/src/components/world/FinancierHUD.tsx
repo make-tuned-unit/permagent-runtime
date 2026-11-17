@@ -77,7 +77,7 @@ export function FinancierHUD({ visible, onClose }: FinancierHUDProps) {
       </Section>
 
       <div style={{ padding: `${space.md}px 14px ${space.xl}px` }}>
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="ghostOn"
           type="button"

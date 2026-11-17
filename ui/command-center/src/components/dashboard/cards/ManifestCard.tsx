@@ -249,7 +249,7 @@ export function ManifestCard({ manifest }: Props) {
                 colors={colors}
                 variant="primary"
                 type="button"
-                size="medium"
+                size="regular"
                 onClick={submitConfig}
                 disabled={configBusy || !configValue.trim()}
                 style={{ fontFamily: font.body } as CSSProperties}

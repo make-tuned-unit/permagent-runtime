@@ -52,7 +52,7 @@
 
 import { forwardRef, useCallback, useEffect, useRef, useState } from 'react';
 import type { ButtonHTMLAttributes, CSSProperties, MouseEvent, ReactNode } from 'react';
-import { control, radius } from '../../styles/tokens';
+import { control, DEFAULT_CONTROL_SIZE, radius } from '../../styles/tokens';
 import type { ControlSize, ThemeColors } from '../../styles/tokens';
 import { toast } from '../../lib/notifications';
 
@@ -102,24 +102,29 @@ export interface ButtonProps
    *  controls where a held spinner would itself be the wrong signal. */
   minPendingMs?: number;
   /**
-   * The control size (Liquid Glass spec §2.2, step B1): height, horizontal
-   * padding, corner and label size from `control` in tokens.ts — small 20,
-   * medium 24, large 28 (capsule), xl 36 (capsule). Omitted, the button keeps
-   * the legacy box (11px label, 6px 10px pad, ~28px tall) so the 739 existing
-   * call sites render exactly as before; they move to a size in the surface
-   * passes. A caller `style` still wins over the size, so a migration must
-   * drop its literal `--pa-btn-pad` / `--pa-btn-radius` when it adds `size`.
+   * The control size (C3; tokens.ts `control`, AppKit's scale): mini 16
+   * (glyph-only — never with a text label), small 20 (11px label), regular
+   * 24 (13px label), large 28 and extraLarge 36 (capsules, 13px label).
    *
-   * NEW CODE PASSES `size="medium"` (review R1-D3) — the default voice of a
-   * Mac control. The unsized count is an exact, only-decreasing budget in
-   * styles/bypassBudget.test.ts (`unsizedButton`).
+   * Omitted, a Button is REGULAR — the default voice of a Mac control
+   * (validation report T8). `'legacy'` is the old unsized box (11px label,
+   * 6px 10px pad, about 28px tall) that the existing call sites were written
+   * against: C3 marked every one of them `size="legacy"` so that making
+   * regular the default changed no pixel. It is a migration marker, frozen by
+   * an exact, only-decreasing budget (styles/bypassBudget.test.ts
+   * `legacyButton`), not a size to choose. A caller `style` still wins over
+   * the size, so a migration must drop its literal `--pa-btn-pad` /
+   * `--pa-btn-radius` when it moves to a real size.
    */
-  size?: ControlSize;
+  size?: ButtonSize;
   style?: CSSProperties;
   children?: ReactNode;
 }
 
 type Vars = CSSProperties & Record<`--${string}`, string | number>;
+
+/** A control size, or the pre-C3 unsized box (see `ButtonProps.size`). */
+export type ButtonSize = ControlSize | 'legacy';
 
 function variantVars(variant: ButtonVariant, colors: ThemeColors): Vars {
   const common: Vars = {
@@ -178,15 +183,16 @@ function variantVars(variant: ButtonVariant, colors: ThemeColors): Vars {
   }
 }
 
-/** The size half of the look: geometry only, colours stay with the variant. */
-export function sizeVars(size: ControlSize | undefined): Vars {
-  if (!size) return {};
+/** The size half of the look: geometry only, colours stay with the variant.
+ *  `legacy` (and nothing) adds nothing: the `.pa-btn` defaults are that box. */
+export function sizeVars(size: ButtonSize | undefined): Vars {
+  if (!size || size === 'legacy') return {};
   const c = control[size];
   return {
     '--pa-btn-pad': `0 ${c.padX}px`,
     '--pa-btn-radius': `${c.radius}px`,
     height: c.height,
-    fontSize: c.fontSize,
+    ...(c.fontSize === null ? {} : { fontSize: c.fontSize }),
   };
 }
 
@@ -204,7 +210,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   onErrorFeedback,
   onError,
   minPendingMs = MIN_PENDING_MS,
-  size,
+  size = DEFAULT_CONTROL_SIZE,
   style,
   children,
   className,

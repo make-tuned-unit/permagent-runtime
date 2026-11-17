@@ -95,7 +95,7 @@ export function EventPopover({ event, anchor, onClose }: {
           <div style={{ flex: 1, minWidth: 0, fontFamily: font.display, fontSize: textSize.body, fontWeight: 600,
             color: colors.text, overflowWrap: 'anywhere', lineHeight: 1.3 }}>{event.title}</div>
           <Tooltip content="Close" shortcut="Esc">
-            <IconButton colors={colors} size="medium" type="button" label="Close" onClick={onClose} flashSuccess={false}>
+            <IconButton colors={colors} size="regular" type="button" label="Close" onClick={onClose} flashSuccess={false}>
               <FiX size={14} />
             </IconButton>
           </Tooltip>
@@ -106,11 +106,11 @@ export function EventPopover({ event, anchor, onClose }: {
         {event.attendees > 0 && row('Attendees', `${event.attendees} ${event.attendees === 1 ? 'person' : 'people'}`)}
         <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap', marginTop: space.xs }}>
           {event.url && /^https?:\/\//i.test(event.url) && (
-            <Button colors={colors} type="button" size="medium" style={linkBtn} flashSuccess={false}
+            <Button colors={colors} type="button" size="regular" style={linkBtn} flashSuccess={false}
               onClick={() => openExternal(event.url as string)}>Open link</Button>
           )}
           {inDesktop && event.source === 'eventkit' && (
-            <Button colors={colors} type="button" size="medium" style={linkBtn} flashSuccess={false}
+            <Button colors={colors} type="button" size="regular" style={linkBtn} flashSuccess={false}
               onClick={() => openCalendarApp()}>Open in Calendar</Button>
           )}
         </div>

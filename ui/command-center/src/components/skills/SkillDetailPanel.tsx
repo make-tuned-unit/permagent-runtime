@@ -122,14 +122,14 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
         <div className="mx-4 mt-3 rounded-lg border border-red-400/30 bg-red-400/5 p-3">
           <p className="text-xs text-red-300 mb-2" style={{ fontFamily: font.mono }}>Delete this skill permanently?</p>
           <div className="flex gap-2">
-            <Button colors={colors} type="button" size="medium" onClick={handleDelete} style={dangerVars}>
+            <Button colors={colors} type="button" size="regular" onClick={handleDelete} style={dangerVars}>
               Delete
             </Button>
             <Button
               colors={colors}
               variant="bare"
               type="button"
-              size="medium"
+              size="regular"
               onClick={() => { setDeleteFailed(false); setConfirmDelete(false); }}
               style={{ fontFamily: font.mono, color: colors.textMuted }}
             >

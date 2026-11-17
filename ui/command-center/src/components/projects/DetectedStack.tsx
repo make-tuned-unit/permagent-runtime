@@ -33,13 +33,13 @@ export function DetectedStack({ project }: { project: Project }) {
   return <section aria-label="Stack detected from code" style={{ marginBottom: space.xl, paddingBottom: space.lg, borderBottom: `1px solid ${colors.border}` }}>
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.md }}>
       <strong style={{ fontSize: textSize.caption }}>Detected from code</strong>
-      {project.rootPath && <Button colors={colors} variant="bare" disabled={status === 'loading'} onClick={() => void load()}>
+      {project.rootPath && <Button size="legacy" colors={colors} variant="bare" disabled={status === 'loading'} onClick={() => void load()}>
         {status === 'error' ? 'Retry discovery' : 'Refresh discovery'}
       </Button>}
     </div>
     {!project.rootPath ? <div style={{ fontSize: textSize.caption, color: colors.textMuted }}>
       <p>Connect a code folder to discover this project’s stack automatically.</p>
-      <Button colors={colors} size="medium" onClick={() => {
+      <Button colors={colors} size="regular" onClick={() => {
         const state = useCommandCenter.getState();
         const request = `Help me connect the project "${project.name}" to its local code folder. Use its existing context to find the folder, ask me if the match is uncertain, and inspect its stack.`;
         state.setChatDraft({ text: [state.chatDraft.text, request].filter(Boolean).join('\n\n') });

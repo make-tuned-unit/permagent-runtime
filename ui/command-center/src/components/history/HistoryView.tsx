@@ -211,7 +211,7 @@ export function HistoryView({ initialTab = 'sessions' }: { initialTab?: HistoryT
         {HISTORY_TABS.map(t => {
           const on = t.key === tab;
           return (
-            <Button
+            <Button size="legacy"
               key={t.key}
               colors={colors}
               role="tab"

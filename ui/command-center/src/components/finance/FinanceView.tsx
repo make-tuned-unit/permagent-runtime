@@ -573,7 +573,7 @@ export function FinanceView() {
               fx={fx}
               onChange={setCurrency}
             />
-            <Button colors={colors} size="medium" type="button" onClick={() => load()}>
+            <Button colors={colors} size="regular" type="button" onClick={() => load()}>
               Refresh
             </Button>
           </>
@@ -600,7 +600,7 @@ export function FinanceView() {
         {view && (
           <div className="pa-fin-layout" style={{ display: 'flex', flexDirection: 'column', gap: space.xxl }}>
             <nav aria-label="Finance views" style={{ display: 'flex', flexWrap: 'wrap', gap: space.md }}>
-              {(['household', 'holdings', 'research'] as const).map(value => <Button key={value} colors={colors} size="medium"
+              {(['household', 'holdings', 'research'] as const).map(value => <Button key={value} colors={colors} size="regular"
                 variant={area === value ? 'ghostOn' : 'ghost'} aria-pressed={area === value}
                 aria-controls={`finance-view-${value}`} onClick={() => setArea(value)}>
                 {{ household: 'Household', holdings: 'Holdings', research: 'Research' }[value]}
@@ -806,7 +806,7 @@ function SummaryStrip({
                 ? `Your tickers · ${board.pickerUniverse?.length} you added`
                 : 'Your tickers · none yet, so picks come from the whole pool'}
               {(board.pickerUniverse?.length ?? 0) === 0 && (
-                <Button
+                <Button size="legacy"
                   colors={colors}
                   variant="bare"
                   type="button"
@@ -894,7 +894,7 @@ function LabsRow({
         {!polybotOn && (
           <Button
             colors={colors}
-            size="medium"
+            size="regular"
             type="button"
             data-testid="finance-enable-polybot"
             disabled={busy}
@@ -906,7 +906,7 @@ function LabsRow({
         {!pickerOn && (
           <Button
             colors={colors}
-            size="medium"
+            size="regular"
             type="button"
             data-testid="finance-enable-picker"
             disabled={busy}
@@ -991,7 +991,7 @@ function DisclaimerDialog({
       <div style={{ display: 'flex', gap: space.md, marginTop: space.xl }}>
         <Button
           colors={colors}
-          size="medium"
+          size="regular"
           variant="primary"
           type="button"
           pending={busy}
@@ -1000,7 +1000,7 @@ function DisclaimerDialog({
         >
           {confirmLabel}
         </Button>
-        <Button colors={colors} size="medium" type="button" disabled={busy} onClick={onCancel}>
+        <Button colors={colors} size="regular" type="button" disabled={busy} onClick={onCancel}>
           Cancel
         </Button>
       </div>
@@ -1023,7 +1023,7 @@ function PolybotControls({
       <div style={{ display: 'flex', gap: space.sm, flexWrap: 'wrap', alignItems: 'center' }}>
         <Button
           colors={colors}
-          size="medium"
+          size="regular"
           variant={polybot.running && !polybot.paused ? 'ghost' : 'primary'}
           type="button"
           data-testid="polybot-start"
@@ -1036,7 +1036,7 @@ function PolybotControls({
         </Button>
         <Button
           colors={colors}
-          size="medium"
+          size="regular"
           type="button"
           data-testid="polybot-pause"
           disabled={busy || !polybot.running || polybot.paused}
@@ -1048,7 +1048,7 @@ function PolybotControls({
         </Button>
         <Button
           colors={colors}
-          size="medium"
+          size="regular"
           type="button"
           data-testid="polybot-scan"
           disabled={busy || polybot.paused || polybot.scanRequested}
@@ -1060,7 +1060,7 @@ function PolybotControls({
         </Button>
         <Button
           colors={colors}
-          size="medium"
+          size="regular"
           type="button"
           aria-expanded={showKeys}
           onClick={() => setShowKeys((v) => !v)}
@@ -1069,7 +1069,7 @@ function PolybotControls({
         </Button>
         <Button
           colors={colors}
-          size="medium"
+          size="regular"
           type="button"
           disabled={busy}
           onClick={() => setLab(POLYBOT_ENABLED_KEY, false)}
@@ -1111,7 +1111,7 @@ function PickerControls({
       <div style={{ display: 'flex', gap: space.sm, flexWrap: 'wrap', alignItems: 'center' }}>
         <Button
           colors={colors}
-          size="medium"
+          size="regular"
           type="button"
           data-testid="picker-start"
           disabled={busy || picker.reachable}
@@ -1123,7 +1123,7 @@ function PickerControls({
         </Button>
         <Button
           colors={colors}
-          size="medium"
+          size="regular"
           type="button"
           data-testid="picker-scan"
           disabled={busy || picker.scanInProgress || scanJob.running}
@@ -1137,7 +1137,7 @@ function PickerControls({
         </Button>
         <Button
           colors={colors}
-          size="medium"
+          size="regular"
           variant={showAdd ? 'ghostOn' : 'ghost'}
           type="button"
           id="picker-add-ticker"
@@ -1149,7 +1149,7 @@ function PickerControls({
         </Button>
         <Button
           colors={colors}
-          size="medium"
+          size="regular"
           type="button"
           disabled={busy}
           onClick={() => setLab(PICKER_ENABLED_KEY, false)}
@@ -1175,7 +1175,7 @@ function PickerControls({
               }}
             >
               {t}
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 variant="bare"
                 type="button"
@@ -1220,7 +1220,7 @@ function PickerControls({
           />
           <Button
             colors={colors}
-            size="medium"
+            size="regular"
             variant="primary"
             type="submit"
             data-testid="picker-universe-add"
@@ -1368,7 +1368,7 @@ function HoldingsSection({
         <SectionTitle colors={colors}>Lots</SectionTitle>
         <Button
           colors={colors}
-          size="medium"
+          size="regular"
           type="button"
           aria-expanded={showForm || editing}
           onClick={() => {
@@ -1397,7 +1397,7 @@ function HoldingsSection({
           <div style={{ ...type.label, color: colors.textMuted }}>Record a trade already made</div>
           <TradeFormFields draft={draft} setDraft={setDraft} money={money} colors={colors} />
           <div style={{ display: 'flex', gap: space.md }}>
-            <Button colors={colors} size="medium" variant="primary" type="submit" pending={busy} disabled={busy}>
+            <Button colors={colors} size="regular" variant="primary" type="submit" pending={busy} disabled={busy}>
               Record trade
             </Button>
           </div>
@@ -1410,10 +1410,10 @@ function HoldingsSection({
       ) : (
         <>
           <div style={{ display: 'flex', gap: space.sm, marginBottom: space.lg }}>
-            <Button colors={colors} size="medium" variant={filter === 'open' ? 'ghostOn' : 'ghost'} type="button" aria-pressed={filter === 'open'} onClick={() => setFilter('open')}>
+            <Button colors={colors} size="regular" variant={filter === 'open' ? 'ghostOn' : 'ghost'} type="button" aria-pressed={filter === 'open'} onClick={() => setFilter('open')}>
               Open ({holdings.openCount})
             </Button>
-            <Button colors={colors} size="medium" variant={filter === 'all' ? 'ghostOn' : 'ghost'} type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
+            <Button colors={colors} size="regular" variant={filter === 'all' ? 'ghostOn' : 'ghost'} type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
               All ({holdings.rows.length})
             </Button>
           </div>
@@ -1519,10 +1519,10 @@ function HoldingsSection({
                           <div style={{ ...type.label, color: colors.textMuted }}>Edit trade</div>
                           <TradeFormFields draft={draft} setDraft={setDraft} money={money} colors={colors} />
                           <div style={{ display: 'flex', gap: space.md }}>
-                            <Button colors={colors} size="medium" variant="primary" type="submit" pending={busy} disabled={busy}>
+                            <Button colors={colors} size="regular" variant="primary" type="submit" pending={busy} disabled={busy}>
                               Save trade
                             </Button>
-                            <Button colors={colors} size="medium" type="button" disabled={busy} onClick={() => { setDraft(emptyDraft()); setShowForm(false); }}>
+                            <Button colors={colors} size="regular" type="button" disabled={busy} onClick={() => { setDraft(emptyDraft()); setShowForm(false); }}>
                               Cancel
                             </Button>
                           </div>
@@ -1570,13 +1570,13 @@ function LotActions({
           row). Compact padding, not hidden actions — Remove stays a visible,
           danger-inked button rather than moving into a menu. */}
       <div data-testid="lot-actions" style={{ display: 'flex', gap: space.xs, flexWrap: 'nowrap', justifyContent: 'flex-end', whiteSpace: 'nowrap' }}>
-        <Button colors={colors} type="button" disabled={busy} onClick={onEdit} style={LOT_ACTION_PAD}>Edit</Button>
+        <Button size="legacy" colors={colors} type="button" disabled={busy} onClick={onEdit} style={LOT_ACTION_PAD}>Edit</Button>
         {!row.exitDate && (
-          <Button colors={colors} type="button" disabled={busy} aria-expanded={closing} onClick={() => setClosing((c) => !c)} style={LOT_ACTION_PAD}>
+          <Button size="legacy" colors={colors} type="button" disabled={busy} aria-expanded={closing} onClick={() => setClosing((c) => !c)} style={LOT_ACTION_PAD}>
             Close
           </Button>
         )}
-        <Button
+        <Button size="legacy"
           colors={colors}
           type="button"
           disabled={busy}
@@ -1618,7 +1618,7 @@ function LotActions({
             style={{ minWidth: 80 }}
             required
           />
-          <Button colors={colors} size="medium" variant="primary" type="submit" pending={busy} disabled={busy}>Mark closed</Button>
+          <Button colors={colors} size="regular" variant="primary" type="submit" pending={busy} disabled={busy}>Mark closed</Button>
         </form>
       )}
     </div>
@@ -1673,7 +1673,7 @@ function PicksSection({
         <Tooltip content="Open the World view, where the Financier's panel lives">
           <Button
             colors={colors}
-            size="medium"
+            size="regular"
             type="button"
             data-testid="picks-world-link"
             onClick={() => useCommandCenter.getState().focusWorldAgent('financier')}
@@ -1724,7 +1724,7 @@ function PicksSection({
           {hidden > 0 && (
             <Button
               colors={colors}
-              size="medium"
+              size="regular"
               type="button"
               style={{ alignSelf: 'flex-start', marginTop: space.md }}
               onClick={() => setShowAll(true)}
@@ -1871,7 +1871,7 @@ function PickRow({
         </span>
         <Button
           colors={colors}
-          size="medium"
+          size="regular"
           type="button"
           onClick={() => onPrefill({
             ticker: pick.ticker,
@@ -2004,7 +2004,7 @@ function HouseholdSection({
           Drop a CSV, OFX, QFX, or a PDF/screenshot
         </span>
         {' '}
-        <Button colors={colors} size="medium" type="button" disabled={busy} onClick={() => fileRef.current?.click()}>
+        <Button colors={colors} size="regular" type="button" disabled={busy} onClick={() => fileRef.current?.click()}>
           Choose file
         </Button>
         <input
@@ -2141,7 +2141,7 @@ function WatchlistSection({
                   <td style={{ ...td(colors), textAlign: 'right' }}>
                     <Button
                       colors={colors}
-                      size="medium"
+                      size="regular"
                       type="button"
                       disabled={busy}
                       flashSuccess={false}
@@ -2165,7 +2165,7 @@ function WatchlistSection({
       <form onSubmit={onAdd} style={{ display: 'flex', gap: space.md, marginTop: space.xl }}>
         <TextField value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="AAPL" aria-label="Watchlist symbol" style={{ flex: '1 1 80px', minWidth: 0 }} />
         <TextField value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Name" aria-label="Watchlist name" style={{ flex: '1 1 80px', minWidth: 0 }} />
-        <Button colors={colors} size="medium" type="submit" pending={busy} disabled={busy || !symbol.trim()} style={{ flexShrink: 0 }}>Add</Button>
+        <Button colors={colors} size="regular" type="submit" pending={busy} disabled={busy || !symbol.trim()} style={{ flexShrink: 0 }}>Add</Button>
       </form>
     </Card>
   );
@@ -2210,7 +2210,7 @@ function NotesSection({
               </div>
               <Button
                 colors={colors}
-                size="medium"
+                size="regular"
                 type="button"
                 disabled={busy}
                 flashSuccess={false}
@@ -2231,7 +2231,7 @@ function NotesSection({
           <TextField value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="Ticker" aria-label="Note ticker" style={FIELD_MIN} />
         </div>
         <TextArea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Observation — not a recommendation" aria-label="Note" style={{ ...FIELD_MIN, minHeight: 64 }} required />
-        <Button colors={colors} size="medium" type="submit" pending={busy} disabled={busy} style={{ alignSelf: 'flex-start' }}>Add note</Button>
+        <Button colors={colors} size="regular" type="submit" pending={busy} disabled={busy} style={{ alignSelf: 'flex-start' }}>Add note</Button>
       </form>
     </Card>
   );

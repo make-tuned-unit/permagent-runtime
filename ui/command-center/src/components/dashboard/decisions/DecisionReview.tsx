@@ -327,11 +327,11 @@ export function ReviewHeader({ state }: { state: DecisionReviewState }) {
           </span>
           <span style={{ display: 'inline-flex', gap: space.xxs }}>
             <Tooltip content="Previous" shortcut="K">
-              <Button colors={colors} variant="bare" aria-label="Previous decision" aria-keyshortcuts="K"
+              <Button size="legacy" colors={colors} variant="bare" aria-label="Previous decision" aria-keyshortcuts="K"
                 disabled={!!report || position.index === 0} onClick={queue.prev} style={quietBare(colors)}>‹</Button>
             </Tooltip>
             <Tooltip content="Next" shortcut="J">
-              <Button colors={colors} variant="bare" aria-label="Next decision" aria-keyshortcuts="J"
+              <Button size="legacy" colors={colors} variant="bare" aria-label="Next decision" aria-keyshortcuts="J"
                 disabled={!!report || position.index === position.total - 1} onClick={queue.next} style={quietBare(colors)}>›</Button>
             </Tooltip>
           </span>
@@ -510,7 +510,7 @@ export function LoadingShape({ onRetry }: { onRetry?: () => void }) {
       {onRetry && (
         <div style={{ ...type.caption, color: colors.textDim }}>
           Still loading?{' '}
-          <Button colors={colors} variant="bare" flashSuccess={false} onClick={onRetry} style={quietBare(colors)}>Retry</Button>
+          <Button size="legacy" colors={colors} variant="bare" flashSuccess={false} onClick={onRetry} style={quietBare(colors)}>Retry</Button>
         </div>
       )}
     </div>
@@ -523,12 +523,12 @@ function CouncilReport({ state }: { state: DecisionReviewState }) {
   return (
     <section aria-label="Council report" className="pa-enter" style={{ display: 'flex', flexDirection: 'column', gap: space.xl }}>
       <div>
-        <Button colors={colors} variant="bare" onClick={state.closeReport} style={quietBare(colors)}>← Back to decision</Button>
+        <Button size="legacy" colors={colors} variant="bare" onClick={state.closeReport} style={quietBare(colors)}>← Back to decision</Button>
       </div>
       {report.error ? (
         <div role="alert" style={{ display: 'flex', gap: space.md, alignItems: 'center', ...type.small, color: colors.danger }}>
           {report.error}
-          <Button colors={colors} variant="ghost" onClick={() => state.openReport(report.id)}>Retry</Button>
+          <Button size="legacy" colors={colors} variant="ghost" onClick={() => state.openReport(report.id)}>Retry</Button>
         </div>
       ) : !report.data ? (
         <SkeletonText lines={4} />
@@ -646,11 +646,11 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
             {staged.note ? ` Said with it: ${staged.note}` : ''}
           </span>
           {commit.rowAction && (
-            <Button colors={colors} variant="ghost" flashSuccess={false} onClick={() => state.choose(commit.rowAction!)} style={{ fontFamily: font.body }}>
+            <Button size="legacy" colors={colors} variant="ghost" flashSuccess={false} onClick={() => state.choose(commit.rowAction!)} style={{ fontFamily: font.body }}>
               {commit.rowAction.label}
             </Button>
           )}
-          <Button colors={colors} variant="bare" onClick={async () => { await state.discardStaged(d.id); }} style={quietBare(colors)}>
+          <Button size="legacy" colors={colors} variant="bare" onClick={async () => { await state.discardStaged(d.id); }} style={quietBare(colors)}>
             Discard
           </Button>
         </div>
@@ -675,16 +675,16 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.md }}>
             <SectionLabel>Evidence</SectionLabel>
             {target.kind === 'dispatch' && (
-              <Button colors={colors} variant="ghost" onClick={() => { state.setEvidenceGoal(true); openGoalDetail(target.projectId, target.goalId); }}>
+              <Button size="legacy" colors={colors} variant="ghost" onClick={() => { state.setEvidenceGoal(true); openGoalDetail(target.projectId, target.goalId); }}>
                 {target.label}
               </Button>
             )}
             {target.kind === 'council_report' && (
-              <Button colors={colors} variant="ghost" onClick={() => state.openReport(target.councilSessionId)}>{target.label}</Button>
+              <Button size="legacy" colors={colors} variant="ghost" onClick={() => state.openReport(target.councilSessionId)}>{target.label}</Button>
             )}
           </div>
           {state.evidenceGoal && goalDetail && (
-            <Button colors={colors} variant="bare" onClick={() => { closeGoalDetail(); state.setEvidenceGoal(false); }}>← Back to decision</Button>
+            <Button size="legacy" colors={colors} variant="bare" onClick={() => { closeGoalDetail(); state.setEvidenceGoal(false); }}>← Back to decision</Button>
           )}
           {target.kind === 'dispatch' && (
             <EvidenceDigest compact projectId={target.projectId} goalId={target.goalId} leadFacts={leadFacts} />

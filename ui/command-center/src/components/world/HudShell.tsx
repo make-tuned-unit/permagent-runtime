@@ -123,7 +123,7 @@ export function HudShell({
           {statusPill}
         </div>
         <Tooltip content="Close (ESC)">
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             type="button"
@@ -141,7 +141,7 @@ export function HudShell({
             const isDisabled = !!tab.disabled;
             const padLeft = idx === 0 ? 0 : HUD_GEOM.tabPadX;
             return (
-              <Button
+              <Button size="legacy"
                 key={tab.id}
                 colors={colors}
                 variant="bare"

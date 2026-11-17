@@ -486,8 +486,8 @@ export function BrainView() {
         display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: space.lg,
         background: colors.surface, zIndex: 11 }}>
         <p>The graph could not start. Your saved memories are still available in List.</p>
-        <Button colors={colors} size="medium" onClick={() => setViewMode('list')}>Open memory list</Button>
-        <Button colors={colors} size="medium" onClick={() => setSceneRevision(value => value + 1)}>Retry graph</Button>
+        <Button colors={colors} size="regular" onClick={() => setViewMode('list')}>Open memory list</Button>
+        <Button colors={colors} size="regular" onClick={() => setSceneRevision(value => value + 1)}>Retry graph</Button>
       </div>}
       {/* Empty state overlay */}
       {error && !data && (
@@ -605,7 +605,7 @@ export function BrainView() {
         }}>
           <span style={{ fontFamily: font.body, fontSize: textSize.caption1, color: colors.textDim, marginRight: space.xs }}>show</span>
           {TOP_FILTERS.map(f => (
-            <Button
+            <Button size="legacy"
               key={f.key}
               colors={colors}
               variant="bare"
@@ -625,7 +625,7 @@ export function BrainView() {
             display: 'inline-flex', alignItems: 'center', gap: space.xxs,
             borderLeft: `1px solid ${colors.border}`, paddingLeft: space.sm,
           }}>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               type="button"
@@ -677,7 +677,7 @@ export function BrainView() {
               } as CSSProperties}
             >▸</button>
             {topicsExpanded && TOPIC_SUB_FILTERS.map(f => (
-              <Button
+              <Button size="legacy"
                 key={f.key}
                 colors={colors}
                 variant="bare"
@@ -694,7 +694,7 @@ export function BrainView() {
           </span>
 
           <span style={{ borderLeft: `1px solid ${colors.border}`, paddingLeft: space.sm }}>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               type="button"
@@ -716,7 +716,7 @@ export function BrainView() {
           border: `1px solid ${colors.borderHi}`, borderRadius: shellRadius,
         }}>
           {(['graph', 'list'] as const).map(mode => (
-            <Button
+            <Button size="legacy"
               key={mode}
               colors={colors}
               variant="bare"
@@ -781,7 +781,7 @@ export function BrainView() {
         }}>
           {selected && (<>
             {/* Close */}
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               type="button"
@@ -932,7 +932,7 @@ export function BrainView() {
                       Memories
                     </div>
                     {linkedMemories.slice(0, 12).map(m => (
-                      <Button size="medium"
+                      <Button size="regular"
                         key={m.id}
                         colors={colors}
                         variant="bare"
@@ -957,7 +957,7 @@ export function BrainView() {
 
                 {selected.kind === 'project' && projectMatch && (
                   <Tooltip content={`Open ${projectMatch.name} in Projects`}>
-                    <Button size="medium"
+                    <Button size="regular"
                       colors={colors}
                       variant="ghostOn"
                       type="button"
@@ -1092,7 +1092,7 @@ export function BrainView() {
                           }
                           return (
                             <Tooltip key={id} content={`View ${ent.name}`}>
-                              <Button size="medium"
+                              <Button size="regular"
                                 colors={colors}
                                 variant="ghostOn"
                                 type="button"

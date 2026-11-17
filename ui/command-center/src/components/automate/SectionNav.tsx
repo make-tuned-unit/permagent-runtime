@@ -178,7 +178,7 @@ export function SectionNav({ items, scrollRoot }: { items: SectionNavItem[]; scr
             onClick={() => jump(item.id)}
             flashSuccess={false}
             minPendingMs={0}
-            size="medium"
+            size="regular"
             style={{
               '--pa-btn-bg': on ? colors.cyanSoft : 'transparent',
               '--pa-btn-fg': on ? colors.text : colors.textMuted,

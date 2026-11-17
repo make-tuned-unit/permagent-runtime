@@ -173,7 +173,7 @@ export function MakerWorkshopPlace(props: PlaceHostProps) {
                   <li key={a.id} style={styles.row} data-record={a.id}>
                     <span style={styles.para}>{a.title}</span>
                     <span style={styles.optionMeta}>{a.activityKind.replace(/_/g, ' ')} · {ageLabel(a.ts, now)}</span>
-                    {a.link && <span><Button colors={colors} variant="bare" flashSuccess={false} onClick={() => { openLink(a.link!); }}>Open</Button></span>}
+                    {a.link && <span><Button size="legacy" colors={colors} variant="bare" flashSuccess={false} onClick={() => { openLink(a.link!); }}>Open</Button></span>}
                   </li>
                 ))}
               </ul>
@@ -193,7 +193,7 @@ export function MakerWorkshopPlace(props: PlaceHostProps) {
                       <li key={g.id} style={styles.row} data-record={g.id} data-stage={stage}>
                         <span style={styles.para}>{g.title}</span>
                         <span style={styles.optionMeta}><span style={styles.badge(stageTone(stage))}>{STAGE_LABEL[stage]}</span> · {ageLabel(g.updatedAt, now)}</span>
-                        <span><Button colors={colors} variant="bare" flashSuccess={false} onClick={() => { openLink(g.link); }}>Open the result and its evidence</Button></span>
+                        <span><Button size="legacy" colors={colors} variant="bare" flashSuccess={false} onClick={() => { openLink(g.link); }}>Open the result and its evidence</Button></span>
                       </li>
                     );
                   })}
@@ -208,7 +208,7 @@ export function MakerWorkshopPlace(props: PlaceHostProps) {
                   <li key={d.id} style={styles.row} data-record={d.id}>
                     <span style={styles.para}>{d.headline}</span>
                     <span style={styles.optionMeta}>{d.goalTitle ?? d.decisionKind.replace(/_/g, ' ')} · {ageLabel(d.createdAt, now)}</span>
-                    <span><Button colors={colors} variant="bare" flashSuccess={false} onClick={() => { openLink(d.link); }}>Review in Decision Inbox</Button></span>
+                    <span><Button size="legacy" colors={colors} variant="bare" flashSuccess={false} onClick={() => { openLink(d.link); }}>Review in Decision Inbox</Button></span>
                   </li>
                 ))}
               </ul>

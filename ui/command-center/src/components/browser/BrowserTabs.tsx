@@ -81,14 +81,14 @@ export function BrowserTabs({
                 borderRight: `1px solid ${colors.border}`,
               } as CSSProperties}
             >
-              <Button colors={colors} variant="bare" aria-label={`Switch to tab: ${tab.label || 'New Tab'}`} onClick={() => onSelectTab(tab.id)} style={{ ...chromeBareVars(colors, { pad: "0", radiusPx: 0 }), gap: CHROME_GEOM.bookmarksGap, minWidth: 0 }}>
+              <Button size="legacy" colors={colors} variant="bare" aria-label={`Switch to tab: ${tab.label || 'New Tab'}`} onClick={() => onSelectTab(tab.id)} style={{ ...chromeBareVars(colors, { pad: "0", radiusPx: 0 }), gap: CHROME_GEOM.bookmarksGap, minWidth: 0 }}>
               <FiGlobe size={11} className={tab.loading ? 'animate-spin' : ''} />
               <span className="truncate max-w-[120px]">
                 {tab.label || 'New Tab'}
               </span>
               </Button>
               {tabs.length > 1 && (
-                <Button
+                <Button size="legacy"
                   colors={colors}
                   variant="bare"
                   type="button"
@@ -113,7 +113,7 @@ export function BrowserTabs({
       <CycleTabsButton pane="browser" onCycle={onCycleTab} />
       {onPopOut && (
         <Tooltip content="Pop out active browser">
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onClick={onPopOut}
@@ -125,7 +125,7 @@ export function BrowserTabs({
         </Tooltip>
       )}
       <Tooltip content="New tab (Cmd+T)">
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           onClick={onNewTab}

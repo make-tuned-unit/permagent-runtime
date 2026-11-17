@@ -68,7 +68,7 @@ export function EvidenceSlot<T>({ slot, section, loading, now, styles, colors, r
               ? <><p style={styles.note}><span style={styles.badge('warn')}>Stale</span> Last good data from {ageLabel(section.lastGood.fetchedAt, now)}:</p>{renderItems(items, true)}</>
               : <p style={styles.note}><span style={styles.badge('warn')}>Stale</span> Last known answer ({ageLabel(section.lastGood.fetchedAt, now)}): nothing. That may have changed.</p>
             : <p style={styles.note}>No earlier data to show. This is unknown, not empty.</p>}
-          {onRetry && <div style={styles.actions}><Button colors={colors} flashSuccess={false} onClick={onRetry}>Try again</Button></div>}
+          {onRetry && <div style={styles.actions}><Button size="legacy" colors={colors} flashSuccess={false} onClick={onRetry}>Try again</Button></div>}
         </>;
         break;
       case 'unsupported':
@@ -77,7 +77,7 @@ export function EvidenceSlot<T>({ slot, section, loading, now, styles, colors, r
       case 'setup_required':
         body = <>
           <p style={styles.note}>{section.reason}</p>
-          {onSetup && <div style={styles.actions}><Button colors={colors} flashSuccess={false} onClick={onSetup}>{section.action}</Button></div>}
+          {onSetup && <div style={styles.actions}><Button size="legacy" colors={colors} flashSuccess={false} onClick={onSetup}>{section.action}</Button></div>}
         </>;
         break;
     }

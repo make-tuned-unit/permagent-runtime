@@ -278,7 +278,7 @@ export function MessageList() {
             <span className="text-pa-caption" style={{ color: colors.danger, fontFamily: font.body }}>
               Couldn't load this conversation: {sessionLoadError}
             </span>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               className="shrink-0 hover:underline"
@@ -317,7 +317,7 @@ export function MessageList() {
                     {agentName}
                   </span>
                   <Tooltip content="Hear greeting">
-                    <Button
+                    <Button size="legacy"
                       colors={colors}
                       variant="bare"
                       onClick={() => void speak(persona?.voice_id, greeting)}
@@ -356,7 +356,7 @@ export function MessageList() {
 
       {showJump && (
         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10">
-          <Button size="medium"
+          <Button size="regular"
             colors={colors}
             onClick={jumpToBottom}
             style={{

@@ -81,7 +81,7 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
     <div ref={ref} style={{ position: 'relative' }}>
       {/* Chip button */}
       <Tooltip content={error ? "Couldn't load your projects" : undefined}>
-        <Button
+        <Button size="legacy"
           colors={colors}
           data-testid="project-chip"
           onClick={() => setOpen(!open)}
@@ -132,7 +132,7 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
               <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.body, lineHeight: 1.45 }}>
                 The projects service didn't respond. Check that the daemon is running.
               </div>
-              <Button colors={colors} type="button" onClick={() => retry()}>Retry</Button>
+              <Button size="legacy" colors={colors} type="button" onClick={() => retry()}>Retry</Button>
             </div>
           )}
 
@@ -141,7 +141,7 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
               <div style={{ fontSize: textSize.caption, color: colors.textMuted, fontFamily: font.body, lineHeight: 1.45 }}>
                 No active projects yet — add one in Projects.
               </div>
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 type="button"
                 onClick={() => { setOpen(false); navigateToTool('projects'); }}
@@ -359,7 +359,7 @@ label, disabled, tooltip, onClick }: {
         // R3: the state is stated as well as drawn — aria-disabled, not the
         // DOM attribute, so it keeps its tab stop and its tooltip.
         aria-disabled={disabled || undefined}
-        size="medium"
+        size="regular"
         style={{
           '--pa-btn-bg': disabled ? colors.border : colors.cyanSoft,
           '--pa-btn-fg': disabled ? colors.textDim : colors.accentText,

@@ -166,7 +166,7 @@ const BUDGET = {
     'components/wizard': 4,
     'components/world': 14,
   } as Record<string, number>,
-  unsizedButton: {
+  legacyButton: {
     'ChatApp.tsx': 3,
     'components/automate': 8,
     'components/brain': 6,
@@ -223,25 +223,22 @@ const BUDGET = {
   } as Record<string, number>,
 };
 
-/** `<Button …>` opening tags with no \`size\` prop (R1-D3): new code passes
- *  size="medium" (the default voice: 24px, 13px label); the legacy unsized
- *  box only shrinks as surfaces are passed. Multi-line tags are parsed. */
-function unsizedButtons(paths: string[]): Record<string, number> {
+/** `<Button …>` opening tags marked `size="legacy"` — the pre-C3 unsized box.
+ *
+ * PREMISE CHANGED 2026-11-17 (C3): this channel used to count Buttons with NO
+ * `size` prop, because an unsized Button WAS the legacy 28px / 11px box and
+ * new code was told to pass size="medium". C3 made regular (24px, 13px — the
+ * old "medium") the default when no size is given (validation report T8), so
+ * "unsized" stopped meaning "legacy". To change no pixel, the same commit
+ * marked every one of the 287 unsized Buttons `size="legacy"`; this counts
+ * that marker instead, with the same per-directory numbers. A new unsized
+ * Button is now simply regular and is not counted. Comments are skipped. */
+function legacyButtons(paths: string[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const f of paths) {
-    if (f.endsWith('common/Button.tsx') || f.endsWith('common/IconButton.tsx')) continue;
-    const s = readFileSync(f, 'utf8');
-    let n = 0;
-    for (const m of s.matchAll(/<Button\b/g)) {
-      let j = m.index! + 7, depth = 0;
-      for (; j < s.length; j++) {
-        const ch = s[j];
-        if (ch === '{') depth++;
-        else if (ch === '}') depth--;
-        else if (ch === '>' && depth === 0) break;
-      }
-      if (!/\bsize=/.test(s.slice(m.index!, j))) n++;
-    }
+    if (f.endsWith('common/Button.tsx')) continue;
+    const s = readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const n = (s.match(/<Button\s+size="legacy"/g) ?? []).length;
     if (n > 0) out[bucket(f)] = (out[bucket(f)] ?? 0) + n;
   }
   return out;
@@ -259,7 +256,7 @@ const LIVE = {
   btnPadLiteral: count(TSX, BTN_PAD_LITERAL, bucket),
   jsHover: count(TSX, JS_HOVER, bucket),
   rawInput: count(TSX.filter(f => !f.endsWith('common/Field.tsx')), RAW_INPUT, bucket),
-  unsizedButton: unsizedButtons(TSX),
+  legacyButton: legacyButtons(TSX),
   cssRadiusPx: count(CSS, CSS_RADIUS_PX, rel, stripCss),
   cssFontPx: count(CSS, CSS_FONT_PX, rel, stripCss),
   cssBackdrop: count(CSS, CSS_BACKDROP, rel, stripCss),

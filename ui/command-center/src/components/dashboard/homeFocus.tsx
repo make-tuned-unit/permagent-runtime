@@ -184,7 +184,7 @@ export function ExpandCardButton({ name, cellId, onExpand }: {
     <Tooltip content={`Expand ${name}`}>
       <IconButton
         colors={colors}
-        size="medium"
+        size="regular"
         type="button"
         flashSuccess={false}
         className="pa-home-expand"
@@ -235,7 +235,7 @@ export function FocusBar({ name, cellId, onCollapse }: {
         aria-controls={cellId}
         {...{ [FOCUS_COLLAPSE_ATTR]: '' }}
         onClick={onCollapse}
-        size="medium"
+        size="regular"
         style={{
           '--pa-btn-bg': colors.surface,
           '--pa-btn-fg': colors.textMuted,

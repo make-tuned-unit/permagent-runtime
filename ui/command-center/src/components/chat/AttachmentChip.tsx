@@ -20,7 +20,7 @@ export function AttachmentChip({ filename, onRemove }: AttachmentChipProps) {
       <FiFile size={12} className="shrink-0" style={{ color: colors.textMuted }} />
       <span className="truncate">{filename}</span>
       <Tooltip content="Remove attachment">
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           onClick={onRemove}

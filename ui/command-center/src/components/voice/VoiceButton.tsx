@@ -212,7 +212,7 @@ export function VoiceButton() {
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: space.xs }}>
       <Tooltip content={micTip}>
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           onClick={handleClick}
@@ -250,7 +250,7 @@ export function VoiceButton() {
           in), no spacebar needed. Click again to leave. */}
       {handsFree ? (
         <Tooltip content="Hands-free conversation is ON — click to stop listening">
-          <Button
+          <Button size="legacy"
             colors={colors}
             onClick={() => {
               void setHandsFree(false);
@@ -282,7 +282,7 @@ export function VoiceButton() {
         // hover fill would sit flush against the bars and read as a glitch.
         // Press give and focus still arrive from `.pa-btn`.
         <Tooltip content="Click to go hands-free — always listening, talk naturally">
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onClick={() => void setHandsFree(true)}

@@ -81,7 +81,7 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
           type="button"
           onClick={handleSave}
           disabled={!hasChanges || !name.trim() || saving}
-          size="medium"
+          size="regular"
           style={{
             '--pa-btn-bg': colors.cyanSoft,
             '--pa-btn-fg': colors.accentText,
@@ -104,7 +104,7 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
           variant="bare"
           type="button"
           onClick={onClose}
-          size="medium"
+          size="regular"
           style={{
             '--pa-btn-fg': colors.textMuted,
             '--pa-btn-fg-hover': colors.text,

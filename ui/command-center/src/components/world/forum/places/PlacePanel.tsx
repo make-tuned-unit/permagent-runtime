@@ -125,11 +125,11 @@ export function PlacePanel({
               <span>{stateLine.text}</span>
             </p>
           </div>
-          <Button colors={colors} variant="bare" flashSuccess={false} aria-label={`Close ${schema.name}`} onClick={onClose}>×</Button>
+          <Button size="legacy" colors={colors} variant="bare" flashSuccess={false} aria-label={`Close ${schema.name}`} onClick={onClose}>×</Button>
         </header>
         {headerExtra}
         <div style={styles.actions}>
-          <Button
+          <Button size="legacy"
             ref={primaryRef}
             colors={colors}
             variant="primary"
@@ -143,7 +143,7 @@ export function PlacePanel({
           >{primary.label}</Button>
           <div role="group" aria-label="More actions" style={styles.actions}>
             {secondary.map((a) => (
-              <Button
+              <Button size="legacy"
                 key={a.id}
                 ref={a.ref}
                 colors={colors}

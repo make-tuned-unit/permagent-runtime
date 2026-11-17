@@ -804,7 +804,7 @@ function NativeTerminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChang
             <span style={{ color: colors.textMuted }}>
               Prompt not delivered — the agent didn&apos;t take the terminal in time.
             </span>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               type="button"
@@ -824,7 +824,7 @@ function NativeTerminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChang
             </Button>
           </div>
           <div className="mt-2 flex items-center" style={{ gap: space.md }}>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="primary"
               type="button"
@@ -839,7 +839,7 @@ function NativeTerminal({ sessionId, onSessionSpawned, onTitleChange, onCwdChang
             >
               <FiSend size={11} /> Send now
             </Button>
-            <Button
+            <Button size="legacy"
               colors={colors}
               type="button"
               onClick={copyPending}

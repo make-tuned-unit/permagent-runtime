@@ -347,7 +347,7 @@ export function ChatDock() {
           <SpeakToggle />
           {isTauri() && <DetachButton />}
           <Tooltip content="Close chat">
-            <Button
+            <Button size="legacy"
               colors={colors}
               onClick={closeChat}
               aria-label="Close chat"
@@ -529,7 +529,7 @@ function DetachButton() {
   const { colors, theme } = useTheme();
   return (
     <Tooltip content="Open chat in its own window">
-      <Button
+      <Button size="legacy"
         colors={colors}
         onClick={async () => {
           if (!isTauri()) return true;
@@ -557,7 +557,7 @@ function SpeakToggle() {
   const label = speaking ? 'Mute — replies go back to text only' : 'Speak replies aloud';
   return (
     <Tooltip content={label}>
-      <Button
+      <Button size="legacy"
         colors={colors}
         onClick={() => setSpeakReplies(!speaking)}
         aria-label={label}

@@ -192,7 +192,7 @@ export function InspectionPanel({ onClose }: Props) {
           // The label flips Pause↔Resume; that IS the confirmation, so a tick
           // on top of it would be saying the same thing twice.
           flashSuccess={false}
-          size="medium"
+          size="regular"
           style={{
             '--pa-btn-bg': paused ? alpha(colors.warning, 0.122) : colors.cyanSoft,
             '--pa-btn-fg': paused ? colors.warning : colors.accentText,
@@ -207,7 +207,7 @@ export function InspectionPanel({ onClose }: Props) {
         <Button
           colors={colors}
           onClick={openBrain}
-          size="medium"
+          size="regular"
           style={{
             '--pa-btn-bg': colors.surfaceHi,
             '--pa-btn-fg': colors.textMuted,
@@ -222,7 +222,7 @@ export function InspectionPanel({ onClose }: Props) {
             framed look beside Pause / Open Brain. */}
         <IconButton
           colors={colors}
-          size="medium"
+          size="regular"
           onClick={onClose}
           label="Close"
           style={{

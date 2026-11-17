@@ -168,12 +168,12 @@ export function CardDetailModal({
   const footer = card && !loading ? (
     editing ? (
       <>
-        <Button colors={colors} size="medium" onClick={() => { setSaveError(null); setEditing(false); }} disabled={saving} style={ghostVars(colors)}>
+        <Button colors={colors} size="regular" onClick={() => { setSaveError(null); setEditing(false); }} disabled={saving} style={ghostVars(colors)}>
           Discard
         </Button>
         <Button
           colors={colors}
-          size="medium"
+          size="regular"
           onClick={save}
           disabled={saving}
           style={{
@@ -190,7 +190,7 @@ export function CardDetailModal({
         </Button>
       </>
     ) : (
-      <Button colors={colors} size="medium" onClick={startEdit} style={ghostVars(colors)}>Edit card</Button>
+      <Button colors={colors} size="regular" onClick={startEdit} style={ghostVars(colors)}>Edit card</Button>
     )
   ) : null;
 
@@ -337,7 +337,7 @@ function ghostVars(colors: ReturnType<typeof useTheme>['colors']): CSSProperties
     '--pa-btn-border': colors.border,
     '--pa-btn-border-hover': colors.borderHi,
     '--pa-btn-bg-hover': 'transparent',
-    // Colours only: the box is the callers' size="medium" (C4).
+    // Colours only: the box is the callers' size="regular" (C4).
     fontFamily: font.body,
   } as CSSProperties;
 }

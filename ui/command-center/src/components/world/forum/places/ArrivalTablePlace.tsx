@@ -130,7 +130,7 @@ export function ArrivalTablePlace(props: PlaceHostProps) {
                   {r.sessions.length > 0
                     ? <div style={styles.actions} role="group" aria-label="Continue with">
                         {r.sessions.map((sess) => (
-                          <Button key={sess.id} colors={colors} flashSuccess={false} data-record={sess.id} onClick={() => { openLink(sess.link); }}>Continue with “{sess.name}”</Button>
+                          <Button size="legacy" key={sess.id} colors={colors} flashSuccess={false} data-record={sess.id} onClick={() => { openLink(sess.link); }}>Continue with “{sess.name}”</Button>
                         ))}
                         {r.sessionsTruncated && <span style={styles.note}>More conversations exist in History.</span>}
                       </div>
@@ -167,7 +167,7 @@ export function ArrivalTablePlace(props: PlaceHostProps) {
                     <li key={g.id} style={styles.row} data-record={g.id} data-phase={g.phase}>
                       <span style={styles.para}>{g.title}</span>
                       <span style={styles.optionMeta}>{goalPhaseLabel(g.phase, g.state)}{g.assignedTo ? ` · owned by ${g.assignedTo}` : ''} · updated {ageLabel(g.updatedAt, now)}</span>
-                      <span><Button colors={colors} variant="bare" flashSuccess={false} onClick={() => { openLink(g.link); }}>Open goal</Button></span>
+                      <span><Button size="legacy" colors={colors} variant="bare" flashSuccess={false} onClick={() => { openLink(g.link); }}>Open goal</Button></span>
                     </li>
                   ))}
                 </ul>
@@ -182,7 +182,7 @@ export function ArrivalTablePlace(props: PlaceHostProps) {
                   <li key={d.id} style={styles.row} data-record={d.id}>
                     <span style={styles.para}>{d.headline}</span>
                     <span style={styles.optionMeta}>{d.tier >= 2 ? 'Needs you' : 'Policy may answer'}{d.goalTitle ? ` · ${d.goalTitle}` : ''} · {ageLabel(d.createdAt, now)}</span>
-                    <span><Button colors={colors} variant="bare" flashSuccess={false} onClick={() => { openLink(d.link); }}>Review in Decision Inbox</Button></span>
+                    <span><Button size="legacy" colors={colors} variant="bare" flashSuccess={false} onClick={() => { openLink(d.link); }}>Review in Decision Inbox</Button></span>
                   </li>
                 ))}
               </ul>

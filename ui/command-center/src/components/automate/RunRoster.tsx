@@ -168,7 +168,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
       {status === 'error' && (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
           <span style={{ fontSize: textSize.caption, color: colors.danger, fontFamily: font.body }}>Couldn't load activity.</span>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onClick={load}

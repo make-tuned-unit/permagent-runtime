@@ -197,7 +197,7 @@ export function BookmarksBar({
         {/* C7: shows the ring; a tab stop only while the star is disabled
             (keeps the tip reachable), never a second stop before it (R2). */}
         <span tabIndex={canStar ? -1 : 0} style={{ display: 'inline-flex' }}>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onClick={handleStar}
@@ -248,11 +248,11 @@ export function BookmarksBar({
                   gap: CHROME_GEOM.chipPadY * 2,
                 } as CSSProperties}
               >
-                <Button colors={colors} variant="bare" aria-label={`Open bookmark: ${b.title || b.url}`} onClick={() => onNavigate(b.url)} style={{ ...chromeBareVars(colors, { pad: '0', radiusPx: 0 }), minWidth: 0 }}>
+                <Button size="legacy" colors={colors} variant="bare" aria-label={`Open bookmark: ${b.title || b.url}`} onClick={() => onNavigate(b.url)} style={{ ...chromeBareVars(colors, { pad: '0', radiusPx: 0 }), minWidth: 0 }}>
                 <span className="truncate max-w-[140px]">{b.title || b.url}</span>
                 </Button>
                 <Tooltip content="Remove bookmark">
-                  <Button
+                  <Button size="legacy"
                     colors={colors}
                     variant="bare"
                     type="button"
@@ -279,7 +279,7 @@ export function BookmarksBar({
       {/* Saved tab sets */}
       <div className="relative shrink-0" ref={menuRef}>
         <Tooltip content="Saved tab sets">
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onClick={() => {
@@ -348,7 +348,7 @@ export function BookmarksBar({
                 }}
               />
               <style>{`.bookmarks-set-name::placeholder { color: ${colors.textMuted}; opacity: 0.6; }`}</style>
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 variant="bare"
                 onClick={handleSaveTabs}
@@ -398,7 +398,7 @@ export function BookmarksBar({
                       textAlign: 'left',
                     } as CSSProperties}
                   >
-                    <Button colors={colors} variant="bare" aria-label={`Restore tab set: ${set.name} (${set.tabs.length} tab${set.tabs.length !== 1 ? 's' : ''})`} onClick={() => handleRestore(set)} style={{ ...chromeBareVars(colors, { pad: '0', radiusPx: 0 }), gap: CHROME_GEOM.bookmarksGap, flex: 1, minWidth: 0 }}>
+                    <Button size="legacy" colors={colors} variant="bare" aria-label={`Restore tab set: ${set.name} (${set.tabs.length} tab${set.tabs.length !== 1 ? 's' : ''})`} onClick={() => handleRestore(set)} style={{ ...chromeBareVars(colors, { pad: '0', radiusPx: 0 }), gap: CHROME_GEOM.bookmarksGap, flex: 1, minWidth: 0 }}>
                     <FiCornerUpLeft size={10} style={{ color: colors.accentText }} />
                     <span className="flex-1 truncate">{set.name}</span>
                     <span className="shrink-0" style={{ opacity: 0.7 }}>
@@ -406,7 +406,7 @@ export function BookmarksBar({
                     </span>
                     </Button>
                     <Tooltip content={armedDelete === set.name ? 'Click again to delete' : 'Delete set'}>
-                      <Button
+                      <Button size="legacy"
                         colors={colors}
                         variant="bare"
                         type="button"

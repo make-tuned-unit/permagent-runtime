@@ -249,7 +249,7 @@ export function PeopleDirectory() {
           style={{ flex: 1, maxWidth: 320 }}
         />
         <span style={{ flex: 1 }} />
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           onClick={() => {
@@ -276,7 +276,7 @@ export function PeopleDirectory() {
             }}
             placeholder="Full name"
           />
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onClick={addPerson}

@@ -481,7 +481,7 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
   const preview = [...active].sort((a, b) => severityRank(a) - severityRank(b)).slice(0, 2);
   return (
     <>
-      <Panel title="Security" action={<Button colors={colors} variant="bare" onClick={() => setExpanded(true)}>Review security</Button>}>
+      <Panel title="Security" action={<Button size="legacy" colors={colors} variant="bare" onClick={() => setExpanded(true)}>Review security</Button>}>
         <div style={{ fontSize: textSize.caption, color: urgent ? colors.danger : colors.textMuted }}>
           {counts.active} active findings{urgent > 0 ? ` · ${urgent} high or critical` : ''}
         </div>

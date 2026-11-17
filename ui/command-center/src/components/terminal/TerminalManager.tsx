@@ -641,11 +641,11 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
                   gap: CHROME_GEOM.tabGap,
                 } as CSSProperties}
               >
-                <Button colors={colors} variant="bare" aria-label={`Switch to terminal tab: ${tab.label}`} onClick={() => setActiveTabId(tab.id)} style={{ ...chromeBareVars(colors, { pad: '0', radiusPx: 0 }), gap: CHROME_GEOM.tabGap, minWidth: 0 }}>
+                <Button size="legacy" colors={colors} variant="bare" aria-label={`Switch to terminal tab: ${tab.label}`} onClick={() => setActiveTabId(tab.id)} style={{ ...chromeBareVars(colors, { pad: '0', radiusPx: 0 }), gap: CHROME_GEOM.tabGap, minWidth: 0 }}>
                 <FiTerminal size={11} />
                 <span className="truncate max-w-[140px]">{tab.label}</span>
                 </Button>
-                <Button
+                <Button size="legacy"
                   colors={colors}
                   variant="bare"
                   type="button"
@@ -694,7 +694,7 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
         )}
         {!detached && (
           <Tooltip content="Pop out active terminal">
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               onClick={popOutActive}
@@ -706,7 +706,7 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
           </Tooltip>
         )}
         <Tooltip content="New terminal (Cmd+T)">
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onClick={handleNewTab}

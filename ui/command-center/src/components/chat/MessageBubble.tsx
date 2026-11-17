@@ -149,7 +149,7 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
 
           {canCopy && (
             <Tooltip content="Copy message">
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 variant="bare"
                 type="button"

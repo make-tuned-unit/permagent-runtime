@@ -49,7 +49,7 @@ export function DiscussNotice() {
       }}
     >
       <span style={{ flex: 1, minWidth: 0 }}>{notice.text}</span>
-      <Button
+      <Button size="legacy"
         colors={colors}
         variant="bare"
         type="button"

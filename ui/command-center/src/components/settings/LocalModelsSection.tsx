@@ -123,7 +123,7 @@ export function LocalModelsSection() {
                 trailing={
                   <div style={{ display: 'flex', gap: space.md }}>
                     {m.status.state === 'NotDownloaded' && (
-                      <Button
+                      <Button size="legacy"
                         colors={colors}
                         disabled={busyId === m.id}
                         onClick={() => download(m)}
@@ -140,7 +140,7 @@ export function LocalModelsSection() {
                       </Button>
                     )}
                     {m.status.state === 'Downloaded' && (
-                      <Button
+                      <Button size="legacy"
                         colors={colors}
                         onClick={() => setConfirmDeleteId(m.id)}
                         style={{
@@ -156,7 +156,7 @@ export function LocalModelsSection() {
                       </Button>
                     )}
                     {m.status.state === 'Downloading' && (
-                      <Button
+                      <Button size="legacy"
                         colors={colors}
                         onClick={async () => { await api.cancelLocalModelDownload(m.id); await refresh(); return true; }}
                         style={{

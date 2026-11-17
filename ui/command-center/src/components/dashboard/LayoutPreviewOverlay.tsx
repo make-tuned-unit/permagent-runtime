@@ -43,7 +43,7 @@ export function LayoutPreviewOverlay({ current, proposed, reason, comingSoon = [
       width="min(760px, 94vw)"
       footer={
         <div style={{ display: 'flex', gap: space.md, justifyContent: 'flex-end', width: '100%' }}>
-          <Button size="medium"
+          <Button size="regular"
             colors={colors}
             type="button"
             onClick={onKeepCurrent}
@@ -58,7 +58,7 @@ export function LayoutPreviewOverlay({ current, proposed, reason, comingSoon = [
             Keep current
           </Button>
           {onTryAnother && (
-            <Button size="medium"
+            <Button size="regular"
               colors={colors}
               type="button"
               onClick={onTryAnother}
@@ -73,7 +73,7 @@ export function LayoutPreviewOverlay({ current, proposed, reason, comingSoon = [
               Try another
             </Button>
           )}
-          <Button size="medium"
+          <Button size="regular"
             colors={colors}
             type="button"
             disabled={applying}

@@ -195,7 +195,7 @@ export function SearchToolsSection() {
                 className="flex-1 basis-40 min-w-0"
                 style={{ fontFamily: font.mono }}
               />
-              <Button size="medium"
+              <Button size="regular"
                 colors={colors}
                 variant="ghostOn"
                 onClick={() => saveKey(p)}
@@ -208,7 +208,7 @@ export function SearchToolsSection() {
                 {r.busy ? 'Saving…' : 'Save'}
               </Button>
               <Tooltip content={r.configured ? 'Start the provider and list its tools' : 'Add a key first'}>
-              <Button size="medium"
+              <Button size="regular"
                 colors={colors}
                 onClick={() => testProvider(p)}
                 disabled={r.probing || !r.configured}
@@ -221,7 +221,7 @@ export function SearchToolsSection() {
               </Button>
               </Tooltip>
               <Tooltip content={`Open ${p.keyPageLabel} in the browser`}>
-              <Button size="medium"
+              <Button size="regular"
                 colors={colors}
                 onClick={() => openInBrowser(p.keyPageUrl)}
                 style={{

@@ -19,11 +19,11 @@ export function ForumCapabilities({ onDevelop, onSkills, onManageAgent }: {
     <div className="eyebrow">CAPABILITIES</div>
     {!data?<p>Connecting to your agent registry and skills.</p>:<>
       {data.unavailable.length>0&&<p role="status">Could not load {data.unavailable.join(', ')}. Connect to your daemon to see current capabilities.</p>}
-      {data.agents&&<><p>{data.agents.length} registered workers</p>{data.agents.map(agent=><div className="forum-job" key={agent.id}><b>{agent.name}</b><span>{agent.role}</span>{onManageAgent&&<Button colors={colors} flashSuccess={false} onClick={()=>onManageAgent(agent.id)}>Manage {agent.name}</Button>}</div>)}</>}
+      {data.agents&&<><p>{data.agents.length} registered workers</p>{data.agents.map(agent=><div className="forum-job" key={agent.id}><b>{agent.name}</b><span>{agent.role}</span>{onManageAgent&&<Button size="legacy" colors={colors} flashSuccess={false} onClick={()=>onManageAgent(agent.id)}>Manage {agent.name}</Button>}</div>)}</>}
       {data.skills&&<><p>{data.skills.length} saved skills</p>{data.skills.slice(0,6).map(skill=><div className="forum-job" key={skill.id}><b>{skill.name}</b><span>{skill.status||'Saved'}</span></div>)}</>}
       {data.proposals&&<p>{data.proposals.length} skill proposals from observed work</p>}
     </>}
-    <Button colors={colors} flashSuccess={false} onClick={onDevelop}>Develop a capability</Button>
-    {onSkills&&<Button colors={colors} flashSuccess={false} onClick={onSkills}>Open Skills</Button>}
+    <Button size="legacy" colors={colors} flashSuccess={false} onClick={onDevelop}>Develop a capability</Button>
+    {onSkills&&<Button size="legacy" colors={colors} flashSuccess={false} onClick={onSkills}>Open Skills</Button>}
   </section>;
 }

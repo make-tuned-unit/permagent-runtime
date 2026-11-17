@@ -240,7 +240,7 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
         colors={colors}
         onClick={onClick}
         disabled={disabled}
-        size="medium"
+        size="regular"
         style={{
           '--pa-btn-bg': active ? colors.fillSubtle : 'transparent',
           '--pa-btn-fg': disabled ? colors.textDim : colors.text,
@@ -285,7 +285,7 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
             <Button
               colors={colors}
               onClick={dismiss}
-              size="medium"
+              size="regular"
               style={{
                 '--pa-btn-fg': colors.textMutedOnGlass,
                 '--pa-btn-fg-hover': colors.text,

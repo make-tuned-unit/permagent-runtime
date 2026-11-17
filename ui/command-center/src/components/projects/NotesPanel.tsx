@@ -271,7 +271,7 @@ export function NotesPanel({ project }: { project: Project }) {
       {status === 'error' && (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
           <span style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't load notes.</span>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"
@@ -386,7 +386,7 @@ export function NotesPanel({ project }: { project: Project }) {
                     {note.memory_key && (
                       <div style={{ marginTop: space.xs }}>
                         <Tooltip content="View this note in your Brain">
-                          <Button
+                          <Button size="legacy"
                             colors={colors}
                             variant="bare"
                             // `contents` dissolves Button's `.pa-btn__label`

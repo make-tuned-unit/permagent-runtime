@@ -133,7 +133,7 @@ export function PolybotKeys({
               </span>
               <Button
                 colors={colors}
-                size="medium"
+                size="regular"
                 type="button"
                 onClick={() => setEditing(open ? null : f.key)}
                 style={{ flexShrink: 0 }}
@@ -143,7 +143,7 @@ export function PolybotKeys({
               {saved && !open && (
                 <Button
                   colors={colors}
-                  size="medium"
+                  size="regular"
                   type="button"
                   onClick={() => remove(f.key)}
                   style={{ flexShrink: 0 }}
@@ -159,7 +159,7 @@ export function PolybotKeys({
                     inline). R3: the medium box, 24 as Save beside it (it
                     was the 22px small field); the 11px kept. */}
                 <TextField
-                  size="medium"
+                  size="regular"
                   type="password"
                   autoComplete="off"
                   spellCheck={false}
@@ -177,7 +177,7 @@ export function PolybotKeys({
                   <span tabIndex={!r.input.trim() ? 0 : -1} style={{ display: 'inline-flex' }}>
                     <Button
                       colors={colors}
-                      size="medium"
+                      size="regular"
                       variant="ghostOn"
                       type="button"
                       disabled={!r.input.trim()}

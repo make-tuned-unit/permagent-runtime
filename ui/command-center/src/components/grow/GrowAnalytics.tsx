@@ -413,7 +413,7 @@ export function GrowAnalytics({
 
       {/* Third-party connection, deliberately understated. */}
       {!providersOpen ? (
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           onClick={() => setShowProviders(true)}

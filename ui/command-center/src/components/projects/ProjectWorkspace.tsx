@@ -77,7 +77,7 @@ export function ProjectWorkspace({ project, projects, onSwitchProject, onBack, o
         padding: `${space.lg}px ${space.huge}px`, borderBottom: `1px solid ${colors.border}`, flexShrink: 0,
         display: 'flex', alignItems: 'center', gap: space.xl,
       }}>
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           variant="bare"
           onClick={onBack}
@@ -128,7 +128,7 @@ function ProjectSwitcher({ project, projects, onSwitch }: {
 
   return (
     <div style={{ position: 'relative' }}>
-      <Button
+      <Button size="legacy"
         ref={triggerRef}
         colors={colors}
         variant="bare"

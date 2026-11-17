@@ -19,7 +19,7 @@ const MAX_FILE_SIZE = 50 * 1024 * 1024;
 
 /** The composer's controls are square and share the text field's height, so the
  *  row reads as one control rather than three sizes stacked beside a field. */
-const COMPOSER_CONTROL = control.xl.height;
+const COMPOSER_CONTROL = control.extraLarge.height;
 /** The composer's square controls: the xl control height (36), the control
  *  corner — an IconButton box sized to the field beside it. */
 const composerBox = {
@@ -270,7 +270,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
           <summary style={{ cursor: 'pointer' }}>Tailscale setup request is ready. Your current draft is unchanged.</summary>
           <p style={{ margin: `${space.sm}px 0 0`, whiteSpace: 'pre-wrap' }}>{pendingSetup.text}</p>
           <p style={{ margin: `${space.sm}px 0 0` }}>Send or clear your current draft to edit this request in the composer.</p>
-          <Button colors={colors} variant="bare" type="button" disabled={disabled} onClick={() => { if (discardChatSetupIntent(pendingSetup.id)) setPendingSetup(peekChatSetupIntentRecord()); }}>Dismiss setup request</Button>
+          <Button size="legacy" colors={colors} variant="bare" type="button" disabled={disabled} onClick={() => { if (discardChatSetupIntent(pendingSetup.id)) setPendingSetup(peekChatSetupIntentRecord()); }}>Dismiss setup request</Button>
         </details>
       )}
       {pendingFiles.length > 0 && (
@@ -292,7 +292,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       {needsModelNotice && modelReadiness === 'needs-model' && (
         <div role="alert" style={{ marginBottom: space.md, color: colors.warning, fontFamily: font.body, fontSize: textSize.caption }}>
           No model is configured, so this draft has not been sent. Set up a model, then send it.
-          <Button colors={colors} variant="bare" type="button" onClick={openChatModelSetup}>Open model setup</Button>
+          <Button size="legacy" colors={colors} variant="bare" type="button" onClick={openChatModelSetup}>Open model setup</Button>
         </div>
       )}
       <div className="flex items-end" style={{ gap: space.md }}>
@@ -448,7 +448,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
                 // The xl control box (36), square: the prominent send keeps
                 // the primary variant (its hover/press brightness), so it is a
                 // sized Button rather than an IconButton (which is bare).
-                size="xl"
+                size="extraLarge"
                 // Flat accent, not the brand ribbon: the gradient belongs to
                 // the mark, and on a control it read as a sticker pasted onto
                 // the composer — with hover and press set to the SAME gradient

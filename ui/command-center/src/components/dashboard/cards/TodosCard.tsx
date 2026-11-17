@@ -64,7 +64,7 @@ export const TodosCard = memo(function TodosCard({ todos }: Props) {
             colors={colors}
             type="button"
             onClick={refresh}
-            size="medium"
+            size="regular"
             style={{
               '--pa-btn-bg': 'transparent',
               '--pa-btn-fg': colors.textMuted,
@@ -217,7 +217,7 @@ function TodoRow({
             />
           ) : (
             <Tooltip content="Change the due date">
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 variant="bare"
                 type="button"

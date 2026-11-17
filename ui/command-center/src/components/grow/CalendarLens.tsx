@@ -96,7 +96,7 @@ export function CalendarSection({
         <Button
           colors={colors}
           onClick={() => send(draftPostPrompt(active.name))}
-          size="medium"
+          size="regular"
           style={{ fontFamily: font.body }}
         >+ Draft a post with {agentName}</Button>
       </div>
@@ -366,13 +366,13 @@ function CalendarPostRow({
         <div style={{ flex: 1 }} />
         {!editing ? (
           <>
-            <Button colors={colors} type="button" size="medium" style={btn} disabled={busy} onClick={() => setEditing(true)}>Edit</Button>
-            <Button colors={colors} type="button" size="medium" style={btn} disabled={busy} onClick={() => remove()}>Delete</Button>
+            <Button colors={colors} type="button" size="regular" style={btn} disabled={busy} onClick={() => setEditing(true)}>Edit</Button>
+            <Button colors={colors} type="button" size="regular" style={btn} disabled={busy} onClick={() => remove()}>Delete</Button>
           </>
         ) : (
           <>
-            <Button colors={colors} type="button" size="medium" style={btn} disabled={busy} onClick={() => saveEdit()}>Save</Button>
-            <Button colors={colors} type="button" size="medium" style={btn} disabled={busy} onClick={() => setEditing(false)}>Cancel</Button>
+            <Button colors={colors} type="button" size="regular" style={btn} disabled={busy} onClick={() => saveEdit()}>Save</Button>
+            <Button colors={colors} type="button" size="regular" style={btn} disabled={busy} onClick={() => setEditing(false)}>Cancel</Button>
           </>
         )}
       </div>
@@ -492,7 +492,7 @@ function CalendarPostRow({
           <Button
             colors={colors}
             type="button"
-            size="medium"
+            size="regular"
             style={btn}
             disabled={busy}
             onClick={() => retryPublish()}
@@ -505,7 +505,7 @@ function CalendarPostRow({
           {/* C6: the 11px text these compact controls had. R3: the medium
               box (24, as Approve on this row — they were 22px small fields). */}
           <TextField
-            size="medium"
+            size="regular"
             type="datetime-local"
             aria-label="Reschedule post"
             value={when}
@@ -522,7 +522,7 @@ function CalendarPostRow({
         <label style={{ fontSize: textSize.micro, color: colors.textDim, display: 'flex', alignItems: 'center', gap: space.sm }}>
           Status
           <Select
-            size="medium"
+            size="regular"
             aria-label="Post status"
             value={status}
             disabled={busy}
@@ -540,7 +540,7 @@ function CalendarPostRow({
             type="button"
             disabled={busy}
             onClick={() => approve()}
-            size="medium"
+            size="regular"
             style={{
               ...btn,
               '--pa-btn-fg': colors.accentText,
@@ -575,7 +575,7 @@ function CalendarPostRow({
             <Button
               colors={colors}
               type="button"
-              size="medium"
+              size="regular"
               style={btn}
               disabled={busy}
               onClick={() => retryMedia()}

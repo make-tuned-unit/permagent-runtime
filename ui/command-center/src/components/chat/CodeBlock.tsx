@@ -68,7 +68,7 @@ export function CodeBlock({ language, code }: { language: string; code: string }
         style={{ backgroundColor: colors.surface, borderBottom: `1px solid ${colors.border}` }}
       >
         <span className="text-pa-caption1" style={{ fontFamily: font.mono, color: colors.textMuted }}>{language}</span>
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           onClick={handleCopy}

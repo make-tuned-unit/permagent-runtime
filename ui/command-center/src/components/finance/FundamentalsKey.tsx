@@ -83,7 +83,7 @@ export function FundamentalsKey({
         </span>
         <Button
           colors={colors}
-          size="medium"
+          size="regular"
           type="button"
           onClick={() => setEditing((v) => !v)}
           style={{ flexShrink: 0 }}
@@ -91,7 +91,7 @@ export function FundamentalsKey({
           {editing ? 'Cancel' : saved ? 'Replace' : 'Add key'}
         </Button>
         {saved && !editing && (
-          <Button colors={colors} size="medium" type="button" onClick={() => remove()} style={{ flexShrink: 0 }}>
+          <Button colors={colors} size="regular" type="button" onClick={() => remove()} style={{ flexShrink: 0 }}>
             Remove
           </Button>
         )}
@@ -103,7 +103,7 @@ export function FundamentalsKey({
               box, 24 as Save beside it (it was the 22px small field); the
               11px kept. */}
           <TextField
-            size="medium"
+            size="regular"
             type="password"
             autoComplete="off"
             spellCheck={false}
@@ -120,7 +120,7 @@ export function FundamentalsKey({
             <span tabIndex={!input.trim() ? 0 : -1} style={{ display: 'inline-flex' }}>
               <Button
                 colors={colors}
-                size="medium"
+                size="regular"
                 variant="ghostOn"
                 type="button"
                 disabled={!input.trim()}

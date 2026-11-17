@@ -83,7 +83,7 @@ export function DiscussionPane({ decisionId, headline, agentName, inputRef }: {
       {discussion.status === 'error' && (
         <div role="alert" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.md, ...type.small }}>
           <span style={{ color: colors.danger, overflowWrap: 'anywhere' }}>{discussion.error}</span>
-          <Button colors={colors} variant="ghost" flashSuccess={false} onClick={() => { void discussion.retry(); }}>Retry</Button>
+          <Button size="legacy" colors={colors} variant="ghost" flashSuccess={false} onClick={() => { void discussion.retry(); }}>Retry</Button>
         </div>
       )}
       {/* C2: the composer is a FieldGroup (the field recipe around the
@@ -123,7 +123,7 @@ export function DiscussionPane({ decisionId, headline, agentName, inputRef }: {
             padding: `${space.xs}px 0`, maxHeight: MAX_COMPOSER_PX, overflowY: 'auto',
           }}
         />
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           variant="bare"
           type="submit"

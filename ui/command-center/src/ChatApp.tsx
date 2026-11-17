@@ -298,7 +298,7 @@ export default function ChatApp() {
           <ModelPicker />
 
           <Tooltip content="What your agent sees">
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               onClick={() => setInspectionOpen(!inspectionOpen)}
@@ -318,7 +318,7 @@ export default function ChatApp() {
               <FiEye size={12} />
             </Button>
           </Tooltip>
-          <Button colors={colors} variant="bare" type="button" disabled={returning}
+          <Button size="legacy" colors={colors} variant="bare" type="button" disabled={returning}
             onClick={() => { void returnToDock(); }} aria-label="Return to dock"
             style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs, whiteSpace: 'nowrap' }}>
             <FiArrowLeft size={13} /> Return to dock
@@ -330,7 +330,7 @@ export default function ChatApp() {
       <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         {returning && <div role="status" style={{ padding: space.sm, color: colors.textMuted }}>Saving your unsent draft and attachments…</div>}
         {returnError && <div role="alert" style={{ padding: space.sm, color: colors.warning }}>
-          {returnError} <Button colors={colors} variant="bare" type="button" onClick={() => { void returnToDock(); }}>Retry</Button>
+          {returnError} <Button size="legacy" colors={colors} variant="bare" type="button" onClick={() => { void returnToDock(); }}>Retry</Button>
         </div>}
         <DropZone onDrop={handleDrop}>
           <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>

@@ -17,7 +17,7 @@ const btnVars = (colors: C): CSSProperties => ({
   '--pa-btn-bg-hover': colors.surfaceHi,
   '--pa-btn-border-hover': colors.borderHi,
   '--pa-btn-bg-active': colors.surface,
-  // C8: colours only — the callers pass size="medium" (24px), the height of
+  // C8: colours only — the callers pass size="regular" (24px), the height of
   // the settings fields these buttons sit beside (was '0 12px' at 30px).
   fontFamily: font.body,
   whiteSpace: 'nowrap',
@@ -109,7 +109,7 @@ export function PronunciationSection() {
               type="button"
               disabled={busy || !word.trim() || !soundsLike.trim()}
               onClick={() => teach(word, soundsLike)}
-              size="medium"
+              size="regular"
               style={btnVars(colors)}
             >
               Save
@@ -155,7 +155,7 @@ export function PronunciationSection() {
                   colors={colors}
                   type="button"
                   onClick={() => api.deletePronunciation(w).then(reload)}
-                  size="medium"
+                  size="regular"
                   style={{ ...btnVars(colors), flexShrink: 0 } as CSSProperties}
                 >
                   Remove
@@ -195,10 +195,10 @@ function UnknownWordRow({
           {item.count === 1 ? 'said once' : `said ${item.count} times`}
         </span>
         <span style={{ flex: 1 }} />
-        <Button colors={colors} type="button" size="medium" onClick={() => setOpen(o => !o)} style={btnVars(colors)}>
+        <Button colors={colors} type="button" size="regular" onClick={() => setOpen(o => !o)} style={btnVars(colors)}>
           Set pronunciation
         </Button>
-        <Button colors={colors} type="button" size="medium" onClick={() => onDismiss(item.word)} style={btnVars(colors)}>
+        <Button colors={colors} type="button" size="regular" onClick={() => onDismiss(item.word)} style={btnVars(colors)}>
           Dismiss
         </Button>
       </div>
@@ -217,7 +217,7 @@ function UnknownWordRow({
             type="button"
             disabled={busy || !like.trim()}
             onClick={() => onTeach(like)}
-            size="medium"
+            size="regular"
             style={btnVars(colors)}
           >
             Save

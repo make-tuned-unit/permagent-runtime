@@ -167,7 +167,7 @@ function ConnectTelegram({ onConnected }: { onConnected: () => void }) {
         <div style={{ flex: '1 1 220px', minWidth: 0 }}>
           <TextInput value={token} onChange={setToken} placeholder="123456:AA...bot token" mono />
         </div>
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           disabled={!token.trim()}
           onClick={() => setConfirming(true)}

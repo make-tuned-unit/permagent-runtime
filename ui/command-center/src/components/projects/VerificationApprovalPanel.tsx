@@ -182,7 +182,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
           <span style={{ fontSize: textSize.micro, color: colors.danger }}>
             Couldn't load verification approval settings{error ? `: ${error}` : '.'}
           </span>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"
@@ -212,7 +212,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
     <Panel
       title="Verification approval"
       action={
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           className="hover:underline"
@@ -287,7 +287,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
             style={{ width: 56 }}
           />
         </label>
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           variant="ghostOn"
           onClick={saveThresholds}
@@ -315,7 +315,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
           placeholder="Command token to allow — e.g. cargo"
           style={{ flex: 1, minWidth: 0 }}
         />
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           variant="ghostOn"
                     onClick={addEntry}
@@ -352,7 +352,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
               <Tooltip content={`Remove ${token}`}>
                 {/* A tab stop only while the button is disabled (R2-L). */}
                 <span tabIndex={saving ? 0 : -1} style={{ display: 'inline-flex' }}>
-                  <Button
+                  <Button size="legacy"
                     colors={colors}
                     variant="bare"
                     onClick={() => removeEntry(token)}
@@ -412,7 +412,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
         </div>
       )}
       {auditNewestFirst.length > 8 && (
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           className="hover:underline"

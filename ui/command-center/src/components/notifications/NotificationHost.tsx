@@ -163,7 +163,7 @@ export function NotificationHost() {
             padding: `${space.xs}px ${space.lg}px ${space.md}px`,
           }}>Notifications</div>
           {items.some(n => !n.read) && (
-            <Button colors={colors} variant="ghost" size="medium" onClick={markAllRead}>Mark all read</Button>
+            <Button colors={colors} variant="ghost" size="regular" onClick={markAllRead}>Mark all read</Button>
           )}
           {/* The Decision Inbox's own count. The rows below are only the live
               pings since launch, so they alone can't say "nothing needs you"
@@ -266,7 +266,7 @@ function TrayDecisions({ itemCount }: { itemCount: number }) {
           {state.detail}
         </div>
       )}
-      <Button
+      <Button size="legacy"
         colors={colors}
         variant="bare"
         onClick={open}

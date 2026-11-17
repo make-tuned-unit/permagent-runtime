@@ -82,7 +82,7 @@ export function ActivityPanel({ project, previewLimit = 12 }: { project: Project
   return (
     <Panel title="Recent activity" action={status === 'ready' ? (
       <Tooltip content="Refresh">
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           onClick={load}
@@ -102,7 +102,7 @@ export function ActivityPanel({ project, previewLimit = 12 }: { project: Project
       {status === 'error' && (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
           <span style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't load activity.</span>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"
@@ -140,7 +140,7 @@ export function ActivityPanel({ project, previewLimit = 12 }: { project: Project
         </div>
       )}
       {items.length > previewLimit && (
-        <Button colors={colors} variant="bare" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+        <Button size="legacy" colors={colors} variant="bare" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
           {expanded ? 'Show less activity' : `Show ${items.length - previewLimit} more updates`}
         </Button>
       )}

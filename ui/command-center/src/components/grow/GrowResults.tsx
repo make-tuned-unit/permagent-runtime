@@ -153,7 +153,7 @@ export function GrowResults({ project, colors }: { project: Project; colors: The
     return (
       <p style={{ fontSize: textSize.small, color: colors.danger }}>
         Could not load growth results (the request failed or timed out).{' '}
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           onClick={() => load(project.id)}
@@ -178,7 +178,7 @@ export function GrowResults({ project, colors }: { project: Project; colors: The
   return (
     <section>
       <nav aria-label="Results scope" style={{ display: 'flex', gap: space.md, marginBottom: space.xxl }}>
-        {(['project', 'all'] as const).map(value => <Button key={value} colors={colors} size="medium"
+        {(['project', 'all'] as const).map(value => <Button key={value} colors={colors} size="regular"
           variant={scope === value ? 'ghostOn' : 'ghost'} aria-pressed={scope === value}
           aria-controls={`growth-results-${value}`} onClick={() => setScope(value)}>
           {value === 'project' ? 'This project' : 'All projects'}
@@ -206,7 +206,7 @@ export function GrowResults({ project, colors }: { project: Project; colors: The
             disabled={measuring}
             pending={measuring}
             flashSuccess={false}
-            size="medium"
+            size="regular"
             style={{ flexShrink: 0 }}
           >Measure now</Button>
         </div>

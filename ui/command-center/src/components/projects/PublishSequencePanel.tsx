@@ -124,7 +124,7 @@ export function PublishSequencePanel({ project, onProjectUpdated }: {
     '--pa-btn-weight': 600,
     fontFamily: font.body,
   } as CSSProperties);
-  // Colours only: callers pass size="medium" (C4 — was a '4px 12px' pad,
+  // Colours only: callers pass size="regular" (C4 — was a '4px 12px' pad,
   // a 6px corner and an 11px label written here).
   const tinyBtn: CSSProperties = {
     '--pa-btn-bg': colors.fillSubtle,
@@ -145,7 +145,7 @@ export function PublishSequencePanel({ project, onProjectUpdated }: {
     <Panel
       title="Publish sequence"
       action={!editing ? (
-        <Button colors={colors} size="medium" onClick={startEditing} style={btn(false)}>
+        <Button colors={colors} size="regular" onClick={startEditing} style={btn(false)}>
           {steps.length > 0 ? 'Edit' : 'Add'}
         </Button>
       ) : undefined}
@@ -190,7 +190,7 @@ export function PublishSequencePanel({ project, onProjectUpdated }: {
           <div style={{ display: 'flex', gap: space.sm, alignItems: 'center' }}>
             <Button
               colors={colors}
-              size="medium"
+              size="regular"
               onClick={() => setDraft(d => [...d, { command: '', timeout: '' }])}
               disabled={saving}
               style={btn(false)}
@@ -198,8 +198,8 @@ export function PublishSequencePanel({ project, onProjectUpdated }: {
               + Add step
             </Button>
             <div style={{ flex: 1 }} />
-            <Button colors={colors} size="medium" onClick={() => setEditing(false)} disabled={saving} style={btn(false)}>Cancel</Button>
-            <Button colors={colors} size="medium" onClick={save} disabled={saving} style={btn(true)}>
+            <Button colors={colors} size="regular" onClick={() => setEditing(false)} disabled={saving} style={btn(false)}>Cancel</Button>
+            <Button colors={colors} size="regular" onClick={save} disabled={saving} style={btn(true)}>
               {saving ? 'Saving…' : 'Save'}
             </Button>
           </div>

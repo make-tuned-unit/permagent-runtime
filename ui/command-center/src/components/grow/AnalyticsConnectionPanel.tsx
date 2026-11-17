@@ -114,7 +114,7 @@ export function AnalyticsConnectionPanel({
         <Button
           colors={colors}
           onClick={() => setShowForm(true)}
-          size="medium"
+          size="regular"
           style={growAccent(colors)}
         >Connect analytics</Button>
       </div>
@@ -151,15 +151,15 @@ export function AnalyticsConnectionPanel({
           {conn.baseUrl}{conn.siteId ? ` · ${conn.siteId}` : ''}
         </span>
         <div style={{ flex: 1 }} />
-        <Button colors={colors} onClick={onRefreshStats} disabled={statsState === 'loading'} pending={statsState === 'loading'} size="medium" style={btnStyle}>Refresh</Button>
-        <Button colors={colors} onClick={runTest} disabled={testing} pending={testing} size="medium" style={btnStyle}>{testing ? 'Testing…' : 'Test connection'}</Button>
-        <Button colors={colors} onClick={() => { setTestResult(null); setShowForm(true); }} size="medium" style={btnStyle}>Edit</Button>
+        <Button colors={colors} onClick={onRefreshStats} disabled={statsState === 'loading'} pending={statsState === 'loading'} size="regular" style={btnStyle}>Refresh</Button>
+        <Button colors={colors} onClick={runTest} disabled={testing} pending={testing} size="regular" style={btnStyle}>{testing ? 'Testing…' : 'Test connection'}</Button>
+        <Button colors={colors} onClick={() => { setTestResult(null); setShowForm(true); }} size="regular" style={btnStyle}>Edit</Button>
         <Button
           colors={colors}
           onClick={disconnect}
           disabled={disconnecting}
           pending={disconnecting}
-          size="medium"
+          size="regular"
           style={{ ...btnStyle, '--pa-btn-fg': colors.warning, '--pa-btn-border-hover': colors.warning } as CSSProperties}
         >{disconnecting ? 'Disconnecting…' : 'Disconnect'}</Button>
       </div>
@@ -300,7 +300,7 @@ function AnalyticsConnectForm({
           onClick={save}
           disabled={!canSave || saving}
           pending={saving}
-          size="medium"
+          size="regular"
           style={{
             '--pa-btn-fg': canSave ? colors.accentText : colors.textDim,
             '--pa-btn-bg': canSave ? colors.cyanSoft : 'transparent',
@@ -313,7 +313,7 @@ function AnalyticsConnectForm({
         <Button
           colors={colors}
           onClick={onCancel}
-          size="medium"
+          size="regular"
           style={{
             '--pa-btn-fg': colors.textMuted,
             '--pa-btn-fg-hover': colors.text,

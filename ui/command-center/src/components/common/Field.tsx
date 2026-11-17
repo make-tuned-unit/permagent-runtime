@@ -9,7 +9,7 @@
  * the outline inline, which killed the keyboard ring. This is the spec's
  * field (§6.7) in one place:
  *
- *   - height from `metrics.field` — medium 24 (13px), small 22 (11px);
+ *   - height from `metrics.field` — regular 24 (13px), small 22 (11px);
  *   - the field corner (`shape.field`, 6) and a 0.5px rim, not a border;
  *   - hover, focus, invalid (`aria-invalid`) and disabled in CSS
  *     (`.pa-field` in index.css), with colours fed per instance as custom
@@ -32,10 +32,10 @@ import { alpha, font, icon, metrics, space, textSize } from '../../styles/tokens
 import type { ThemeColors } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
-export type FieldSize = 'small' | 'medium';
+export type FieldSize = 'small' | 'regular';
 
 /** The per-instance colours and geometry `.pa-field` reads. */
-export function fieldVars(colors: ThemeColors, size: FieldSize = 'medium'): CSSProperties {
+export function fieldVars(colors: ThemeColors, size: FieldSize = 'regular'): CSSProperties {
   return {
     '--pa-field-h': `${metrics.field[size]}px`,
     '--pa-field-font': `${size === 'small' ? textSize.micro : textSize.small}px`,
@@ -116,7 +116,7 @@ interface FieldExtras {
 export type TextFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'size' | 'prefix'> & FieldExtras & FieldLabels;
 
 export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function TextField(
-  { size = 'medium', invalid: invalidProp, prefix, suffix, className, style, disabled, label, description, error, id, ...rest },
+  { size = 'regular', invalid: invalidProp, prefix, suffix, className, style, disabled, label, description, error, id, ...rest },
   ref,
 ) {
   const { colors } = useTheme();
@@ -166,7 +166,7 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
 
 /** A search box: the search glyph inside a TextField, `type="search"`. */
 export const SearchField = forwardRef<HTMLInputElement, Omit<TextFieldProps, 'type'>>(function SearchField(
-  { size = 'medium', ...rest },
+  { size = 'regular', ...rest },
   ref,
 ) {
   return (
@@ -183,7 +183,7 @@ export const SearchField = forwardRef<HTMLInputElement, Omit<TextFieldProps, 'ty
 export type TextAreaProps = TextareaHTMLAttributes<HTMLTextAreaElement> & Pick<FieldExtras, 'invalid' | 'size'> & FieldLabels;
 
 export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(function TextArea(
-  { size = 'medium', invalid, className, style, label, description, error, id, ...rest },
+  { size = 'regular', invalid, className, style, label, description, error, id, ...rest },
   ref,
 ) {
   const { colors } = useTheme();
@@ -214,7 +214,7 @@ export type SelectProps = Omit<SelectHTMLAttributes<HTMLSelectElement>, 'size'> 
 /** A native `<select>` in the field recipe, with a token chevron instead of
  *  the platform arrow (the old ones were an SVG data URI in `%23888`). */
 export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select(
-  { size = 'medium', invalid, className, style, wrapperStyle, children, ...rest },
+  { size = 'regular', invalid, className, style, wrapperStyle, children, ...rest },
   ref,
 ) {
   const { colors } = useTheme();
@@ -255,7 +255,7 @@ export interface FieldGroupProps extends HTMLAttributes<HTMLElement> {
  * to write, which left them with no ring at all. The textarea keeps its own
  * auto-grow (an inline height wins over the recipe's `height: auto`).
  */
-export function FieldGroup({ size = 'medium', invalid, disabled, as: Tag = 'div', className, style, children, ...rest }: FieldGroupProps) {
+export function FieldGroup({ size = 'regular', invalid, disabled, as: Tag = 'div', className, style, children, ...rest }: FieldGroupProps) {
   const { colors } = useTheme();
   return (
     <Tag

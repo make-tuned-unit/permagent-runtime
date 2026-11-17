@@ -110,7 +110,7 @@ export function FormModal({
       footer={<>
         {secondaryAction}
         <div style={{ flex: 1 }} />
-        <Button colors={colors} variant="ghost" size="medium" onClick={onCancel} disabled={pending}>
+        <Button colors={colors} variant="ghost" size="regular" onClick={onCancel} disabled={pending}>
           {cancelLabel}
         </Button>
         {/* `type="submit"` + `form` so the button lives in the footer and still
@@ -124,7 +124,7 @@ export function FormModal({
               <Button
                 colors={colors}
                 variant="primary"
-                size="medium"
+                size="regular"
                 type="submit"
                 form={formId}
                 pending={pending}
@@ -139,7 +139,7 @@ export function FormModal({
           <Button
             colors={colors}
             variant="primary"
-            size="medium"
+            size="regular"
             type="submit"
             form={formId}
             pending={pending}

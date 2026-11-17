@@ -23,7 +23,7 @@ export function JsonResult({ data }: JsonResultProps) {
 
   return (
     <div className="relative group">
-      <Button
+      <Button size="legacy"
         colors={colors}
         variant="bare"
         onClick={handleCopy}

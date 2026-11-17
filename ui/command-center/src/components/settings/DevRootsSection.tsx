@@ -139,7 +139,7 @@ export function DevRootsSection() {
       {roots.map(p => (
         <div key={p} style={rowStyle}>
           <span style={pathStyle}>{p}</span>
-          <Button colors={colors} variant="bare" className="hover:underline" style={linkStyle} disabled={busy} onClick={() => remove(p)}>Remove</Button>
+          <Button size="legacy" colors={colors} variant="bare" className="hover:underline" style={linkStyle} disabled={busy} onClick={() => remove(p)}>Remove</Button>
         </div>
       ))}
 
@@ -151,7 +151,7 @@ export function DevRootsSection() {
           {discovered.map(p => (
             <div key={p} style={rowStyle}>
               <span style={{ ...pathStyle, color: colors.textMuted }}>{p}</span>
-              <Button colors={colors} variant="bare" className="hover:underline" style={linkStyle} disabled={busy} onClick={() => persist([...roots, p])}>Add</Button>
+              <Button size="legacy" colors={colors} variant="bare" className="hover:underline" style={linkStyle} disabled={busy} onClick={() => persist([...roots, p])}>Add</Button>
             </div>
           ))}
         </div>
@@ -170,7 +170,7 @@ export function DevRootsSection() {
           // button past a narrow card's edge.
           style={{ flex: 1, minWidth: 0, fontFamily: font.mono }}
         />
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           variant="ghostOn"
           onClick={() => add(input)}

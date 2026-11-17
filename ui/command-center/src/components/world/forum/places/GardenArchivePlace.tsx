@@ -169,7 +169,7 @@ export function GardenArchivePlace(props: PlaceHostProps) {
                       <p style={styles.note}>Remembered {ageLabel(selected.timestamp, now)}{selected.projectId ? ` · project ${projects.find((p) => p.id === selected.projectId)?.name ?? selected.projectId}` : ''}.</p>
                       <p style={prov.gap ? styles.warn : styles.para} data-provenance={selected.provenance.kind}>{prov.label}</p>
                       <div style={styles.actions}>
-                        <Button colors={colors} flashSuccess={false} onClick={() => { openLink(selected.link); }}>Open in Brain</Button>
+                        <Button size="legacy" colors={colors} flashSuccess={false} onClick={() => { openLink(selected.link); }}>Open in Brain</Button>
                       </div>
                       <FieldNoteEditor
                         placeId="gallery"
@@ -198,7 +198,7 @@ export function GardenArchivePlace(props: PlaceHostProps) {
                   <li key={n.id} style={styles.row} data-record={n.id}>
                     <span style={styles.para}>{n.title ? `${n.title}: ` : ''}{n.body}</span>
                     <span style={styles.optionMeta}>{ageLabel(n.createdAt, now)}</span>
-                    <span><Button colors={colors} variant="bare" flashSuccess={false} onClick={() => { openLink(n.link); }}>Open note</Button></span>
+                    <span><Button size="legacy" colors={colors} variant="bare" flashSuccess={false} onClick={() => { openLink(n.link); }}>Open note</Button></span>
                   </li>
                 ))}
               </ul>

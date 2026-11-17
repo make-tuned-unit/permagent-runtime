@@ -367,7 +367,7 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
             {runMessage}
           </div>
         )}
-        <Button
+        <Button size="legacy"
           colors={theme}
           type="button"
           onClick={handleRunNow}

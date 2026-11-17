@@ -117,7 +117,7 @@ export function ForumPassport({ onOpen }: { onOpen?: () => void }) {
         )}
       </dl>
       {onOpen && (
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           className="forum-passport-more"

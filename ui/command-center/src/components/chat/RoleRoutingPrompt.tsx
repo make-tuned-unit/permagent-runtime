@@ -51,7 +51,7 @@ export function RoleRoutingPrompt({ variant = 'banner' }: { variant?: RoleRoutin
     return (
       <span style={{ display: 'inline-flex', alignItems: 'center' }}>
         <span style={{ color: colors.textDim, margin: '0 7px' }} aria-hidden="true">·</span>
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"
@@ -108,7 +108,7 @@ export function RoleRoutingPrompt({ variant = 'banner' }: { variant?: RoleRoutin
             <div className="text-pa-micro mb-2" style={{ color: colors.danger }}>{error}</div>
           )}
           <div className="flex items-center gap-2">
-            <Button size="medium"
+            <Button size="regular"
               colors={colors}
               variant="ghostOn"
               type="button"
@@ -125,7 +125,7 @@ export function RoleRoutingPrompt({ variant = 'banner' }: { variant?: RoleRoutin
             >
               {applying ? 'Applying…' : 'Apply recommended routing'}
             </Button>
-            <Button size="medium"
+            <Button size="regular"
               colors={colors}
               variant="bare"
               type="button"

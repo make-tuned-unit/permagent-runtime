@@ -24,7 +24,7 @@ export function IdentityUnlinked({ compact = false }: { compact?: boolean }) {
       <div style={{ fontSize: textSize.small, color: colors.textDim, lineHeight: 1.6, marginBottom: space.md }}>
         No on-chain identity linked
       </div>
-      <Button colors={colors} variant="bare" flashSuccess={false} onClick={openPersonaSettings}>
+      <Button size="legacy" colors={colors} variant="bare" flashSuccess={false} onClick={openPersonaSettings}>
         Set up in Settings, Persona
       </Button>
     </div>

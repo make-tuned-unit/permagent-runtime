@@ -19,12 +19,12 @@ export function ForumConversation() {
   }[connection];
   return <section className="forum-conversation" aria-label="Shared conversation">
     <p>This is your shared conversation with the orchestrator. Open shared chat to read and reply in the current conversation.</p>
-    <Button colors={colors} variant="primary" flashSuccess={false} onClick={() => useCommandCenter.getState().openChatDock()}>Open shared chat</Button>
+    <Button size="legacy" colors={colors} variant="primary" flashSuccess={false} onClick={() => useCommandCenter.getState().openChatDock()}>Open shared chat</Button>
     <p role="status">{connectionLabel}{streaming ? ' · Reply in progress' : ''}</p>
     <div className="forum-transcript">{messages.length > 0
       ? messages.map(m=><MessageBubble key={m.id} message={m} />)
       : <p>No messages to show here yet. Open shared chat to load your conversation or write your first message.</p>}</div>
-    {streaming && <Button colors={colors} disabled={!requestId} flashSuccess={false} onClick={async()=>{
+    {streaming && <Button size="legacy" colors={colors} disabled={!requestId} flashSuccess={false} onClick={async()=>{
       setError(''); try { await useCommandCenter.getState().stopStreaming(); } catch { setError('Could not stop the reply. It may still be running.'); return false; }
     }}>Stop reply</Button>}
     {error && <p role="alert">{error}</p>}

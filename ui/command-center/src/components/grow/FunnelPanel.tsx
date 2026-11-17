@@ -243,7 +243,7 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
     '--pa-btn-border': colors.border,
     fontFamily: font.body,
   } as CSSProperties;
-  // C6: colours only; the box is the callers' size="medium" (was '5px 10px').
+  // C6: colours only; the box is the callers' size="regular" (was '5px 10px').
 
   return (
     <section style={{
@@ -269,7 +269,7 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
           <div key={`step-${i}`} style={{ display: 'flex', gap: space.sm, alignItems: 'center', flexWrap: 'wrap' }}>
             <span style={{ ...growLabel(colors), width: 16 }}>{i + 1}</span>
             <Select
-              size="medium"
+              size="regular"
               aria-label={`Step ${i + 1} type`}
               value={step.type}
               onChange={(e) => updateStep(i, { type: e.target.value as BuilderStep['type'], value: '' })}
@@ -279,7 +279,7 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
               <option value="path">page</option>
             </Select>
             <Select
-              size="medium"
+              size="regular"
               aria-label={`Step ${i + 1}`}
               value={step.value}
               onChange={(e) => updateStep(i, { value: e.target.value })}
@@ -297,17 +297,17 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
                 ? <option value={step.value}>{step.value} (no events in {DAYS}d)</option>
                 : null}
             </Select>
-            <Button colors={colors} aria-label={`Move step ${i + 1} up`} disabled={i === 0} onClick={() => moveStep(i, -1)} size="medium" style={buttonVars}>↑</Button>
-            <Button colors={colors} aria-label={`Move step ${i + 1} down`} disabled={i === steps.length - 1} onClick={() => moveStep(i, 1)} size="medium" style={buttonVars}>↓</Button>
-            <Button colors={colors} aria-label={`Remove step ${i + 1}`} onClick={() => removeStep(i)} size="medium" style={buttonVars}>✕</Button>
+            <Button colors={colors} aria-label={`Move step ${i + 1} up`} disabled={i === 0} onClick={() => moveStep(i, -1)} size="regular" style={buttonVars}>↑</Button>
+            <Button colors={colors} aria-label={`Move step ${i + 1} down`} disabled={i === steps.length - 1} onClick={() => moveStep(i, 1)} size="regular" style={buttonVars}>↓</Button>
+            <Button colors={colors} aria-label={`Remove step ${i + 1}`} onClick={() => removeStep(i)} size="regular" style={buttonVars}>✕</Button>
           </div>
         ))}
       </div>
 
       <div style={{ display: 'flex', gap: space.md, alignItems: 'center', flexWrap: 'wrap' }}>
-        <Button colors={colors} onClick={addStep} disabled={steps.length >= MAX_STEPS} size="medium" style={buttonVars}>+ Add step</Button>
+        <Button colors={colors} onClick={addStep} disabled={steps.length >= MAX_STEPS} size="regular" style={buttonVars}>+ Add step</Button>
         <Select
-          size="medium"
+          size="regular"
           aria-label="Count each step by"
           value={identity}
           onChange={(e) => setIdentity(e.target.value as FunnelIdentity)}
@@ -326,7 +326,7 @@ export function FunnelPanel({ projectId, colors }: { projectId: string; colors: 
           minPendingMs={0}
           onClick={() => run(steps, identity)}
           disabled={state === 'loading' || serializeSteps(steps) === ''}
-          size="medium"
+          size="regular"
           style={buttonVars}
         >{state === 'loading' ? 'Computing…' : 'Run'}</Button>
       </div>

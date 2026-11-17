@@ -267,7 +267,7 @@ export function TextInput({ value, onChange, placeholder, mono, multi, disabled 
 export function Chip({ on, onClick, children }: { on: boolean; onClick?: () => void; children: React.ReactNode }) {
   const { colors } = useTheme();
   return (
-    <Button size="medium"
+    <Button size="regular"
       colors={colors}
       variant={on ? 'ghostOn' : 'ghost'}
       onClick={onClick}

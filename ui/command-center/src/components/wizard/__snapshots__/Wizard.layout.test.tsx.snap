@@ -145,6 +145,7 @@ exports[`DOM Wizard model failed 1024x640 dark 1`] = `
                  
                 <button
                   class="pa-btn pa-btn--bare"
+                  data-size="legacy"
                   style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                   type="button"
                 >
@@ -172,7 +173,7 @@ exports[`DOM Wizard model failed 1024x640 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           disabled=""
           style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
@@ -334,6 +335,7 @@ exports[`DOM Wizard model failed 1024x640 silver 1`] = `
                  
                 <button
                   class="pa-btn pa-btn--bare"
+                  data-size="legacy"
                   style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                   type="button"
                 >
@@ -361,7 +363,7 @@ exports[`DOM Wizard model failed 1024x640 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           disabled=""
           style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
@@ -523,6 +525,7 @@ exports[`DOM Wizard model failed 1280x800 dark 1`] = `
                  
                 <button
                   class="pa-btn pa-btn--bare"
+                  data-size="legacy"
                   style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                   type="button"
                 >
@@ -550,7 +553,7 @@ exports[`DOM Wizard model failed 1280x800 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           disabled=""
           style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
@@ -712,6 +715,7 @@ exports[`DOM Wizard model failed 1280x800 silver 1`] = `
                  
                 <button
                   class="pa-btn pa-btn--bare"
+                  data-size="legacy"
                   style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                   type="button"
                 >
@@ -739,7 +743,7 @@ exports[`DOM Wizard model failed 1280x800 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           disabled=""
           style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
@@ -914,7 +918,7 @@ exports[`DOM Wizard model loading 1024x640 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           disabled=""
           style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
@@ -1089,7 +1093,7 @@ exports[`DOM Wizard model loading 1024x640 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           disabled=""
           style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
@@ -1264,7 +1268,7 @@ exports[`DOM Wizard model loading 1280x800 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           disabled=""
           style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
@@ -1439,7 +1443,7 @@ exports[`DOM Wizard model loading 1280x800 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           disabled=""
           style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
@@ -1604,7 +1608,7 @@ exports[`DOM Wizard model ready 1024x640 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           disabled=""
           style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
@@ -1769,7 +1773,7 @@ exports[`DOM Wizard model ready 1024x640 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           disabled=""
           style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
@@ -1934,7 +1938,7 @@ exports[`DOM Wizard model ready 1280x800 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           disabled=""
           style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
@@ -2099,7 +2103,7 @@ exports[`DOM Wizard model ready 1280x800 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           disabled=""
           style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: rgba(139,92,255,0.10); --pa-btn-fg: #656F7F; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
@@ -2177,6 +2181,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
               <button
                 aria-label="Change model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2203,6 +2208,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
               <button
                 aria-label="Change agent"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2229,6 +2235,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
               <button
                 aria-label="Change code folders"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2255,6 +2262,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
               <button
                 aria-label="Change web search"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2281,6 +2289,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
               <button
                 aria-label="Change memory model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2323,7 +2332,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
@@ -2400,6 +2409,7 @@ exports[`DOM Wizard review failed 1024x640 silver 1`] = `
               <button
                 aria-label="Change model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2426,6 +2436,7 @@ exports[`DOM Wizard review failed 1024x640 silver 1`] = `
               <button
                 aria-label="Change agent"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2452,6 +2463,7 @@ exports[`DOM Wizard review failed 1024x640 silver 1`] = `
               <button
                 aria-label="Change code folders"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2478,6 +2490,7 @@ exports[`DOM Wizard review failed 1024x640 silver 1`] = `
               <button
                 aria-label="Change web search"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2504,6 +2517,7 @@ exports[`DOM Wizard review failed 1024x640 silver 1`] = `
               <button
                 aria-label="Change memory model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2546,7 +2560,7 @@ exports[`DOM Wizard review failed 1024x640 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
@@ -2623,6 +2637,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
               <button
                 aria-label="Change model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2649,6 +2664,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
               <button
                 aria-label="Change agent"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2675,6 +2691,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
               <button
                 aria-label="Change code folders"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2701,6 +2718,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
               <button
                 aria-label="Change web search"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2727,6 +2745,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
               <button
                 aria-label="Change memory model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2769,7 +2788,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
@@ -2846,6 +2865,7 @@ exports[`DOM Wizard review failed 1280x800 silver 1`] = `
               <button
                 aria-label="Change model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2872,6 +2892,7 @@ exports[`DOM Wizard review failed 1280x800 silver 1`] = `
               <button
                 aria-label="Change agent"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2898,6 +2919,7 @@ exports[`DOM Wizard review failed 1280x800 silver 1`] = `
               <button
                 aria-label="Change code folders"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2924,6 +2946,7 @@ exports[`DOM Wizard review failed 1280x800 silver 1`] = `
               <button
                 aria-label="Change web search"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2950,6 +2973,7 @@ exports[`DOM Wizard review failed 1280x800 silver 1`] = `
               <button
                 aria-label="Change memory model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -2992,7 +3016,7 @@ exports[`DOM Wizard review failed 1280x800 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
@@ -3069,6 +3093,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
               <button
                 aria-label="Change model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3095,6 +3120,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
               <button
                 aria-label="Change agent"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3121,6 +3147,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
               <button
                 aria-label="Change code folders"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3147,6 +3174,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
               <button
                 aria-label="Change web search"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3173,6 +3201,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
               <button
                 aria-label="Change memory model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3215,7 +3244,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
@@ -3292,6 +3321,7 @@ exports[`DOM Wizard review loading 1024x640 silver 1`] = `
               <button
                 aria-label="Change model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3318,6 +3348,7 @@ exports[`DOM Wizard review loading 1024x640 silver 1`] = `
               <button
                 aria-label="Change agent"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3344,6 +3375,7 @@ exports[`DOM Wizard review loading 1024x640 silver 1`] = `
               <button
                 aria-label="Change code folders"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3370,6 +3402,7 @@ exports[`DOM Wizard review loading 1024x640 silver 1`] = `
               <button
                 aria-label="Change web search"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3396,6 +3429,7 @@ exports[`DOM Wizard review loading 1024x640 silver 1`] = `
               <button
                 aria-label="Change memory model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3438,7 +3472,7 @@ exports[`DOM Wizard review loading 1024x640 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
@@ -3515,6 +3549,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
               <button
                 aria-label="Change model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3541,6 +3576,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
               <button
                 aria-label="Change agent"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3567,6 +3603,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
               <button
                 aria-label="Change code folders"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3593,6 +3630,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
               <button
                 aria-label="Change web search"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3619,6 +3657,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
               <button
                 aria-label="Change memory model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3661,7 +3700,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
@@ -3738,6 +3777,7 @@ exports[`DOM Wizard review loading 1280x800 silver 1`] = `
               <button
                 aria-label="Change model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3764,6 +3804,7 @@ exports[`DOM Wizard review loading 1280x800 silver 1`] = `
               <button
                 aria-label="Change agent"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3790,6 +3831,7 @@ exports[`DOM Wizard review loading 1280x800 silver 1`] = `
               <button
                 aria-label="Change code folders"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3816,6 +3858,7 @@ exports[`DOM Wizard review loading 1280x800 silver 1`] = `
               <button
                 aria-label="Change web search"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3842,6 +3885,7 @@ exports[`DOM Wizard review loading 1280x800 silver 1`] = `
               <button
                 aria-label="Change memory model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3884,7 +3928,7 @@ exports[`DOM Wizard review loading 1280x800 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
@@ -3961,6 +4005,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
               <button
                 aria-label="Change model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -3987,6 +4032,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
               <button
                 aria-label="Change agent"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4013,6 +4059,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
               <button
                 aria-label="Change code folders"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4039,6 +4086,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
               <button
                 aria-label="Change web search"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4065,6 +4113,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
               <button
                 aria-label="Change memory model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4107,7 +4156,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
@@ -4184,6 +4233,7 @@ exports[`DOM Wizard review ready 1024x640 silver 1`] = `
               <button
                 aria-label="Change model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4210,6 +4260,7 @@ exports[`DOM Wizard review ready 1024x640 silver 1`] = `
               <button
                 aria-label="Change agent"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4236,6 +4287,7 @@ exports[`DOM Wizard review ready 1024x640 silver 1`] = `
               <button
                 aria-label="Change code folders"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4262,6 +4314,7 @@ exports[`DOM Wizard review ready 1024x640 silver 1`] = `
               <button
                 aria-label="Change web search"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4288,6 +4341,7 @@ exports[`DOM Wizard review ready 1024x640 silver 1`] = `
               <button
                 aria-label="Change memory model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4330,7 +4384,7 @@ exports[`DOM Wizard review ready 1024x640 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
@@ -4407,6 +4461,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
               <button
                 aria-label="Change model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4433,6 +4488,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
               <button
                 aria-label="Change agent"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4459,6 +4515,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
               <button
                 aria-label="Change code folders"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4485,6 +4542,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
               <button
                 aria-label="Change web search"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4511,6 +4569,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
               <button
                 aria-label="Change memory model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #B0B7C3; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4553,7 +4612,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           style="--pa-btn-radius: 999px; --pa-btn-success: #34D399; --pa-btn-bg: #8D44AE; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >
@@ -4630,6 +4689,7 @@ exports[`DOM Wizard review ready 1280x800 silver 1`] = `
               <button
                 aria-label="Change model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4656,6 +4716,7 @@ exports[`DOM Wizard review ready 1280x800 silver 1`] = `
               <button
                 aria-label="Change agent"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4682,6 +4743,7 @@ exports[`DOM Wizard review ready 1280x800 silver 1`] = `
               <button
                 aria-label="Change code folders"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4708,6 +4770,7 @@ exports[`DOM Wizard review ready 1280x800 silver 1`] = `
               <button
                 aria-label="Change web search"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4734,6 +4797,7 @@ exports[`DOM Wizard review ready 1280x800 silver 1`] = `
               <button
                 aria-label="Change memory model"
                 class="pa-btn pa-btn--bare"
+                data-size="legacy"
                 style="--pa-btn-radius: 0; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #1E2530; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
@@ -4776,7 +4840,7 @@ exports[`DOM Wizard review ready 1280x800 silver 1`] = `
         />
         <button
           class="pa-btn pa-btn--primary"
-          data-size="xl"
+          data-size="extraLarge"
           style="--pa-btn-radius: 999px; --pa-btn-success: #059669; --pa-btn-bg: #8B5CFF; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #9B6FFF; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8B5CFF; --pa-btn-pad: 0 18px; --pa-btn-weight: 600; height: 36px; font-size: 13px; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; letter-spacing: -0.01em; min-width: 220px; width: auto; flex-shrink: 0;"
           type="submit"
         >

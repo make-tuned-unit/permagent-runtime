@@ -301,7 +301,7 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
             '--pa-btn-bg-hover': colors.surfaceHi,
             // The medium control box (24px, 13px label) — a menu row's
             // height; full-bleed in the panel, so no corner.
-            ...sizeVars('medium'),
+            ...sizeVars('regular'),
             '--pa-btn-radius': '0',
             justifyContent: 'space-between',
             fontFamily: font.body,
@@ -326,7 +326,7 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
               style={{
                 '--pa-btn-fg': colors.text,
                 '--pa-btn-bg-hover': colors.surfaceHi,
-                    ...sizeVars('medium'),
+                    ...sizeVars('regular'),
                 '--pa-btn-radius': '0',
                 justifyContent: 'space-between',
                 fontFamily: font.body,

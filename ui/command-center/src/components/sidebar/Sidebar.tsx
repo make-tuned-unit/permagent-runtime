@@ -160,7 +160,7 @@ function SidebarRow({
   const iconStyle: CSSProperties = { flexShrink: 0 };
 
   return (
-    <Button
+    <Button size="legacy"
       colors={colors}
       variant="bare"
       // Activating the row closes its tooltip. Focus survives the click
@@ -439,7 +439,7 @@ export function Sidebar() {
       {/* Collapse / Expand toggle */}
       {open ? (
         <Tooltip content="Collapse" placement="right">
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onClick={() => setOpen(false)}
@@ -461,7 +461,7 @@ export function Sidebar() {
         </Tooltip>
       ) : (
         <Tooltip content="Expand" placement="right">
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onClick={() => setOpen(true)}

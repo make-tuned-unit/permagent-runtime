@@ -70,7 +70,7 @@ export function PersonSearchPicker({ excludeIds, onPick, placeholder = 'Search p
               key={p.entity_uuid}
               colors={colors}
               variant="bare"
-              size="medium"
+              size="regular"
               className="pa-btn--row"
               onClick={() => onPick(p)}
               // `contents` dissolves Button's `.pa-btn__label` wrapper so the

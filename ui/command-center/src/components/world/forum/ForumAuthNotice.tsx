@@ -83,7 +83,7 @@ export function ForumAuthNotice({compact=false}:{compact?:boolean}) {
               onChange={e => setLink(e.target.value)}
               style={{ flex: 1, minWidth: 0 }}
             />
-            <Button colors={colors} variant="primary" flashSuccess={false} type="submit" pending={busy} disabled={busy || !link.trim()}>
+            <Button size="legacy" colors={colors} variant="primary" flashSuccess={false} type="submit" pending={busy} disabled={busy || !link.trim()}>
               Pair this tab
             </Button>
           </div>

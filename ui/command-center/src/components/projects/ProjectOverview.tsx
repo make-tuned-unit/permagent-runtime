@@ -104,7 +104,7 @@ export function ProjectOverview({ project, onProjectUpdated }: {
           {/* Build → Grow bridge: take the finished work to market. */}
           <Button
             colors={colors}
-            size="xl"
+            size="extraLarge"
             onClick={() => growProject(project.id)}
             style={{
               '--pa-btn-bg': `linear-gradient(90deg, ${alpha(colors.cyan, 0.133)}, ${alpha(colors.purple, 0.133)})`,
@@ -185,7 +185,7 @@ function SummaryPanel({ project, onProjectUpdated }: {
     <Panel
       title="Summary"
       action={!editing ? (
-        <Button colors={colors} variant="bare" className="hover:underline" onClick={startEditing} style={panelActionVars(colors)}>Edit</Button>
+        <Button size="legacy" colors={colors} variant="bare" className="hover:underline" onClick={startEditing} style={panelActionVars(colors)}>Edit</Button>
       ) : undefined}
     >
       <div style={{ fontFamily: font.display, fontSize: 18, fontWeight: 600, letterSpacing: '-0.01em' }}>
@@ -575,7 +575,7 @@ export function LinksPanel({ project, onProjectUpdated, title = 'Links' }: {
                 <TextField value={l.url} placeholder="URL" disabled={saving} aria-label={`Link ${i + 1} URL`}
                   onChange={e => setDraftLinks(ls => ls.map((x, xi) => xi === i ? { ...x, url: e.target.value } : x))}
                   style={{ ...fieldReset, flex: 1, minWidth: 0 }} />
-                <Button colors={colors} variant="bare"
+                <Button size="legacy" colors={colors} variant="bare"
                   onClick={() => setDraftLinks(ls => ls.filter((_, xi) => xi !== i))}
                   disabled={saving} aria-label={`Remove link ${i + 1}`}
                   style={{
@@ -587,7 +587,7 @@ export function LinksPanel({ project, onProjectUpdated, title = 'Links' }: {
                 </Button>
               </div>
             ))}
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               className="hover:underline"
@@ -607,7 +607,7 @@ export function LinksPanel({ project, onProjectUpdated, title = 'Links' }: {
   return (
     <Panel
       title={title}
-      action={<Button colors={colors} variant="bare" className="hover:underline" onClick={startEditing} style={panelActionVars(colors)}>Edit</Button>}
+      action={<Button size="legacy" colors={colors} variant="bare" className="hover:underline" onClick={startEditing} style={panelActionVars(colors)}>Edit</Button>}
     >
       {links.length === 0 ? (
         <div style={{ fontSize: textSize.micro, color: colors.textDim }}>
@@ -703,7 +703,7 @@ export function TasksPanel({ columns, cards, loading, error, onRetry, onOpenGoal
       action={
         error || loading
           ? undefined
-          : onViewAll ? <Button colors={colors} variant="bare" onClick={onViewAll} style={panelActionVars(colors)}>View board ({total})</Button>
+          : onViewAll ? <Button size="legacy" colors={colors} variant="bare" onClick={onViewAll} style={panelActionVars(colors)}>View board ({total})</Button>
           : <span style={{ fontSize: textSize.caption1, color: colors.textDim }}>{total} card{total !== 1 ? 's' : ''}</span>
       }
     >
@@ -864,7 +864,7 @@ function EditControls({ saving, error, onSave, onCancel }: {
       <div style={{ display: 'flex', gap: space.sm }}>
         {/* The work runs in the caller's `onSave`, so the in-flight state is
             handed in rather than awaited off the click. */}
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           variant="ghostOn"
           onClick={onSave}
@@ -882,7 +882,7 @@ function EditControls({ saving, error, onSave, onCancel }: {
         >
           {saving ? 'Saving…' : 'Save'}
         </Button>
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           onClick={onCancel}
           disabled={saving}

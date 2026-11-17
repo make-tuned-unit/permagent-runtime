@@ -129,7 +129,7 @@ export function MarketPanel({ project }: { project: Project }) {
     <Panel title="Market">
       {status === 'loading' && <div style={{ color: colors.textDim, fontSize: textSize.micro }}>Loading market series…</div>}
       {status === 'error' && (
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"

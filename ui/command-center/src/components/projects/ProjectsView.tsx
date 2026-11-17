@@ -919,7 +919,7 @@ export function ProjectKanban({ project }: { project: Project }) {
   return (
     <div style={{ width: '100%', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: gradient.workspace, color: colors.text, fontFamily: font.body }}>
       <nav aria-label="Board scope" style={{ display: 'flex', flexWrap: 'wrap', gap: space.md, padding: space.lg }}>
-        {(['active', 'history', 'all'] as const).map(value => <Button key={value} colors={colors} size="medium"
+        {(['active', 'history', 'all'] as const).map(value => <Button key={value} colors={colors} size="regular"
           variant={scope === value ? 'ghostOn' : 'ghost'} aria-pressed={scope === value} onClick={() => setScope(value)}>
           {value === 'active' ? `Active work (${cards.length - historyCount})` : value === 'history' ? `History (${historyCount})` : `All tasks (${cards.length})`}
         </Button>)}
@@ -1044,7 +1044,7 @@ export function ProjectKanban({ project }: { project: Project }) {
                     <Button
                       colors={colors}
                       variant="ghostOn"
-                      size="medium"
+                      size="regular"
                       onClick={() => handleAddCard(col.id)}
                       style={{
                         '--pa-btn-bg': colors.cyanSoft,
@@ -1059,7 +1059,7 @@ export function ProjectKanban({ project }: { project: Project }) {
                     </Button>
                     <Button
                       colors={colors}
-                      size="medium"
+                      size="regular"
                       onClick={() => { setAddingCardCol(null); setNewCardTitle(''); }}
                       style={{
                         '--pa-btn-fg': colors.textMuted,
@@ -1074,7 +1074,7 @@ export function ProjectKanban({ project }: { project: Project }) {
                   </div>
                 </div>
               ) : (
-                <Button
+                <Button size="legacy"
                   colors={colors}
                   onClick={() => setAddingCardCol(col.id)}
                   style={{
@@ -1103,7 +1103,7 @@ export function ProjectKanban({ project }: { project: Project }) {
       </div>
       {moreRight && (
         <div style={{ position: 'absolute', top: 0, right: 0, bottom: 0, width: 1, background: colors.borderHi, pointerEvents: 'none' }}>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             flashSuccess={false}
@@ -1344,7 +1344,7 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
         />
       ) : dueDate ? (
         <Tooltip content={onSetDueDate ? 'Change the due date' : undefined}>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onPointerDown={e => e.stopPropagation()}

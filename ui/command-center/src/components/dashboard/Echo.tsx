@@ -237,7 +237,7 @@ export function Echo() {
       }
     >
       You wove{' '}
-      <Button
+      <Button size="legacy"
         colors={colors}
         variant="bare"
         type="button"

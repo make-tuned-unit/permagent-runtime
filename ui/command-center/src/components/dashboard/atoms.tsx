@@ -196,7 +196,7 @@ export function CardScrollBody({ children, style, testId, className }: {
         {children}
       </div>
       {hidden !== null && (
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"

@@ -58,9 +58,9 @@ export function DecisionsCard({ activeCount }: Props = {}) {
         </CardScrollBody>
         <div data-testid="decisions-card-review" style={{ flexShrink: 0, paddingTop: space.lg }}>
           {error ? (
-            <Button colors={colors} type="button" size="medium" flashSuccess={false} onClick={() => void inbox.refresh()}>Retry</Button>
+            <Button colors={colors} type="button" size="regular" flashSuccess={false} onClick={() => void inbox.refresh()}>Retry</Button>
           ) : data ? (
-            <Button colors={colors} type="button" size="medium" variant={summary.count > 0 ? 'primary' : 'ghost'}
+            <Button colors={colors} type="button" size="regular" variant={summary.count > 0 ? 'primary' : 'ghost'}
               aria-label="Open the decision inbox" flashSuccess={false} onClick={() => setOpen(true)}>
               {summary.count > 0 ? 'Review decisions' : 'Open inbox'}
             </Button>

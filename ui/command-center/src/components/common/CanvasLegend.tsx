@@ -177,7 +177,7 @@ export function CanvasLegend({
   if (!open) {
     return (
       <div ref={onElement} style={anchor}>
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"
@@ -245,7 +245,7 @@ export function CanvasLegend({
           color: pal.dim,
         }}>{title}</span>
         <span style={{ flex: 1 }} />
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"

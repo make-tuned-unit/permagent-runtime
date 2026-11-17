@@ -283,7 +283,7 @@ function IconButton({ title, onClick, colors, children }: {
   return (
     <Tooltip content={title}>
       <PaIconButton
-        size="medium"
+        size="regular"
         colors={colors}
         // The only child is a glyph, so the title has to be said out loud too.
         label={title}

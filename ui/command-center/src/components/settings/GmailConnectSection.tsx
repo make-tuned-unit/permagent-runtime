@@ -74,7 +74,7 @@ export function GmailConnectSection() {
       </Row>
       {connected ? (
         <Row label="Disconnect" hint="Forgets the stored Gmail token. The Concierge goes idle until reconnected.">
-          <Button size="medium"
+          <Button size="regular"
             colors={colors}
             onClick={() => setConfirmDisconnect(true)}
             style={{
@@ -95,7 +95,7 @@ export function GmailConnectSection() {
             <TextInput value={clientSecret} onChange={setClientSecret} placeholder="client secret" mono />
           </Row>
           <Row label="Connect" hint="Opens Google's consent screen in your browser to finish connecting.">
-            <Button size="medium"
+            <Button size="regular"
               colors={colors}
               disabled={!clientId.trim() || !clientSecret.trim()}
               onClick={() => setConfirmConnect(true)}

@@ -49,7 +49,7 @@ export function ExecutionTrace({ onClose, activity = false }: { onClose?: () => 
             colors={colors}
             onClick={onClose}
             // C8: the medium control box (was '0 10px' at 26px, 12px label).
-            size="medium"
+            size="regular"
             style={{
               '--pa-btn-fg': colors.textMuted,
               '--pa-btn-fg-hover': colors.text,

@@ -172,7 +172,7 @@ export function StackPanel({ project }: { project: Project }) {
       title="Stack"
       action={
         form ? (
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"
@@ -191,7 +191,7 @@ export function StackPanel({ project }: { project: Project }) {
             <FiX size={11} /> Cancel
           </Button>
         ) : (
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"
@@ -289,7 +289,7 @@ export function StackPanel({ project }: { project: Project }) {
       {status === 'error' && (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
           <span style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't load the stack.</span>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"
@@ -372,7 +372,7 @@ export function StackPanel({ project }: { project: Project }) {
                       )}
                       {entry.dashboard_url && (
                         <Tooltip content={`Open ${entry.dashboard_url} in the in-app browser`}>
-                          <Button
+                          <Button size="legacy"
                             colors={colors}
                             variant="bare"
                             className="hover:underline"

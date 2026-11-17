@@ -11,7 +11,7 @@ type C = ReturnType<typeof useTheme>['colors'];
 /** The picker's two controls, expressed for the shared button primitive: the
  *  same resting colours as the inline style it replaces, with hover/press/
  *  disabled coming from `.pa-btn`. R2-L: the box is the caller's
- *  size="medium" (24px) — the picker sat at 34px beside the Persona page's
+ *  size="regular" (24px) — the picker sat at 34px beside the Persona page's
  *  24px fields; its native select is the Field primitive's Select. */
 const btnVars = (colors: C): CSSProperties => ({
   '--pa-btn-bg': colors.inputBg,
@@ -72,7 +72,7 @@ export function VoicePicker({
               colors={colors}
               onClick={startDownload}
               flashSuccess={false}
-              size="medium"
+              size="regular"
               style={btnVars(colors)}
             >
               Download voice models
@@ -113,7 +113,7 @@ export function VoicePicker({
           onClick={() => preview(effective)}
           disabled={!!playingId}
           flashSuccess={false}
-          size="medium"
+          size="regular"
           style={btnVars(colors)}
         >{playingId ? '…' : '▶ Preview'}</Button>
       </Tooltip>

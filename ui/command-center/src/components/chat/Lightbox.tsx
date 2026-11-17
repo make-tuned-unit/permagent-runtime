@@ -24,8 +24,8 @@ const overlayBtn: CSSProperties = {
  *  (36px round), not the 28px large one. */
 const navBtn: CSSProperties = {
   ...overlayBtn,
-  width: control.xl.height,
-  height: control.xl.height,
+  width: control.extraLarge.height,
+  height: control.extraLarge.height,
 } as CSSProperties;
 
 /** C3: the media scrim from tokens — the dark palette's deepest ground at

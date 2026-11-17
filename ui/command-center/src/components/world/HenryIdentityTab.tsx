@@ -315,7 +315,7 @@ function ActionButton({ label, disabled, onClick }: {
   // press give and focus ring arrive.
   const { colors } = useTheme();
   return (
-    <Button
+    <Button size="legacy"
       colors={colors}
       variant="bare"
       type="button"

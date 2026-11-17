@@ -391,7 +391,7 @@ export const GLASS_INSET = 8;
  * so a role can be retuned without hunting for every `radius.md` that happened
  * to mean "a button". Values are (D) in the spec except `window` (M).
  *
- *   control       medium push / segmented controls, 24px tall   8
+ *   control       regular push / segmented controls, 24px tall  8
  *   controlSmall  small controls, 20px tall                       6
  *   capsule       large / xl controls, switches, toolbar groups  height/2
  *   field         text and search fields                          6
@@ -419,29 +419,48 @@ export const shape = {
 } as const;
 
 /**
- * Control sizes (Liquid Glass spec §2.2, measured on macOS 26.2 via
- * `intrinsicContentSize` per `controlSize`; step A8). Height, horizontal
- * padding per side, corner role and label size. Mini (16px, 9px labels) is
- * deliberately absent: its label is below the HIG's 10pt floor.
+ * Control sizes — AppKit's own scale, by AppKit's own names (C3; validation
+ * report T3/T8, measured on macOS 26.2 from `intrinsicContentSize` of push /
+ * segmented / pop-up controls and `NSFont.systemFontSize(for:)`):
  *
- *   small   20 / 10 / 6 / 11     medium  24 / 12 / 8 / 13
- *   large   28 / 14 / capsule / 13     xl  36 / 18 / capsule / 13
+ *   mini        16 px tall   label 9pt in AppKit — so NO label here (null):
+ *                            mini is for glyph-only controls, and 9px text
+ *                            is below the 10px floor (textFloor.test.ts)
+ *   small       20           label 11
+ *   regular     24           label 13   <- the default size of every primitive
+ *   large       28           label 13
+ *   extraLarge  36           label 13   (macOS 26+)
  *
- * Mini/small/medium are rounded rectangles "which preserves horizontal
- * density"; large and xl are capsules (spec §2.3, WWDC25/310).
+ * The earlier scale had these heights under shifted names (no mini; regular
+ * was "medium", extraLarge "xl"); C3 relabels them to what the research
+ * measured, so every call site kept its pixels. Each entry: height,
+ * horizontal padding per side, corner role and label size. Mini through
+ * regular are rounded rectangles "which preserves horizontal density"; large
+ * and extraLarge are capsules (WWDC25/310).
+ *
+ * Under 24px a pointer target needs WCAG 2.5.8's spacing or a larger hit
+ * area: `.pa-btn[data-size=small|mini]` extends its hit area to 24px
+ * (index.css), so the box can stay the measured size.
  */
 export const control = {
-  small:  { height: 20, padX: 10, radius: shape.controlSmall, fontSize: textSize.micro },
-  medium: { height: 24, padX: 12, radius: shape.control, fontSize: textSize.small },
-  large:  { height: 28, padX: 14, radius: shape.capsule, fontSize: textSize.small },
-  xl:     { height: 36, padX: 18, radius: shape.capsule, fontSize: textSize.small },
+  mini:       { height: 16, padX: 6, radius: shape.controlSmall, fontSize: null },
+  small:      { height: 20, padX: 10, radius: shape.controlSmall, fontSize: textSize.micro },
+  regular:    { height: 24, padX: 12, radius: shape.control, fontSize: textSize.small },
+  large:      { height: 28, padX: 14, radius: shape.capsule, fontSize: textSize.small },
+  extraLarge: { height: 36, padX: 18, radius: shape.capsule, fontSize: textSize.small },
 } as const;
 export type ControlSize = keyof typeof control;
+/** The sizes that carry a text label (all but mini). */
+export type LabelledControlSize = Exclude<ControlSize, 'mini'>;
+/** The size every primitive uses when none is given (T8: regular, 24px). */
+export const DEFAULT_CONTROL_SIZE = 'regular' satisfies ControlSize;
+/** WCAG 2.5.8 (AA): the smallest pointer target without the spacing exception. */
+export const MIN_TARGET = 24;
 
 /** Field, row and hit-target metrics (spec §2.2; (M) except where noted). */
 export const metrics = {
-  /** Text field heights: small 22, medium 24. Search field: 24. */
-  field: { small: 22, medium: 24 },
+  /** Text field heights: small 22, regular 24. Search field: 24. */
+  field: { small: 22, regular: 24 },
   /** Sidebar (source list) rows by the user's icon-size setting; inset table rows. */
   row: { sidebarSmall: 24, sidebar: 32, sidebarLarge: 40, table: 24 },
   /** Minimum hit target 20x20, default 28x28 (HIG Accessibility). */
@@ -1426,10 +1445,12 @@ export function cssScaleVars(): Record<string, string> {
   for (const [k, ms] of Object.entries(duration)) out[`--pa-dur-${_kebab(k)}`] = `${ms}ms`;
   for (const [k, n] of Object.entries(z)) out[`--pa-z-${_kebab(k)}`] = String(n);
   for (const [size, c] of Object.entries(control)) {
-    out[`--pa-control-${size}-height`] = `${c.height}px`;
-    out[`--pa-control-${size}-pad-x`] = `${c.padX}px`;
-    out[`--pa-control-${size}-radius`] = `${c.radius}px`;
-    out[`--pa-control-${size}-font`] = `${c.fontSize}px`;
+    const k = _kebab(size);
+    out[`--pa-control-${k}-height`] = `${c.height}px`;
+    out[`--pa-control-${k}-pad-x`] = `${c.padX}px`;
+    out[`--pa-control-${k}-radius`] = `${c.radius}px`;
+    // mini carries no label, so it has no label size to bridge.
+    if (c.fontSize !== null) out[`--pa-control-${k}-font`] = `${c.fontSize}px`;
   }
   out['--pa-focus-width'] = `${focusRing.width}px`;
   out['--pa-focus-offset'] = `${focusRing.offset}px`;

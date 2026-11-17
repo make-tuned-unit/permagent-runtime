@@ -118,7 +118,7 @@ export function EcosystemPanel({ project }: { project: Project }) {
     <Panel
       title="Ecosystem intelligence"
       action={(
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"
@@ -139,7 +139,7 @@ export function EcosystemPanel({ project }: { project: Project }) {
     >
       {status === 'loading' && <div style={{ color: colors.textDim, fontSize: textSize.micro }}>Loading intelligence…</div>}
       {status === 'error' && (
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"

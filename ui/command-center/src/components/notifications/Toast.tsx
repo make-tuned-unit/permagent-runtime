@@ -255,7 +255,7 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
         </button>
         {notification.action && (
           <div style={{ padding: `0 ${DISMISS_CLEARANCE}px ${space.lg}px ${space.xl}px` }}>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="ghostOn"
               onClick={(e) => { e.stopPropagation(); if (!leavingRef.current && (notification.expiresAt === undefined || Date.now() < notification.expiresAt)) notification.action!.onAction(); beginLeave(); }}
@@ -267,7 +267,7 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
         )}
       </div>
       <Tooltip content="Dismiss">
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           onClick={(e) => { e.stopPropagation(); beginLeave(); }}

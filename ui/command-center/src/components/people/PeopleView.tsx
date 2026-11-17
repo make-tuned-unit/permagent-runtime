@@ -185,7 +185,7 @@ function CalendarImportNote({
         </span>
       </Tooltip>
       {line.retry && (
-        <Button colors={colors} type="button" size="medium" flashSuccess={false} onClick={onRetry}>
+        <Button colors={colors} type="button" size="regular" flashSuccess={false} onClick={onRetry}>
           Retry
         </Button>
       )}

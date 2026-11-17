@@ -70,8 +70,8 @@ function ConfirmRow({ card, now }: { card: VoiceConfirm; now: number }) {
       )}
       {failure && <div role="alert" style={{ ...type.caption, color: colors.danger }}>{failure}</div>}
       <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
-        <Button colors={colors} variant="primary" size="medium" onClick={() => resolve('approve')}>Confirm</Button>
-        <Button colors={colors} variant="ghost" size="medium" onClick={() => resolve('deny')}>Cancel</Button>
+        <Button colors={colors} variant="primary" size="regular" onClick={() => resolve('approve')}>Confirm</Button>
+        <Button colors={colors} variant="ghost" size="regular" onClick={() => resolve('deny')}>Cancel</Button>
         <span style={{ ...type.caption, color: colors.textMuted, marginLeft: 'auto' }} aria-live="off">
           {secondsLeft(card.expiresAtMs, now)}s
         </span>

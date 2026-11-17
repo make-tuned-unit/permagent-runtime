@@ -45,7 +45,7 @@ export interface SegmentedProps<K extends string> {
   label: string;
   /** `tabs` switches views (tablist); `value` picks a value (radiogroup). */
   kind?: 'tabs' | 'value';
-  size?: 'small' | 'medium';
+  size?: 'small' | 'regular';
   style?: CSSProperties;
 }
 
@@ -53,7 +53,7 @@ export interface SegmentedProps<K extends string> {
 export const SEGMENT_INSET = space.xxs;
 
 export function Segmented<K extends string>({
-  items, value, onChange, label, kind = 'tabs', size = 'medium', style,
+  items, value, onChange, label, kind = 'tabs', size = 'regular', style,
 }: SegmentedProps<K>) {
   const { colors } = useTheme();
   const refs = useRef<(HTMLButtonElement | null)[]>([]);

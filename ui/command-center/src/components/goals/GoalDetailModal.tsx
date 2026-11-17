@@ -325,7 +325,7 @@ export function GoalDetailModal({
         <span style={{ flex: 1, fontSize: textSize.caption, color: colors.textMuted }}>
           Cancel this goal? Its worker is killed immediately.
         </span>
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           type="button"
           onClick={() => setConfirming(false)}
@@ -334,7 +334,7 @@ export function GoalDetailModal({
         >
           Keep running
         </Button>
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           type="button"
           onClick={doCancel}
@@ -350,7 +350,7 @@ export function GoalDetailModal({
           Remove from roadmap? Dependents are rewired onto this goal's own dependencies
           {cancellable ? ' and the goal is cancelled' : ''}.
         </span>
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           type="button"
           onClick={() => setConfirmingRemove(false)}
@@ -359,7 +359,7 @@ export function GoalDetailModal({
         >
           Keep it
         </Button>
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           type="button"
           onClick={doRemove}
@@ -372,7 +372,7 @@ export function GoalDetailModal({
     ) : (
       <>
         {isGoal && !removed && !cancelledState && (
-          <Button size="medium"
+          <Button size="regular"
             colors={colors}
             type="button"
             onClick={() => setConfirmingRemove(true)}
@@ -382,7 +382,7 @@ export function GoalDetailModal({
           </Button>
         )}
         {cancellable && (
-          <Button size="medium"
+          <Button size="regular"
             colors={colors}
             type="button"
             onClick={() => setConfirming(true)}
@@ -623,7 +623,7 @@ export function GoalDetailModal({
                     ))
                   )}
                   <div style={{ display: 'flex', gap: space.md, marginTop: space.xs }}>
-                    <Button size="medium"
+                    <Button size="regular"
                       colors={colors}
                       type="button"
                       onClick={() => setEditingDeps(false)}
@@ -632,7 +632,7 @@ export function GoalDetailModal({
                     >
                       Discard
                     </Button>
-                    <Button size="medium"
+                    <Button size="regular"
                       colors={colors}
                       variant="ghostOn"
                       type="button"
@@ -795,7 +795,7 @@ function ghostVars(colors: ReturnType<typeof useTheme>['colors']): CSSProperties
     '--pa-btn-fg': colors.textMuted,
     '--pa-btn-fg-hover': colors.text,
     // C8: colours only — the box (24px, 13px; was '6px 14px' with a 12px
-    // label) is the caller's size="medium".
+    // label) is the caller's size="regular".
     fontFamily: font.body,
   } as CSSProperties;
 }

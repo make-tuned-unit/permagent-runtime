@@ -148,7 +148,7 @@ export function ToolResult({ call }: { call: ToolCall }) {
           <div className="text-pa-micro" style={{ fontFamily: font.mono, color: colors.textDim }}>{call.name}</div>
           <div className="flex items-center justify-between">
             <div className="text-pa-micro uppercase" style={{ fontFamily: font.mono, color: colors.textMuted }}>Result</div>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               onClick={handleCopyRaw}

@@ -124,7 +124,7 @@ export function ModelReviewFindings() {
         <div role="alert" style={{ fontSize: textSize.caption, color: colors.danger, overflowWrap: 'anywhere' }}>
           Couldn&apos;t load model findings: {loadError}
           {' '}
-          <Button colors={colors} variant="bare" flashSuccess={false}
+          <Button size="legacy" colors={colors} variant="bare" flashSuccess={false}
             style={{ fontSize: textSize.caption, '--pa-btn-fg': colors.accentText, '--pa-btn-pad': '0' } as CSSProperties}
             onClick={() => load()}>Retry</Button>
         </div>

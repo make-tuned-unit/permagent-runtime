@@ -220,7 +220,7 @@ export function FirstPartyAnalyticsPanel({
   // declaration outranks `.pa-btn:hover` and would kill the state this is
   // being migrated for. The per-button `opacity` dimming is gone with it —
   // `.pa-btn:disabled` and `[data-pending]` say that for themselves now.
-  // Colours only (C6): the box is size="medium" at each caller.
+  // Colours only (C6): the box is size="regular" at each caller.
   const buttonStyle: React.CSSProperties = {
     '--pa-btn-bg': colors.bgDeeper,
     '--pa-btn-fg': colors.text,
@@ -257,7 +257,7 @@ export function FirstPartyAnalyticsPanel({
             </div>
             <Button
               colors={colors}
-              size="medium"
+              size="regular"
               style={buttonStyle}
               disabled={setupState === 'loading' || saving}
               pending={saving}
@@ -291,7 +291,7 @@ export function FirstPartyAnalyticsPanel({
         <Tooltip content="Pull from the site now, then reload. The daily schedule lets the site's database sleep; this is how you get the last few hours on demand." placement="bottom">
           <Button
             colors={colors}
-            size="medium"
+            size="regular"
             style={buttonStyle}
             disabled={drainingNow}
             pending={drainingNow}
@@ -316,16 +316,16 @@ export function FirstPartyAnalyticsPanel({
           <div style={{ display: 'flex', gap: space.md }}>
             {/* Each already says "Copied ✓" for itself, so the primitive's tick
                 would be the same confirmation twice. */}
-            <Button colors={colors} size="medium" style={buttonStyle} flashSuccess={false} onClick={() => copy('prompt', setup?.agentPrompt)}>
+            <Button colors={colors} size="regular" style={buttonStyle} flashSuccess={false} onClick={() => copy('prompt', setup?.agentPrompt)}>
               {copied === 'prompt' ? 'Copied ✓' : 'Copy install brief'}
             </Button>
-            <Button colors={colors} size="medium" style={buttonStyle} flashSuccess={false} onClick={() => copy('snippet', setup?.snippet)}>
+            <Button colors={colors} size="regular" style={buttonStyle} flashSuccess={false} onClick={() => copy('snippet', setup?.snippet)}>
               {copied === 'snippet' ? 'Copied ✓' : 'Copy snippet only'}
             </Button>
             <Tooltip content="Mint a new drain key — the old one stops working immediately">
               <Button
                 colors={colors}
-                size="medium"
+                size="regular"
                 style={buttonStyle}
                 disabled={rotating}
                 pending={rotating}
@@ -342,7 +342,7 @@ export function FirstPartyAnalyticsPanel({
             />
             <Button
               colors={colors}
-              size="medium"
+              size="regular"
               style={buttonStyle}
               disabled={saving}
               pending={saving}
@@ -351,7 +351,7 @@ export function FirstPartyAnalyticsPanel({
             <Tooltip content="Fetch the deployed site and assert the install actually works">
               <Button
                 colors={colors}
-                size="medium"
+                size="regular"
                 style={buttonStyle}
                 disabled={verifying}
                 pending={verifying}

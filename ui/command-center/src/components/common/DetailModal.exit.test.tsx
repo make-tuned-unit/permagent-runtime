@@ -37,8 +37,8 @@ it('is a sheet: the sheet corner and the floating elevation', () => {
   expect(dialog.style.boxShadow).toContain(getThemedColors().elevationFloating.split(', ')[0]);
   // The close control is the shared IconButton: named, 28px.
   const close = dialog.querySelector<HTMLButtonElement>('[aria-label="Close"]')!;
-  // M5: medium (24px, radius 8) — concentric in the sheet corner at 16px.
-  expect(close.dataset.iconSize).toBe('medium');
+  // M5: regular (24px, radius 8) — concentric in the sheet corner at 16px.
+  expect(close.dataset.iconSize).toBe('regular');
 });
 
 it('plays its exit on an inert snapshot after the owner removes it, then cleans up', async () => {

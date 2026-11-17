@@ -85,7 +85,7 @@ export function PrimaryButton({
     <Button
       colors={colors}
       variant="primary"
-      size="xl"
+      size="extraLarge"
       type={buttonType}
       onClick={onClick}
       disabled={disabled}
@@ -123,7 +123,7 @@ export function SecondaryButton({ children, onClick, disabled, style = {} }: {
       // C8: the medium control box (24px) — it sits beside the 24px fields
       // ("Add", "Save & test"), as Settings' "Add folder" does (C5); was an
       // 8px-pad box held at 36px.
-      size="medium"
+      size="regular"
       style={{
         '--pa-btn-bg': 'transparent',
         '--pa-btn-fg': colors.text,
@@ -144,7 +144,7 @@ export function GhostLink({ children, onClick, style = {}, ariaLabel }: {
 }) {
   const { colors } = useTheme();
   return (
-    <Button
+    <Button size="legacy"
       colors={colors}
       variant="bare"
       type="button"
@@ -299,7 +299,7 @@ export function Select({
           // C8: the field's box — the medium control height (24, as the
           // fields beside it) with the field corner; the open state is the
           // accent border, not a `0 0 0 3px cyanGlow` halo (A7/D13).
-          ...sizeVars('medium'),
+          ...sizeVars('regular'),
           '--pa-btn-radius': `${shape.field}px`,
           '--pa-btn-weight': 500,
           width: '100%', justifyContent: 'space-between',
@@ -421,7 +421,7 @@ export function BackChevron({ onClick, disabled }: { onClick: () => void; disabl
       flashSuccess={false}
       aria-label="Back to the previous step"
       // C8: the medium control box (was a 6px-pad box with a 13px label).
-      size="medium"
+      size="regular"
       style={{
         '--pa-btn-fg': colors.textMuted,
         '--pa-btn-fg-hover': colors.text,

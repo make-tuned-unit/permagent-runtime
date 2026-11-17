@@ -1460,7 +1460,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
                 the tip reachable — never a second stop in front of it (R2). */}
             <Tooltip content="Back">
               <span tabIndex={navState.canGoBack ? -1 : 0} style={{ display: 'inline-flex' }}>
-                <Button
+                <Button size="legacy"
                   colors={colors}
                   variant="bare"
                   onClick={() => goHistory(false)}
@@ -1474,7 +1474,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
             </Tooltip>
             <Tooltip content="Forward">
               <span tabIndex={navState.canGoForward ? -1 : 0} style={{ display: 'inline-flex' }}>
-                <Button
+                <Button size="legacy"
                   colors={colors}
                   variant="bare"
                   onClick={() => goHistory(true)}
@@ -1488,7 +1488,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
             </Tooltip>
             <Tooltip content="Reload (Cmd+R)">
               <span tabIndex={activeTab?.webviewId ? -1 : 0} style={{ display: 'inline-flex' }}>
-                <Button
+                <Button size="legacy"
                   colors={colors}
                   variant="bare"
                   onClick={handleReload}
@@ -1508,7 +1508,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
                     ? 'Could not save this tab — see the console for why'
                     : 'Save this page or document to your Downloads inbox'}>
               <span tabIndex={!activeTab?.webviewId || savingToInbox === 'busy' ? 0 : -1} style={{ display: 'inline-flex' }}>
-                <Button
+                <Button size="legacy"
                   colors={colors}
                   variant="bare"
                   onClick={saveToInbox}
@@ -1664,7 +1664,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
         </span>
         {activeTab?.webviewId && (
           <span className="flex items-center gap-1 text-pa-micro" style={{ fontFamily: font.mono, color: colors.textMuted }}>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               onClick={() => handleZoom(-0.1)}
@@ -1672,7 +1672,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               style={zoomStepVars}
             >−</Button>
             <span className="w-8 text-center">{Math.round(zoomLevel * 100)}%</span>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               onClick={() => handleZoom(0.1)}

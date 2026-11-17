@@ -82,11 +82,11 @@ export function LearnedList({ skills, proposals, onOpenSkill, onSaveProposal, on
                   {human.raw && <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, overflowWrap: 'anywhere' }}>{human.raw}</div>}
                 </div>
                 <div style={{ display: 'flex', gap: space.sm, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <Button colors={colors} variant="primary" size="medium" onClick={() => onSaveProposal(proposal)} style={{ fontFamily: font.body }}>Save</Button>
+                  <Button colors={colors} variant="primary" size="regular" onClick={() => onSaveProposal(proposal)} style={{ fontFamily: font.body }}>Save</Button>
                   <Button
                     colors={colors}
                     onClick={() => onDismissProposal(proposal.argument_shape_hash)}
-                    size="medium"
+                    size="regular"
                     style={{
                       fontFamily: font.body,
                       '--pa-btn-bg': colors.border, '--pa-btn-fg': colors.textMuted, '--pa-btn-border': colors.border,
@@ -183,7 +183,7 @@ export function LearnedList({ skills, proposals, onOpenSkill, onSaveProposal, on
               variant="bare"
               aria-expanded={showAll}
               onClick={() => setShowAll(v => !v)}
-              size="medium"
+              size="regular"
               style={{
                 '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.text, '--pa-btn-bg-hover': 'transparent',
                 fontFamily: font.body,
