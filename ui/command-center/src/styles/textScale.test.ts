@@ -76,7 +76,10 @@ const OFF_RAMP_BUDGET: Record<string, number> = {
   'components/chat': 6,
   // components/common: 2 -> 0 in Liquid Glass phase 2 (B8 DetailModal badge,
   // B10 Chip: 10px -> textSize.micro). Entry deleted per the stale-budget gate.
-  'components/dashboard': 26,
+  // C1 (2026-11-17): the 9/9.5px sizes retired by the 10px floor
+  // (styles/textFloor.test.ts) — dashboard 26 -> 20, projects 42 -> 39,
+  // tool-results 2 -> 1, world 10 -> 9.
+  'components/dashboard': 20,
   'components/finance': 1,
   // components/grow: 52 → 0 in R9; components/inbox: 4 → 0 in R17 (fontSize
   // 18/10 migrated to type.title / type.label / textSize.micro). Both entries
@@ -84,7 +87,7 @@ const OFF_RAMP_BUDGET: Record<string, number> = {
   'components/inspection': 9,
   'components/notifications': 1,
   'components/people': 4,
-  'components/projects': 42,
+  'components/projects': 39,
   // components/settings is GONE from this table, not lowered to zero: lane R8
   // took its 18 off-ramp sizes to zero while rebuilding the pane language on
   // the grouped inset list. The uppercase 10px micro-labels became `type.label`
@@ -93,13 +96,13 @@ const OFF_RAMP_BUDGET: Record<string, number> = {
   // four record panes lifted out of Settings, arrives with none and gets no
   // budget line for the same reason.
   'components/skills': 2,
-  'components/tool-results': 2,
+  'components/tool-results': 1,
   // 6, down from 7: the Orb's 28px teach-word is now `type.display`. The six
   // that remained were all 10px, and the ruling above says that cohort is a
   // product call about density, not a screen lane's to make. Now 8 — see the
   // pre-branch drift note on `components/build` above.
   'components/voice': 8,
-  'components/world': 10,
+  'components/world': 9,
 };
 
 function sourceFiles(dir: string, out: string[] = []): string[] {

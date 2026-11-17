@@ -201,7 +201,7 @@ export function MarketPanel({ project }: { project: Project }) {
                       )}
                     </div>
                     {/* The method label is never optional and never hidden. */}
-                    <div style={{ fontFamily: font.mono, fontSize: 9, color: colors.textDim, marginTop: space.xxs }}>
+                    <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, marginTop: space.xxs }}>
                       method: {row.forecast.methodLabel}
                       {row.forecast.maseVsBaseline != null && (
                         <> · MASE {row.forecast.maseVsBaseline.toFixed(2)}× baseline over {row.forecast.folds} folds</>
@@ -214,7 +214,7 @@ export function MarketPanel({ project }: { project: Project }) {
                   </div>
                 )}
 
-                <div style={{ display: 'flex', gap: space.md, alignItems: 'center', marginTop: space.xxs, fontFamily: font.mono, fontSize: 9, color: colors.textDim }}>
+                <div style={{ display: 'flex', gap: space.md, alignItems: 'center', marginTop: space.xxs, fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim }}>
                   <span>{row.points} pts · {row.cadence}</span>
                   {row.snapshotOnly && <Tooltip content="This source cannot hand over history; it accumulates one point per sweep."><span tabIndex={0}><span>snapshot-only</span></span></Tooltip>}
                   {!row.officialSource && <Tooltip content="Not a supported API; used anyway, and said out loud."><span tabIndex={0}><span>unofficial source</span></span></Tooltip>}

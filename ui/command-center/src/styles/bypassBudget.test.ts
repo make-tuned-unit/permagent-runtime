@@ -102,8 +102,8 @@ const BUDGET = {
     'components/browser': 5,
     'components/chat': 5,
     'components/settings': 10,
-    'components/skills': 22,
-    'components/tool-results': 12,
+    'components/skills': 21,
+    'components/tool-results': 7,
     'components/trace': 2,
   } as Record<string, number>,
   twRoundedArb: {} as Record<string, number>,
@@ -216,7 +216,7 @@ const BUDGET = {
     'index.css': 1,
   } as Record<string, number>,
   cssFontPx: {
-    'components/world/forum/forum.css': 24,
+    'components/world/forum/forum.css': 17,
     'index.css': 3,
   } as Record<string, number>,
   cssBackdrop: {

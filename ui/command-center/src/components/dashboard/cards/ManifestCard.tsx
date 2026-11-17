@@ -462,7 +462,7 @@ export function ManifestCard({ manifest }: Props) {
                     }}
                   >
                     <span style={{
-                      fontSize: 9.5, fontWeight: 600, letterSpacing: '0.06em',
+                      fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em',
                       textTransform: 'uppercase', color: colors.textDim,
                     }}>{c.label}</span>
                     <CardIcon name={c.icon} size={13} />
@@ -471,7 +471,7 @@ export function ManifestCard({ manifest }: Props) {
                       whiteSpace: 'nowrap',
                     }}>{c.value}</span>
                     {c.sub && (
-                      <span style={{ fontSize: 9, color: colors.textDim, whiteSpace: 'nowrap' }}>{c.sub}</span>
+                      <span style={{ fontSize: textSize.micro, color: colors.textDim, whiteSpace: 'nowrap' }}>{c.sub}</span>
                     )}
                   </div>
                 </span>

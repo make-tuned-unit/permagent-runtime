@@ -303,7 +303,7 @@ const briefingRowStyle: React.CSSProperties = {
 };
 
 const briefingSeverityStyle: React.CSSProperties = {
-  fontSize: 9,
+  fontSize: textSize.micro,
   letterSpacing: '0.08em',
   textTransform: 'uppercase',
   fontWeight: 600,

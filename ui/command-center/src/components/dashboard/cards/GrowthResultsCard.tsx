@@ -122,7 +122,7 @@ export const GrowthResultsCard = memo(function GrowthResultsCard() {
             <Tooltip content="All projects, last 12 weeks">
               <div {...pressable(openFleet, { label: 'All projects, last 12 weeks — open growth results' })} style={{ cursor: 'pointer', marginTop: space.xl }}>
                 <div style={{
-                  fontFamily: font.mono, fontSize: 9, color: colors.textDim, marginBottom: space.xs,
+                  fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs,
                 }}>All projects</div>
                 <GrowthSparkline points={trend} colors={colors} height={52} />
               </div>
@@ -132,7 +132,7 @@ export const GrowthResultsCard = memo(function GrowthResultsCard() {
           {byProject.length > 0 && (
             <CardScrollBody testId="growth-by-project" style={{ marginTop: space.lg }}>
               <div style={{
-                fontFamily: font.mono, fontSize: 9, color: colors.textDim, marginBottom: space.xs,
+                fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs,
               }}>By project</div>
               {/* Rows read the card's corner (cardSurface, padding 16):
                   max(12 − 16, 4) = 4, the radius they were drawn with. */}

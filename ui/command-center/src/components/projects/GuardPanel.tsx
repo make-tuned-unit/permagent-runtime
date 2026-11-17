@@ -286,9 +286,9 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
     return (
       <div key={f.id} data-testid="guard-finding" style={{ display: 'flex', gap: space.lg, alignItems: 'baseline' }}>
         <span style={{
-          fontSize: 9, fontWeight: 700, letterSpacing: 0.6, flexShrink: 0,
+          fontSize: textSize.micro, fontWeight: 700, letterSpacing: 0.6, flexShrink: 0,
           textTransform: 'uppercase', color: severityColor(f.severity),
-          lineHeight: '18px', width: 52,
+          lineHeight: '18px', width: 64,
         }}>
           {f.severity}
         </span>

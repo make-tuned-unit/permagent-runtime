@@ -54,7 +54,7 @@ export function StatCompact({ label, value, cyan, delta }: {
   return (
     <div style={{ minWidth: 0 }}>
       <div style={{
-        fontFamily: font.body, fontSize: 9.5, fontWeight: 600, letterSpacing: '0.08em',
+        fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.08em',
         textTransform: 'uppercase', color: colors.textDim, marginBottom: space.xxs,
         whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
       }}>{label}</div>

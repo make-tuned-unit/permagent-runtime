@@ -145,9 +145,9 @@ export function ToolResult({ call }: { call: ToolCall }) {
           {/* The raw identifier, for anyone who needs to quote it back (a bug
               report, a skill they're editing) — demoted to mono/dim detail
               rather than the headline the badge above already renamed. */}
-          <div className="text-[9px]" style={{ fontFamily: font.mono, color: colors.textDim }}>{call.name}</div>
+          <div className="text-pa-micro" style={{ fontFamily: font.mono, color: colors.textDim }}>{call.name}</div>
           <div className="flex items-center justify-between">
-            <div className="text-[9px] uppercase" style={{ fontFamily: font.mono, color: colors.textMuted }}>Result</div>
+            <div className="text-pa-micro uppercase" style={{ fontFamily: font.mono, color: colors.textMuted }}>Result</div>
             <Button
               colors={colors}
               variant="bare"
@@ -158,7 +158,7 @@ export function ToolResult({ call }: { call: ToolCall }) {
                 '--pa-btn-bg-hover': 'transparent',
                 '--pa-btn-pad': '0',
                 fontFamily: font.mono,
-                fontSize: 9,
+                fontSize: textSize.micro,
                 gap: space.xs,
               } as CSSProperties}
             >

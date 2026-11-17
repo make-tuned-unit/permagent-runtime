@@ -200,7 +200,7 @@
   padding-top:16px;
   display:flex;
   justify-content:space-between;
-  font:9px var(--forum-mono);
+  font:var(--pa-text-micro, 11px) var(--forum-mono);
   color:var(--forum-muted)}
 .forum-location {
   pointer-events:none;
@@ -232,7 +232,7 @@
   border-radius:var(--forum-radius)}
 .forum-live small {
   display:block;
-  font-size:9px;
+  font-size:var(--pa-text-micro, 11px);
   color:var(--forum-muted);
   margin-top:6px}
 .forum-shell .save-state {
@@ -315,10 +315,6 @@
 .forum-districts .pa-btn {
   font-size:var(--pa-text-micro, 11px);
   padding:7px}
-.forum-controls {
-  font-size:8px}
-.forum-panel footer {
-  font-size:8px}
 }
 
 .forum-shell .forum-primary + .forum-primary {
@@ -353,7 +349,7 @@
 .forum-agent-portrait .hero-agent-portrait { width:220px; max-width:100%; height:260px; flex-shrink:0; align-self:center; }
 .forum-agent-portrait > div:last-child { min-width:0; }
 .hero-agent-portrait canvas { display:block; }
-.forum-agent-portrait .eyebrow { line-height:1.6; font-size:9px; letter-spacing:.08em; }
+.forum-agent-portrait .eyebrow { line-height:1.6; font-size:var(--pa-text-micro, 11px); letter-spacing:.08em; }
 .forum-agent-portrait h3 { font-size:18px; margin:6px 0; }
 .forum-character b { font-size:var(--pa-text-caption, 12px); font-weight:500; }
 .forum-character .forum-voice { border-left:1px solid var(--forum-bronze); padding-left:12px; font-size:var(--pa-text-caption, 12px); }
@@ -400,7 +396,7 @@
 .forum-mesh-plaque[data-state="connected"] { color:#CFE2FF; border-color:#5599FF; }
 .forum-crosshair { pointer-events:none; position:absolute; top:50%; left:50%; color:var(--forum-accent); font:20px var(--forum-mono); transform:translate(-50%,-50%); text-shadow:0 0 4px #000; }
 .forum-interaction-prompt { pointer-events:none; position:absolute; top:58%; left:50%; transform:translateX(-50%); color:var(--forum-text); background:var(--forum-bg); border:1px solid var(--forum-border); border-left:2px solid var(--forum-accent); border-radius:var(--forum-radius); padding:8px 12px; font:var(--pa-text-micro, 11px) var(--forum-mono); letter-spacing:.08em; white-space:nowrap; }
-@media(max-width:800px) { .forum-controls { font-size:8px; line-height:1.6; } .forum-districts { max-width:calc(100% - 32px); max-height:calc(100% - 300px); } }
+@media(max-width:800px) { .forum-controls { line-height:1.6; } .forum-districts { max-width:calc(100% - 32px); max-height:calc(100% - 300px); } }
 
 /* ── HUD presence ─────────────────────────────────────────────────────
    The HUD rests when the world is not being driven, so the view is the
@@ -881,7 +877,7 @@
 /* The same inset recipe as the tab strip above it (inset fill + hairline),
    on the same corner (was an off-scale 10). */
 .agent-desk-question { border:1px solid var(--forum-border); border-radius:var(--pa-radius-md, 8px); background:var(--forum-inset); padding:13px 14px; margin-bottom:16px; }
-.agent-desk-question .eyebrow { font-size:9px; letter-spacing:.09em; }
+.agent-desk-question .eyebrow { font-size:var(--pa-text-micro, 11px); letter-spacing:.09em; }
 .forum-panel .agent-desk-question p { margin:8px 0 10px; font-size:var(--pa-text-caption, 12px); line-height:1.6; }
 .forum-panel .agent-desk-question .agent-desk-suggested-question { color:var(--forum-text); }
 .agent-desk-question .pa-btn { text-align:left; font-size:var(--pa-text-caption, 12px); color:var(--forum-accent); }
