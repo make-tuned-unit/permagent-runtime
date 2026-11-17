@@ -3029,6 +3029,11 @@ async fn land_from_review(
         tracing::warn!(goal_id = %card.id, %reason, "acceptance landing withheld before mutation");
         return;
     }
+    // The filter's grant to land, for a genuine filter Pass only: a goal in
+    // the execution journal with no native binding lands on nothing else (a
+    // best-effort or penalised basis leaves it in Review for the owner).
+    let filter_pass = matches!(basis, LandingBasis::FilterPass)
+        .then(crate::decisions_effects::FilterPassLanding::granted_by_the_acceptance_filter);
     record_landing_basis(pool, &card.id, chosen, basis).await;
     if let Err(why) = point_evidence_at(pool, card, current, chosen).await {
         let reason = format!(
@@ -3069,13 +3074,14 @@ async fn land_from_review(
         "headless Auto: landing goal '{}' by the acceptance filter",
         card.title
     );
-    finish_headless_auto_land(
+    finish_headless_auto_land_with(
         pool,
         decision_id,
         card,
         auto_land_allowed,
         calling_session_id,
         chosen.native_binding.as_ref(),
+        filter_pass,
     )
     .await;
 }

@@ -23559,6 +23559,31 @@ async fn finish_headless_auto_land(
     calling_session_id: Option<&str>,
     native_binding: Option<&crate::goal_candidates::NativeReviewBinding>,
 ) {
+    finish_headless_auto_land_with(
+        pool,
+        decision_id,
+        card,
+        auto_land_allowed,
+        calling_session_id,
+        native_binding,
+        None,
+    )
+    .await;
+}
+
+/// [`finish_headless_auto_land`], carrying the acceptance filter's grant for
+/// a genuine filter Pass (only `acceptance_wiring::land_from_review` passes
+/// one); the `approve_review` effect requires it to land a goal in the
+/// execution journal with no native binding.
+async fn finish_headless_auto_land_with(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    decision_id: &str,
+    card: &cards::Card,
+    auto_land_allowed: bool,
+    calling_session_id: Option<&str>,
+    native_binding: Option<&crate::goal_candidates::NativeReviewBinding>,
+    filter_pass: Option<crate::decisions_effects::FilterPassLanding>,
+) {
     // Serialized card PASS/reviewer metadata is display-only. A native code
     // candidate requires the actual Approved run's in-memory binding.
     if native_binding.is_none() {
@@ -23615,13 +23640,14 @@ async fn finish_headless_auto_land(
             .await
         }
         None => {
-            crate::decisions_effects::apply_decision_effect_with_auto_land(
+            crate::decisions_effects::apply_decision_effect_with_landing_authority(
                 pool,
                 &answered,
                 proof,
                 "approve_review",
                 auto_land_allowed,
                 calling_session_id,
+                filter_pass,
             )
             .await
         }
@@ -33463,7 +33489,28 @@ async fn credit_complete_sibling_goal(
         );
     }
 
-    if headless_auto_land {
+    // Landing rule (owner, 2026-11-08): a credit is neither a reviewer
+    // APPROVE nor a filter Pass, so a sibling in the execution journal (native
+    // or not) is credited and left in Review for the owner; only a sibling
+    // outside the journal is auto-answered as before. A failed lookup leaves
+    // it for the owner too.
+    let journal_sibling =
+        match crate::goal_candidates::execution_binding_authority(pool, &sibling.id).await {
+            Ok(authority) => authority.is_some(),
+            Err(_) => true,
+        };
+    if headless_auto_land && journal_sibling {
+        crate::goal_candidates::record_owner_review_required(
+            pool,
+            &sibling.id,
+            "sibling_credit",
+            &decision.id,
+            "credited from a sibling goal's work; a credit is not a reviewer APPROVE or a filter \
+             Pass, so this goal waits in Review for the owner",
+        )
+        .await;
+    }
+    if headless_auto_land && !journal_sibling {
         let (answered, proof) =
             decisions::auto_approve_headless_goal_review(pool, &decision.id, &sibling.id)
                 .await
@@ -55002,6 +55049,61 @@ mod tests {
         assert_eq!(status, "answered");
         assert_eq!(answer.as_deref(), Some("approve"));
         assert_eq!(acted_by, decisions::ACTOR_AUTO_LAUNCH);
+    }
+
+    /// Landing rule (owner, 2026-11-08): a credit is not a reviewer APPROVE or
+    /// a filter Pass. A credited sibling in the execution journal (a tracked
+    /// goal with no native binding) is NOT auto-answered under headless
+    /// auto-land: it stays in Review with its approve_review open for the
+    /// owner, and the card says why.
+    #[tokio::test]
+    async fn a_credited_tracked_sibling_stays_in_review_for_the_owner_under_headless_auto_land() {
+        let pool = test_pool().await;
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("done.txt"), "shipped\n").unwrap();
+
+        let original = create_roadmap_goal(&pool, "in_progress", "Goal 1", "roadmap-T", &[]).await;
+        let sibling = create_roadmap_goal(
+            &pool,
+            "ready",
+            "Goal 2",
+            "roadmap-T",
+            &["The file `done.txt` exists confirming the change shipped."],
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO goal_execution_bindings(goal_id,project_id,authority) \
+             VALUES(?,?,'legacy_unverified')",
+        )
+        .bind(&sibling.id)
+        .bind(&sibling.project_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let ev = goal_engine::GoalEvidence {
+            worktree_path: tmp.path().display().to_string(),
+            commits: vec!["deadbee fix: ship it".to_string()],
+            ..Default::default()
+        };
+
+        let credited =
+            try_credit_sibling_goals(&pool, &original, &ev, true, Some("coord-session-1")).await;
+        assert_eq!(credited, vec![sibling.title.clone()]);
+
+        assert_eq!(state_binding_of(&pool, &sibling.id).await, "review");
+        let (status, acted_by): (String, Option<String>) = sqlx::query_as(
+            "SELECT status, acted_by FROM decisions WHERE goal_id = ? AND kind = 'approve_review'",
+        )
+        .bind(&sibling.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "open");
+        assert_eq!(acted_by, None);
+        let card = cards::get_card(&pool, &sibling.id).await.unwrap().unwrap();
+        let note = &card.metadata_json[crate::goal_candidates::OWNER_REVIEW_REQUIRED_METADATA_KEY];
+        assert_eq!(note["source"], "sibling_credit", "{note}");
     }
 
     #[tokio::test]

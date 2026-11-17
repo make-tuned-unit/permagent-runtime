@@ -2361,6 +2361,41 @@ pub(crate) async fn apply_native_review_approval(
     ))
 }
 
+/// A refused `approve_review` answer has already consumed its decision. When
+/// the goal is still in Review with no open `approve_review`, open a fresh one
+/// with the same headline, detail and payload, so the owner is not left
+/// without a decision to answer.
+async fn reopen_refused_review(pool: &Pool<Sqlite>, decision: &Decision) {
+    let Some(goal_id) = decision.goal_id.as_deref() else {
+        return;
+    };
+    if !matches!(goal_state(pool, goal_id).await, Ok(Some(ref state)) if state == "review") {
+        return;
+    }
+    if !matches!(
+        decisions::find_open_decision_for_goal(pool, goal_id, "approve_review").await,
+        Ok(None)
+    ) {
+        return;
+    }
+    let reopened = decisions::create_decision(
+        pool,
+        decisions::NewDecision {
+            kind: "approve_review".to_string(),
+            goal_id: decision.goal_id.clone(),
+            project_id: decision.project_id.clone(),
+            headline: Some(decision.headline.clone()),
+            detail: Some(decision.detail.clone()),
+            payload: decision.payload.clone(),
+            ..Default::default()
+        },
+    )
+    .await;
+    if let Err(error) = reopened {
+        tracing::warn!(goal_id, error = ?error, "could not re-open the refused approve_review");
+    }
+}
+
 async fn commit_native_landing_transaction(
     tx: sqlx::Transaction<'_, Sqlite>,
     outcome: &crate::goal_landing::LandOutcome,
@@ -2386,6 +2421,46 @@ pub async fn apply_decision_effect_with_auto_land(
     kind: &str,
     auto_land_allowed: bool,
     calling_session_id: Option<&str>,
+) -> Result<EffectResult, GuardError> {
+    apply_decision_effect_with_landing_authority(
+        pool,
+        decision,
+        proof,
+        kind,
+        auto_land_allowed,
+        calling_session_id,
+        None,
+    )
+    .await
+}
+
+/// The deterministic acceptance filter's own grant to land the candidate it
+/// chose on a genuine filter Pass (`LandingBasis::FilterPass`). Passed as a
+/// typed argument from the filter landing path
+/// (`acceptance_wiring::land_from_review`, via
+/// `orchestrator::finish_headless_auto_land_with`); never derived from card
+/// metadata. Only a goal in the execution journal with no native binding
+/// needs it (see the `approve_review` arm).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FilterPassLanding(());
+
+impl FilterPassLanding {
+    /// For the filter landing path only, and only for a filter Pass basis.
+    pub(crate) fn granted_by_the_acceptance_filter() -> Self {
+        Self(())
+    }
+}
+
+/// [`apply_decision_effect_with_auto_land`], plus the acceptance filter's
+/// grant ([`FilterPassLanding`]) when the filter landing path answers.
+pub(crate) async fn apply_decision_effect_with_landing_authority(
+    pool: &Pool<Sqlite>,
+    decision: &Decision,
+    proof: DecisionProof,
+    kind: &str,
+    auto_land_allowed: bool,
+    calling_session_id: Option<&str>,
+    filter_pass: Option<FilterPassLanding>,
 ) -> Result<EffectResult, GuardError> {
     if decision.kind != kind {
         return Err(GuardError::Invalid(format!(
@@ -2432,26 +2507,34 @@ pub async fn apply_decision_effect_with_auto_land(
                     "native goal approval/landing requires a fresh exact Approved review binding; legacy replay is refused".into()
                 ));
             }
-            // Landing rule (owner, 2026-11-08): a verifier pass is not a
-            // reviewer APPROVE, so a henry-policy answer never lands a goal in
-            // the execution journal (a tracked legacy/unverified goal). The
-            // verifier's auto-approve no longer answers one
-            // (`decision_inbox::policy::owner_review_required`); this also
-            // refuses a henry answer replayed from the outbox. The owner's
-            // verdict relayed by chat (also `ACTOR_HENRY`, audited under
-            // `CHAT_RELAY_PRINCIPAL`) is the owner's Approve and is not refused.
-            if acted_by == decisions::ACTOR_HENRY
-                && !is_users_verdict(pool, decision, &acted_by).await?
-                && crate::goal_candidates::execution_binding_authority(pool, goal_id)
-                    .await
-                    .map_err(|e| GuardError::Db(e.to_string()))?
-                    .is_some()
+            // Landing rule (owner, 2026-11-08): code lands only on an explicit
+            // reviewer APPROVE or a filter Pass. A goal in the execution
+            // journal with no native binding (a tracked legacy/unverified
+            // goal; native goals were refused above) has no reviewer that can
+            // approve it, so only two answers may land it: the owner's own
+            // Approve (`ACTOR_JESSE`, the Inbox tap) and headless auto-land
+            // carrying the acceptance filter's grant for a genuine filter Pass
+            // (`ACTOR_AUTO_LAUNCH` + [`FilterPassLanding`]). Everything else is
+            // refused: henry-policy (verifier auto-approve, the chat relay, an
+            // outbox replay), an auto-answer without the grant (sibling
+            // credit, the legacy headless gates, a best-effort basis) and any
+            // other actor. The goal stays in Review and, as the refused answer
+            // consumed its decision, a fresh approve_review is opened.
+            if crate::goal_candidates::execution_binding_authority(pool, goal_id)
+                .await
+                .map_err(|e| GuardError::Db(e.to_string()))?
+                .is_some()
             {
-                return Err(GuardError::Denied(
-                    "a verifier auto-approval cannot land a goal with no native review binding; \
-                     it stays in Review for the owner"
-                        .into(),
-                ));
+                let allowed = acted_by == decisions::ACTOR_JESSE
+                    || (acted_by == decisions::ACTOR_AUTO_LAUNCH && filter_pass.is_some());
+                if !allowed {
+                    reopen_refused_review(pool, decision).await;
+                    return Err(GuardError::Denied(format!(
+                        "an approval by {acted_by} cannot land a goal with no native review \
+                         binding: it lands only on the owner's own Approve or a filter Pass, \
+                         and stays in Review with its approval re-opened"
+                    )));
+                }
             }
             match goal_state(pool, goal_id).await?.as_deref() {
                 Some("complete") => {
@@ -5203,13 +5286,22 @@ mod tests {
                 project_id: Some(project.id.clone()),
                 headline: Some("Review the finished work".to_string()),
                 detail: Some("evidence".to_string()),
-                payload: serde_json::json!({}),
+                payload: serde_json::json!({ "minting_session_id": "coord-session-1" }),
                 ..Default::default()
             },
         )
         .await
         .unwrap();
         (repo, head, pool, goal.id, decision.id)
+    }
+
+    /// A refused answer re-opened a fresh approve_review for the goal.
+    async fn assert_review_reopened(pool: &Pool<Sqlite>, goal: &str, refused: &str) {
+        let open = decisions::find_open_decision_for_goal(pool, goal, "approve_review")
+            .await
+            .unwrap()
+            .expect("the refused approval is re-opened for the owner");
+        assert_ne!(open.id, refused);
     }
 
     /// The goal's approve_review is still open, it is still in Review, and
@@ -5328,15 +5420,19 @@ mod tests {
         assert!(matches!(result, Err(GuardError::Denied(_))), "{result:?}");
         assert_eq!(git_in(repo.path(), &["rev-parse", "HEAD"]), trunk_before);
         assert_eq!(goal_state_of(&pool, &goal).await, "review");
+        assert_review_reopened(&pool, &goal, &decision).await;
     }
 
-    /// Landing rule: the owner's Approve relayed by the chat agent (answered
-    /// as henry-policy, audited under `CHAT_RELAY_PRINCIPAL`) is the owner's
-    /// verdict, so it still lands a tracked goal with no native binding.
+    /// Landing rule: until the chat relay is bound to text the owner typed,
+    /// an approval relayed by chat (henry-policy under `CHAT_RELAY_PRINCIPAL`)
+    /// that reaches the effect is refused for a tracked goal with no native
+    /// binding like any other henry answer, and the decision is re-opened.
+    /// (The chat tool refuses it before answering; this is the backstop.)
     #[tokio::test]
-    async fn an_owner_approval_relayed_by_chat_still_lands_a_tracked_non_native_goal() {
-        let (repo, head, pool, goal, decision) =
+    async fn an_approval_relayed_by_chat_cannot_land_a_tracked_non_native_goal() {
+        let (repo, _head, pool, goal, decision) =
             landing_rule_review_goal("legacy_unverified").await;
+        let trunk_before = git_in(repo.path(), &["rev-parse", "HEAD"]);
         sqlx::query("INSERT INTO sessions (id, working_dir) VALUES ('owner-chat', '/tmp')")
             .execute(&pool)
             .await
@@ -5355,12 +5451,51 @@ mod tests {
         .await
         .unwrap();
 
-        apply_decision_effect(&pool, &answered, proof, "approve_review")
-            .await
-            .unwrap();
+        let result = apply_decision_effect(&pool, &answered, proof, "approve_review").await;
 
-        assert_eq!(git_in(repo.path(), &["rev-parse", "HEAD"]), head);
-        assert_eq!(goal_state_of(&pool, &goal).await, "complete");
+        assert!(matches!(result, Err(GuardError::Denied(_))), "{result:?}");
+        assert_eq!(git_in(repo.path(), &["rev-parse", "HEAD"]), trunk_before);
+        assert_eq!(goal_state_of(&pool, &goal).await, "review");
+        assert_review_reopened(&pool, &goal, &decision).await;
+    }
+
+    /// Landing rule: headless auto-land's own answer (`ACTOR_AUTO_LAUNCH`)
+    /// lands a tracked goal with no native binding only with the acceptance
+    /// filter's grant for a filter Pass; without it (sibling credit, the
+    /// legacy gates, a best-effort basis) it is refused and re-opened.
+    #[tokio::test]
+    async fn an_auto_answer_lands_a_tracked_non_native_goal_only_with_the_filter_grant() {
+        for granted in [false, true] {
+            let (repo, head, pool, goal, decision) =
+                landing_rule_review_goal("legacy_unverified").await;
+            let trunk_before = git_in(repo.path(), &["rev-parse", "HEAD"]);
+            let (answered, proof) =
+                decisions::auto_approve_headless_goal_review(&pool, &decision, &goal)
+                    .await
+                    .unwrap();
+
+            let result = apply_decision_effect_with_landing_authority(
+                &pool,
+                &answered,
+                proof,
+                "approve_review",
+                true,
+                Some("coord-session-1"),
+                granted.then(FilterPassLanding::granted_by_the_acceptance_filter),
+            )
+            .await;
+
+            if granted {
+                result.unwrap();
+                assert_eq!(git_in(repo.path(), &["rev-parse", "HEAD"]), head);
+                assert_eq!(goal_state_of(&pool, &goal).await, "complete");
+            } else {
+                assert!(matches!(result, Err(GuardError::Denied(_))), "{result:?}");
+                assert_eq!(git_in(repo.path(), &["rev-parse", "HEAD"]), trunk_before);
+                assert_eq!(goal_state_of(&pool, &goal).await, "review");
+                assert_review_reopened(&pool, &goal, &decision).await;
+            }
+        }
     }
 
     /// R1 (harness loop, Lane D1, from Lane F8 forensics): the eval harness's
