@@ -108,16 +108,20 @@ async fn desktop_launch() -> Json<serde_json::Value> {
     }))
 }
 
-pub fn routes(_state: Arc<AppState>) -> Router {
-    // LOOPBACK-ONLY. `/api/desktop/launch` spawns a process, and these routes
-    // sit on the unauthenticated public rail alongside the browser bridges —
-    // which each carry this same guard for the same reason. Without it, any
-    // page or process that can reach the daemon's port could spawn the app.
-    // Remote use (the phone over tailscale serve) reaches this through the
-    // authenticated agent tool, not directly.
+pub fn routes(state: Arc<AppState>) -> Router {
+    // SAME-BOX ONLY. `/api/desktop/launch` spawns a process, and these routes
+    // sit on the public rail alongside the browser bridges, which carry the
+    // same two guards for the same reason: the loopback peer check, and the
+    // daemon token with no proxy headers and a loopback Host (`tailscale
+    // serve` reaches the daemon from localhost). Remote use (the phone)
+    // reaches this through the authenticated agent tool, not directly.
     Router::new()
         .route("/api/desktop/status", get(desktop_status))
         .route("/api/desktop/launch", post(desktop_launch))
+        .layer(axum::middleware::from_fn_with_state(
+            state,
+            crate::middleware::loopback::require_bridge_credential,
+        ))
         .layer(axum::middleware::from_fn(
             crate::middleware::loopback::require_loopback,
         ))

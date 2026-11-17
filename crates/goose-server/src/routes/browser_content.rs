@@ -239,11 +239,9 @@ fn default_status() -> String {
 /// Emits a BrowserContentRequested event on the global bus, then blocks until
 /// the frontend extracts content and POSTs it to the fulfill endpoint.
 ///
-/// Auth: unauthenticated but loopback-only — the tool runs inside the daemon
-/// process and has no daemon token, so instead of a bearer check the whole
-/// bridge is gated by `require_loopback` (#630): only same-box peers reach it,
-/// regardless of bind host. A network-bound daemon (multi-device/tailnet) can't
-/// be driven here from off-box.
+/// Auth: same-box only — `require_loopback` (#630) plus
+/// `require_bridge_credential`: the master daemon token, no proxy headers and
+/// a loopback `Host`. The in-process tool reads the token from disk.
 ///
 /// TODO(mesh): If read_browser_content moves out-of-process (Mesh skill, remote
 /// agent), the loopback assumption breaks — add Bearer token auth alongside.
@@ -632,9 +630,13 @@ pub fn routes(state: Arc<AppState>) -> Router {
         )
         .route("/api/browser/content/read", post(read_content))
         .route("/api/browser/content/{request_id}", post(fulfill_content))
-        // Loopback-only (#630): these routes are unauthenticated by design
-        // (in-process MCP tool, no token), so they must never be reachable once
-        // the daemon binds a routable address for multi-device/tailnet.
+        // Same-box only (#630): the daemon token, no proxy headers, a loopback
+        // Host, inside the loopback-peer check. `tailscale serve` and a tunnel
+        // both reach the daemon from localhost, so the peer alone proves nothing.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::middleware::loopback::require_bridge_credential,
+        ))
         .layer(axum::middleware::from_fn(
             crate::middleware::loopback::require_loopback,
         ))

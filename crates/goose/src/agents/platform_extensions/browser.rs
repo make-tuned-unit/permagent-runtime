@@ -32,6 +32,35 @@ pub fn control_plane_port() -> u16 {
 pub fn control_plane_url(path: &str) -> String {
     format!("http://127.0.0.1:{}{}", control_plane_port(), path)
 }
+
+/// The daemon's own bearer token, read from the file the server loads it from
+/// at startup. The browser and desktop bridges require it: a proxied request
+/// (`tailscale serve`, a tunnel) also arrives from loopback, so the peer
+/// address alone proves nothing. This tool runs in-process in the daemon, so
+/// reading it is same-trust. Same shape as `pronunciation::daemon_token`.
+async fn bridge_token() -> Option<String> {
+    let path = crate::config::paths::Paths::data_dir()
+        .join("secrets")
+        .join("daemon_token.json");
+    let content = tokio::fs::read_to_string(path).await.ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&content).ok()?;
+    Some(parsed.get("token")?.as_str()?.to_string())
+}
+
+fn with_bridge_token(
+    builder: reqwest::RequestBuilder,
+    token: Option<String>,
+) -> reqwest::RequestBuilder {
+    match token {
+        Some(token) => builder.bearer_auth(token),
+        None => builder,
+    }
+}
+
+/// A POST to one of the daemon's same-box bridges, carrying the daemon token.
+async fn bridge_post(client: &reqwest::Client, path: &str) -> reqwest::RequestBuilder {
+    with_bridge_token(client.post(control_plane_url(path)), bridge_token().await)
+}
 const READ_BYTE_CAP: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 
@@ -774,8 +803,8 @@ impl BrowserClient {
             .get(session_id)
             .cloned();
         let client = reqwest::Client::new();
-        let resp = client
-            .post(control_plane_url("/api/browser/content/read"))
+        let resp = bridge_post(&client, "/api/browser/content/read")
+            .await
             .timeout(std::time::Duration::from_secs(15))
             .json(&serde_json::json!({ "expected": expected }))
             .send()
@@ -825,8 +854,8 @@ impl BrowserClient {
     ) -> Result<Vec<Content>, String> {
         let url = guard_webview_url(url)?;
         let client = reqwest::Client::new();
-        let resp = client
-            .post(control_plane_url("/api/browser/navigate"))
+        let resp = bridge_post(&client, "/api/browser/navigate")
+            .await
             // The daemon's navigate-ready bridge is bounded to eight seconds.
             .timeout(std::time::Duration::from_secs(10))
             .json(&serde_json::json!({ "url": url }))
@@ -897,12 +926,18 @@ impl BrowserClient {
     /// session that hit a browser/terminal refusal.
     async fn handle_wake_desktop(&self) -> Result<Vec<Content>, String> {
         let client = reqwest::Client::new();
-        let resp = client
-            .post(control_plane_url("/api/desktop/launch"))
+        let resp = bridge_post(&client, "/api/desktop/launch")
+            .await
             .timeout(std::time::Duration::from_secs(15))
             .send()
             .await
             .map_err(|e| format!("Couldn't reach the desktop control endpoint: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "The desktop control endpoint refused the launch: {}",
+                resp.status()
+            ));
+        }
         let body: serde_json::Value = resp
             .json()
             .await
@@ -1011,8 +1046,8 @@ impl BrowserClient {
             begin_snapshot_request(&mut bindings, session_id)
         };
         let client = reqwest::Client::new();
-        let resp = client
-            .post(control_plane_url("/api/browser/snapshot/read"))
+        let resp = bridge_post(&client, "/api/browser/snapshot/read")
+            .await
             .timeout(std::time::Duration::from_secs(15))
             .send()
             .await
@@ -1068,8 +1103,8 @@ impl BrowserClient {
         };
 
         let client = reqwest::Client::new();
-        let resp = client
-            .post(control_plane_url("/api/browser/act"))
+        let resp = bridge_post(&client, "/api/browser/act")
+            .await
             .timeout(std::time::Duration::from_secs(20))
             .json(&serde_json::json!({
                 "ref": ref_id,
@@ -1992,5 +2027,22 @@ mod tests {
             generation: String::new(),
         };
         assert!(format_snapshot(&refused).contains("http(s)"));
+    }
+
+    #[test]
+    fn bridge_calls_carry_the_daemon_token_when_there_is_one() {
+        let client = reqwest::Client::new();
+        let url = control_plane_url("/api/browser/act");
+        let with = with_bridge_token(client.post(&url), Some("tok".to_string()))
+            .build()
+            .unwrap();
+        assert_eq!(
+            with.headers()
+                .get("authorization")
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer tok")
+        );
+        let without = with_bridge_token(client.post(&url), None).build().unwrap();
+        assert!(without.headers().get("authorization").is_none());
     }
 }

@@ -7,7 +7,8 @@
 //! injects the grounding script and POSTs the result back. Reusing
 //! [`PendingBridge`] keeps the correlation machinery identical to the read path.
 //!
-//! Same rails as the read path: loopback-only (`require_loopback`), transient
+//! Same rails as the read path: same-box only (`require_loopback` plus
+//! `require_bridge_credential`), transient
 //! (results are handed to the agent for the turn, never persisted). The web-scheme
 //! guard is enforced in-page by the injected grounding script — the agent cannot
 //! snapshot or act on a `file://` / custom-scheme page.
@@ -216,9 +217,12 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/browser/snapshot/{request_id}", post(fulfill_snapshot))
         .route("/api/browser/act", post(act))
         .route("/api/browser/act/{request_id}", post(fulfill_act))
-        // Loopback-only (#630), same rail as the read path: unauthenticated by
-        // design (in-process MCP tool, no token), so never reachable once the
-        // daemon binds a routable address for multi-device/tailnet.
+        // Same-box only (#630), same rail as the read path: the daemon token,
+        // no proxy headers, a loopback Host, inside the loopback-peer check.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::middleware::loopback::require_bridge_credential,
+        ))
         .layer(axum::middleware::from_fn(
             crate::middleware::loopback::require_loopback,
         ))
