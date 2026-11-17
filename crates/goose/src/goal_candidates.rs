@@ -211,6 +211,35 @@ pub(crate) async fn dirty_paths(worktree: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
+/// [`dirty_paths`] for a worker's candidate worktree at seal and at review,
+/// minus the lines that name only regenerated build/bytecode artefacts
+/// (`goal_engine::is_generated_artefact_path`, the classifier the teardown
+/// checkpoint uses). The checkpoint leaves exactly those uncommitted on
+/// purpose (it never commits them and unstages tracked ones), so they are
+/// never part of the candidate commit. Every other line stays dirt, including
+/// one that cannot be parsed and a rename with any non-artefact side; a
+/// credential-quarantined checkpoint or a failed checkpoint commit is still
+/// refused. The prepared-worktree check keeps the strict [`dirty_paths`].
+pub(crate) async fn candidate_dirty_paths(worktree: &Path) -> Result<Vec<String>> {
+    Ok(dirty_paths(worktree)
+        .await?
+        .into_iter()
+        .filter(|line| !names_only_generated_artefacts(line))
+        .collect())
+}
+
+/// Whether a `git status --porcelain` (v1) line names only regenerated
+/// artefacts: every path after the two status columns (both sides of a
+/// rename) is one.
+fn names_only_generated_artefacts(line: &str) -> bool {
+    use crate::agents::platform_extensions::goal_engine::is_generated_artefact_path;
+    let artefact = |path: &str| !path.trim().is_empty() && is_generated_artefact_path(path);
+    match line.get(3..) {
+        Some(paths) if !paths.trim().is_empty() => paths.split(" -> ").all(artefact),
+        _ => false,
+    }
+}
+
 /// First 10 dirty lines, capped at ~600 characters (the text is persisted).
 fn dirty_detail(lines: &[String]) -> String {
     let joined = lines
@@ -275,7 +304,7 @@ async fn inspect(row: &sqlx::sqlite::SqliteRow) -> Result<CandidateResolution> {
         bail!("Native worker root changed identity");
     }
     let head = git_head(&worktree).await?;
-    match dirty_paths(&worktree).await {
+    match candidate_dirty_paths(&worktree).await {
         Ok(lines) if lines.is_empty() => {}
         Ok(lines) => {
             let detail = dirty_detail(&lines);
@@ -599,7 +628,7 @@ async fn resolve_candidate_inner(
     {
         bail!("Candidate worktree identity or HEAD changed after sealing");
     }
-    match dirty_paths(&candidate.worktree).await {
+    match candidate_dirty_paths(&candidate.worktree).await {
         Ok(lines) if lines.is_empty() => {}
         Ok(lines) => {
             let detail = dirty_detail(&lines);

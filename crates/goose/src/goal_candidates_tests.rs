@@ -1258,3 +1258,72 @@ async fn prepare_worker_succeeds_with_the_marker_it_wrote_20261019() {
             .unwrap();
     assert_eq!(state, "started");
 }
+
+/// What the teardown checkpoint deliberately leaves uncommitted, a tracked
+/// regenerated artefact (bytecode a later test run rewrote, which the
+/// checkpoint unstages), is not candidate dirt: the candidate seals and
+/// resolves. Unreviewed stray source beside it still refuses the seal.
+#[tokio::test]
+async fn checkpoint_leftover_artefacts_do_not_block_seal_but_stray_source_does() {
+    for stray in [false, true] {
+        let f = Fixture::new().await;
+        let (_, worker) = f.start("goal", "claim-1", "worker-1").await;
+        let bytecode = worker.join("pkg/__pycache__/m.cpython-312.pyc");
+        std::fs::create_dir_all(bytecode.parent().unwrap()).unwrap();
+        std::fs::write(&bytecode, "v1").unwrap();
+        std::fs::write(worker.join("pkg/m.py"), "x = 1\n").unwrap();
+        git_sync(&worker, &["add", "-f", "pkg"]);
+        git_sync(&worker, &["commit", "-q", "-m", "edit with bytecode"]);
+        std::fs::write(&bytecode, "v2").unwrap();
+        if stray {
+            std::fs::write(worker.join("pkg/stray.py"), "y = 2\n").unwrap();
+        }
+        assert!(!dirty_paths(&worker).await.unwrap().is_empty());
+        let lines = candidate_dirty_paths(&worker).await.unwrap();
+        assert_eq!(lines.is_empty(), !stray, "{lines:?}");
+        let sealed = f
+            .seal("goal", "claim-1", "worker-1", TerminalState::Failed)
+            .await;
+        if stray {
+            assert!(
+                matches!(
+                    sealed,
+                    TerminalObservation::Sealed(CandidateResolution::Unverifiable(_))
+                ),
+                "{sealed:?}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    sealed,
+                    TerminalObservation::Sealed(CandidateResolution::Verified(_))
+                ),
+                "{sealed:?}"
+            );
+            verified(resolve_candidate(&f.pool, "goal").await.unwrap());
+        }
+    }
+}
+
+#[test]
+fn only_regenerated_artefact_lines_are_checkpoint_leftovers() {
+    for line in [
+        " M pkg/__pycache__/m.cpython-312.pyc",
+        "?? __pycache__/",
+        "?? .pytest_cache/v/cache/lastfailed",
+        " M web/node_modules/.cache/babel/x.json",
+        "R  a.pyc -> b.pyc",
+    ] {
+        assert!(names_only_generated_artefacts(line), "{line}");
+    }
+    for line in [
+        " M src/app.py",
+        "?? stray.txt",
+        "R  src/app.py -> src/app.pyc",
+        "?? node_modules/",
+        "??",
+        "",
+    ] {
+        assert!(!names_only_generated_artefacts(line), "{line}");
+    }
+}

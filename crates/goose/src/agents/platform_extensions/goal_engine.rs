@@ -2761,6 +2761,15 @@ async fn point_session_at_worktree(
         .map_err(|e| format!("Failed to point goal session {session_id} at its worktree: {e}"))
 }
 
+/// The neutral git identity the harness commits under when it, not a worker,
+/// makes a commit: the non-git project's baseline
+/// ([`ensure_headless_git_baseline`], written as local config) and the
+/// teardown checkpoint (`orchestrator::checkpoint_uncommitted_changes_in`,
+/// passed with `-c` on that one command).
+pub(crate) const HARNESS_GIT_USER_NAME: &str = "permagent";
+/// See [`HARNESS_GIT_USER_NAME`].
+pub(crate) const HARNESS_GIT_USER_EMAIL: &str = "permagent@localhost";
+
 /// Harness loop, Lane V (V3): a headless Auto roadmap's project may have no
 /// git history at all — a fresh eval workspace, or any brand-new non-git
 /// directory a real dogfood project could equally start from.
@@ -2813,8 +2822,8 @@ pub(crate) async fn ensure_headless_git_baseline(root: &Path, roadmap_id: &str) 
     }
 
     for (key, value) in [
-        ("user.name", "permagent"),
-        ("user.email", "permagent@localhost"),
+        ("user.name", HARNESS_GIT_USER_NAME),
+        ("user.email", HARNESS_GIT_USER_EMAIL),
     ] {
         let mut cfg = Command::new("git");
         cfg.arg("-C")
