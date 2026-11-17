@@ -55,7 +55,16 @@ pub struct LocalModelResponse {
     pub mmproj_status: Option<ModelDownloadStatus>,
 }
 
-async fn ensure_featured_models_in_registry() -> Result<(), ErrorResponse> {
+/// Add every featured model to the registry (metadata only: id, repo, file,
+/// size), so Settings → Models → Local models can offer it for download.
+///
+/// `download_companions` keeps the original side effect opt-in: when true, a
+/// model that is already on disk but missing its vision encoder (mmproj) gets
+/// that file downloaded. Daemon start and the Settings section both pass
+/// false: seeding the list must never start a download on its own.
+async fn ensure_featured_models_in_registry(
+    download_companions: bool,
+) -> Result<(), ErrorResponse> {
     let mut mmproj_downloads_needed: Vec<(String, String, PathBuf)> = Vec::new();
 
     struct PendingResolve {
@@ -187,6 +196,10 @@ async fn ensure_featured_models_in_registry() -> Result<(), ErrorResponse> {
         let _ = registry.save();
     }
 
+    if !download_companions {
+        return Ok(());
+    }
+
     // Auto-download mmproj files for models that are already downloaded.
     // Deduplicate by path since multiple quants share one mmproj file.
     let dm = get_download_manager();
@@ -221,16 +234,88 @@ async fn mmproj_expected_sha256(model_id: &str) -> Option<String> {
     hf_models::fetch_expected_sha256(spec.repo, spec.filename).await
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct SyncFeaturedQuery {
+    /// Also download missing vision encoders for models already on disk.
+    /// Default false: listing models never starts a download.
+    #[serde(default)]
+    pub download_companions: Option<bool>,
+}
+
 #[utoipa::path(
     post,
     path = "/local-inference/sync-featured",
+    params(
+        ("download_companions" = Option<bool>, Query,
+         description = "Also download missing vision encoders (default false)")
+    ),
     responses(
         (status = 200, description = "Featured models synced to registry")
     )
 )]
-pub async fn sync_featured_models() -> Result<StatusCode, ErrorResponse> {
-    ensure_featured_models_in_registry().await?;
+pub async fn sync_featured_models(
+    Query(query): Query<SyncFeaturedQuery>,
+) -> Result<StatusCode, ErrorResponse> {
+    ensure_featured_models_in_registry(query.download_companions.unwrap_or(false)).await?;
     Ok(StatusCode::OK)
+}
+
+/// Featured model ids the registry does not list yet. Pure, so the startup
+/// decision is testable without the process-global registry.
+fn missing_featured_ids(registered: &std::collections::HashSet<String>) -> Vec<String> {
+    FEATURED_MODELS
+        .iter()
+        .filter_map(|featured| {
+            let (repo_id, quantization) = hf_models::parse_model_spec(featured.spec).ok()?;
+            let id = model_id_from_repo(&repo_id, &quantization);
+            (!registered.contains(&id)).then_some(id)
+        })
+        .collect()
+}
+
+/// Ids currently in the registry. A plain fn so no lock guard can be alive
+/// across an await in the spawned task below.
+fn registered_model_ids() -> Option<std::collections::HashSet<String>> {
+    let registry = get_registry().lock().ok()?;
+    Some(registry.list_models().iter().map(|m| m.id.clone()).collect())
+}
+
+/// Seed the featured local models once at daemon start, so a fresh install
+/// (no `models/registry.json`) lists them in Settings → Models → Local models
+/// instead of "No local models in the registry". Metadata only: nothing is
+/// downloaded. It looks the files up on Hugging Face, an unprompted outbound
+/// connection, so it runs only when a featured model is missing and goes
+/// through the egress guard (audited; suppressed in sovereign mode, where the
+/// Settings section still seeds the list when the user opens it).
+pub fn spawn_featured_seed() {
+    tokio::spawn(async move {
+        let Some(registered) = registered_model_ids() else {
+            return;
+        };
+        if missing_featured_ids(&registered).is_empty() {
+            return;
+        }
+        if !permagent::sovereignty::guard_outbound_egress(
+            permagent::sovereignty::EgressKind::ModelDiscovery,
+            "https://huggingface.co/api/models",
+            "local-inference featured models",
+        )
+        .await
+        {
+            tracing::info!(
+                target: "local_inference",
+                "featured local-model seeding skipped: outbound egress refused"
+            );
+            return;
+        }
+        if let Err(e) = ensure_featured_models_in_registry(false).await {
+            tracing::warn!(
+                target: "local_inference",
+                "featured local-model seeding failed: {}",
+                e.message
+            );
+        }
+    });
 }
 
 #[utoipa::path(
@@ -719,4 +804,42 @@ pub fn routes(state: Arc<AppState>) -> Router {
             axum::routing::put(update_model_settings),
         )
         .with_state(state)
+}
+
+#[cfg(test)]
+mod featured_seed_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn featured_ids() -> Vec<String> {
+        FEATURED_MODELS
+            .iter()
+            .filter_map(|f| hf_models::parse_model_spec(f.spec).ok())
+            .map(|(repo, quant)| model_id_from_repo(&repo, &quant))
+            .collect()
+    }
+
+    /// A fresh install has no registry.json: every featured model is missing,
+    /// so the startup seed runs.
+    #[test]
+    fn an_empty_registry_is_missing_every_featured_model() {
+        let missing = missing_featured_ids(&HashSet::new());
+        assert!(!missing.is_empty(), "FEATURED_MODELS must not be empty");
+        assert_eq!(missing, featured_ids());
+    }
+
+    /// Once seeded, later daemon starts make no Hugging Face call at all.
+    #[test]
+    fn a_seeded_registry_needs_no_startup_lookup() {
+        let registered: HashSet<String> = featured_ids().into_iter().collect();
+        assert!(missing_featured_ids(&registered).is_empty());
+    }
+
+    /// One missing featured model (the list grew in an update) is enough.
+    #[test]
+    fn a_partly_seeded_registry_reports_only_the_gap() {
+        let all = featured_ids();
+        let registered: HashSet<String> = all.iter().skip(1).cloned().collect();
+        assert_eq!(missing_featured_ids(&registered), vec![all[0].clone()]);
+    }
 }

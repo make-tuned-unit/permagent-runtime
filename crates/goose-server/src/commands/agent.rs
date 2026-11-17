@@ -228,6 +228,11 @@ pub async fn run(host: Option<String>, port: Option<u16>) -> Result<()> {
     // first when they are a week old) so new models appear without a manual
     // refresh. Daily, per-provider timeout, egress-guarded.
     crate::model_discovery::spawn();
+    // Seed the featured local GGUF models into an empty registry, so Settings
+    // → Models → Local models is not blank on a fresh install. Metadata only,
+    // egress-guarded, and a no-op once every featured model is listed.
+    #[cfg(feature = "local-inference")]
+    crate::routes::local_inference::spawn_featured_seed();
     // Re-evaluate open growth-action measurement windows. Local arithmetic over
     // events the drain above already pulled; no model call, no network.
     crate::growth_sweep::spawn(app_state.clone());

@@ -3133,6 +3133,11 @@ export const api = {
   // crates/goose-server/src/routes/local_inference.rs. ─────────────────
   listLocalModels: () => apiFetch<LocalModelInfo[]>('/local-inference/models'),
 
+  /** Put the featured models into the registry (metadata only — the daemon
+   *  starts no download for this call), so a fresh install lists them. */
+  syncFeaturedLocalModels: () =>
+    apiFetch<void>('/local-inference/sync-featured', { method: 'POST' }),
+
   downloadLocalModel: (spec: string) =>
     apiFetch<string>('/local-inference/download', {
       method: 'POST',

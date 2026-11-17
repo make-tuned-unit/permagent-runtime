@@ -340,7 +340,8 @@ impl LocalInferenceProvider {
 
         if !model_path.exists() {
             return Err(ProviderError::ExecutionError(format!(
-                "Model not downloaded: {}. Please download it from Settings > Local Inference.",
+                "Model not downloaded: {}. Download it in Settings → Models → Local models \
+                 (GGUF).",
                 model_id
             )));
         }
