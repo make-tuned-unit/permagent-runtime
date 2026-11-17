@@ -1177,6 +1177,9 @@ impl Agent {
             .as_ref()
             .ok()
             .and_then(|session| goal_id(&session.extension_data));
+        // Tools visible only because this session enabled them (see the sort
+        // below). Empty unless the list is tiered.
+        let mut enabled_after_core = std::collections::BTreeSet::<String>::new();
         match session {
             Ok(session) => {
                 let has_recipe =
@@ -1204,6 +1207,11 @@ impl Agent {
                         tier_cfg,
                     )
                     .await;
+                    enabled_after_core = tools
+                        .iter()
+                        .filter(|tool| !plan.is_core(tool) && plan.is_visible(tool))
+                        .map(|tool| tool.name.to_string())
+                        .collect();
                     tools = plan.filter(tools);
                     self.prompt_manager.lock().await.add_system_prompt_extra(
                         crate::agents::tool_tiering::TIERING_PROMPT_KEY.to_string(),
@@ -1256,7 +1264,17 @@ impl Agent {
         finish_model_tool_visibility(&mut tools, self.config.headless_coding_coordinator);
 
         // Stable tool ordering is important for multi session prompt caching.
-        tools.sort_by(|a, b| a.name.cmp(&b.name));
+        // Tools a tiered chat enabled this session (`enable_tools`) sort AFTER
+        // the core set instead of among it, so enabling one appends to the
+        // array: every core schema before it stays byte-identical, where a
+        // name sort spliced the new schema in mid-array (2026-11-17 app E2E:
+        // the call after `enable_tools` read 0 cached tokens). A session that
+        // enabled nothing is ordered exactly as before.
+        tools.sort_by(|a, b| {
+            let a_late = enabled_after_core.contains(a.name.as_ref());
+            let b_late = enabled_after_core.contains(b.name.as_ref());
+            a_late.cmp(&b_late).then_with(|| a.name.cmp(&b.name))
+        });
 
         // Inject saved skills into system prompt (Hermes feedback loop)
         if let Ok(pool) = self.config.session_manager.pool_clone().await {
@@ -7490,6 +7508,107 @@ mod tests {
     /// per-tool sizes) plus ~40 percent headroom. The unfiltered catalog is
     /// ~170 KB. Tighten it from the printed size once a gate has run.
     const TEXT_CHAT_TOOL_BYTE_BUDGET: usize = 70_000;
+
+    /// Defect B (2026-11-17 app E2E): enabling a deferred tool spliced its
+    /// schema into the name-sorted tools array, so every byte after that
+    /// position changed. Enabled tools now sort after the core set: the tools
+    /// array sent before enabling is a byte-identical prefix of the one sent
+    /// after, in our serialization and on Anthropic's wire (markers aside).
+    #[tokio::test]
+    async fn enabling_a_tool_appends_after_the_core_tools_20261117() -> anyhow::Result<()> {
+        use crate::agents::tool_tiering::{self, TierPlan};
+        use crate::agents::{AgentRunnerConfig, ExtensionConfig, GoosePlatform};
+
+        let agent = crate::agents::Agent::with_config(AgentRunnerConfig::new(
+            std::sync::Arc::new(crate::session::SessionManager::instance()),
+            crate::config::permission::PermissionManager::instance(),
+            None,
+            GooseMode::default(),
+            true,
+            GoosePlatform::GooseDesktop,
+        ));
+        let chat = agent
+            .config
+            .session_manager
+            .create_session(
+                std::env::current_dir().unwrap(),
+                "test-enable-appends".to_string(),
+                SessionType::User,
+                GooseMode::default(),
+            )
+            .await?;
+        agent
+            .update_provider(
+                std::sync::Arc::new(MockProvider {
+                    model_config: ModelConfig::new("mock-model").unwrap(),
+                }),
+                &chat.id,
+            )
+            .await?;
+        for name in [
+            "developer",
+            "extensionmanager",
+            "projectmanager",
+            "orchestrator",
+        ] {
+            let cfg = ExtensionConfig::Platform {
+                name: name.to_string(),
+                description: name.to_string(),
+                display_name: None,
+                bundled: Some(true),
+                available_tools: vec![],
+            };
+            agent.add_extension(cfg, &chat.id).await?;
+        }
+        let tier_cfg = tool_tiering::TierConfig::defaults();
+        let working_dir = chat.working_dir.as_path();
+        let (before, _, _) = agent
+            .prepare_tools_and_prompt_with(&chat.id, working_dir, &tier_cfg)
+            .await?;
+
+        // The alphabetically first deferred tool the model may see: a name
+        // sort would have put it in the middle of the core set.
+        let plan = TierPlan {
+            allowlist: tier_cfg.allowlist.clone(),
+            ..Default::default()
+        };
+        let full = agent.list_tools(&chat.id, None).await;
+        let deferred = full
+            .iter()
+            .filter(|tool| !plan.is_visible(tool) && is_tool_visible_to_model(tool))
+            .map(|tool| tool.name.to_string())
+            .min()
+            .expect("a deferred tool");
+        let last_core = before.last().expect("core tools").name.to_string();
+        assert!(deferred < last_core, "{deferred} vs {last_core}");
+
+        tool_tiering::enable_for_session(&chat.id, [deferred.clone()]);
+        let after = agent
+            .prepare_tools_and_prompt_with(&chat.id, working_dir, &tier_cfg)
+            .await;
+        tool_tiering::clear_session(&chat.id);
+        let (after, _, _) = after?;
+
+        assert_eq!(after.len(), before.len() + 1);
+        let appended = after.last().map(|tool| tool.name.to_string());
+        assert_eq!(appended, Some(deferred));
+        assert_eq!(
+            serde_json::to_string(&after[..before.len()])?,
+            serde_json::to_string(&before)?
+        );
+        fn unmarked(tools: &[Tool]) -> Vec<serde_json::Value> {
+            let mut specs = crate::providers::formats::anthropic::format_tools(tools);
+            for spec in &mut specs {
+                if let Some(spec) = spec.as_object_mut() {
+                    spec.remove("cache_control");
+                }
+            }
+            specs
+        }
+        let (wire_before, wire_after) = (unmarked(&before), unmarked(&after));
+        assert_eq!(&wire_after[..wire_before.len()], &wire_before[..]);
+        Ok(())
+    }
 
     /// CHATFIX C3 regression: the REAL tool list `prepare_tools_and_prompt`
     /// builds for a default desktop chat session is slim, holds only core
