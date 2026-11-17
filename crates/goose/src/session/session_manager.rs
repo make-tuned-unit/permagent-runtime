@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Pool, Sqlite};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
@@ -1175,10 +1175,11 @@ pub struct SessionManager {
 }
 
 /// Remove the upload files of a deleted session that no remaining attachment
-/// row names. The stored path is data, so a file is removed only when it
-/// resolves inside `<uploads_root>/<owning session id>/` and the id is a plain
-/// path component; anything else is left alone and logged. The rows are
-/// already gone, so a failure here is logged and does not fail the delete.
+/// row names. The stored path is data, so an entry is removed only when its
+/// directory resolves inside `<uploads_root>/<owning session id>/` and the id
+/// is a plain path component. The entry itself is removed, never what a
+/// symlink points at. The rows are already gone, so a failure here is logged
+/// and does not fail the delete.
 async fn remove_session_upload_files(uploads_root: &Path, files: &[(String, String)]) {
     for (session_id, path) in files {
         let plain_component = !session_id.is_empty()
@@ -1186,16 +1187,45 @@ async fn remove_session_upload_files(uploads_root: &Path, files: &[(String, Stri
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
         if !plain_component {
+            tracing::warn!(
+                session_id = %session_id,
+                "deleted session id is not a plain path component; upload left in place"
+            );
             continue;
         }
+        let file = Path::new(path);
+        match tokio::fs::symlink_metadata(file).await {
+            Ok(metadata) if metadata.is_dir() => {
+                tracing::warn!(path = %path, "upload path is a directory; left in place");
+                continue;
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                tracing::warn!(path = %path, %error, "could not inspect upload; left in place");
+                continue;
+            }
+        }
+        let (Some(parent), Some(name)) = (file.parent(), file.file_name()) else {
+            continue;
+        };
         let session_dir = uploads_root.join(session_id);
-        let Ok(session_dir) = tokio::fs::canonicalize(&session_dir).await else {
-            continue;
+        let (session_dir, parent) = match (
+            tokio::fs::canonicalize(&session_dir).await,
+            tokio::fs::canonicalize(parent).await,
+        ) {
+            (Ok(session_dir), Ok(parent)) => (session_dir, parent),
+            (Err(error), _) | (_, Err(error)) => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    path = %path,
+                    %error,
+                    "could not resolve a deleted session's upload directory; file left in place"
+                );
+                continue;
+            }
         };
-        let Ok(file) = tokio::fs::canonicalize(path).await else {
-            continue;
-        };
-        if file == session_dir || !file.starts_with(&session_dir) {
+        if !parent.starts_with(&session_dir) {
             tracing::warn!(
                 session_id = %session_id,
                 path = %path,
@@ -1203,7 +1233,7 @@ async fn remove_session_upload_files(uploads_root: &Path, files: &[(String, Stri
             );
             continue;
         }
-        if let Err(error) = tokio::fs::remove_file(&file).await {
+        if let Err(error) = tokio::fs::remove_file(parent.join(name)).await {
             tracing::warn!(
                 session_id = %session_id,
                 path = %path,
@@ -1214,10 +1244,191 @@ async fn remove_session_upload_files(uploads_root: &Path, files: &[(String, Stri
         }
         // Each upload has its own directory; drop it, then the session's
         // directory, once they are empty.
-        if let Some(parent) = file.parent().filter(|p| *p != session_dir.as_path()) {
-            let _ = tokio::fs::remove_dir(parent).await;
+        if parent != session_dir {
+            let _ = tokio::fs::remove_dir(&parent).await;
         }
         let _ = tokio::fs::remove_dir(&session_dir).await;
+    }
+}
+
+/// A session the delete refuses to remove, with the reason.
+#[derive(Debug)]
+pub struct SessionDeleteRefused(pub String);
+
+impl std::fmt::Display for SessionDeleteRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SessionDeleteRefused {}
+
+fn live_goal_worker_refusal(session_id: &str) -> SessionDeleteRefused {
+    SessionDeleteRefused(format!(
+        "Session {session_id} is the worker of a goal that is still live; its transcript is \
+         that goal's evidence. Delete it once the goal is complete or cancelled."
+    ))
+}
+
+/// A goal worker whose goal is still live: an attempt that has not ended, or
+/// an unarchived goal card naming it whose column is not complete/cancelled.
+async fn is_live_goal_worker(conn: &mut sqlx::SqliteConnection, session_id: &str) -> Result<bool> {
+    let live: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM goal_attempts
+               WHERE worker_session_id = ?
+                 AND execution_state IN ('claimed', 'prepared', 'started'))
+           OR EXISTS (
+               SELECT 1 FROM cards c
+               LEFT JOIN board_columns b ON b.id = c.column_id
+               WHERE c.archived_at IS NULL
+                 AND COALESCE(b.state_binding, '') NOT IN ('complete', 'cancelled')
+                 AND (c.id = (SELECT CASE WHEN json_valid(s.extension_data)
+                                          THEN json_extract(s.extension_data, '$."goal_worker.v1"')
+                                     END
+                              FROM sessions s WHERE s.id = ?)
+                      OR (CASE WHEN json_valid(c.metadata_json)
+                               THEN json_extract(c.metadata_json, '$.worker_session_id')
+                          END) = ?
+                      OR c.id IN (SELECT goal_id FROM goal_attempts
+                                  WHERE worker_session_id = ?)))"#,
+    )
+    .bind(session_id)
+    .bind(session_id)
+    .bind(session_id)
+    .bind(session_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(live)
+}
+
+async fn table_exists(conn: &mut sqlx::SqliteConnection, table: &str) -> Result<bool> {
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)",
+    )
+    .bind(table)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(exists)
+}
+
+/// Whether a `sub_agent` child of a deleted session has a life of its own and
+/// must be kept (detached) rather than deleted with it. Conservative: any
+/// sign of a goal worker or a Council seat keeps it. A goal worker's marker
+/// is written after its session row, so its creation name and worktree are
+/// checked too.
+async fn child_session_is_kept(
+    conn: &mut sqlx::SqliteConnection,
+    child: &str,
+    council_requests: bool,
+    council_parents: bool,
+) -> Result<bool> {
+    let linked: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM sessions s
+               WHERE s.id = ?
+                 AND ((CASE WHEN json_valid(s.extension_data)
+                            THEN json_extract(s.extension_data, '$."goal_worker.v1"')
+                       END) IS NOT NULL
+                      OR s.name LIKE 'Goal: %'
+                      OR s.name LIKE 'Council %'
+                      OR s.working_dir LIKE '%/.permagent-goal-worktrees/%'))
+           OR EXISTS (SELECT 1 FROM goal_attempts WHERE worker_session_id = ?)
+           OR EXISTS (SELECT 1 FROM goal_attempt_provider_calls WHERE session_id = ?)
+           OR EXISTS (SELECT 1 FROM cost_reservation_batches WHERE owner_session_id = ?)
+           OR EXISTS (
+               SELECT 1 FROM cost_reservation_batch_members WHERE claimed_session_id = ?)
+           OR EXISTS (
+               SELECT 1 FROM cards c
+               WHERE (CASE WHEN json_valid(c.metadata_json)
+                           THEN json_extract(c.metadata_json, '$.worker_session_id')
+                      END) = ?)"#,
+    )
+    .bind(child)
+    .bind(child)
+    .bind(child)
+    .bind(child)
+    .bind(child)
+    .bind(child)
+    .fetch_one(&mut *conn)
+    .await?;
+    if linked {
+        return Ok(true);
+    }
+    // The Council's tables are created on first use.
+    if council_requests {
+        let owner: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                 SELECT 1 FROM council_convene_requests WHERE owner_session_id = ?)",
+        )
+        .bind(child)
+        .fetch_one(&mut *conn)
+        .await?;
+        if owner {
+            return Ok(true);
+        }
+    }
+    if council_parents {
+        let parent: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM council_weekly_parents WHERE session_id = ?)",
+        )
+        .bind(child)
+        .fetch_one(&mut *conn)
+        .await?;
+        if parent {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Close the Decision-Inbox cards that can only act on a deleted session:
+/// an open `tool_approval` its parked turn was waiting on, and an open
+/// reservation-gate `choice` it requested. No other decision is touched.
+/// Each is superseded through the audited path. Best-effort; failures are
+/// logged and do not undo the delete.
+async fn supersede_decisions_of_deleted_sessions(pool: &Pool<Sqlite>, sessions: &[String]) {
+    for session_id in sessions {
+        let found: std::result::Result<Vec<String>, sqlx::Error> = sqlx::query_scalar(
+            "SELECT id FROM decisions
+             WHERE status = 'open'
+               AND ((kind = 'tool_approval'
+                     AND (CASE WHEN json_valid(payload_json)
+                               THEN json_extract(payload_json, '$.session_id')
+                          END) = ?)
+                 OR (kind = 'choice'
+                     AND (CASE WHEN json_valid(payload_json)
+                               THEN json_extract(payload_json,
+                                        '$.reservation_gate.requesting_session_id')
+                          END) = ?))",
+        )
+        .bind(session_id)
+        .bind(session_id)
+        .fetch_all(pool)
+        .await;
+        let open = match found {
+            Ok(open) => open,
+            Err(error) => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    %error,
+                    "could not find a deleted session's open decisions"
+                );
+                continue;
+            }
+        };
+        for decision_id in open {
+            let superseded =
+                crate::decisions::supersede_decision(pool, &decision_id, "session deleted").await;
+            if let Err(error) = superseded {
+                tracing::warn!(
+                    session_id = %session_id,
+                    decision_id = %decision_id,
+                    %error,
+                    "could not supersede a deleted session's open decision"
+                );
+            }
+        }
     }
 }
 
@@ -2334,10 +2545,24 @@ impl SessionManager {
     /// Delete a session and everything that exists only for it, in one
     /// transaction (see `SessionStorage::delete_session` for what each table
     /// that references a session gets). Upload files that no remaining
-    /// attachment row names are removed after the commit.
+    /// attachment row names are removed after the commit, and the open
+    /// decisions that could only act on a deleted session are superseded.
     pub async fn delete_session(&self, id: &str) -> Result<()> {
         let root = Paths::in_data_dir("uploads");
         self.delete_session_with_uploads_root(id, &root).await
+    }
+
+    /// [`Self::delete_session`] for the session route: `live` names sessions
+    /// with a running turn, kept (and detached) even when they would
+    /// otherwise go with `id`. Returns every session id deleted, `id` first.
+    /// A live goal worker is refused with [`SessionDeleteRefused`].
+    pub async fn delete_session_tree(
+        &self,
+        id: &str,
+        live: &HashSet<String>,
+    ) -> Result<Vec<String>> {
+        let root = Paths::in_data_dir("uploads");
+        self.delete_session_in(id, &root, live).await
     }
 
     /// [`Self::delete_session`] with the upload root explicit, so a test can
@@ -2347,9 +2572,50 @@ impl SessionManager {
         id: &str,
         uploads_root: &Path,
     ) -> Result<()> {
-        let unreferenced_uploads = self.storage.delete_session(id).await?;
-        remove_session_upload_files(uploads_root, &unreferenced_uploads).await;
+        self.delete_session_in(id, uploads_root, &HashSet::new())
+            .await?;
         Ok(())
+    }
+
+    async fn delete_session_in(
+        &self,
+        id: &str,
+        uploads_root: &Path,
+        live: &HashSet<String>,
+    ) -> Result<Vec<String>> {
+        let deleted = self.storage.delete_session(id, live).await?;
+        remove_session_upload_files(uploads_root, &deleted.unreferenced_uploads).await;
+        let pool = self.storage.pool().await?;
+        supersede_decisions_of_deleted_sessions(pool, &deleted.sessions).await;
+        Ok(deleted.sessions)
+    }
+
+    /// Why `id` must not be deleted now, if it must not: it is the worker of
+    /// a goal that is still live. The delete re-checks this inside its own
+    /// transaction; asking first lets a caller refuse before it stops the
+    /// session's running turns.
+    pub async fn session_delete_refusal(&self, id: &str) -> Result<Option<String>> {
+        let pool = self.storage.pool().await?;
+        let mut conn = pool.acquire().await?;
+        let live = is_live_goal_worker(&mut conn, id).await?;
+        Ok(live.then(|| live_goal_worker_refusal(id).0))
+    }
+
+    /// Every session descended from `id` through `parent_session_id`.
+    pub async fn descendant_session_ids(&self, id: &str) -> Result<Vec<String>> {
+        let pool = self.storage.pool().await?;
+        let ids: Vec<String> = sqlx::query_scalar(
+            "WITH RECURSIVE descendants(id) AS (
+                 SELECT id FROM sessions WHERE parent_session_id = ?
+                 UNION
+                 SELECT s.id FROM sessions s JOIN descendants d ON s.parent_session_id = d.id
+             )
+             SELECT id FROM descendants",
+        )
+        .bind(id)
+        .fetch_all(pool)
+        .await?;
+        Ok(ids)
     }
 
     pub async fn get_insights(&self) -> Result<SessionInsights> {
@@ -2834,6 +3100,14 @@ const LIST_SESSIONS_BY_SCHEDULE_ID_SQL: &str = r#"
     ORDER BY s.created_at DESC
     LIMIT ?
 "#;
+
+/// What [`SessionStorage::delete_session`] removed.
+struct DeletedSessions {
+    /// The deleted session ids, the requested one first.
+    sessions: Vec<String>,
+    /// `(owning session id, path)` of upload files no remaining row names.
+    unreferenced_uploads: Vec<(String, String)>,
+}
 
 impl SessionStorage {
     fn create_pool(path: &Path) -> Pool<Sqlite> {
@@ -5637,18 +5911,18 @@ impl SessionStorage {
         q.fetch_all(pool).await.map_err(Into::into)
     }
 
-    /// Delete a session and what exists only for it, in one transaction.
-    /// Returns `(owning session id, path)` for every upload file that no
-    /// remaining attachment row names; the caller removes those after commit.
+    /// Delete a session and what exists only for it, in one transaction, and
+    /// return the deleted session ids with the upload files no remaining
+    /// attachment row names (the caller removes those after the commit).
     ///
     /// What each table that references a session gets:
     /// - Deleted with it: `messages`, `attachments` and `nested_tool_events`
     ///   (FK cascades), `tasks` (one row per tool call, with its input and
     ///   output), the digest notifications about those tasks (their payload
-    ///   carries the tool output), and `chat_memory_outbox` turns queued but
-    ///   not yet ingested into the Brain. A turn still running when the route
-    ///   deletes can queue one more after this; the route cancels it only
-    ///   once the delete has committed.
+    ///   carries the tool output), and every `chat_memory_outbox` row for it,
+    ///   whatever its status. A turn still running when the delete lands
+    ///   could queue one more; the session route stops the turns first, and
+    ///   the outbox insert from a chat turn requires the session to exist.
     /// - Kept with the reference cleared: `skill_executions.session_id` and
     ///   `incidents.session_id` (FKs; the receipt and the incident outlive the
     ///   chat), and `skills.source_task_id` for a deleted task.
@@ -5661,12 +5935,17 @@ impl SessionStorage {
     ///   them). Their session id is an opaque key with no FK. Global, daily
     ///   and task spend sums never join `sessions`, so they are unchanged.
     ///
-    /// Child sessions: a delegation child (a `sub_agent` that is not a goal
-    /// worker) exists only for its parent and goes with it, at any depth. A
-    /// goal worker is evidence for its goal card and attempt, so it is kept
-    /// and detached: a parent link to a missing row would leave its session
-    /// budget tree empty, so it would read as having spent nothing.
-    async fn delete_session(&self, session_id: &str) -> Result<Vec<(String, String)>> {
+    /// Sessions: a live goal worker is refused (its transcript is its goal's
+    /// evidence). A `sub_agent` child that is only a delegation goes with its
+    /// parent, at any depth. Every other child (a goal worker, a Council
+    /// seat, one named in `keep` because it has a running turn, or any child
+    /// that is not a `sub_agent`) is kept and detached: a parent link to a
+    /// missing row would leave its session budget tree empty.
+    async fn delete_session(
+        &self,
+        session_id: &str,
+        keep: &HashSet<String>,
+    ) -> Result<DeletedSessions> {
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
@@ -5679,28 +5958,49 @@ impl SessionStorage {
         if !exists {
             return Err(anyhow::anyhow!("Session not found"));
         }
+        if is_live_goal_worker(&mut *tx, session_id).await? {
+            return Err(live_goal_worker_refusal(session_id).into());
+        }
 
-        let doomed: Vec<String> = sqlx::query_scalar(
-            r#"WITH RECURSIVE doomed(id) AS (
-                 SELECT ?
-                 UNION
-                 SELECT s.id FROM sessions s JOIN doomed d ON s.parent_session_id = d.id
-                 WHERE s.session_type = 'sub_agent'
-                   AND (CASE WHEN json_valid(s.extension_data)
-                             THEN json_extract(s.extension_data, '$."goal_worker.v1"')
-                        END) IS NULL
-                   AND NOT EXISTS (
-                       SELECT 1 FROM goal_attempts a WHERE a.worker_session_id = s.id)
-                   AND NOT EXISTS (
-                       SELECT 1 FROM cards c
-                       WHERE (CASE WHEN json_valid(c.metadata_json)
-                                   THEN json_extract(c.metadata_json, '$.worker_session_id')
-                              END) = s.id)
-             )
-             SELECT id FROM doomed"#,
+        let council_requests = table_exists(&mut *tx, "council_convene_requests").await?;
+        let council_parents = table_exists(&mut *tx, "council_weekly_parents").await?;
+        let mut doomed = vec![session_id.to_string()];
+        let mut frontier = vec![session_id.to_string()];
+        while let Some(parent) = frontier.pop() {
+            let children: Vec<String> = sqlx::query_scalar(
+                "SELECT id FROM sessions
+                 WHERE parent_session_id = ? AND session_type = 'sub_agent'",
+            )
+            .bind(&parent)
+            .fetch_all(&mut *tx)
+            .await?;
+            for child in children {
+                if doomed.contains(&child) || keep.contains(&child) {
+                    continue;
+                }
+                if child_session_is_kept(&mut *tx, &child, council_requests, council_parents)
+                    .await?
+                {
+                    continue;
+                }
+                doomed.push(child.clone());
+                frontier.push(child);
+            }
+        }
+
+        // Before the tasks they name; one statement for the whole tree.
+        let doomed_json = serde_json::to_string(&doomed)?;
+        sqlx::query(
+            "DELETE FROM notification_digest_entries
+             WHERE source_type IN
+                   ('task_created', 'task_started', 'task_completed', 'task_failed')
+               AND (CASE WHEN json_valid(payload_json)
+                         THEN json_extract(payload_json, '$.task_id')
+                    END) IN (SELECT t.id FROM tasks t
+                             WHERE t.session_id IN (SELECT value FROM json_each(?)))",
         )
-        .bind(session_id)
-        .fetch_all(&mut *tx)
+        .bind(&doomed_json)
+        .execute(&mut *tx)
         .await?;
 
         let mut uploads: Vec<(String, String)> = Vec::new();
@@ -5712,18 +6012,6 @@ impl SessionStorage {
                     .await?;
             uploads.extend(rows);
 
-            // Before the tasks they name.
-            sqlx::query(
-                "DELETE FROM notification_digest_entries
-                 WHERE source_type IN
-                       ('task_created', 'task_started', 'task_completed', 'task_failed')
-                   AND (CASE WHEN json_valid(payload_json)
-                             THEN json_extract(payload_json, '$.task_id')
-                        END) IN (SELECT id FROM tasks WHERE session_id = ?)",
-            )
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
             sqlx::query(
                 "UPDATE skills SET source_task_id = NULL
                  WHERE source_task_id IN (SELECT id FROM tasks WHERE session_id = ?)",
@@ -5761,7 +6049,7 @@ impl SessionStorage {
                 .await?;
         }
 
-        // Children kept above (goal workers) become top-level sessions.
+        // Children kept above become top-level sessions.
         for id in &doomed {
             sqlx::query(
                 "UPDATE sessions SET parent_session_id = NULL
@@ -5773,7 +6061,7 @@ impl SessionStorage {
         }
 
         // A file another session's attachment row still names stays.
-        let mut unreferenced = Vec::new();
+        let mut unreferenced_uploads = Vec::new();
         for (owner, path) in uploads {
             let still_named: bool =
                 sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM attachments WHERE path = ?)")
@@ -5781,12 +6069,15 @@ impl SessionStorage {
                     .fetch_one(&mut *tx)
                     .await?;
             if !still_named {
-                unreferenced.push((owner, path));
+                unreferenced_uploads.push((owner, path));
             }
         }
 
         tx.commit().await?;
-        Ok(unreferenced)
+        Ok(DeletedSessions {
+            sessions: doomed,
+            unreferenced_uploads,
+        })
     }
 
     async fn get_insights(&self, types: &[SessionType]) -> Result<SessionInsights> {
@@ -6622,6 +6913,215 @@ mod tests {
 
         let again = sm.delete_session_with_uploads_root(&chat, &uploads).await;
         assert!(again.unwrap_err().to_string().contains("not found"));
+    }
+
+    /// Insert fixture rows whose foreign keys point at nothing (a goal card
+    /// or attempt without its project), on one connection with FKs off.
+    async fn exec_without_fks(pool: &Pool<Sqlite>, sql: &'static str, binds: &[&str]) {
+        let mut conn = pool.acquire().await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let mut query = sqlx::query(sql);
+        for value in binds {
+            query = query.bind(*value);
+        }
+        query.execute(&mut *conn).await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+
+    const GOAL_ATTEMPT_ROW: &str = "INSERT INTO goal_attempts
+        (attempt_id, goal_id, ordinal, claim_id, lifecycle_id, worker_key,
+         worker_session_id, execution_state)
+        VALUES (?, ?, 1, ?, 'lifecycle', 'worker', ?, ?)";
+
+    /// A goal attempt run by session `id`, in `state`.
+    async fn insert_goal_attempt(pool: &Pool<Sqlite>, id: &str, state: &str) {
+        exec_without_fks(pool, GOAL_ATTEMPT_ROW, &[id, id, id, id, state]).await;
+    }
+
+    const SESSION_ROWS: &str = "SELECT COUNT(*) FROM sessions WHERE id = ?";
+    const DETACHED_SESSION: &str =
+        "SELECT COUNT(*) FROM sessions WHERE id = ? AND parent_session_id IS NULL";
+
+    /// Only a delegation goes with its parent, at any depth. A goal worker
+    /// (by attempt or by card), a Council seat, a child that is not a
+    /// sub-agent and a child with a running turn are kept and detached.
+    #[tokio::test]
+    async fn delete_session_keeps_children_with_a_life_of_their_own() {
+        let temp_dir = TempDir::new().unwrap();
+        let dir = temp_dir.path();
+        let uploads = dir.join("uploads");
+        let sm = SessionManager::new(dir.to_path_buf());
+        let chat = fixture_session(&sm, dir, None, SessionType::User).await;
+        let parent = Some(chat.as_str());
+        let delegate = fixture_session(&sm, dir, parent, SessionType::SubAgent).await;
+        let grandchild =
+            fixture_session(&sm, dir, Some(delegate.as_str()), SessionType::SubAgent).await;
+        let user_child = fixture_session(&sm, dir, parent, SessionType::User).await;
+        let attempt_worker = fixture_session(&sm, dir, parent, SessionType::SubAgent).await;
+        let card_worker = fixture_session(&sm, dir, parent, SessionType::SubAgent).await;
+        let council_seat = fixture_session(&sm, dir, parent, SessionType::SubAgent).await;
+        let running = fixture_session(&sm, dir, parent, SessionType::SubAgent).await;
+        let pool = sm.pool_clone().await.unwrap();
+        insert_goal_attempt(&pool, &attempt_worker, "succeeded").await;
+        exec_without_fks(
+            &pool,
+            "INSERT INTO cards (id, project_id, title, column_id, metadata_json)
+             VALUES ('card-1', 'project-1', 'goal', 'column-1',
+                     json_object('worker_session_id', ?))",
+            &[card_worker.as_str()],
+        )
+        .await;
+        // Created on first use by the Council, with this DDL.
+        exec_fixture(
+            &pool,
+            "CREATE TABLE IF NOT EXISTS council_convene_requests (
+             request_id TEXT PRIMARY KEY, owner_session_id TEXT NOT NULL,
+             plan_hash TEXT NOT NULL, bound_usd REAL NOT NULL, decision_id TEXT,
+             state TEXT NOT NULL DEFAULT 'pending')",
+            &[],
+        )
+        .await;
+        exec_fixture(
+            &pool,
+            "INSERT INTO council_convene_requests
+                 (request_id, owner_session_id, plan_hash, bound_usd)
+             VALUES ('council-1', ?, 'plan', 1.0)",
+            &[council_seat.as_str()],
+        )
+        .await;
+
+        let live = HashSet::from([running.clone()]);
+        let deleted = sm.delete_session_in(&chat, &uploads, &live).await.unwrap();
+
+        assert_eq!(deleted.first(), Some(&chat), "the requested session first");
+        let deleted: HashSet<String> = deleted.into_iter().collect();
+        let expected = HashSet::from([chat.clone(), delegate.clone(), grandchild.clone()]);
+        assert_eq!(deleted, expected);
+        for gone in [&chat, &delegate, &grandchild] {
+            assert_eq!(count_rows(&pool, SESSION_ROWS, gone).await, 0, "{gone}");
+        }
+        for kept in [
+            &user_child,
+            &attempt_worker,
+            &card_worker,
+            &council_seat,
+            &running,
+        ] {
+            assert_eq!(count_rows(&pool, DETACHED_SESSION, kept).await, 1, "{kept}");
+        }
+    }
+
+    /// The worker of a live goal is refused, up front and inside the delete;
+    /// once its goal has ended it can be deleted.
+    #[tokio::test]
+    async fn deleting_the_worker_of_a_live_goal_is_refused() {
+        let temp_dir = TempDir::new().unwrap();
+        let dir = temp_dir.path();
+        let uploads = dir.join("uploads");
+        let sm = SessionManager::new(dir.to_path_buf());
+        let worker = fixture_session(&sm, dir, None, SessionType::SubAgent).await;
+        let pool = sm.pool_clone().await.unwrap();
+        insert_goal_attempt(&pool, &worker, "started").await;
+
+        assert!(sm.session_delete_refusal(&worker).await.unwrap().is_some());
+        let result = sm.delete_session_with_uploads_root(&worker, &uploads).await;
+        let error = result.unwrap_err();
+        assert!(error.downcast_ref::<SessionDeleteRefused>().is_some(), "{error:#}");
+        assert_eq!(count_rows(&pool, SESSION_ROWS, &worker).await, 1);
+
+        exec_without_fks(
+            &pool,
+            "UPDATE goal_attempts SET execution_state = 'succeeded'
+             WHERE worker_session_id = ?",
+            &[worker.as_str()],
+        )
+        .await;
+        assert!(sm.session_delete_refusal(&worker).await.unwrap().is_none());
+        let result = sm.delete_session_with_uploads_root(&worker, &uploads).await;
+        result.unwrap();
+        assert_eq!(count_rows(&pool, SESSION_ROWS, &worker).await, 0);
+    }
+
+    /// An open decision that can only act on the deleted session is
+    /// superseded through the audited path; any other open decision stays.
+    #[tokio::test]
+    async fn delete_session_supersedes_only_the_decisions_bound_to_it() {
+        let temp_dir = TempDir::new().unwrap();
+        let dir = temp_dir.path();
+        let sm = SessionManager::new(dir.to_path_buf());
+        let chat = fixture_session(&sm, dir, None, SessionType::User).await;
+        let other = fixture_session(&sm, dir, None, SessionType::User).await;
+        let pool = sm.pool_clone().await.unwrap();
+        let approval = |session: &str, request: &str| crate::decisions::NewDecision {
+            kind: "tool_approval".to_string(),
+            headline: Some("Run a shell command".to_string()),
+            detail: Some("fixture".to_string()),
+            payload: serde_json::json!({
+                "session_id": session,
+                "request_id": request,
+                "tool_name": "developer__shell",
+            }),
+            ..Default::default()
+        };
+        let bound = crate::decisions::create_decision(&pool, approval(chat.as_str(), "req-1"))
+            .await
+            .unwrap();
+        let unrelated = crate::decisions::create_decision(&pool, approval(other.as_str(), "req-2"))
+            .await
+            .unwrap();
+
+        let deleted = sm
+            .delete_session_with_uploads_root(&chat, &dir.join("uploads"))
+            .await;
+        deleted.unwrap();
+
+        for (id, expected) in [(&bound.id, "superseded"), (&unrelated.id, "open")] {
+            let status: String = sqlx::query_scalar("SELECT status FROM decisions WHERE id = ?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(status, expected, "{id}");
+        }
+    }
+
+    /// A symlink stored as an upload is removed itself; its target is never
+    /// followed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delete_session_removes_an_upload_symlink_not_its_target() {
+        let temp_dir = TempDir::new().unwrap();
+        let dir = temp_dir.path();
+        let uploads = dir.join("uploads");
+        let sm = SessionManager::new(dir.to_path_buf());
+        let chat = fixture_session(&sm, dir, None, SessionType::User).await;
+        let target = dir.join("target.txt");
+        fs::write(&target, "not an upload").unwrap();
+        let link_dir = uploads.join(&chat).join("att-link");
+        fs::create_dir_all(&link_dir).unwrap();
+        let link = link_dir.join("att-link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let pool = sm.pool_clone().await.unwrap();
+        let link_path = link.to_string_lossy().to_string();
+        exec_fixture(
+            &pool,
+            "INSERT INTO attachments (id, session_id, filename, mime_type, size_bytes, path)
+             VALUES ('att-link', ?, 'f', 'text/plain', 1, ?)",
+            &[chat.as_str(), link_path.as_str()],
+        )
+        .await;
+
+        let deleted = sm.delete_session_with_uploads_root(&chat, &uploads).await;
+        deleted.unwrap();
+
+        assert!(fs::symlink_metadata(&link).is_err(), "the link itself is removed");
+        assert!(target.exists(), "what it pointed at is not");
     }
 
     /// Live E2E 2026-11-17: the session list omitted `parent_session_id`,
