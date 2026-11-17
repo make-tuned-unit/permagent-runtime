@@ -2,7 +2,7 @@ import { useState, useEffect, type CSSProperties } from 'react';
 import { COLORS } from './constants';
 import { AGENT_TRIM } from './shared/palette';
 import { api } from '../../lib/api';
-import { radius, space, textSize } from '../../styles/tokens';
+import { radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { HudShell, Section, StatRow, useTabReset } from './HudShell';
@@ -303,7 +303,7 @@ function HenryStatusBody({ status }: { status: HenryStatus | null }) {
 
 const briefingRowStyle: React.CSSProperties = {
   padding: '6px 0',
-  borderBottom: `1px solid ${COLORS.marbleVeining}22`,
+  borderBottom: `1px solid ${alpha(COLORS.marbleVeining, 0.133)}`,
 };
 
 const briefingSeverityStyle: React.CSSProperties = {

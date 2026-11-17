@@ -69,7 +69,7 @@ const TW_BACKDROP = /\bbackdrop-blur(?:-[a-z0-9]+)?\b/g;
 const TW_Z = /(?<![\w-])z-(?:\d+|\[[^\]]+\])/g;
 /** `${colors.cyan}22` / `colors.danger + '14'` — two hex digits appended to a
  *  token, valid only while the token is #RRGGBB. `alpha()` replaces it. */
-const HEX_ALPHA = /\$\{(?:colors|c|accent|tone|toneColor|color)(?:\.[a-zA-Z]+)?\}[0-9a-fA-F]{2}\b|\b(?:colors|c)\.[a-zA-Z]+ \+ '[0-9a-fA-F]{2}'/g;
+const HEX_ALPHA = /\$\{(?:colors|c|accent|tone|toneColor|color|FINANCIER_TRIM|AGENT_TRIM\.[a-zA-Z]+|COLORS\.[a-zA-Z]+|ENV\.[a-zA-Z]+|p\.trimColor|trimColor)(?:\.[a-zA-Z]+)?\}[0-9a-fA-F]{2}\b|\b(?:colors|c)\.[a-zA-Z]+ \+ '[0-9a-fA-F]{2}'/g;
 /** Inline `outline: 'none'` / `outline: 0` — inline style beats every
  *  stylesheet `:focus-visible` rule, so each one is an element with no
  *  keyboard focus ring unless it draws its own (A8). */
@@ -110,7 +110,8 @@ const BUDGET = {
     'components/tool-results': 1,
     'components/world': 10,
   } as Record<string, number>,
-  // Zero, and staying there: the A2 codemod moved all 186 to alpha().
+  // Zero, and staying there: A2 moved 186 to alpha(); D5 the last 22, on the
+  // World's identity-trim constants (FINANCIER_TRIM, AGENT_TRIM, COLORS, ENV).
   hexAlpha: {} as Record<string, number>,
   inlineOutlineNone: {
     'components/automate': 13,

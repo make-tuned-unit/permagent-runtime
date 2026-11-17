@@ -29,7 +29,7 @@ import { AgentPicker } from './AgentPicker';
 import { PerfProbe, perfProbeEnabled, devDprOverride } from './shared/PerfProbe';
 import { useWorldVisibility } from './atmosphere/useWorldVisibility';
 import { installDevHarness } from './atmosphere/devHarness';
-import { textSize, font } from '../../styles/tokens';
+import { textSize, font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
 import { Button } from '../common/Button';
@@ -84,7 +84,7 @@ function LoadingShimmer() {
           style={{
             width: 40,
             height: 40,
-            border: `2px solid ${COLORS.neonCyan}30`,
+            border: `2px solid ${alpha(COLORS.neonCyan, 0.188)}`,
             borderTop: `2px solid ${COLORS.neonCyan}`,
             borderRadius: '50%',
             animation: 'spin 1s linear infinite',

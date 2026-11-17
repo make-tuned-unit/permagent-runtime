@@ -325,7 +325,7 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
           <div style={{
             height: '100%',
             width: `${descPct}%`,
-            background: `linear-gradient(90deg, ${COLORS.neonCyan}80, ${COLORS.neonCyan})`,
+            background: `linear-gradient(90deg, ${alpha(COLORS.neonCyan, 0.502)}, ${COLORS.neonCyan})`,
             borderRadius: radius.xs,
             transition: `width ${duration.smooth}ms ${ease.smooth}`,
           }} />
@@ -384,12 +384,12 @@ export function LibrarianHUD({ visible, onClose }: LibrarianHUDProps) {
 // ── Styles ───────────────────────────────────────────────────────────
 
 const actionBtnVars = {
-  '--pa-btn-bg': `${COLORS.neonCyan}15`,
+  '--pa-btn-bg': alpha(COLORS.neonCyan, 0.082),
   '--pa-btn-fg': COLORS.neonCyan,
-  '--pa-btn-border': `${COLORS.neonCyan}40`,
-  '--pa-btn-bg-hover': `${COLORS.neonCyan}26`,
-  '--pa-btn-border-hover': `${COLORS.neonCyan}70`,
-  '--pa-btn-bg-active': `${COLORS.neonCyan}15`,
+  '--pa-btn-border': alpha(COLORS.neonCyan, 0.251),
+  '--pa-btn-bg-hover': alpha(COLORS.neonCyan, 0.149),
+  '--pa-btn-border-hover': alpha(COLORS.neonCyan, 0.439),
+  '--pa-btn-bg-active': alpha(COLORS.neonCyan, 0.082),
   '--pa-btn-pad': '6px 0',
   '--pa-btn-radius': `${radius.xs}px`,
   '--pa-btn-weight': 600,

@@ -17,7 +17,7 @@ import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import { ENV, AGENT_TRIM } from '../shared/palette';
-import { getReduceMotion, radius, space, font } from '../../../styles/tokens';
+import { getReduceMotion, radius, space, font, alpha } from '../../../styles/tokens';
 import {
   NUDGE_PRESENT_MS,
   getNudge,
@@ -85,8 +85,8 @@ function NudgePlaque() {
           padding: `${space.xs}px ${space.xl}px`,
           borderRadius: radius.xs,
           background: 'rgba(10, 14, 26, 0.85)',
-          border: `1px solid ${AGENT_TRIM.watcher}66`,
-          boxShadow: `0 0 14px ${AGENT_TRIM.watcher}44`,
+          border: `1px solid ${alpha(AGENT_TRIM.watcher, 0.4)}`,
+          boxShadow: `0 0 14px ${alpha(AGENT_TRIM.watcher, 0.267)}`,
           color: '#E8E4DD',
           fontFamily: font.mono,
           fontSize: 10,

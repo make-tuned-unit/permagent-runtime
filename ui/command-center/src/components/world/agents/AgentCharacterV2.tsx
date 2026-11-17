@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
-import { getReduceMotion, radius, space, textSize, font } from '../../../styles/tokens';
+import { getReduceMotion, radius, space, textSize, font, alpha } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { useGlass } from '../../common/Glass';
 import { ENV, type AgentHudState } from '../shared/palette';
@@ -531,7 +531,7 @@ export function AgentCharacterV2({
         <Html position={[0, 2.7, 0]} center distanceFactor={armorVariant === 'forum' && identity.isHenry ? undefined : 12} style={{ pointerEvents: 'none' }}>
           <div
             style={{
-              color: `${ENV.marble}B3`,
+              color: alpha(ENV.marble, 0.702),
               fontSize: '10px',
               fontFamily: font.mono,
               letterSpacing: '0.08em',
