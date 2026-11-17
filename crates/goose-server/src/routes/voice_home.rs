@@ -1,4 +1,4 @@
-//! Round 3 (Jesse 2026-10-14): this is the suite-wide CURRENT chat session.
+//! Round 3 (the owner 2026-10-14): this is the suite-wide CURRENT chat session.
 //! Users can still start new chats, but a new or selected chat applies to every
 //! chat surface (desktop dock, Orb, World voice, phone, watch).
 //!   GET  /api/chat/current-session        (alias: /api/voice/home-session)
@@ -10,7 +10,7 @@
 //!
 //! The "voice home" session: ONE persistent, non-coding conversation with the
 //! agent that the World, the Orb, the iPhone and the Watch all speak into
-//! (Jesse decision D1, voice audit V-10).
+//! (the owner's decision D1, voice audit V-10).
 //!
 //! Before this, voice reused whatever chat session was sticky in the dock, so a
 //! spoken question could land in an Auto-mode coding-coordinator session and

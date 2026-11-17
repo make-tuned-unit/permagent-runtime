@@ -5,7 +5,7 @@
 //! the next utterance was taken as the pronunciation. On 2026-10-14 that flow
 //! fired on the user's own STT mishears ("Upneen", "Tabouli"), hijacked four
 //! of five answers and told a World user to look at a surface they could not
-//! see (audit V-01, V-03, V-09). Jesse's decision D5 removed live teaching:
+//! see (audit V-01, V-03, V-09). The owner's decision D5 removed live teaching:
 //! unknown words Henry says are substituted silently by the TTS layer and
 //! queued for review in Settings (`goose-server` `voice::oov_log`,
 //! `GET /voice/unknown-words`). What remains here is how such a word is

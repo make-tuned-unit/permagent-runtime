@@ -722,6 +722,8 @@ async fn score_candidate(
             auto_lands_on_approval: auto_land_allowed,
             weak_evidence_note: None,
             ebc_second_opinion_note: None,
+            // The score round's prompt stays as it was before 6a001b5ac.
+            behavior_evidence_rule: false,
         },
     )
     .await;
@@ -2564,6 +2566,7 @@ async fn review_no_change_claim(
             auto_lands_on_approval: true,
             weak_evidence_note: None,
             ebc_second_opinion_note: None,
+            behavior_evidence_rule: false,
         },
     )
     .await;
@@ -3029,6 +3032,43 @@ async fn land_from_review(
         tracing::warn!(goal_id = %card.id, %reason, "acceptance landing withheld before mutation");
         return;
     }
+    // A goal in the execution journal with no native binding lands only on a
+    // genuine filter Pass. On any other basis nothing is mutated (no basis
+    // record, no evidence re-point, no "pass" verdict the owner could later
+    // approve on): it stays in Review for the owner, with the reason noted.
+    // A failed lookup withholds too.
+    if !matches!(basis, LandingBasis::FilterPass) {
+        let tracked_non_native =
+            match crate::goal_candidates::execution_binding_authority(pool, &card.id).await {
+                Ok(authority) => authority.is_some_and(|authority| authority != "native"),
+                Err(_) => true,
+            };
+        if tracked_non_native {
+            let reason = format!(
+                "the acceptance filter chose this candidate on a {} basis, not a filter Pass; a \
+                 goal with no native review binding lands only on a filter Pass, so it stays in \
+                 Review for the owner",
+                basis.label()
+            );
+            tracing::warn!(
+                goal_id = %card.id,
+                %reason,
+                "acceptance landing withheld before mutation"
+            );
+            crate::goal_candidates::record_owner_review_required(
+                pool,
+                &card.id,
+                "acceptance_filter",
+                decision_id,
+                &reason,
+            )
+            .await;
+            return;
+        }
+    }
+    // The filter's grant to land, for a genuine filter Pass only.
+    let filter_pass = matches!(basis, LandingBasis::FilterPass)
+        .then(crate::decisions_effects::FilterPassLanding::granted_by_the_acceptance_filter);
     record_landing_basis(pool, &card.id, chosen, basis).await;
     if let Err(why) = point_evidence_at(pool, card, current, chosen).await {
         let reason = format!(
@@ -3069,13 +3109,14 @@ async fn land_from_review(
         "headless Auto: landing goal '{}' by the acceptance filter",
         card.title
     );
-    finish_headless_auto_land(
+    finish_headless_auto_land_with(
         pool,
         decision_id,
         card,
         auto_land_allowed,
         calling_session_id,
         chosen.native_binding.as_ref(),
+        filter_pass,
     )
     .await;
 }
@@ -4257,6 +4298,56 @@ mod tests {
             }),
             "actual fallback score step must be journaled: {rows:?}"
         );
+    }
+
+    /// A tracked goal with no native binding, chosen on a best-effort basis,
+    /// is withheld before anything is written: no "pass" verdict (so the
+    /// owner's pre-check does not see one), no evidence re-point.
+    #[tokio::test]
+    async fn a_best_effort_basis_on_a_tracked_goal_writes_no_pass_verdict() {
+        use super::super::tests::{setup_goal_in_state, test_pool};
+        let pool = test_pool().await;
+        let card = setup_goal_in_state(&pool, "review", 1).await;
+        sqlx::query(
+            "INSERT INTO goal_execution_bindings(goal_id,project_id,authority) \
+             VALUES(?,?,'legacy_unverified')",
+        )
+        .bind(&card.id)
+        .bind(&card.project_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let tip = "0123456789abcdef0123456789abcdef01234567".to_string();
+        let current = Current {
+            session: None, tip: tip.clone(), dir: dir.path().to_path_buf(),
+            diff: "diff --git a/a b/a\n+change".into(), verification: None, note: String::new(),
+        };
+        let chosen = Chosen {
+            native_binding: None, tip: tip.clone(), session: None, dir: dir.path().to_path_buf(),
+            acceptance: CandidateAcceptance {
+                outcome: Some(LandingTier::Unverified),
+                ..CandidateAcceptance::default()
+            }, selector: None,
+        };
+        let before = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+
+        land_from_review(&pool, "decision-1", &card, &current, &chosen,
+            LandingBasis::UnverifiedBestEffort, true, None).await;
+
+        let after = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        assert_eq!(after.column_id, before.column_id);
+        assert_eq!(
+            after.metadata_json.get("dispatch_evidence"),
+            before.metadata_json.get("dispatch_evidence")
+        );
+        let status =
+            crate::decisions_effects::approve_review_verification_status(&pool, &card.id)
+                .await
+                .unwrap();
+        assert_ne!(status, "pass");
+        let note = &after.metadata_json[crate::goal_candidates::OWNER_REVIEW_REQUIRED_METADATA_KEY];
+        assert_eq!(note["source"], "acceptance_filter", "{note}");
     }
 
     #[tokio::test]

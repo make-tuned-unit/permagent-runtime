@@ -22317,7 +22317,18 @@ async fn handle_goal_completion_for_attempt(
         .await?
         .ok_or_else(|| format!("Card '{}' not found during completion handling", card_id))?;
 
-    if expected_attempt.is_some() {
+    // The native provenance fence is for goals with a native execution
+    // binding only, the rule `finish_headless_auto_land` and
+    // `require_native_acceptance_binding` already apply. A goal with none
+    // (legacy or unverified authority) goes on as it did before the fence: to
+    // Review, where its open approve_review is decided like any untracked
+    // legacy completion's. A native goal keeps the fence; so does a failed
+    // lookup.
+    if expected_attempt.is_some()
+        && crate::goal_candidates::has_native_binding(pool, card_id)
+            .await
+            .unwrap_or(true)
+    {
         let unverifiable = match crate::goal_candidates::resolve_candidate(pool, card_id)
             .await
             .map_err(|e| e.to_string())?
@@ -22900,6 +22911,67 @@ async fn auto_land_headless_goal(
     auto_land_allowed: bool,
     calling_session_id: Option<&str>,
 ) {
+    // Landing rule (owner, 2026-11-08): a goal in the execution journal with
+    // no native binding (a tracked legacy/unverified goal) has no reviewer
+    // that can approve it, so headless it lands only on a filter Pass. It is
+    // checked FIRST, before the read-only and reviewer-approval shortcuts
+    // below: in filters mode the filter decides (and only a filter Pass basis
+    // carries the grant the approve_review effect requires); otherwise, or
+    // when the filter could not read the candidate, it is left in Review with
+    // its approve_review open and the reason on the card (single-owner keeps
+    // its own park). A failed lookup withholds. Native goals and goals
+    // outside the journal go on below unchanged.
+    let authority = crate::goal_candidates::execution_binding_authority(pool, &card.id).await;
+    let tracked_non_native = match authority {
+        Ok(authority) => authority.is_some_and(|authority| authority != "native"),
+        Err(_) => true,
+    };
+    if tracked_non_native {
+        if super::acceptance_landing::filters_mode()
+            && acceptance_wiring::settle_by_filter(
+                pool,
+                decision_id,
+                card,
+                auto_land_allowed,
+                calling_session_id,
+            )
+            .await
+        {
+            return;
+        }
+        if single_owner_mode() {
+            park_refused_auto_land(
+                pool,
+                decision_id,
+                card,
+                auto_land_allowed,
+                "single_owner: candidate could not be read for execution checks",
+            )
+            .await;
+            return;
+        }
+        let reason = "headless auto-land withheld: this goal has no native review binding, so it \
+                      lands only on a filter Pass, and no filter Pass was reached; it stays in \
+                      Review for the owner";
+        tracing::warn!(
+            target: "permagentd::brain",
+            goal_id = %card.id,
+            decision_id = %decision_id,
+            "headless_approve_refused reason=no_filter_pass: goal '{}': {}",
+            card.title,
+            reason
+        );
+        crate::goal_candidates::record_owner_review_required(
+            pool,
+            &card.id,
+            "headless_auto_land",
+            decision_id,
+            reason,
+        )
+        .await;
+        return;
+    }
+
     // Lane R21a (A21 Q1): a read-only goal (no code change expected) that
     // reached Review through `maybe_hold_review`'s read-only rule left a
     // `read_only_review` receipt in place of a verify pass — that receipt IS
@@ -23518,6 +23590,31 @@ async fn finish_headless_auto_land(
     calling_session_id: Option<&str>,
     native_binding: Option<&crate::goal_candidates::NativeReviewBinding>,
 ) {
+    finish_headless_auto_land_with(
+        pool,
+        decision_id,
+        card,
+        auto_land_allowed,
+        calling_session_id,
+        native_binding,
+        None,
+    )
+    .await;
+}
+
+/// [`finish_headless_auto_land`], carrying the acceptance filter's grant for
+/// a genuine filter Pass (only `acceptance_wiring::land_from_review` passes
+/// one); the `approve_review` effect requires it to land a goal in the
+/// execution journal with no native binding.
+async fn finish_headless_auto_land_with(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    decision_id: &str,
+    card: &cards::Card,
+    auto_land_allowed: bool,
+    calling_session_id: Option<&str>,
+    native_binding: Option<&crate::goal_candidates::NativeReviewBinding>,
+    filter_pass: Option<crate::decisions_effects::FilterPassLanding>,
+) {
     // Serialized card PASS/reviewer metadata is display-only. A native code
     // candidate requires the actual Approved run's in-memory binding.
     if native_binding.is_none() {
@@ -23560,6 +23657,29 @@ async fn finish_headless_auto_land(
                 return;
             }
         };
+    // The auto-answer enqueued this effect on the outbox. Claim it so a daemon
+    // drain on the same database never replays it, and settle it with the
+    // inline result below; if the drain claimed it first, the drain owns it.
+    let outbox_key = decisions::effect_outbox_claim_key(&answered.id, &answered.kind);
+    if let Some(key) = outbox_key.as_deref() {
+        match decisions::claim_effect_outbox(pool, key).await {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::info!(
+                    target: "permagentd::brain",
+                    goal_id = %card.id,
+                    decision_id = %decision_id,
+                    "headless Auto: the outbox drain already owns this approval's effect"
+                );
+                return;
+            }
+            Err(e) => tracing::warn!(
+                target: "permagentd::brain",
+                goal_id = %card.id,
+                "headless Auto: could not claim the approval's outbox row ({e}); applying inline"
+            ),
+        }
+    }
 
     let result = match native_binding {
         Some(binding) => {
@@ -23574,17 +23694,31 @@ async fn finish_headless_auto_land(
             .await
         }
         None => {
-            crate::decisions_effects::apply_decision_effect_with_auto_land(
+            crate::decisions_effects::apply_decision_effect_with_landing_authority(
                 pool,
                 &answered,
                 proof,
                 "approve_review",
                 auto_land_allowed,
                 calling_session_id,
+                filter_pass,
             )
             .await
         }
     };
+    if let Some(key) = outbox_key.as_deref() {
+        let settled = match &result {
+            Ok(_) => decisions::mark_effect_outbox_applied(pool, key).await,
+            Err(e) => decisions::mark_effect_outbox_failed(pool, key, &e.to_string()).await,
+        };
+        if let Err(e) = settled {
+            tracing::warn!(
+                target: "permagentd::brain",
+                goal_id = %card.id,
+                "headless Auto: could not settle the approval's outbox row: {e}"
+            );
+        }
+    }
     match result {
         Ok((effect, warning)) => {
             tracing::info!(
@@ -24175,6 +24309,7 @@ async fn independent_review_before_auto_land(
                             auto_lands_on_approval: auto_land_allowed,
                             weak_evidence_note: weak_evidence_note.as_deref(),
                             ebc_second_opinion_note: ebc_second_opinion_note.as_deref(),
+                            behavior_evidence_rule: false,
                         },
                     )
                     .await;
@@ -26476,7 +26611,17 @@ async fn handle_goal_timeout_for_attempt_stopping_worker(
         .await?
         .ok_or_else(|| format!("Card '{}' not found during timeout handling", card_id))?;
 
-    if expected_attempt.is_some() {
+    // The native provenance fence is for goals with a native execution
+    // binding only, the rule `finish_headless_auto_land` and
+    // `require_native_acceptance_binding` already apply. A goal with none
+    // (legacy or unverified authority) goes on to the timeout handling below
+    // (checkpoint, salvage or park) as it did before the fence. A native goal
+    // keeps the fence; so does a failed lookup.
+    if expected_attempt.is_some()
+        && crate::goal_candidates::has_native_binding(pool, card_id)
+            .await
+            .unwrap_or(true)
+    {
         let unverifiable = match crate::goal_candidates::resolve_candidate(pool, card_id)
             .await
             .map_err(|e| e.to_string())?
@@ -33412,7 +33557,28 @@ async fn credit_complete_sibling_goal(
         );
     }
 
-    if headless_auto_land {
+    // Landing rule (owner, 2026-11-08): a credit is neither a reviewer
+    // APPROVE nor a filter Pass, so a sibling in the execution journal (native
+    // or not) is credited and left in Review for the owner; only a sibling
+    // outside the journal is auto-answered as before. A failed lookup leaves
+    // it for the owner too.
+    let journal_sibling =
+        match crate::goal_candidates::execution_binding_authority(pool, &sibling.id).await {
+            Ok(authority) => authority.is_some(),
+            Err(_) => true,
+        };
+    if headless_auto_land && journal_sibling {
+        crate::goal_candidates::record_owner_review_required(
+            pool,
+            &sibling.id,
+            "sibling_credit",
+            &decision.id,
+            "credited from a sibling goal's work; a credit is not a reviewer APPROVE or a filter \
+             Pass, so this goal waits in Review for the owner",
+        )
+        .await;
+    }
+    if headless_auto_land && !journal_sibling {
         let (answered, proof) =
             decisions::auto_approve_headless_goal_review(pool, &decision.id, &sibling.id)
                 .await
@@ -33901,6 +34067,50 @@ fn without_generated_artefact_entries(status: &str) -> String {
 // block), so `maybe_salvage_committed_work`'s later, independent git
 // inspection always sees whatever this just committed.
 
+/// `git commit -m <message>` in `worktree` as the harness
+/// ([`goal_engine::HARNESS_GIT_USER_NAME`] / `HARNESS_GIT_USER_EMAIL`): the
+/// author via `--author`, the committer via `GIT_COMMITTER_NAME`/`_EMAIL` set
+/// for this one child (both override an ambient `GIT_AUTHOR_*`/
+/// `GIT_COMMITTER_*` or a missing global identity), and `-c
+/// commit.gpgsign=false`, since the harness identity has no signing key and an
+/// ambient `commit.gpgsign=true` would fail the commit and strand the work.
+/// Nothing is written to any config. Same 20 s bound as [`git_in_worktree`].
+async fn git_commit_as_harness(worktree: &std::path::Path, message: &str) -> Result<(), String> {
+    let harness = format!(
+        "{} <{}>",
+        goal_engine::HARNESS_GIT_USER_NAME,
+        goal_engine::HARNESS_GIT_USER_EMAIL
+    );
+    let mut command = tokio::process::Command::new("git");
+    command
+        .arg("-C")
+        .arg(worktree)
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--author",
+            harness.as_str(),
+            "-m",
+            message,
+        ])
+        .env("GIT_COMMITTER_NAME", goal_engine::HARNESS_GIT_USER_NAME)
+        .env("GIT_COMMITTER_EMAIL", goal_engine::HARNESS_GIT_USER_EMAIL)
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(20), command.output())
+        .await
+        .map_err(|_| "git commit timed out after 20 s".to_string())?
+        .map_err(|e| format!("cannot run git commit: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git commit failed in {}: {}",
+            worktree.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
 /// Result of a successful [`checkpoint_uncommitted_changes_in`] call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CheckpointCommit {
@@ -33946,12 +34156,13 @@ const TIMEOUT_HANDLER_CHECKPOINT_REASON: &str = "goal_teardown_park";
 /// never manufacture an empty commit. Otherwise stages everything with `git
 /// add -A` — which, like any `git add`, only ever picks up untracked files
 /// that are not `.gitignore`d, nothing invented beyond what git itself would
-/// already track — and commits with a message naming `reason`. No `--no-gpg-
-/// sign`/forced identity: this runs with the SAME ambient git config
-/// (`user.name`/`user.email`, signing) the worker's own commits in this same
-/// worktree already succeeded under, so if those work, this does too; tests
-/// set `commit.gpgsign=false` explicitly, the same convention the rest of
-/// this file's git fixtures already use.
+/// already track — and commits with a message naming `reason`. The commit is
+/// the harness's own and is made by [`git_commit_as_harness`]: the harness's
+/// neutral identity as author and committer, unsigned, whatever the ambient
+/// git identity, `GIT_AUTHOR_*`/`GIT_COMMITTER_*` or `commit.gpgsign` say.
+/// With the ambient identity, a machine with no global `user.name`/
+/// `user.email` (or one that signs commits) failed the commit, only warned,
+/// and left the work uncommitted for the native candidate seal to refuse.
 pub(crate) async fn checkpoint_uncommitted_changes_in(
     worktree: &std::path::Path,
     reason: &str,
@@ -34011,7 +34222,7 @@ pub(crate) async fn checkpoint_uncommitted_changes_in(
         return Ok(None);
     }
     let message = format!("{CHECKPOINT_COMMIT_PREFIX} ({reason})");
-    git_in_worktree(worktree, &["commit", "-m", &message]).await?;
+    git_commit_as_harness(worktree, &message).await?;
     let sha = git_in_worktree(worktree, &["rev-parse", "HEAD"]).await?;
 
     // G27 HIGH-1: before this commit is visible to salvage/landing, run the
@@ -35540,6 +35751,49 @@ mod r28a_checkpoint_tests {
         r28a_git(root, &["add", "-A"]);
         r28a_git(root, &["commit", "-q", "-m", "checkpoint with bytecode"]);
         dir
+    }
+
+    /// The checkpoint commit is the harness's: author and committer are the
+    /// neutral harness identity whatever the ambient one, and the commit
+    /// succeeds where the ambient identity is unusable (an empty repo-local
+    /// `user.name`/`user.email`, which `git commit` refuses by itself). The
+    /// identity is passed for that one command and never written to config.
+    #[tokio::test]
+    async fn checkpoint_commits_under_the_harness_identity() {
+        let harness = format!(
+            "{} <{}>",
+            goal_engine::HARNESS_GIT_USER_NAME,
+            goal_engine::HARNESS_GIT_USER_EMAIL
+        );
+        for usable in [true, false] {
+            let dir = r28a_seeded_repo();
+            let root = dir.path();
+            if !usable {
+                r28a_git(root, &["config", "user.name", ""]);
+                r28a_git(root, &["config", "user.email", ""]);
+                // Signing on, with a signer that always fails: the harness's
+                // own commit is unsigned whatever the ambient config says.
+                r28a_git(root, &["config", "commit.gpgsign", "true"]);
+                r28a_git(root, &["config", "gpg.program", "false"]);
+            }
+            std::fs::write(root.join("a.txt"), "two\n").unwrap();
+            let commit = checkpoint_uncommitted_changes_in(root, "worker_finished")
+                .await
+                .unwrap()
+                .expect("the uncommitted change is checkpointed");
+            assert_eq!(commit.quarantined_reason, None);
+            assert_eq!(
+                r28a_git(root, &["log", "-1", "--format=%an <%ae>|%cn <%ce>"]),
+                format!("{harness}|{harness}"),
+                "usable={usable}"
+            );
+            assert_eq!(
+                r28a_git(root, &["config", "--get", "user.name"]),
+                if usable { "Test" } else { "" },
+                "the repository's own identity is left as it was"
+            );
+            assert!(r28a_git(root, &["status", "--porcelain"]).is_empty());
+        }
     }
 
     /// R62d (A61 Miss 5: `d190c7c Checkpoint: regenerated bytecode
@@ -42083,11 +42337,25 @@ fn verified_goal_review_task_spec(title: &str, criteria: &[String]) -> String {
     spec
 }
 
+/// The desktop line's reviewer instruction (406b54101) for diff reviews.
+/// Applied only when [`GoalReviewTarget::behavior_evidence_rule`] asks for it:
+/// every headless/benchmark review (the filters and single-owner score round
+/// included) leaves it out until its effect on the benchmark is measured, so
+/// their prompts are what they were before 6a001b5ac.
+const BEHAVIOR_EVIDENCE_RULE: &str =
+    "\n\nBehavior evidence rule: if this change alters runtime or user-visible behavior, \
+     CHECKED must name task-relevant behavioral assertions/tests inspected in the supplied \
+     repository context and connect them to the verification evidence for the reviewed commit. \
+     Request missing test/source context during the context stage. If relevant behavior \
+     evidence cannot be established, return UNCERTAIN. This rule does not require behavioral \
+     tests for changes that are strictly cosmetic or documentation-only.";
+
 fn goal_review_task_spec(
     title: &str,
     criteria: &[String],
     metadata: &serde_json::Value,
     salvage: bool,
+    behavior_evidence_rule: bool,
 ) -> Result<String, String> {
     let mut spec = if salvage {
         format!("{}\n\n{}", title, criteria.join("\n"))
@@ -42100,6 +42368,9 @@ fn goal_review_task_spec(
         if let Some(section) = issue_expected_behaviour_section(metadata) {
             spec.push_str(&format!("\n\n{section}"));
         }
+    }
+    if behavior_evidence_rule {
+        spec.push_str(BEHAVIOR_EVIDENCE_RULE);
     }
     // The reviewer sees only the committed diff; name what the checkpoint
     // kept out of it so a missing deliverable is not read as never written.
@@ -42124,14 +42395,6 @@ fn no_change_review_task_spec(
     if let Some(contract) = reviewer_task_contract_block(metadata)? {
         spec.push_str(&contract);
     }
-    spec.push_str(
-        "\n\nBehavior evidence rule: if this change alters runtime or user-visible behavior, \
-         CHECKED must name task-relevant behavioral assertions/tests inspected in the supplied \
-         repository context and connect them to the verification evidence for the reviewed \
-         commit. Request missing test/source context during the context stage. If relevant \
-         behavior evidence cannot be established, return UNCERTAIN. This rule does not require \
-         behavioral tests for changes that are strictly cosmetic or documentation-only.",
-    );
     Ok(spec)
 }
 
@@ -42488,6 +42751,7 @@ async fn dispatch_cross_family_reviewer_for_salvage(
             auto_lands_on_approval: true,
             weak_evidence_note: None,
             ebc_second_opinion_note: None,
+            behavior_evidence_rule: false,
         },
     )
     .await
@@ -42540,6 +42804,10 @@ struct GoalReviewTarget<'a> {
     /// `EXPECTED_BEHAVIOUR_CHECKED` line turns out untraceable
     /// (`ebc_second_opinion_note`); used only then.
     ebc_second_opinion_note: Option<&'a str>,
+    /// Whether the task spec carries [`BEHAVIOR_EVIDENCE_RULE`]. Off on every
+    /// headless/benchmark review (all of today's callers) until measured; a
+    /// desktop (owner-run) review turns it on.
+    behavior_evidence_rule: bool,
 }
 
 /// The cross-family reviewer gate on a goal's diff, shared by the salvage path
@@ -42610,19 +42878,31 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
             reason: "review input does not match the protected original native candidate".into(),
         });
     }
-    let native_diff = match git_in_worktree(
+    // What the reviewer is SHOWN ([`native_review_diff`]): the bound
+    // candidate's whole trunk..head change, with lockfiles and already-tracked
+    // vendored/generated files left out of the text and named, with their
+    // size, in a "not shown" trailer (lockfiles also summarised). A candidate
+    // that introduces code-bearing content the reviewer would not see, or
+    // whose unshown part is too large, is refused here. What the binding
+    // approves and lands is still the exact commit `lineage.candidate.head`:
+    // every path it changes is either shown or named in that trailer.
+    let native_diff = match native_review_diff(
         &lineage.candidate.worktree,
-        &[
-            "diff",
-            &format!(
-                "{}..{}",
-                lineage.candidate.trunk_head, lineage.candidate.head
-            ),
-        ],
+        &lineage.candidate.trunk_head,
+        &lineage.candidate.head,
     )
     .await
     {
-        Ok(diff) => diff,
+        Ok(NativeShownDiff::Shown(diff)) => diff,
+        Ok(NativeShownDiff::Refused(reason)) => {
+            // The reason is also the finding, so the park (and a send-back or
+            // a retry) says which files to drop instead of a bare refusal.
+            let mut run = GoalReviewRun::single(ReviewerGateOutcome::Refused {
+                reason: reason.clone(),
+            });
+            run.findings = vec![reason];
+            return run;
+        }
         Err(error) => {
             return GoalReviewRun::single(ReviewerGateOutcome::Refused {
                 reason: format!("could not read whole native candidate diff: {error}"),
@@ -42695,6 +42975,7 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
         _ => goal_review_task_spec(
             &card.title, &criteria, &review_metadata,
             matches!(kind, GoalReviewKind::Salvage { .. }),
+            target.behavior_evidence_rule,
         ),
     };
     let task_spec = match task_spec {
@@ -47327,8 +47608,9 @@ async fn measure_goal_diff_from_fork_point(
 
 /// How the trailer naming left-out artefacts begins. Stable: a reader can
 /// key on it.
-pub const EXCLUDED_ARTEFACTS_TRAILER_HEADER: &str =
-    "# permagent: generated artefacts and lockfiles left out of this diff (named here, not hidden):";
+pub const EXCLUDED_ARTEFACTS_TRAILER_HEADER: &str = "# permagent: NOT SHOWN in this diff \
+     (generated output, vendored dependencies and lockfiles: they are part of the change; judge \
+     them by name and size, or request any of them in the context stage):";
 
 /// One file [`review_diff_excluding_artefacts`] left out of the diff text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47396,7 +47678,7 @@ async fn review_diff_excluding_artefacts(
         ":/".to_string(),
     ];
     for artefact in &excluded {
-        args.push(format!(":(top,exclude){}", artefact.path));
+        args.push(format!(":(top,exclude,literal){}", artefact.path));
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let diff = git_in_worktree(dir, &args).await?;
@@ -47406,6 +47688,287 @@ async fn review_diff_excluding_artefacts(
     } else {
         format!("{diff}\n\n{trailer}")
     })
+}
+
+/// What a NATIVE review is shown, or why it is refused before any reviewer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NativeShownDiff {
+    Shown(String),
+    Refused(String),
+}
+
+/// Cap on the total size of what a native review does not show, in lines
+/// (added + deleted). A binary file counts one line per
+/// [`NATIVE_REVIEW_BINARY_BYTES_PER_LINE`] bytes of its size at the candidate
+/// head, rounded up. Above the cap the review is refused rather than read.
+const NATIVE_REVIEW_UNSHOWN_MAX_LINES: u64 = 20_000;
+
+/// See [`NATIVE_REVIEW_UNSHOWN_MAX_LINES`].
+const NATIVE_REVIEW_BINARY_BYTES_PER_LINE: u64 = 40;
+
+/// One `git diff --numstat -z` entry: `(added, deleted, path)`, the counts
+/// `None` for a binary file.
+type NumstatEntry = (Option<u64>, Option<u64>, String);
+
+/// Pure: the entries of `git diff --no-renames --numstat -z` output.
+fn numstat_z_entries(raw: &str) -> Vec<NumstatEntry> {
+    raw.split('\0')
+        .filter_map(|record| {
+            let mut fields = record.splitn(3, '\t');
+            let added = fields.next()?.trim();
+            let deleted = fields.next()?;
+            let path = fields.next()?;
+            (!path.is_empty()).then(|| {
+                (
+                    added.parse().ok(),
+                    deleted.trim().parse().ok(),
+                    path.to_string(),
+                )
+            })
+        })
+        .collect()
+}
+
+/// One `git diff --raw -z` entry: `(old mode, new mode, status letter, path)`.
+type RawEntry = (String, String, char, String);
+
+/// Pure: the entries of `git diff --no-renames --raw -z` output: a
+/// `:<old mode> <new mode> <old sha> <new sha> <status>` record, then the
+/// path as its own record.
+fn raw_z_entries(raw: &str) -> Vec<RawEntry> {
+    let mut entries = Vec::new();
+    let mut records = raw.split('\0');
+    while let Some(record) = records.next() {
+        let Some(meta) = record.strip_prefix(':') else {
+            continue;
+        };
+        let mut fields = meta.split(' ');
+        let (Some(old_mode), Some(new_mode), Some(_), Some(_), Some(status)) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            continue;
+        };
+        let Some(path) = records.next() else {
+            break;
+        };
+        entries.push((
+            old_mode.to_string(),
+            new_mode.to_string(),
+            status.chars().next().unwrap_or('?'),
+            path.to_string(),
+        ));
+    }
+    entries
+}
+
+/// Whether a changed, review-excluded, non-lockfile path would land code the
+/// native reviewer does not see. Added, type-changed and gitlink (submodule)
+/// entries always would. A modification of an already-tracked file is
+/// accepted only for a pure data cache that no program loads as code
+/// (`.pytest_cache/`); anything else (vendored `node_modules` JS, tracked
+/// `.pyc` bytecode, `*.egg-info` entry points) is refused. Deletions are fine.
+fn native_review_hides_code(old_mode: &str, new_mode: &str, status: char, path: &str) -> bool {
+    if old_mode == "160000" || new_mode == "160000" {
+        return true;
+    }
+    match status {
+        'D' => false,
+        'M' => !path.split('/').any(|segment| segment == ".pytest_cache"),
+        _ => true,
+    }
+}
+
+/// The diff a NATIVE review is shown for `trunk..head` in `worktree`. The
+/// review's APPROVE is the landing authority, so nothing code-bearing may be
+/// hidden. In order:
+/// 1. one `--numstat -z`: refused when the review-excluded files total more
+///    than [`NATIVE_REVIEW_UNSHOWN_MAX_LINES`] (binary files by size);
+/// 2. one `--raw -z`: refused, naming the paths, when an excluded path that
+///    is not a lockfile is added, type-changed, a gitlink, or modified
+///    ([`native_review_hides_code`]). Renames count as delete + add;
+/// 3. otherwise [`review_diff_excluding_artefacts`] (the excluded files named
+///    in the "not shown" trailer) plus a summary of each lockfile change
+///    ([`lockfile_change_summary`]; a binary lockfile by size).
+async fn native_review_diff(
+    worktree: &std::path::Path,
+    trunk: &str,
+    head: &str,
+) -> Result<NativeShownDiff, String> {
+    let range = format!("{trunk}..{head}");
+    let numstat = git_in_worktree(
+        worktree,
+        &["diff", "--no-renames", "--numstat", "-z", &range],
+    )
+    .await?;
+    let excluded: Vec<NumstatEntry> = numstat_z_entries(&numstat)
+        .into_iter()
+        .filter(|(_, _, path)| goal_engine::is_review_excluded_artefact_path(path))
+        .collect();
+    let binary: Vec<&str> = excluded
+        .iter()
+        .filter(|(added, deleted, _)| added.is_none() || deleted.is_none())
+        .map(|(_, _, path)| path.as_str())
+        .collect();
+    let sizes = blob_sizes_at(worktree, head, &binary).await?;
+    let mut unshown_lines: u64 = 0;
+    for (added, deleted, path) in &excluded {
+        unshown_lines += match (added, deleted) {
+            (Some(added), Some(deleted)) => added + deleted,
+            _ => sizes
+                .get(path.as_str())
+                .copied()
+                .unwrap_or(0)
+                .div_ceil(NATIVE_REVIEW_BINARY_BYTES_PER_LINE),
+        };
+    }
+    if unshown_lines > NATIVE_REVIEW_UNSHOWN_MAX_LINES {
+        return Ok(NativeShownDiff::Refused(format!(
+            "the candidate's unshown lockfile, generated and vendored changes total \
+             {unshown_lines} lines, over the {NATIVE_REVIEW_UNSHOWN_MAX_LINES}-line limit for a \
+             review that cannot show them; commit only source"
+        )));
+    }
+    let raw = git_in_worktree(worktree, &["diff", "--no-renames", "--raw", "-z", &range]).await?;
+    let hidden: Vec<String> = raw_z_entries(&raw)
+        .into_iter()
+        .filter(|(old_mode, new_mode, status, path)| {
+            goal_engine::is_review_excluded_artefact_path(path)
+                && !goal_engine::is_lockfile_path(path)
+                && native_review_hides_code(old_mode, new_mode, *status, path)
+        })
+        .map(|(_, _, _, path)| path)
+        .collect();
+    if !hidden.is_empty() {
+        return Ok(NativeShownDiff::Refused(format!(
+            "candidate adds unreviewable files under {}; commit only source",
+            hidden.join(", ")
+        )));
+    }
+    let mut diff = review_diff_excluding_artefacts(worktree, &range).await?;
+    for (added, deleted, path) in &excluded {
+        if !goal_engine::is_lockfile_path(path) {
+            continue;
+        }
+        let summary = if added.is_none() || deleted.is_none() {
+            match sizes.get(path.as_str()) {
+                Some(bytes) => format!(
+                    "# lockfile {path} (not shown): binary lockfile changed, {bytes} bytes"
+                ),
+                None => format!("# lockfile {path} (not shown): binary lockfile removed"),
+            }
+        } else {
+            let pathspec = format!(":(top,literal){path}");
+            let text = git_in_worktree(
+                worktree,
+                &["diff", "--no-renames", &range, "--", pathspec.as_str()],
+            )
+            .await?;
+            lockfile_change_summary(path, &text)
+        };
+        diff.push_str(&format!("\n{summary}"));
+    }
+    Ok(NativeShownDiff::Shown(diff))
+}
+
+/// The size in bytes, at `rev`, of each of `paths` that exists there (one
+/// `git ls-tree -l -z` call; nothing for an empty list).
+async fn blob_sizes_at(
+    worktree: &std::path::Path,
+    rev: &str,
+    paths: &[&str],
+) -> Result<HashMap<String, u64>, String> {
+    let mut sizes = HashMap::new();
+    if paths.is_empty() {
+        return Ok(sizes);
+    }
+    let mut args: Vec<String> = vec![
+        "ls-tree".to_string(),
+        "-l".to_string(),
+        "-z".to_string(),
+        rev.to_string(),
+        "--".to_string(),
+    ];
+    args.extend(paths.iter().map(|path| format!(":(top,literal){path}")));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let listing = git_in_worktree(worktree, &args).await?;
+    for record in listing.split('\0') {
+        let Some((meta, path)) = record.split_once('\t') else {
+            continue;
+        };
+        if let Some(size) = meta.split_whitespace().nth(3).and_then(|s| s.parse().ok()) {
+            sizes.insert(path.to_string(), size);
+        }
+    }
+    Ok(sizes)
+}
+
+/// Pure: one comment line summarising a lockfile's diff for a reviewer who is
+/// not shown it: lines added/removed, version entries added/removed, changed
+/// integrity/checksum lines, and the host of every URL on a changed line
+/// (npm `resolved`, pnpm `tarball:`/`resolution:`, poetry/uv `url =` alike).
+fn lockfile_change_summary(path: &str, diff: &str) -> String {
+    let (mut added, mut removed) = (0usize, 0usize);
+    let (mut versions_added, mut versions_removed) = (0usize, 0usize);
+    let mut integrity = 0usize;
+    let mut hosts = std::collections::BTreeSet::new();
+    for line in diff.lines() {
+        let (sign, body) = if let Some(body) = line
+            .strip_prefix('+')
+            .filter(|_| !line.starts_with("+++"))
+        {
+            ('+', body)
+        } else if let Some(body) = line
+            .strip_prefix('-')
+            .filter(|_| !line.starts_with("---"))
+        {
+            ('-', body)
+        } else {
+            continue;
+        };
+        if sign == '+' {
+            added += 1;
+        } else {
+            removed += 1;
+        }
+        let lower = body.trim().to_ascii_lowercase();
+        let key = lower.trim_start_matches('"');
+        if key.starts_with("version") {
+            if sign == '+' {
+                versions_added += 1;
+            } else {
+                versions_removed += 1;
+            }
+        }
+        if key.starts_with("integrity") || key.starts_with("checksum") {
+            integrity += 1;
+        }
+        for after in lower.split("://").skip(1) {
+            let host: String = after
+                .chars()
+                .take_while(|&c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+                .collect();
+            if !host.is_empty() {
+                hosts.insert(host);
+            }
+        }
+    }
+    let hosts = if hosts.is_empty() {
+        "no URL on changed lines".to_string()
+    } else {
+        format!(
+            "hosts on changed lines: {}",
+            hosts.into_iter().collect::<Vec<_>>().join(", ")
+        )
+    };
+    format!(
+        "# lockfile {path} (not shown): +{added}/-{removed} lines; version entries \
+         +{versions_added}/-{versions_removed}; integrity/checksum lines changed: {integrity}; \
+         {hosts}"
+    )
 }
 
 /// Pure: each file's share of `diff` (`diff --git` blocks), largest first,
@@ -54899,6 +55462,61 @@ mod tests {
         assert_eq!(acted_by, decisions::ACTOR_AUTO_LAUNCH);
     }
 
+    /// Landing rule (owner, 2026-11-08): a credit is not a reviewer APPROVE or
+    /// a filter Pass. A credited sibling in the execution journal (a tracked
+    /// goal with no native binding) is NOT auto-answered under headless
+    /// auto-land: it stays in Review with its approve_review open for the
+    /// owner, and the card says why.
+    #[tokio::test]
+    async fn a_credited_tracked_sibling_stays_in_review_for_the_owner_under_headless_auto_land() {
+        let pool = test_pool().await;
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("done.txt"), "shipped\n").unwrap();
+
+        let original = create_roadmap_goal(&pool, "in_progress", "Goal 1", "roadmap-T", &[]).await;
+        let sibling = create_roadmap_goal(
+            &pool,
+            "ready",
+            "Goal 2",
+            "roadmap-T",
+            &["The file `done.txt` exists confirming the change shipped."],
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO goal_execution_bindings(goal_id,project_id,authority) \
+             VALUES(?,?,'legacy_unverified')",
+        )
+        .bind(&sibling.id)
+        .bind(&sibling.project_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let ev = goal_engine::GoalEvidence {
+            worktree_path: tmp.path().display().to_string(),
+            commits: vec!["deadbee fix: ship it".to_string()],
+            ..Default::default()
+        };
+
+        let credited =
+            try_credit_sibling_goals(&pool, &original, &ev, true, Some("coord-session-1")).await;
+        assert_eq!(credited, vec![sibling.title.clone()]);
+
+        assert_eq!(state_binding_of(&pool, &sibling.id).await, "review");
+        let (status, acted_by): (String, Option<String>) = sqlx::query_as(
+            "SELECT status, acted_by FROM decisions WHERE goal_id = ? AND kind = 'approve_review'",
+        )
+        .bind(&sibling.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "open");
+        assert_eq!(acted_by, None);
+        let card = cards::get_card(&pool, &sibling.id).await.unwrap().unwrap();
+        let note = &card.metadata_json[crate::goal_candidates::OWNER_REVIEW_REQUIRED_METADATA_KEY];
+        assert_eq!(note["source"], "sibling_credit", "{note}");
+    }
+
     #[tokio::test]
     async fn original_goal_underlying_check_pure_helper_never_guesses_a_pass() {
         let tmp = tempfile::tempdir().unwrap();
@@ -56427,6 +57045,212 @@ mod tests {
         assert!(updated.metadata_json.get("completed_at").is_some());
     }
 
+    /// G1: a tracked attempt of a goal whose execution binding carries
+    /// `authority`, terminally sealed with unverifiable provenance; returns
+    /// the attempt's completion fence. The goal must already name its worker
+    /// session (`stamp_successful_verify`).
+    async fn g1_tracked_attempt(
+        pool: &sqlx::Pool<sqlx::Sqlite>,
+        card_id: &str,
+        project_id: &str,
+        authority: &str,
+    ) -> crate::goal_candidates::ExpectedAttempt {
+        let card = cards::get_card(pool, card_id).await.unwrap().unwrap();
+        let session = card.metadata_json["worker_session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        persist_card_meta(pool, card_id, |m| {
+            m.insert(
+                "dispatch_claim_id".to_string(),
+                serde_json::json!("g1-claim"),
+            );
+        })
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO goal_execution_bindings(goal_id,project_id,task_id,contract_json,\
+             authority) VALUES(?,?,'task','{}',?)",
+        )
+        .bind(card_id)
+        .bind(project_id)
+        .bind(authority)
+        .execute(pool)
+        .await
+        .unwrap();
+        let attempt = format!("g1-attempt-{card_id}");
+        sqlx::query(
+            "INSERT INTO goal_attempts(attempt_id,goal_id,ordinal,claim_id,lifecycle_id,\
+             worker_key,worker_session_id,execution_state) \
+             VALUES(?,?,1,'g1-claim','test','test-worker',?,'succeeded')",
+        )
+        .bind(&attempt)
+        .bind(card_id)
+        .bind(&session)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO goal_candidate_observations(attempt_id,goal_id,substantive,\
+             provenance_state,reason) VALUES(?,?,0,'unverifiable','fixture')",
+        )
+        .bind(&attempt)
+        .bind(card_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        crate::goal_candidates::terminal_fence(pool, card_id, "g1-claim", &session)
+            .await
+            .unwrap()
+    }
+
+    /// The column state and `last_error` of a goal.
+    async fn g1_state_and_error(
+        pool: &sqlx::Pool<sqlx::Sqlite>,
+        card_id: &str,
+    ) -> (Option<String>, String) {
+        let card = cards::get_card(pool, card_id).await.unwrap().unwrap();
+        let state = cards::get_column(pool, &card.column_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state_binding;
+        let error = card.metadata_json["last_error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        (state, error)
+    }
+
+    /// G1: a goal with no native execution binding (legacy or unverified
+    /// authority) is not subject to the native provenance fence. Its tracked
+    /// completion reaches Review with an open approve_review for a human, as
+    /// it did before the fence (82c3def64).
+    #[tokio::test]
+    async fn g1_a_tracked_goal_without_a_native_binding_reaches_review() {
+        for authority in ["legacy_unverified", "unverified"] {
+            let pool = test_pool().await;
+            let card = setup_goal_in_state(&pool, "in_progress", 1).await;
+            stamp_successful_verify(&pool, &card.id).await;
+            let expected = g1_tracked_attempt(&pool, &card.id, &card.project_id, authority).await;
+            assert!(
+                !crate::goal_candidates::has_native_binding(&pool, &card.id)
+                    .await
+                    .unwrap()
+            );
+
+            handle_goal_completion_for_attempt(
+                &pool,
+                &card.id,
+                &card.project_id,
+                Ok(()),
+                false,
+                Some(&expected),
+            )
+            .await
+            .unwrap();
+
+            let (state, error) = g1_state_and_error(&pool, &card.id).await;
+            assert_eq!(state.as_deref(), Some("review"), "{authority}: {error}");
+            assert!(!error.contains("Native candidate provenance"), "{error}");
+            assert!(
+                decisions::find_open_decision_for_goal(&pool, &card.id, "approve_review")
+                    .await
+                    .unwrap()
+                    .is_some(),
+                "{authority}: the human decides"
+            );
+        }
+    }
+
+    /// G1: a goal WITH a native execution binding keeps the fence exactly: an
+    /// unverifiable candidate is parked at completion and at timeout, and
+    /// never reaches Review.
+    #[tokio::test]
+    async fn g1_a_tracked_native_goal_with_unverifiable_provenance_is_still_parked() {
+        for timeout in [false, true] {
+            let pool = test_pool().await;
+            let card = setup_goal_in_state(&pool, "in_progress", 1).await;
+            stamp_successful_verify(&pool, &card.id).await;
+            let expected = g1_tracked_attempt(&pool, &card.id, &card.project_id, "native").await;
+            assert!(
+                crate::goal_candidates::has_native_binding(&pool, &card.id)
+                    .await
+                    .unwrap()
+            );
+
+            if timeout {
+                handle_goal_timeout_for_attempt(
+                    &pool,
+                    &card.id,
+                    &card.project_id,
+                    0,
+                    None,
+                    None,
+                    goal_transition::TimeoutPark::AttemptBound,
+                    Some(&expected),
+                )
+                .await
+                .unwrap();
+            } else {
+                handle_goal_completion_for_attempt(
+                    &pool,
+                    &card.id,
+                    &card.project_id,
+                    Ok(()),
+                    false,
+                    Some(&expected),
+                )
+                .await
+                .unwrap();
+            }
+
+            let (state, error) = g1_state_and_error(&pool, &card.id).await;
+            assert_eq!(
+                state.as_deref(),
+                Some("failed"),
+                "timeout={timeout}: {error}"
+            );
+            assert!(
+                error.starts_with("Native candidate provenance is unverifiable"),
+                "timeout={timeout}: {error}"
+            );
+            assert!(
+                decisions::find_open_decision_for_goal(&pool, &card.id, "approve_review")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    /// G1, timeout twin: a goal with no native execution binding is not
+    /// parked for its provenance when its attempt times out.
+    #[tokio::test]
+    async fn g1_a_timed_out_goal_without_a_native_binding_is_not_parked_for_provenance() {
+        let pool = test_pool().await;
+        let card = setup_goal_in_state(&pool, "in_progress", 1).await;
+        stamp_successful_verify(&pool, &card.id).await;
+        let expected =
+            g1_tracked_attempt(&pool, &card.id, &card.project_id, "legacy_unverified").await;
+
+        handle_goal_timeout_for_attempt(
+            &pool,
+            &card.id,
+            &card.project_id,
+            0,
+            None,
+            None,
+            goal_transition::TimeoutPark::AttemptBound,
+            Some(&expected),
+        )
+        .await
+        .unwrap();
+
+        let (_state, error) = g1_state_and_error(&pool, &card.id).await;
+        assert!(!error.contains("Native candidate provenance"), "{error}");
+    }
+
     #[tokio::test]
     #[serial_test::serial(headless_dispatch_policy)]
     async fn manual_review_defers_to_the_overlapping_completion_owner() {
@@ -57524,7 +58348,15 @@ mod tests {
         )
         .await
         .unwrap();
-        let session_id = format!("r20b-worker-{}", uuid::Uuid::new_v4());
+        // Both engines name a goal worktree after its worker session, and a
+        // checkpoint commits only in the worktree that names its session
+        // (8523bd913): the worker session is named after this worktree.
+        let session_id = dir
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         sqlx::query("INSERT INTO sessions (id, working_dir) VALUES (?, ?)")
             .bind(&session_id)
             .bind(dir.path().to_string_lossy().as_ref())
@@ -60438,6 +61270,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         std::fs::write(dir.path().join("src/huge.rs"), format!("// {huge_line}\n")).unwrap();
         r20b_git(dir.path(), &["add", "-A"]);
         r20b_git(dir.path(), &["commit", "-q", "-m", "add an oversized file"]);
+        // The reviewer reads only a native candidate (its lineage gate runs
+        // first): the oversized commit is the candidate, worked from `main`.
+        let candidate = r20b_git(dir.path(), &["rev-parse", "HEAD"]);
+        r20b_git(dir.path(), &["checkout", "-q", "main"]);
 
         let card = setup_goal_in_state(&pool, "in_progress", 1).await;
         cards::set_goal_dispatch_evidence(
@@ -60470,12 +61306,22 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         })
         .await
         .unwrap();
+        let (binding, _worktree_owner) =
+            crate::goal_candidates::test_support::seed_native_review_binding(
+                &pool,
+                &card.id,
+                &card.project_id,
+                dir.path(),
+                &candidate,
+                &session_id,
+            )
+            .await;
         let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
 
         let outcome = dispatch_cross_family_reviewer_for_salvage(
             &pool,
             &card,
-            dir.path(),
+            &binding.lineage.candidate.worktree,
             &baseline,
             "no automated checks ran; review the diff on its merits",
             None,
@@ -72647,6 +73493,115 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             Some(&serde_json::json!(false)),
             "{review}"
         );
+    }
+
+    /// R1 (landing rule): the same trivial verified change, on a goal in the
+    /// execution journal with no native binding (a tracked legacy goal), does
+    /// NOT land on its verify pass in legacy acceptance mode: no filter Pass
+    /// was reached and no reviewer can approve it. It stays in Review with its
+    /// approve_review open and the reason on the card.
+    #[tokio::test]
+    async fn r1_a_tracked_non_native_goal_is_withheld_without_a_filter_pass() {
+        let (repo, head) = n4_repo_with_goal_branch("r1-legacy-run", |root| {
+            n4_replace_in(
+                root,
+                "src/shipping/quote.ts",
+                "domestic: 200,",
+                "domestic: 210,",
+            );
+        });
+        let root = repo.path().to_string_lossy().into_owned();
+        let pool = test_pool().await;
+        sqlx::query("UPDATE projects SET root_path = ? WHERE id = ?")
+            .bind(&root)
+            .bind(crate::projects::PERSONAL_PROJECT_ID)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let card = setup_goal_in_state(&pool, "review", 1).await;
+        v1_stamp_dispatch_evidence(&pool, &card.id, "r1-legacy-run", &head).await;
+        stamp_successful_verify(&pool, &card.id).await;
+        sqlx::query(
+            "INSERT INTO goal_execution_bindings(goal_id,project_id,authority) \
+             VALUES(?,?,'legacy_unverified')",
+        )
+        .bind(&card.id)
+        .bind(&card.project_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let decision = v2_review_decision(&pool, &card.id, Some("coord-session-1")).await;
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        let trunk_before = git_v1(repo.path(), &["rev-parse", "HEAD"]);
+        assert_ne!(trunk_before, head);
+        assert!(!crate::agents::platform_extensions::acceptance_landing::filters_mode());
+
+        auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
+
+        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), trunk_before);
+        let updated = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        let column = cards::get_column(&pool, &updated.column_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(column.state_binding.as_deref(), Some("review"));
+        let open = decisions::find_open_decision_for_goal(&pool, &card.id, "approve_review")
+            .await
+            .unwrap()
+            .expect("the decision stays open for the owner");
+        assert_eq!(open.id, decision.id);
+        let note = updated
+            .metadata_json
+            .get(crate::goal_candidates::OWNER_REVIEW_REQUIRED_METADATA_KEY)
+            .expect("the reason is on the card");
+        assert_eq!(note["source"], "headless_auto_land", "{note}");
+    }
+
+    /// Landing rule: the read-only shortcut does not complete a tracked goal
+    /// with no native binding either; the check runs before it.
+    #[tokio::test]
+    async fn r1_a_tracked_non_native_read_only_goal_is_withheld_before_the_shortcut() {
+        let pool = test_pool().await;
+        let card = setup_goal_in_state(&pool, "review", 1).await;
+        cards::merge_card_metadata(
+            &pool,
+            &card.id,
+            serde_json::json!({
+                "read_only_review": {"recorded_at": "2026-11-17T00:00:00Z"},
+            }),
+            false,
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO goal_execution_bindings(goal_id,project_id,authority) \
+             VALUES(?,?,'legacy_unverified')",
+        )
+        .bind(&card.id)
+        .bind(&card.project_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let decision = v2_review_decision(&pool, &card.id, Some("coord-session-1")).await;
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+
+        auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
+
+        let updated = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        let column = cards::get_column(&pool, &updated.column_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(column.state_binding.as_deref(), Some("review"));
+        let open = decisions::find_open_decision_for_goal(&pool, &card.id, "approve_review")
+            .await
+            .unwrap()
+            .expect("the decision stays open for the owner");
+        assert_eq!(open.id, decision.id);
+        assert!(updated
+            .metadata_json
+            .pointer("/dispatch_evidence/verdict/status")
+            .is_none());
     }
 
     #[tokio::test]
@@ -87861,15 +88816,13 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let pool = test_pool().await;
         let (card, dir, _head) =
             r20b_setup_goal_with_committed_work(&pool, "g4-stop-first", None).await;
-        // Both engines name the owned worktree after the worker session.
-        // Keep this stop/checkpoint fixture on that same ownership contract.
-        let worker_session = dir.path().file_name().unwrap().to_str().unwrap().to_string();
-        sqlx::query("INSERT INTO sessions(id,working_dir) VALUES(?,?)")
-            .bind(&worker_session).bind(dir.path().to_str().unwrap())
-            .execute(&pool).await.unwrap();
-        persist_card_meta(&pool, &card.id, |meta| {
-            meta.insert("worker_session_id".into(), serde_json::json!(worker_session));
-        }).await.unwrap();
+        // The fixture names the worker session after its worktree, as both
+        // engines do; the checkpoint below relies on that ownership.
+        let worker_session = g3_worker_session(&card);
+        assert_eq!(
+            Some(worker_session.as_str()),
+            dir.path().file_name().and_then(|name| name.to_str())
+        );
         let token = CancellationToken::new();
         register_goal_worker(
             &card.id,
@@ -91345,10 +92298,17 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
     }
 
     /// P4 follow-up: the salvage review measures the same diff an ordinary
-    /// review does — the lockfile no longer makes it "too large".
+    /// review does — the lockfile no longer makes it "too large". On a native
+    /// candidate, the diff the reviewer is shown is re-read from the bound
+    /// worktree; it leaves the lockfile out the same way.
     #[tokio::test]
     async fn p4f_the_salvage_review_diff_excludes_artefacts() {
         let (dir, base) = p4f_repo_with_fix_and_lockfile();
+        // The reviewer reads only a native candidate: the fix-plus-lockfile
+        // commit is the candidate, worked from `main` at the base.
+        let candidate = review_fix_git(dir.path(), &["rev-parse", "HEAD"]);
+        review_fix_git(dir.path(), &["branch", "candidate"]);
+        review_fix_git(dir.path(), &["reset", "-q", "--hard", &base]);
         let pool = test_pool().await;
         let card = setup_goal_in_state(&pool, "in_progress", 1).await;
         cards::set_goal_dispatch_evidence(
@@ -91366,11 +92326,36 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         )
         .await
         .unwrap();
+        let session_id = format!("p4f-worker-{}", uuid::Uuid::new_v4());
+        sqlx::query("INSERT INTO sessions (id, working_dir) VALUES (?, ?)")
+            .bind(&session_id)
+            .bind(dir.path().to_string_lossy().as_ref())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (binding, _worktree_owner) =
+            crate::goal_candidates::test_support::seed_native_review_binding(
+                &pool,
+                &card.id,
+                &card.project_id,
+                dir.path(),
+                &candidate,
+                &session_id,
+            )
+            .await;
+        // Stop past the size check, before any live reviewer: the reviewer
+        // session refuses a contract bound to a different task.
+        sqlx::query("UPDATE goal_execution_bindings SET contract_json=? WHERE goal_id=?")
+            .bind("{\"task_id\":\"another-task\",\"text\":\"Original frozen requirements\"}")
+            .bind(&card.id)
+            .execute(&pool)
+            .await
+            .unwrap();
         let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
         let outcome = dispatch_cross_family_reviewer_for_salvage(
             &pool,
             &card,
-            dir.path(),
+            &binding.lineage.candidate.worktree,
             &base,
             "no automated checks ran; review the diff on its merits",
             None,
@@ -91380,13 +92365,216 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
             ReviewerGateOutcome::DiffTooLarge { reason } => {
                 panic!("the lockfile must not make the salvage diff too large: {reason}")
             }
-            // Past the size check, it stops at reviewer selection (no worker
-            // session recorded in this fixture).
+            // Past the size check, it stops at the native reviewer session.
             ReviewerGateOutcome::Refused { reason } => {
-                assert!(reason.contains("worker session"), "{reason}")
+                assert!(reason.contains("not bound to the original task"), "{reason}")
             }
-            other => panic!("expected a refusal at reviewer selection, got {other:?}"),
+            other => panic!("expected a refusal at the reviewer session, got {other:?}"),
         }
+    }
+
+    /// A native review, whose APPROVE lands the candidate, never hides
+    /// code-bearing content: a candidate that adds a file under
+    /// `node_modules/` or commits a `.pyc` is refused before any reviewer.
+    #[tokio::test]
+    async fn native_review_refuses_a_candidate_that_adds_hidden_code() {
+        for added in ["node_modules/x/index.js", "pkg/__pycache__/m.cpython-312.pyc"] {
+            let dir = review_fix_repo();
+            let root = dir.path();
+            std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
+            review_fix_git(root, &["add", "-A"]);
+            review_fix_git(root, &["commit", "-q", "-m", "base"]);
+            let base = review_fix_git(root, &["rev-parse", "HEAD"]);
+            let file = root.join(added);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "module.exports = 1;\n").unwrap();
+            std::fs::write(root.join("a.py"), "x = 2\n").unwrap();
+            review_fix_git(root, &["add", "-A"]);
+            review_fix_git(root, &["add", "-f", added]);
+            review_fix_git(root, &["commit", "-q", "-m", "fix"]);
+            let head = review_fix_git(root, &["rev-parse", "HEAD"]);
+
+            match native_review_diff(root, &base, &head).await.unwrap() {
+                NativeShownDiff::Refused(reason) => assert!(reason.contains(added), "{reason}"),
+                other => panic!("{added}: expected a refusal, got {other:?}"),
+            }
+        }
+    }
+
+    /// A base commit on `main` in a fresh repo, then the candidate commit made
+    /// by `change`. Returns (repo, base, candidate).
+    fn native_review_fixture(
+        base: impl Fn(&std::path::Path),
+        change: impl Fn(&std::path::Path),
+    ) -> (tempfile::TempDir, String, String) {
+        let dir = review_fix_repo();
+        let root = dir.path();
+        std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
+        base(root);
+        review_fix_git(root, &["add", "-A", "--force"]);
+        review_fix_git(root, &["commit", "-q", "-m", "base"]);
+        let trunk = review_fix_git(root, &["rev-parse", "HEAD"]);
+        change(root);
+        review_fix_git(root, &["add", "-A", "--force"]);
+        review_fix_git(root, &["commit", "-q", "-m", "candidate"]);
+        let head = review_fix_git(root, &["rev-parse", "HEAD"]);
+        (dir, trunk, head)
+    }
+
+    fn write_file(root: &std::path::Path, path: &str, text: &str) {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    async fn refused(dir: &tempfile::TempDir, trunk: &str, head: &str) -> String {
+        match native_review_diff(dir.path(), trunk, head).await.unwrap() {
+            NativeShownDiff::Refused(reason) => reason,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    /// A gitlink (submodule) added under `node_modules/` is refused.
+    #[tokio::test]
+    async fn native_review_refuses_a_new_submodule_under_node_modules() {
+        let (dir, trunk, head) = native_review_fixture(
+            |_| {},
+            |root| {
+                // An embedded repository is added as a gitlink (mode 160000).
+                let sub = root.join("node_modules/sub");
+                std::fs::create_dir_all(&sub).unwrap();
+                review_fix_git(&sub, &["init", "-q"]);
+                review_fix_git(&sub, &["config", "user.email", "test@example.com"]);
+                review_fix_git(&sub, &["config", "user.name", "Test"]);
+                review_fix_git(&sub, &["config", "commit.gpgsign", "false"]);
+                std::fs::write(sub.join("index.js"), "module.exports = 1;\n").unwrap();
+                review_fix_git(&sub, &["add", "-A"]);
+                review_fix_git(&sub, &["commit", "-q", "-m", "sub"]);
+            },
+        );
+        let reason = refused(&dir, &trunk, &head).await;
+        assert!(reason.contains("node_modules/sub"), "{reason}");
+    }
+
+    /// A modification of an already-tracked vendored file is refused too.
+    #[tokio::test]
+    async fn native_review_refuses_a_modified_tracked_node_modules_file() {
+        let (dir, trunk, head) = native_review_fixture(
+            |root| write_file(root, "node_modules/x.js", "module.exports = 1;\n"),
+            |root| write_file(root, "node_modules/x.js", "module.exports = 2;\n"),
+        );
+        let reason = refused(&dir, &trunk, &head).await;
+        assert!(reason.contains("node_modules/x.js"), "{reason}");
+        assert!(reason.contains("commit only source"), "{reason}");
+    }
+
+    /// A path git would quote in text output is read whole from `-z` output.
+    #[tokio::test]
+    async fn native_review_names_a_quoted_path() {
+        let (dir, trunk, head) = native_review_fixture(
+            |_| {},
+            |root| write_file(root, "node_modules/na\u{ef}ve \"pkg\"/index.js", "x\n"),
+        );
+        let reason = refused(&dir, &trunk, &head).await;
+        assert!(reason.contains("node_modules/na\u{ef}ve \"pkg\"/index.js"), "{reason}");
+    }
+
+    /// The cap is checked before any per-path classification: a candidate
+    /// that is both over the cap and adds hidden code reports the cap.
+    #[tokio::test]
+    async fn native_review_checks_the_unshown_cap_first() {
+        let (dir, trunk, head) = native_review_fixture(
+            |_| {},
+            |root| {
+                let big: String = (0..20_001).map(|i| format!("dep{i}\n")).collect();
+                write_file(root, "yarn.lock", &big);
+                write_file(root, "node_modules/x/index.js", "module.exports = 1;\n");
+            },
+        );
+        let reason = refused(&dir, &trunk, &head).await;
+        assert!(reason.contains("20000-line limit"), "{reason}");
+        assert!(!reason.contains("unreviewable files"), "{reason}");
+    }
+
+    /// A binary lockfile is summarised by size, and a pnpm `tarball:` URL's
+    /// host is named.
+    #[tokio::test]
+    async fn native_review_summarises_binary_and_pnpm_lockfiles() {
+        let (dir, trunk, head) = native_review_fixture(
+            |root| {
+                std::fs::write(root.join("bun.lockb"), [0u8, 1, 2, 3]).unwrap();
+                write_file(
+                    root,
+                    "pnpm-lock.yaml",
+                    "packages:\n  /a@1.0.0:\n    resolution: {integrity: sha512-a}\n",
+                );
+            },
+            |root| {
+                std::fs::write(root.join("bun.lockb"), [0u8, 1, 2, 3, 4, 5, 6, 7]).unwrap();
+                write_file(
+                    root,
+                    "pnpm-lock.yaml",
+                    concat!(
+                        "packages:\n  /a@1.0.0:\n",
+                        "    resolution: {tarball: https://pkgs.example.test/a.tgz}\n"
+                    ),
+                );
+            },
+        );
+        let shown = match native_review_diff(dir.path(), &trunk, &head).await.unwrap() {
+            NativeShownDiff::Shown(diff) => diff,
+            other => panic!("expected the summary, got {other:?}"),
+        };
+        assert!(
+            shown.contains("# lockfile bun.lockb (not shown): binary lockfile changed, 8 bytes"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("hosts on changed lines: pkgs.example.test"),
+            "{shown}"
+        );
+    }
+
+    /// A lockfile-only version bump is not shown as text: the reviewer gets
+    /// its "not shown" entry and a compact summary (versions, resolved hosts,
+    /// integrity changes), and the review fits the window.
+    #[tokio::test]
+    async fn native_review_summarises_a_lockfile_version_bump() {
+        let lock = |version: &str, integrity: &str| {
+            let url = format!("https://registry.npmjs.org/left-pad/-/left-pad-{version}.tgz");
+            let mut text = String::from("{\n  \"name\": \"a\",\n  \"packages\": {\n");
+            text.push_str("    \"node_modules/left-pad\": {\n");
+            text.push_str(&format!("      \"version\": \"{version}\",\n"));
+            text.push_str(&format!("      \"resolved\": \"{url}\",\n"));
+            text.push_str(&format!("      \"integrity\": \"{integrity}\"\n"));
+            text.push_str("    }\n  }\n}\n");
+            text
+        };
+        let dir = review_fix_repo();
+        let root = dir.path();
+        std::fs::write(root.join("package-lock.json"), lock("1.0.0", "sha512-aaa")).unwrap();
+        review_fix_git(root, &["add", "-A"]);
+        review_fix_git(root, &["commit", "-q", "-m", "base"]);
+        let base = review_fix_git(root, &["rev-parse", "HEAD"]);
+        std::fs::write(root.join("package-lock.json"), lock("1.1.0", "sha512-bbb")).unwrap();
+        review_fix_git(root, &["add", "-A"]);
+        review_fix_git(root, &["commit", "-q", "-m", "bump"]);
+        let head = review_fix_git(root, &["rev-parse", "HEAD"]);
+
+        let shown = match native_review_diff(root, &base, &head).await.unwrap() {
+            NativeShownDiff::Shown(diff) => diff,
+            other => panic!("expected the summary, got {other:?}"),
+        };
+        assert!(shown.contains(EXCLUDED_ARTEFACTS_TRAILER_HEADER), "{shown}");
+        assert!(
+            shown.contains(
+                "# lockfile package-lock.json (not shown): +3/-3 lines; version entries +1/-1; \
+                 integrity/checksum lines changed: 2; hosts on changed lines: registry.npmjs.org"
+            ),
+            "{shown}"
+        );
+        assert!(!shown.contains("sha512-bbb"), "the lockfile text is not shown: {shown}");
+        assert!(shown.chars().count() <= REVIEWER_GATE_MAX_DIFF_CHARS);
     }
 
     // ── X3 + X4 (DAG X): landing by the deterministic acceptance filter ─────
@@ -92827,6 +94015,53 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let brief = after[REVIEW_FINDINGS_METADATA_KEY].to_string();
         assert!(brief.contains("ACCEPTANCE_UNVERIFIED_LOW_SCORE"), "{brief}");
         assert!(brief.contains("the reviewer would reject this"), "{brief}");
+    }
+
+    /// R1 (landing rule): a goal in the execution journal with no native
+    /// binding still lands headless on a filter Pass, exactly as a goal
+    /// outside the journal does.
+    #[tokio::test]
+    async fn r1_a_tracked_non_native_goal_still_lands_on_a_filter_pass() {
+        let _mode = ModeGuard::set(AcceptanceMode::Filters);
+        let (repo, head, pool, card, decision) = x4_fixture("r1-x4-pass").await;
+        sqlx::query(
+            "INSERT INTO goal_execution_bindings(goal_id,project_id,authority) \
+             VALUES(?,?,'legacy_unverified')",
+        )
+        .bind(&card.id)
+        .bind(&card.project_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        x4_merge(
+            &pool,
+            &card.id,
+            serde_json::json!({ "baseline_tests": x4_baseline("exit 0", &["t.py::old"]) }),
+        )
+        .await;
+        crate::agents::platform_extensions::developer::issue_observable::note_issue_reproducer_result(
+            &card.id,
+            x4_validated_reproducer(&card),
+        );
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+
+        auto_land_headless_goal(&pool, &decision.id, &card, true, Some("coord-session-1")).await;
+
+        assert_eq!(git_v1(repo.path(), &["rev-parse", "HEAD"]), head);
+        let after = x4_meta(&pool, &card.id).await;
+        assert_eq!(after["acceptance_landing"]["basis"], "filter_pass");
+        assert!(after[crate::goal_candidates::OWNER_REVIEW_REQUIRED_METADATA_KEY].is_null());
+        // The inline landing settled its own outbox row: nothing for a drain
+        // to replay.
+        let pending: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM effect_outbox WHERE decision_id = ? \
+             AND status IN ('pending', 'running')",
+        )
+        .bind(&decision.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(pending, 0);
     }
 
     /// Unverified, the reviewer approves: lands on the reviewed basis.
@@ -97672,7 +98907,8 @@ mod r65a_tests {
         ];
         for salvage in [false, true] {
             let spec =
-                goal_review_task_spec("Instrument the CTA", &criteria, &metadata, salvage).unwrap();
+                goal_review_task_spec("Instrument the CTA", &criteria, &metadata, salvage, true)
+                    .unwrap();
             let prompt = build_goal_review_prompt(
                 &spec,
                 "diff --git a/a b/a\n+x",
@@ -97692,6 +98928,56 @@ mod r65a_tests {
                 "the complete JSON-quoted contract must reach the reviewer: {prompt}"
             );
             assert!(prompt.contains("Behavior evidence rule"));
+        }
+    }
+
+    /// The behaviour-evidence rule is worded for a diff ("if this change
+    /// alters runtime ... behavior"): diff and salvage reviews carry it, a
+    /// no-change review (there is no change) does not.
+    #[test]
+    fn behavior_evidence_rule_is_on_diff_reviews_and_not_on_no_change_reviews() {
+        let metadata = serde_json::json!({
+            TASK_CONTRACT_METADATA_KEY: {"text": "Make the parser accept empty input."},
+        });
+        let criteria = vec!["empty input parses to an empty list".to_string()];
+        for salvage in [false, true] {
+            let spec =
+                goal_review_task_spec("Parse empty input", &criteria, &metadata, salvage, true)
+                    .unwrap();
+            assert!(spec.contains("Behavior evidence rule"), "{spec}");
+            // Off (every headless/benchmark review, the score round included):
+            // exactly the spec without the rule, as before 6a001b5ac.
+            let off =
+                goal_review_task_spec("Parse empty input", &criteria, &metadata, salvage, false)
+                    .unwrap();
+            assert!(!off.contains("Behavior evidence rule"), "{off}");
+            assert_eq!(off, spec.replacen(BEHAVIOR_EVIDENCE_RULE, "", 1));
+        }
+        let spec = no_change_review_task_spec("Parse empty input", &criteria, &metadata).unwrap();
+        assert!(!spec.contains("Behavior evidence rule"), "{spec}");
+        assert!(spec.contains("empty input parses to an empty list"), "{spec}");
+    }
+
+    /// The filters/single-owner score round and every other headless review
+    /// pass `behavior_evidence_rule: false`, so their prompts stay what they
+    /// were before 6a001b5ac (pinned by
+    /// `behavior_evidence_rule_is_on_diff_reviews_and_not_on_no_change_reviews`
+    /// for the spec itself). A source guard: these calls need a live reviewer.
+    #[test]
+    fn headless_reviews_leave_the_behavior_evidence_rule_out() {
+        let wiring = include_str!("orchestrator/acceptance_wiring.rs");
+        let at = wiring
+            .find("async fn score_candidate(")
+            .expect("the score round is still here");
+        let body = wiring.get(at..).expect("find returns a char boundary");
+        let end = body.find("\n}\n").unwrap_or(body.len());
+        let body = body.get(..end).expect("find returns a char boundary");
+        assert!(body.contains("behavior_evidence_rule: false"));
+        for src in [wiring, include_str!("orchestrator.rs")] {
+            assert!(
+                !src.contains(&format!("behavior_evidence_rule: {}", "true")),
+                "no headless review turns the rule on"
+            );
         }
     }
 
@@ -97719,7 +99005,7 @@ mod r65a_tests {
         let contract = "Preserve the exact public input contract across retries.";
         let metadata = serde_json::json!({TASK_CONTRACT_METADATA_KEY: {"text": contract}});
         let task_spec =
-            goal_review_task_spec("Review input parsing", &[], &metadata, false).unwrap();
+            goal_review_task_spec("Review input parsing", &[], &metadata, false, true).unwrap();
         let request = r#"CONTEXT_REQUEST: {"status":"need_context","requests":[{"kind":"read","criterion":"input parsing behavior","path":"src/behavior.rs","start_line":1,"end_line":1}]}"#;
         let prompts = std::sync::Mutex::new(Vec::new());
         let calls = AtomicUsize::new(0);
@@ -97798,7 +99084,7 @@ mod r65a_tests {
             serde_json::json!({"source": "headless_launch"}),
         ] {
             let metadata = serde_json::json!({TASK_CONTRACT_METADATA_KEY: contract});
-            assert!(goal_review_task_spec("Goal", &[], &metadata, false).is_err());
+            assert!(goal_review_task_spec("Goal", &[], &metadata, false, true).is_err());
         }
     }
 
@@ -102456,14 +103742,14 @@ mod s_discrimination_tests {
         let with = serde_json::json!({TASK_CONTRACT_METADATA_KEY: {
             "text": "Fix `render_circle`.\n```python\nprint(render_circle(radius=2))\n```\nIt should print `<circle r=\"2\">`.",
         }});
-        let spec = goal_review_task_spec("Goal", &[], &with, false).unwrap();
+        let spec = goal_review_task_spec("Goal", &[], &with, false, true).unwrap();
         assert!(spec.contains("Issue expected behaviour"), "{spec}");
         assert!(spec.contains("render_circle"), "{spec}");
         assert!(crate::cost_router::review_gate::prompt_requires_expected_behaviour(&spec));
         let without = serde_json::json!({TASK_CONTRACT_METADATA_KEY: {
             "text": "Tidy the module layout and rename a few helpers.",
         }});
-        let spec = goal_review_task_spec("Goal", &[], &without, false).unwrap();
+        let spec = goal_review_task_spec("Goal", &[], &without, false, true).unwrap();
         assert!(!crate::cost_router::review_gate::prompt_requires_expected_behaviour(&spec));
     }
 

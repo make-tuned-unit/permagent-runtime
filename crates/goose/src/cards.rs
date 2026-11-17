@@ -2161,6 +2161,25 @@ async fn set_goal_verdict_and_program_receipts_inner(
     tx.commit().await.map_err(|error| error.to_string())
 }
 
+/// Narrow API (allowlist): writes ONLY the `owner_review_required` metadata
+/// key on a goal card, atomically: why an automatic path left the goal's
+/// `approve_review` open for the owner (`goal_candidates::
+/// record_owner_review_required`). Never moves cards; the goal transition
+/// guard drops the key when the goal leaves Review.
+pub async fn set_goal_owner_review_note(
+    pool: &Pool<Sqlite>,
+    card_id: &str,
+    note: serde_json::Value,
+) -> Result<(), String> {
+    set_goal_metadata_key_atomic(
+        pool,
+        card_id,
+        crate::goal_candidates::OWNER_REVIEW_REQUIRED_METADATA_KEY,
+        note,
+    )
+    .await
+}
+
 /// Narrow API for the orchestrator's completion tracker (allowlist): writes
 /// ONLY the `dispatch_evidence` metadata key on a goal card — the deterministic
 /// proof-of-work (commit SHAs, diffstat, push target, worker summary) captured

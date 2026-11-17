@@ -273,6 +273,20 @@ pub(crate) async fn apply_jesse_answer(
             .await
             .map_err(internal)?
         {
+            // A native goal's approval would be refused at the effect after
+            // consuming the decision; refuse it here and leave it open.
+            if let Some(why) = permagent::decisions_effects::approval_refused_before_answering(
+                &pool,
+                &pending.kind,
+                pending.goal_id.as_deref(),
+                &answer.answer,
+                false,
+            )
+            .await
+            .map_err(internal)?
+            {
+                return Err((StatusCode::CONFLICT, why.to_string()));
+            }
             if pending.kind == "approve_review" {
                 if let Some(goal_id) = pending.goal_id.as_deref() {
                     let status = permagent::decisions_effects::approve_review_verification_status(

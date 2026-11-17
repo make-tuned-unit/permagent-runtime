@@ -41,11 +41,22 @@ pub struct HenryApproval {
 /// enforcement: Tier-2 decisions return [`AnswerError::Forbidden`] and
 /// nothing else happens. On success the minted [`DecisionProof`] drives the
 /// Approve transition through the goal-transition guard.
+///
+/// Landing rule (owner, 2026-11-08): code lands only on an explicit reviewer
+/// APPROVE or a filter Pass, and an unattended path gains nothing. A verifier
+/// pass is neither, so henry-policy never answers the `approve_review` of a
+/// goal in the native execution journal ([`owner_review_required`]): the
+/// decision stays open for the owner, the reason is recorded on the card, and
+/// this returns [`AnswerError::Forbidden`]. Goals outside the journal keep
+/// the behaviour below.
 pub async fn henry_approve_on_verifier_pass(
     pool: &Pool<Sqlite>,
     decision_id: &str,
     rationale: &str,
 ) -> Result<HenryApproval, AnswerError> {
+    if let Some(reason) = owner_review_required(pool, decision_id).await? {
+        return Err(AnswerError::Forbidden(reason));
+    }
     let answer = DecisionAnswer {
         answer: "approve".to_string(),
         note: Some(rationale.to_string()),
@@ -73,6 +84,63 @@ pub async fn henry_approve_on_verifier_pass(
         effect,
         effect_error,
     })
+}
+
+/// Why henry-policy must leave this `approve_review` open for the owner, if it
+/// must: its goal has an execution binding row
+/// ([`crate::goal_candidates::execution_binding_authority`]).
+/// - A native goal lands only through an actual Approved native review
+///   (`decisions_effects::apply_native_review_approval`); answering it here
+///   would mark it Complete with nothing landed (or be refused as a replay
+///   after the decision is consumed).
+/// - A tracked legacy/unverified goal has no reviewer that can approve it, and
+///   a verifier pass alone may not land it unattended.
+///
+/// Records the reason on the card. Any other decision (no goal, not
+/// `approve_review`, or a goal outside the journal) returns `None` and is
+/// answered as before.
+async fn owner_review_required(
+    pool: &Pool<Sqlite>,
+    decision_id: &str,
+) -> Result<Option<String>, AnswerError> {
+    let Some(decision) = decisions::get_decision(pool, decision_id)
+        .await
+        .map_err(AnswerError::Db)?
+    else {
+        return Ok(None);
+    };
+    let Some(goal_id) = decision
+        .goal_id
+        .as_deref()
+        .filter(|_| decision.kind == "approve_review")
+    else {
+        return Ok(None);
+    };
+    let authority = crate::goal_candidates::execution_binding_authority(pool, goal_id)
+        .await
+        .map_err(|e| AnswerError::Db(e.to_string()))?;
+    let reason = match authority.as_deref() {
+        None => return Ok(None),
+        Some("native") => {
+            "verifier auto-approve left this review for the owner: a native goal lands only \
+             through an approved native review, and approving it here would mark it Complete \
+             with nothing landed"
+        }
+        Some(_) => {
+            "verifier auto-approve left this review for the owner: no reviewer can approve this \
+             goal (it has no native binding), and a verifier pass alone may not land it \
+             unattended"
+        }
+    };
+    crate::goal_candidates::record_owner_review_required(
+        pool,
+        goal_id,
+        decisions::ACTOR_HENRY,
+        decision_id,
+        reason,
+    )
+    .await;
+    Ok(Some(reason.to_string()))
 }
 
 /// Audit-record an effect failure/warning. Last resort on this spine: if the

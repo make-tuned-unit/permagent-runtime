@@ -4,7 +4,7 @@
 //! that the compound splitter cannot resolve is SPELLED letter by letter
 //! ("U-P-N-E-E-N"). Until 2026-10-14 the backend refused such a sentence
 //! instead (`refuse_spell`) and the voice path stopped the reply to ask the
-//! user how to say the word. Jesse's decision D5 ended live teaching: an
+//! user how to say the word. The owner's decision D5 ended live teaching: an
 //! unknown word Henry has to say is now substituted silently with the best
 //! phonetic reading we can build, the sentence is always spoken, and the word
 //! is queued for review in Settings (`oov_log`).

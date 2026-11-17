@@ -211,6 +211,81 @@ pub(crate) async fn dirty_paths(worktree: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
+/// [`dirty_paths`] for a worker's candidate worktree at seal and at review,
+/// minus the lines that name only regenerated build/bytecode artefacts
+/// (`goal_engine::is_generated_artefact_path`, the classifier the teardown
+/// checkpoint uses). The checkpoint leaves exactly those uncommitted on
+/// purpose (it never commits them and unstages tracked ones), so they are
+/// never part of the candidate commit. Every other line stays dirt, including
+/// one that cannot be parsed and a rename with any non-artefact side; a
+/// credential-quarantined checkpoint or a failed checkpoint commit is still
+/// refused. The prepared-worktree check keeps the strict [`dirty_paths`].
+///
+/// Read as NUL-separated records (`git status --porcelain=v1 -z
+/// --untracked-files=all`), so a path is never split on text inside it (a
+/// directory named `foo.pyc -> __pycache__` is one path, not a rename) and an
+/// untracked directory is judged file by file.
+pub(crate) async fn candidate_dirty_paths(worktree: &Path) -> Result<Vec<String>> {
+    let exclude = format!(":(exclude){WORKER_MARKER_DIR}");
+    let status = git(
+        worktree,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--",
+            ".",
+            exclude.as_str(),
+        ],
+    )
+    .await?;
+    if !status.status.success() {
+        bail!(
+            "git status failed: {}",
+            String::from_utf8_lossy(&status.stderr).trim()
+        );
+    }
+    Ok(porcelain_z_entries(&String::from_utf8_lossy(&status.stdout))
+        .into_iter()
+        .filter(|(_, paths)| !names_only_generated_artefacts(paths))
+        .map(|(line, _)| line)
+        .collect())
+}
+
+/// Pure: the records of `git status --porcelain=v1 -z` as (a display line,
+/// every path the record names). A rename or copy record (`R`/`C` in either
+/// status column) is followed by its source path in a record of its own; both
+/// paths belong to the entry. A record too short to carry a path keeps an
+/// empty path list, which is never a leftover.
+fn porcelain_z_entries(raw: &str) -> Vec<(String, Vec<String>)> {
+    let mut entries = Vec::new();
+    let mut records = raw.split('\0').filter(|record| !record.is_empty());
+    while let Some(record) = records.next() {
+        let code = record.get(..2).unwrap_or(record);
+        let mut paths: Vec<String> = record.get(3..).map(str::to_owned).into_iter().collect();
+        let mut line = record.to_owned();
+        if code.contains('R') || code.contains('C') {
+            if let Some(source) = records.next() {
+                line = format!("{line} (from {source})");
+                paths.push(source.to_owned());
+            }
+        }
+        entries.push((line, paths));
+    }
+    entries
+}
+
+/// Whether an entry names only regenerated artefacts: it names at least one
+/// path, and every path (both sides of a rename) is one.
+fn names_only_generated_artefacts(paths: &[String]) -> bool {
+    use crate::agents::platform_extensions::goal_engine::is_generated_artefact_path;
+    !paths.is_empty()
+        && paths
+            .iter()
+            .all(|path| !path.trim().is_empty() && is_generated_artefact_path(path))
+}
+
 /// First 10 dirty lines, capped at ~600 characters (the text is persisted).
 fn dirty_detail(lines: &[String]) -> String {
     let joined = lines
@@ -275,7 +350,7 @@ async fn inspect(row: &sqlx::sqlite::SqliteRow) -> Result<CandidateResolution> {
         bail!("Native worker root changed identity");
     }
     let head = git_head(&worktree).await?;
-    match dirty_paths(&worktree).await {
+    match candidate_dirty_paths(&worktree).await {
         Ok(lines) if lines.is_empty() => {}
         Ok(lines) => {
             let detail = dirty_detail(&lines);
@@ -489,6 +564,63 @@ fn candidate_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<NativeCandidate> 
     })
 }
 
+/// Whether `goal` has a native execution binding (`authority='native'`).
+/// The same predicate as `orchestrator::finish_headless_auto_land`,
+/// `acceptance_wiring::require_native_acceptance_binding` and the
+/// `approve_review` effect's legacy-replay refusal: a goal with no such row
+/// (no binding row, or `unverified`/`legacy_unverified` authority) is not a
+/// native goal and is not subject to the native candidate fences.
+pub(crate) async fn has_native_binding(pool: &Pool<Sqlite>, goal: &str) -> Result<bool> {
+    let native: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM goal_execution_bindings WHERE goal_id=? AND authority='native'",
+    )
+    .bind(goal)
+    .fetch_one(pool)
+    .await?;
+    Ok(native != 0)
+}
+
+/// The `authority` of `goal`'s execution binding, `None` when it has no row.
+/// Every goal created by a roadmap and every goal dispatched through a native
+/// claim has a row (`claim_tx` writes `legacy_unverified` when none exists),
+/// so a row that is not `native` marks a tracked legacy/unverified goal.
+pub(crate) async fn execution_binding_authority(
+    pool: &Pool<Sqlite>,
+    goal: &str,
+) -> Result<Option<String>> {
+    let authority: Option<String> =
+        sqlx::query_scalar("SELECT authority FROM goal_execution_bindings WHERE goal_id=?")
+            .bind(goal)
+            .fetch_optional(pool)
+            .await?;
+    Ok(authority)
+}
+
+/// Card metadata key naming why an automatic path left a goal's
+/// `approve_review` open for the owner instead of landing or completing it:
+/// `{source, decision_id, reason, recorded_at}`.
+pub(crate) const OWNER_REVIEW_REQUIRED_METADATA_KEY: &str = "owner_review_required";
+
+/// Best-effort write of [`OWNER_REVIEW_REQUIRED_METADATA_KEY`] (the refusal
+/// itself never depends on it).
+pub(crate) async fn record_owner_review_required(
+    pool: &Pool<Sqlite>,
+    goal: &str,
+    source: &str,
+    decision_id: &str,
+    reason: &str,
+) {
+    let note = serde_json::json!({
+        "source": source,
+        "decision_id": decision_id,
+        "reason": reason,
+        "recorded_at": chrono::Utc::now().to_rfc3339(),
+    });
+    if let Err(error) = crate::cards::set_goal_owner_review_note(pool, goal, note).await {
+        tracing::warn!(goal_id = %goal, %error, "could not record why the owner must review");
+    }
+}
+
 /// Shared durable resolver for live and later boot recovery. It never consults
 /// worker/session/baseline projections, and cannot promote historical metadata.
 pub(crate) async fn resolve_candidate(
@@ -583,7 +715,7 @@ async fn resolve_candidate_inner(
     {
         bail!("Candidate worktree identity or HEAD changed after sealing");
     }
-    match dirty_paths(&candidate.worktree).await {
+    match candidate_dirty_paths(&candidate.worktree).await {
         Ok(lines) if lines.is_empty() => {}
         Ok(lines) => {
             let detail = dirty_detail(&lines);

@@ -771,7 +771,11 @@ mod tests {
             assert!(!action_is_valid("record", action));
         }
         let accepted = navigation_result("Finance / research", "Read-only QA.", NavigationDelivery::Accepted);
-        assert_eq!(accepted, "The app accepted the route request for Finance / research; rendering is not confirmed.");
+        assert_eq!(
+            accepted,
+            "The app accepted the route request for Finance / research; rendering is not \
+             confirmed. Read-only QA."
+        );
         let timed_out = navigation_result("Finance", "Read-only QA.", NavigationDelivery::Unconfirmed);
         assert!(timed_out.contains("did not acknowledge selecting the route"));
         let voice = navigation_result("Finance", "Read-only QA.", NavigationDelivery::VoiceQueued);

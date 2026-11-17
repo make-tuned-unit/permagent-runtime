@@ -1,6 +1,6 @@
 //! Unknown words Henry had to say — the Settings review queue.
 //!
-//! Decision D5 (Jesse, 2026-10-14): no live pronunciation teaching. When a
+//! Decision D5 (the owner, 2026-10-14): no live pronunciation teaching. When a
 //! reply contains a word speech does not know, the TTS layer substitutes a
 //! best-guess reading (`oov_fallback`) and the sentence is spoken anyway. The
 //! word lands here so the user can review it later in Settings and, if they

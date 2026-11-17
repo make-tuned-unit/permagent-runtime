@@ -314,10 +314,10 @@
       "id": "local-model-declarative-provider",
       "ruleId": "hardcoded-local-model",
       "paths": [
-        "crates/goose/src/providers/declarative/qwen38_split.json"
+        "crates/goose/src/providers/declarative_examples/qwen38_split.example.json"
       ],
       "reasonCode": "catalogData",
-      "reason": "Optional declarative provider listing; never selected automatically and only used when the user configures its host.",
+      "reason": "Example declarative provider listing the user copies into their own config directory; never loaded or selected automatically.",
       "reviewBy": "2027-01-31"
     },
     {

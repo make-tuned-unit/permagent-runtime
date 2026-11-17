@@ -2361,6 +2361,104 @@ pub(crate) async fn apply_native_review_approval(
     ))
 }
 
+/// Shown when the owner approves a NATIVE goal: its landing needs an actual
+/// Approved independent native review, which the desktop app cannot run yet
+/// (P0 is undecided). Refused before answering, so the decision stays open.
+pub const NATIVE_APPROVAL_UNAVAILABLE: &str = "this goal needs an independent review before it \
+     can land, and that is not available in the desktop app yet. The approval is still open; \
+     you can send the goal back instead.";
+
+/// Shown when the chat relay is asked to approve a goal in the execution
+/// journal: nothing yet binds the relayed call to text the owner typed.
+pub const CHAT_APPROVAL_UNAVAILABLE: &str = "approve this goal in the Inbox: chat cannot \
+     approve a goal from the execution journal yet. The approval is still open.";
+
+/// Why an `approve` of this `approve_review` must be refused BEFORE it is
+/// recorded, if it must, so a refused approval never consumes the decision:
+/// a native goal (any channel) cannot land without an Approved native review,
+/// and the chat relay (`from_chat`) may approve no goal with an execution
+/// binding row. Rejecting (sending back) is never refused here.
+pub async fn approval_refused_before_answering(
+    pool: &Pool<Sqlite>,
+    kind: &str,
+    goal_id: Option<&str>,
+    answer: &str,
+    from_chat: bool,
+) -> Result<Option<&'static str>, String> {
+    if kind != "approve_review" || answer != "approve" {
+        return Ok(None);
+    }
+    let Some(goal_id) = goal_id else {
+        return Ok(None);
+    };
+    let authority = crate::goal_candidates::execution_binding_authority(pool, goal_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(match authority.as_deref() {
+        Some("native") => Some(NATIVE_APPROVAL_UNAVAILABLE),
+        Some(_) if from_chat => Some(CHAT_APPROVAL_UNAVAILABLE),
+        _ => None,
+    })
+}
+
+/// A refused `approve_review` answer has already consumed its decision. When
+/// the goal is still in Review with no open `approve_review`, open a fresh one
+/// with the same headline, detail and payload, so the owner is not left
+/// without a decision to answer.
+async fn reopen_refused_review(pool: &Pool<Sqlite>, decision: &Decision) {
+    let Some(goal_id) = decision.goal_id.as_deref() else {
+        return;
+    };
+    if !matches!(goal_state(pool, goal_id).await, Ok(Some(ref state)) if state == "review") {
+        return;
+    }
+    if !matches!(
+        decisions::find_open_decision_for_goal(pool, goal_id, "approve_review").await,
+        Ok(None)
+    ) {
+        return;
+    }
+    let reopened = decisions::create_decision(
+        pool,
+        decisions::NewDecision {
+            kind: "approve_review".to_string(),
+            goal_id: decision.goal_id.clone(),
+            project_id: decision.project_id.clone(),
+            headline: Some(decision.headline.clone()),
+            detail: Some(decision.detail.clone()),
+            payload: decision.payload.clone(),
+            ..Default::default()
+        },
+    )
+    .await;
+    if let Err(error) = reopened {
+        tracing::warn!(goal_id, error = ?error, "could not re-open the refused approve_review");
+        return;
+    }
+    // Two refusals racing each other can both find none open and both open
+    // one. Every reopener then keeps the oldest open approve_review and
+    // supersedes the rest, so they converge on a single open decision.
+    let open: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM decisions WHERE goal_id = ? AND kind = 'approve_review' \
+         AND status = 'open' ORDER BY created_at, id",
+    )
+    .bind(goal_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    for duplicate in open.iter().skip(1) {
+        if let Err(error) = decisions::supersede_decision(
+            pool,
+            duplicate,
+            "duplicate of a re-opened approve_review",
+        )
+        .await
+        {
+            tracing::warn!(goal_id, error = ?error, "could not supersede a duplicate review");
+        }
+    }
+}
+
 async fn commit_native_landing_transaction(
     tx: sqlx::Transaction<'_, Sqlite>,
     outcome: &crate::goal_landing::LandOutcome,
@@ -2386,6 +2484,46 @@ pub async fn apply_decision_effect_with_auto_land(
     kind: &str,
     auto_land_allowed: bool,
     calling_session_id: Option<&str>,
+) -> Result<EffectResult, GuardError> {
+    apply_decision_effect_with_landing_authority(
+        pool,
+        decision,
+        proof,
+        kind,
+        auto_land_allowed,
+        calling_session_id,
+        None,
+    )
+    .await
+}
+
+/// The deterministic acceptance filter's own grant to land the candidate it
+/// chose on a genuine filter Pass (`LandingBasis::FilterPass`). Passed as a
+/// typed argument from the filter landing path
+/// (`acceptance_wiring::land_from_review`, via
+/// `orchestrator::finish_headless_auto_land_with`); never derived from card
+/// metadata. Only a goal in the execution journal with no native binding
+/// needs it (see the `approve_review` arm).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FilterPassLanding(());
+
+impl FilterPassLanding {
+    /// For the filter landing path only, and only for a filter Pass basis.
+    pub(crate) fn granted_by_the_acceptance_filter() -> Self {
+        Self(())
+    }
+}
+
+/// [`apply_decision_effect_with_auto_land`], plus the acceptance filter's
+/// grant ([`FilterPassLanding`]) when the filter landing path answers.
+pub(crate) async fn apply_decision_effect_with_landing_authority(
+    pool: &Pool<Sqlite>,
+    decision: &Decision,
+    proof: DecisionProof,
+    kind: &str,
+    auto_land_allowed: bool,
+    calling_session_id: Option<&str>,
+    filter_pass: Option<FilterPassLanding>,
 ) -> Result<EffectResult, GuardError> {
     if decision.kind != kind {
         return Err(GuardError::Invalid(format!(
@@ -2466,6 +2604,38 @@ pub async fn apply_decision_effect_with_auto_land(
                     return already_applied(format!(
                         "goal already advanced out of Review (current state: {state})"
                     ))
+                }
+            }
+            // Landing rule (owner, 2026-11-08): code lands only on an explicit
+            // reviewer APPROVE or a filter Pass. A goal in the execution
+            // journal with no native binding (a tracked legacy/unverified
+            // goal; native goals were refused above) has no reviewer that can
+            // approve it, so only two answers may land it: the owner's own
+            // Approve (`ACTOR_JESSE`, the Inbox tap) and headless auto-land
+            // carrying the acceptance filter's grant for a genuine filter Pass
+            // (`ACTOR_AUTO_LAUNCH` + [`FilterPassLanding`]). Everything else is
+            // refused: henry-policy (verifier auto-approve, the chat relay, an
+            // outbox replay), an auto-answer without the grant (sibling
+            // credit, the legacy headless gates, a best-effort basis) and any
+            // other actor. The goal stays in Review and, as the refused answer
+            // consumed its decision, a fresh approve_review is opened. Checked
+            // only here, where the arm would transition and land: a replay
+            // against an already-Complete goal stays the idempotent no-op (or
+            // registered-continuation retry) above, never a refusal or reopen.
+            if crate::goal_candidates::execution_binding_authority(pool, goal_id)
+                .await
+                .map_err(|e| GuardError::Db(e.to_string()))?
+                .is_some()
+            {
+                let allowed = acted_by == decisions::ACTOR_JESSE
+                    || (acted_by == decisions::ACTOR_AUTO_LAUNCH && filter_pass.is_some());
+                if !allowed {
+                    reopen_refused_review(pool, decision).await;
+                    return Err(GuardError::Denied(format!(
+                        "an approval by {acted_by} cannot land a goal with no native review \
+                         binding: it lands only on the owner's own Approve or a filter Pass, \
+                         and stays in Review with its approval re-opened"
+                    )));
                 }
             }
             let read_only_approval = match approve_review_verification_status(pool, goal_id)
@@ -5110,6 +5280,467 @@ mod tests {
             landing.get("trunk_state").and_then(|v| v.as_str()),
             Some("landed_on_trunk")
         );
+    }
+
+    /// Landing rule (owner, 2026-11-08): a goal in Review on `goal/run-1`
+    /// with a durable verifier pass, whose execution binding carries
+    /// `authority`, and its open approve_review. Returns (repo, the branch
+    /// head, pool, goal id, decision id). goose-server checks the goal's
+    /// auto-approve opt-in before it calls `henry_approve_on_verifier_pass`;
+    /// these tests call that function directly.
+    async fn landing_rule_review_goal(
+        authority: &str,
+    ) -> (tempfile::TempDir, String, Pool<Sqlite>, String, String) {
+        let (repo, head) = repo_with_finished_goal_branch();
+        let root = repo.path().to_string_lossy().into_owned();
+        let pool = test_pool().await;
+        let project = crate::projects::create_project(
+            &pool,
+            crate::projects::CreateProject {
+                name: "Landing rule".to_string(),
+                root_path: Some(root),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        crate::cards::seed_goal_columns(&pool, &project.id)
+            .await
+            .unwrap();
+        let review = crate::cards::get_goal_column(&pool, &project.id, "review")
+            .await
+            .unwrap()
+            .unwrap();
+        let goal = crate::cards::create_card(
+            &pool,
+            crate::cards::CreateCard {
+                project_id: project.id.clone(),
+                title: "Finished goal".to_string(),
+                description: Some("test".to_string()),
+                card_type: Some("goal".to_string()),
+                column_id: Some(review.id),
+                created_by: None,
+                metadata_json: Some(serde_json::json!({
+                    "attempt_count": 0,
+                    "goal_state": "review",
+                    "dispatch_evidence": {
+                        "worktree_path": "/tmp/.permagent-goal-worktrees/run-1",
+                        "head_commit": head,
+                        "commits": ["abc123 the work"],
+                        "verdict": {"status": "pass"},
+                    },
+                })),
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO goal_execution_bindings(goal_id,project_id,task_id,contract_json,\
+             authority) VALUES(?,?,'task','{}',?)",
+        )
+        .bind(&goal.id)
+        .bind(&project.id)
+        .bind(authority)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let decision = decisions::create_decision(
+            &pool,
+            NewDecision {
+                kind: "approve_review".to_string(),
+                goal_id: Some(goal.id.clone()),
+                project_id: Some(project.id.clone()),
+                headline: Some("Review the finished work".to_string()),
+                detail: Some("evidence".to_string()),
+                payload: serde_json::json!({ "minting_session_id": "coord-session-1" }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        (repo, head, pool, goal.id, decision.id)
+    }
+
+    /// A refused answer re-opened a fresh approve_review for the goal.
+    async fn assert_review_reopened(pool: &Pool<Sqlite>, goal: &str, refused: &str) {
+        let open = decisions::find_open_decision_for_goal(pool, goal, "approve_review")
+            .await
+            .unwrap()
+            .expect("the refused approval is re-opened for the owner");
+        assert_ne!(open.id, refused);
+    }
+
+    /// The goal's approve_review is still open, it is still in Review, and
+    /// the card says why the owner must decide.
+    async fn assert_left_for_the_owner(pool: &Pool<Sqlite>, goal: &str, decision: &str) {
+        assert_eq!(goal_state_of(pool, goal).await, "review");
+        let open = decisions::find_open_decision_for_goal(pool, goal, "approve_review")
+            .await
+            .unwrap()
+            .expect("the decision stays open for the owner");
+        assert_eq!(open.id, decision);
+        let card = crate::cards::get_card(pool, goal).await.unwrap().unwrap();
+        let note = &card.metadata_json[crate::goal_candidates::OWNER_REVIEW_REQUIRED_METADATA_KEY];
+        assert_eq!(note["source"], decisions::ACTOR_HENRY, "{note}");
+        assert_eq!(note["decision_id"], decision, "{note}");
+    }
+
+    /// Landing rule: verifier auto-approve (henry-policy) does not answer the
+    /// approve_review of a tracked goal with no native binding. Nothing lands
+    /// and the goal stays in Review with its decision open. The owner's own
+    /// Approve then lands it on the durable verifier pass, as before.
+    #[tokio::test]
+    async fn verifier_auto_approve_leaves_a_tracked_non_native_goal_for_the_owner() {
+        let (repo, head, pool, goal, decision) =
+            landing_rule_review_goal("legacy_unverified").await;
+        let trunk_before = git_in(repo.path(), &["rev-parse", "HEAD"]);
+
+        let refused = crate::decision_inbox::policy::henry_approve_on_verifier_pass(
+            &pool,
+            &decision,
+            "verifier pass",
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(decisions::AnswerError::Forbidden(_))),
+            "{refused:?}"
+        );
+        assert_eq!(git_in(repo.path(), &["rev-parse", "HEAD"]), trunk_before);
+        assert_left_for_the_owner(&pool, &goal, &decision).await;
+
+        decisions::answer_decision(
+            &pool,
+            &decision,
+            &DecisionAnswer {
+                answer: "approve".to_string(),
+                ..Default::default()
+            },
+            ACTOR_JESSE,
+        )
+        .await
+        .unwrap();
+        let answered = decisions::get_decision(&pool, &decision)
+            .await
+            .unwrap()
+            .unwrap();
+        let proof = DecisionProof::from_answered_row(&answered).unwrap();
+        apply_decision_effect(&pool, &answered, proof, "approve_review")
+            .await
+            .unwrap();
+        assert_eq!(
+            git_in(repo.path(), &["rev-parse", "HEAD"]),
+            head,
+            "the owner's Approve lands it"
+        );
+        assert_eq!(goal_state_of(&pool, &goal).await, "complete");
+        let card = crate::cards::get_card(&pool, &goal).await.unwrap().unwrap();
+        assert!(
+            card.metadata_json
+                .get(crate::goal_candidates::OWNER_REVIEW_REQUIRED_METADATA_KEY)
+                .is_none(),
+            "the owner-review note is dropped once the goal leaves Review"
+        );
+    }
+
+    /// Landing rule: verifier auto-approve no longer moves a native goal to
+    /// Complete with nothing landed; it stays in Review for the owner.
+    #[tokio::test]
+    async fn verifier_auto_approve_never_completes_a_native_goal_unlanded() {
+        let (repo, _head, pool, goal, decision) = landing_rule_review_goal("native").await;
+        let trunk_before = git_in(repo.path(), &["rev-parse", "HEAD"]);
+
+        let refused = crate::decision_inbox::policy::henry_approve_on_verifier_pass(
+            &pool,
+            &decision,
+            "verifier pass",
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(decisions::AnswerError::Forbidden(_))),
+            "{refused:?}"
+        );
+        assert_eq!(git_in(repo.path(), &["rev-parse", "HEAD"]), trunk_before);
+        assert_left_for_the_owner(&pool, &goal, &decision).await;
+    }
+
+    /// Landing rule: a henry-policy answer that reaches the approve_review
+    /// effect anyway (an outbox replay) cannot land a tracked goal with no
+    /// native binding.
+    #[tokio::test]
+    async fn a_replayed_verifier_approval_cannot_land_a_tracked_non_native_goal() {
+        let (repo, _head, pool, goal, decision) =
+            landing_rule_review_goal("legacy_unverified").await;
+        let trunk_before = git_in(repo.path(), &["rev-parse", "HEAD"]);
+        decisions::answer_decision(
+            &pool,
+            &decision,
+            &DecisionAnswer {
+                answer: "approve".to_string(),
+                ..Default::default()
+            },
+            decisions::ACTOR_HENRY,
+        )
+        .await
+        .unwrap();
+        let answered = decisions::get_decision(&pool, &decision)
+            .await
+            .unwrap()
+            .unwrap();
+        let proof = DecisionProof::from_answered_row(&answered).unwrap();
+
+        let result = apply_decision_effect(&pool, &answered, proof, "approve_review").await;
+
+        assert!(matches!(result, Err(GuardError::Denied(_))), "{result:?}");
+        assert_eq!(git_in(repo.path(), &["rev-parse", "HEAD"]), trunk_before);
+        assert_eq!(goal_state_of(&pool, &goal).await, "review");
+        assert_review_reopened(&pool, &goal, &decision).await;
+    }
+
+    /// Landing rule: until the chat relay is bound to text the owner typed,
+    /// an approval relayed by chat (henry-policy under `CHAT_RELAY_PRINCIPAL`)
+    /// that reaches the effect is refused for a tracked goal with no native
+    /// binding like any other henry answer, and the decision is re-opened.
+    /// (The chat tool refuses it before answering; this is the backstop.)
+    #[tokio::test]
+    async fn an_approval_relayed_by_chat_cannot_land_a_tracked_non_native_goal() {
+        let (repo, _head, pool, goal, decision) =
+            landing_rule_review_goal("legacy_unverified").await;
+        let trunk_before = git_in(repo.path(), &["rev-parse", "HEAD"]);
+        sqlx::query("INSERT INTO sessions (id, working_dir) VALUES ('owner-chat', '/tmp')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (answered, proof) = decisions::answer_decision_as_session(
+            &pool,
+            &decision,
+            &DecisionAnswer {
+                answer: "approve".to_string(),
+                ..Default::default()
+            },
+            decisions::ACTOR_HENRY,
+            CHAT_RELAY_PRINCIPAL,
+            "owner-chat",
+        )
+        .await
+        .unwrap();
+
+        let result = apply_decision_effect(&pool, &answered, proof, "approve_review").await;
+
+        assert!(matches!(result, Err(GuardError::Denied(_))), "{result:?}");
+        assert_eq!(git_in(repo.path(), &["rev-parse", "HEAD"]), trunk_before);
+        assert_eq!(goal_state_of(&pool, &goal).await, "review");
+        assert_review_reopened(&pool, &goal, &decision).await;
+    }
+
+    /// Landing rule: which approvals are refused BEFORE they are recorded (so
+    /// the decision stays open). A native goal's approval, from any channel;
+    /// a journal goal's approval from chat. Never a reject, never another
+    /// kind, never a goal outside the journal.
+    #[tokio::test]
+    async fn approvals_refused_before_answering() {
+        let (_native_repo, _h, pool, native, _d) = landing_rule_review_goal("native").await;
+        let check = |kind: &'static str, goal: Option<String>, answer: &'static str, chat: bool| {
+            let pool = pool.clone();
+            async move {
+                approval_refused_before_answering(&pool, kind, goal.as_deref(), answer, chat)
+                    .await
+                    .unwrap()
+            }
+        };
+        for chat in [false, true] {
+            assert_eq!(
+                check("approve_review", Some(native.clone()), "approve", chat).await,
+                Some(NATIVE_APPROVAL_UNAVAILABLE)
+            );
+            assert_eq!(
+                check("approve_review", Some(native.clone()), "reject", chat).await,
+                None
+            );
+            assert_eq!(check("unblock", Some(native.clone()), "approve", chat).await, None);
+            assert_eq!(
+                check("approve_review", Some("no-row".into()), "approve", chat).await,
+                None
+            );
+        }
+        let (_repo, _head, pool, tracked, _decision) =
+            landing_rule_review_goal("legacy_unverified").await;
+        let tracked_from = |chat: bool| {
+            let pool = pool.clone();
+            let tracked = tracked.clone();
+            async move {
+                approval_refused_before_answering(
+                    &pool,
+                    "approve_review",
+                    Some(&tracked),
+                    "approve",
+                    chat,
+                )
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(tracked_from(false).await, None);
+        assert_eq!(tracked_from(true).await, Some(CHAT_APPROVAL_UNAVAILABLE));
+    }
+
+    /// A henry-policy answer replayed against a goal already Complete (an
+    /// owner's Approve landed it) is the idempotent no-op it always was: no
+    /// refusal, no re-opened decision.
+    #[tokio::test]
+    async fn a_replay_against_a_complete_tracked_goal_is_a_no_op() {
+        let (repo, head, pool, goal, decision) =
+            landing_rule_review_goal("legacy_unverified").await;
+        let approve = DecisionAnswer {
+            answer: "approve".to_string(),
+            ..Default::default()
+        };
+        decisions::answer_decision(&pool, &decision, &approve, ACTOR_JESSE)
+            .await
+            .unwrap();
+        let answered = decisions::get_decision(&pool, &decision)
+            .await
+            .unwrap()
+            .unwrap();
+        let proof = DecisionProof::from_answered_row(&answered).unwrap();
+        apply_decision_effect(&pool, &answered, proof, "approve_review")
+            .await
+            .unwrap();
+        assert_eq!(git_in(repo.path(), &["rev-parse", "HEAD"]), head);
+        assert_eq!(goal_state_of(&pool, &goal).await, "complete");
+
+        let stale = decisions::create_decision(
+            &pool,
+            NewDecision {
+                kind: "approve_review".to_string(),
+                goal_id: Some(goal.clone()),
+                headline: Some("Review the finished work".to_string()),
+                detail: Some("evidence".to_string()),
+                payload: serde_json::json!({}),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        decisions::answer_decision(&pool, &stale.id, &approve, decisions::ACTOR_HENRY)
+            .await
+            .unwrap();
+        let replayed = decisions::get_decision(&pool, &stale.id)
+            .await
+            .unwrap()
+            .unwrap();
+        let proof = DecisionProof::from_answered_row(&replayed).unwrap();
+        apply_decision_effect(&pool, &replayed, proof, "approve_review")
+            .await
+            .unwrap();
+        assert_eq!(goal_state_of(&pool, &goal).await, "complete");
+        assert!(
+            decisions::find_open_decision_for_goal(&pool, &goal, "approve_review")
+                .await
+                .unwrap()
+                .is_none(),
+            "a no-op replay opens no decision"
+        );
+    }
+
+    /// Two refusals re-opening the same goal at once leave exactly one open
+    /// approve_review.
+    #[tokio::test]
+    async fn concurrent_reopens_leave_one_open_approve_review() {
+        let (_repo, _head, pool, goal, decision) =
+            landing_rule_review_goal("legacy_unverified").await;
+        decisions::answer_decision(
+            &pool,
+            &decision,
+            &DecisionAnswer {
+                answer: "approve".to_string(),
+                ..Default::default()
+            },
+            decisions::ACTOR_HENRY,
+        )
+        .await
+        .unwrap();
+        let refused = decisions::get_decision(&pool, &decision)
+            .await
+            .unwrap()
+            .unwrap();
+
+        tokio::join!(
+            reopen_refused_review(&pool, &refused),
+            reopen_refused_review(&pool, &refused)
+        );
+
+        let open: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM decisions WHERE goal_id = ? AND kind = 'approve_review' \
+             AND status = 'open'",
+        )
+        .bind(&goal)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(open, 1);
+    }
+
+    /// `FilterPassLanding` is the acceptance filter's grant: its single
+    /// production construction is in `acceptance_wiring::land_from_review`.
+    #[test]
+    fn the_filter_pass_grant_is_constructed_only_by_the_filter_landing_path() {
+        let call = "granted_by_the_acceptance_filter";
+        let wiring = include_str!("agents/platform_extensions/orchestrator/acceptance_wiring.rs");
+        assert_eq!(wiring.matches(call).count(), 1, "one call, in land_from_review");
+        let at = wiring.find(call).expect("the call is there");
+        let before = wiring.get(..at).expect("find returns a char boundary");
+        let function = before
+            .rfind("\nasync fn ")
+            .and_then(|start| before.get(start..))
+            .unwrap_or_default();
+        assert!(function.starts_with("\nasync fn land_from_review("), "{function:.80}");
+        let orchestrator = include_str!("agents/platform_extensions/orchestrator.rs");
+        assert_eq!(orchestrator.matches(call).count(), 0);
+        let effects = include_str!("decisions_effects.rs");
+        let production = effects
+            .split("\n#[cfg(test)]\nmod tests {")
+            .next()
+            .unwrap_or(effects);
+        assert_eq!(production.matches(call).count(), 1, "the definition only");
+    }
+
+    /// Landing rule: headless auto-land's own answer (`ACTOR_AUTO_LAUNCH`)
+    /// lands a tracked goal with no native binding only with the acceptance
+    /// filter's grant for a filter Pass; without it (sibling credit, the
+    /// legacy gates, a best-effort basis) it is refused and re-opened.
+    #[tokio::test]
+    async fn an_auto_answer_lands_a_tracked_non_native_goal_only_with_the_filter_grant() {
+        for granted in [false, true] {
+            let (repo, head, pool, goal, decision) =
+                landing_rule_review_goal("legacy_unverified").await;
+            let trunk_before = git_in(repo.path(), &["rev-parse", "HEAD"]);
+            let (answered, proof) =
+                decisions::auto_approve_headless_goal_review(&pool, &decision, &goal)
+                    .await
+                    .unwrap();
+
+            let result = apply_decision_effect_with_landing_authority(
+                &pool,
+                &answered,
+                proof,
+                "approve_review",
+                true,
+                Some("coord-session-1"),
+                granted.then(FilterPassLanding::granted_by_the_acceptance_filter),
+            )
+            .await;
+
+            if granted {
+                result.unwrap();
+                assert_eq!(git_in(repo.path(), &["rev-parse", "HEAD"]), head);
+                assert_eq!(goal_state_of(&pool, &goal).await, "complete");
+            } else {
+                assert!(matches!(result, Err(GuardError::Denied(_))), "{result:?}");
+                assert_eq!(git_in(repo.path(), &["rev-parse", "HEAD"]), trunk_before);
+                assert_eq!(goal_state_of(&pool, &goal).await, "review");
+                assert_review_reopened(&pool, &goal, &decision).await;
+            }
+        }
     }
 
     /// R1 (harness loop, Lane D1, from Lane F8 forensics): the eval harness's

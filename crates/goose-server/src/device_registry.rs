@@ -663,14 +663,14 @@ mod tests {
     #[test]
     fn voice_credential_is_a_separate_voice_only_identity() {
         let (_dir, reg) = temp_registry();
-        let (phone_token, phone) = reg.pair("Jesse iPhone");
+        let (phone_token, phone) = reg.pair("Test iPhone");
         let now = chrono::Utc::now();
         let (watch_token, watch) = reg
             .mint_voice_credential(&phone.id, Some("conv-1"), ttl(), now)
             .expect("phone may mint");
         assert_ne!(watch_token, phone_token, "never the phone's token");
         assert_ne!(watch.id, phone.id);
-        assert_eq!(watch.name, "Jesse iPhone Watch");
+        assert_eq!(watch.name, "Test iPhone Watch");
         assert_eq!(watch.scope, DeviceScope::VoiceOnly);
         assert_eq!(watch.conversation_id.as_deref(), Some("conv-1"));
         assert_eq!(watch.parent_id.as_deref(), Some(phone.id.as_str()));
