@@ -97,7 +97,6 @@ impl RouteClass {
 /// recording. The fallback below is conservative for the same reason.
 const RULES: &[(&str, RouteClass)] = &[
     // ── Execute: code, tools, the desktop, the agent lifecycle ──
-    ("/agent/call_tool", RouteClass::Execute),
     ("/agent/add_extension", RouteClass::Execute),
     ("/agent/remove_extension", RouteClass::Execute),
     ("/agent/set_container", RouteClass::Execute),
@@ -368,12 +367,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_dispatch_is_execute() {
-        // The single most consequential route behind the token: it dispatches a
-        // tool straight through `ExtensionManager::dispatch_tool_call`, which
-        // does not consult the confirmation router that gates model-initiated
-        // calls.
-        assert_eq!(classify("POST", "/agent/call_tool"), RouteClass::Execute);
+    fn code_execution_routes_are_execute() {
+        // Starting an extension runs a process behind the token; it must never
+        // be recorded as an ordinary mutation.
+        assert_eq!(
+            classify("POST", "/agent/add_extension"),
+            RouteClass::Execute
+        );
         assert_eq!(
             classify("POST", "/terminal/supervised/output"),
             RouteClass::Execute
@@ -486,9 +486,9 @@ mod tests {
                 outcome: AuthOutcome::Admitted,
                 principal: Some("device-7".to_string()),
                 credential: CredentialKind::Device,
-                class: classify("POST", "/agent/call_tool"),
+                class: classify("POST", "/agent/add_extension"),
                 method: "POST".to_string(),
-                path: "/agent/call_tool".to_string(),
+                path: "/agent/add_extension".to_string(),
                 status: Some(200),
                 peer: None,
             },
@@ -524,7 +524,7 @@ mod tests {
     #[tokio::test]
     async fn rows_are_append_only_at_the_database() {
         let pool = memory_pool().await;
-        record_auth_event_row(&pool, &denial("/agent/call_tool"))
+        record_auth_event_row(&pool, &denial("/agent/add_extension"))
             .await
             .unwrap();
 

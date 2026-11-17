@@ -35,15 +35,15 @@
 //! HTTP to `PUT /api/librarian/schedule`, landing on that one writer with its
 //! own validation rather than reimplementing the file format here.
 //!
-//! ## Why these tools are hard-excluded from `/agent/call_tool`
+//! ## Why these tools are hidden from apps
 //!
-//! `POST /agent/call_tool` dispatches straight into the extension manager and
-//! never touches the tool-confirmation router. Its only guard,
-//! [`crate::agents::reply_parts::is_tool_visible_to_app`], FAILS OPEN: a tool
-//! with no `_meta.ui.visibility` is callable by any app. So every tool here
-//! declares `visibility: ["model"]` explicitly — visible to the model, refused
-//! (403) for the app path. That is a per-tool hardening, not a fix of the
-//! fail-open default, which belongs to its own change.
+//! An app-facing tool path skips the tool-confirmation router, and
+//! [`crate::agents::reply_parts::is_tool_visible_to_app`] FAILS OPEN: a tool
+//! with no `_meta.ui.visibility` counts as app-callable. `POST
+//! /agent/call_tool` was such a path until it was removed on 2026-11-17. So
+//! every tool here declares `visibility: ["model"]` explicitly — visible to
+//! the model, refused to apps — so that no future app path can pick them up.
+//! That is a per-tool hardening, not a fix of the fail-open default.
 
 use crate::agents::extension::PlatformExtensionContext;
 use crate::agents::mcp_client::{Error, McpClientTrait};
@@ -777,13 +777,12 @@ impl ConfigureClient {
 
     /// `_meta.ui.visibility` excluding `"app"`.
     ///
-    /// `POST /agent/call_tool` bypasses the tool-confirmation router entirely,
-    /// and `is_tool_visible_to_app` — its only guard — returns TRUE when this
-    /// field is absent. A settings writer that relied on that default would be
-    /// callable, unconfirmed, by anything that can reach the daemon's HTTP
-    /// surface. Declaring `["model"]` makes the guard refuse it (403) while
-    /// leaving the tool where it belongs: in the model's tool list, behind the
-    /// normal confirmation path.
+    /// An app-facing tool path bypasses the tool-confirmation router, and
+    /// `is_tool_visible_to_app` returns TRUE when this field is absent. A
+    /// settings writer that relied on that default would be callable,
+    /// unconfirmed, through such a path. Declaring `["model"]` makes the guard
+    /// refuse it while leaving the tool where it belongs: in the model's tool
+    /// list, behind the normal confirmation path.
     fn model_only() -> Meta {
         Meta(
             serde_json::json!({ "ui": { "visibility": ["model"] } })
@@ -1107,25 +1106,24 @@ mod tests {
             .unwrap_or_else(|| panic!("{name} is declared"))
     }
 
-    /// The write tools must be UNREACHABLE from `POST /agent/call_tool`.
+    /// The write tools must be UNREACHABLE from any app-facing tool path.
     ///
     /// FAILS BEFORE: with no `_meta.ui.visibility`, `is_tool_visible_to_app`
-    /// returns TRUE — the guard fails open — and the route dispatches straight
-    /// into the extension manager, skipping the tool-confirmation router
-    /// entirely. A settings writer reachable that way is an unconfirmed
-    /// settings writer for anything that can reach the daemon's HTTP surface.
+    /// returns TRUE — the guard fails open. An app path (the removed
+    /// `POST /agent/call_tool` was one) dispatches straight into the extension
+    /// manager, skipping the tool-confirmation router, so a settings writer
+    /// reachable that way is an unconfirmed settings writer.
     ///
-    /// This asserts the exact predicate `routes/agent.rs::call_tool` calls, on
-    /// the exact tools it would look up, so a future edit that drops the meta
-    /// (or writes `["model", "app"]`) turns this red.
+    /// This asserts the app-visibility predicate on these exact tools, so a
+    /// future edit that drops the meta (or writes `["model", "app"]`) turns
+    /// this red.
     #[test]
-    fn every_tool_here_is_refused_on_the_agent_call_tool_path() {
+    fn every_tool_here_is_refused_to_apps() {
         for name in [CONFIGURE_READ, CONFIGURE_SET, CONFIGURE_PROPOSE] {
             let t = tool(name);
             assert!(
                 !is_tool_visible_to_app(&t),
-                "{name} is callable through POST /agent/call_tool, which bypasses tool \
-                 confirmation entirely"
+                "{name} is app-callable, which bypasses tool confirmation entirely"
             );
             assert!(
                 is_tool_visible_to_model(&t),
@@ -1138,7 +1136,7 @@ mod tests {
     /// The hardening must survive the one mutation the pipeline really makes to
     /// `tool.meta`: `ExtensionManager::get_prefixed_tools` merges a
     /// `goose_extension` key into it on the way to `list_tools`, which is the
-    /// list the route searches. A visibility that only held before that merge
+    /// list an app path would search. A visibility that only held before that merge
     /// would be hardening the wrong object.
     #[test]
     fn the_refusal_survives_the_extension_manager_meta_merge() {
