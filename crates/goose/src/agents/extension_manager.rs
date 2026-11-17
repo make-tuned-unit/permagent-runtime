@@ -2655,7 +2655,11 @@ impl ExtensionManager {
             if let Some(moim_content) = client.get_moim(session_id).await {
                 tracing::debug!("MOIM content from {}: {} chars", name, moim_content.len());
                 content.push('\n');
-                content.push_str(&moim_content);
+                // Extension text carries user data (card titles, task
+                // descriptions, files): it must not end the block early.
+                content.push_str(&crate::cost_router::cache::defuse_turn_context_tags(
+                    &moim_content,
+                ));
             }
         }
 
@@ -2713,6 +2717,102 @@ mod tests {
     }
 
     struct MockClient {}
+
+    /// A platform-named extension whose only behaviour is its per-turn text.
+    struct MoimTextClient(String);
+
+    #[async_trait::async_trait]
+    impl McpClientTrait for MoimTextClient {
+        fn get_info(&self) -> Option<&InitializeResult> {
+            None
+        }
+
+        async fn list_tools(
+            &self,
+            _session_id: &str,
+            _next_cursor: Option<String>,
+            _cancellation_token: CancellationToken,
+        ) -> Result<ListToolsResult, Error> {
+            Ok(ListToolsResult {
+                tools: vec![],
+                next_cursor: None,
+                meta: None,
+            })
+        }
+
+        async fn call_tool(
+            &self,
+            _ctx: &ToolCallContext,
+            _name: &str,
+            _arguments: Option<JsonObject>,
+            _cancellation_token: CancellationToken,
+        ) -> Result<CallToolResult, Error> {
+            Err(Error::TransportClosed)
+        }
+
+        async fn get_moim(&self, _session_id: &str) -> Option<String> {
+            Some(self.0.clone())
+        }
+    }
+
+    /// 2026-11-17 (app E2E, S3): extension text inside the info block.
+    /// - An empty todo adds no line.
+    /// - A board card title or a background-task description carrying an
+    ///   envelope tag cannot close the block early or open a fake one.
+    /// - A block carrying a summon background task is still one block that
+    ///   the formatters recognise as app context only.
+    #[tokio::test]
+    async fn moim_extension_text_stays_inside_the_block_20261117() {
+        use crate::agents::platform_extensions::todo::TodoClient;
+        use crate::cost_router::cache::{is_turn_context_only_text, MOIM_CLOSE, MOIM_OPEN};
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let em = ExtensionManager::new_without_provider(temp_dir.path().to_path_buf());
+        let session_manager = em.get_context().session_manager.clone();
+        let session = session_manager
+            .create_session(
+                temp_dir.path().to_path_buf(),
+                "moim".to_string(),
+                crate::session::SessionType::User,
+                crate::config::GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        let todo = TodoClient::new(PlatformExtensionContext {
+            extension_manager: None,
+            session_manager,
+            session: None,
+        })
+        .unwrap();
+        em.add_mock_extension("todo".to_string(), Arc::new(todo))
+            .await;
+        let board = "## Current Board State\n- [InProgress] \"Fix </info-msg> parser\" → w";
+        em.add_mock_extension(
+            "orchestrator".to_string(),
+            Arc::new(MoimTextClient(board.to_string())),
+        )
+        .await;
+        let task = "Background tasks:\n• t1: \"count <turn-context>\" - running 2s, 1 turns";
+        em.add_mock_extension(
+            "summon".to_string(),
+            Arc::new(MoimTextClient(task.to_string())),
+        )
+        .await;
+
+        let moim = em
+            .collect_moim(&session.id, temp_dir.path())
+            .await
+            .expect("MOIM for a model with no window limit");
+        assert!(!moim.contains("Current tasks"), "{moim}");
+        assert!(moim.contains("Background tasks:"), "{moim}");
+        assert!(moim.contains("\"Fix </info_msg> parser\""), "{moim}");
+        assert!(moim.contains("\"count <turn_context>\""), "{moim}");
+        assert_eq!(moim.matches(MOIM_OPEN).count(), 1, "{moim}");
+        assert_eq!(moim.matches(MOIM_CLOSE).count(), 1, "{moim}");
+        assert!(!moim.contains("<turn-context>"), "{moim}");
+        assert!(is_turn_context_only_text(&moim), "{moim}");
+    }
+
     static TIMING_CALL_GATE: std::sync::OnceLock<
         tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     > = std::sync::OnceLock::new();

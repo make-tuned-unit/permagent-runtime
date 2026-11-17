@@ -234,13 +234,26 @@ pub const MOIM_CLOSE: &str = "</info-msg>";
 /// tool result the block is the newest user-role content, and unlabelled it
 /// was answered as if the user had written it (2026-11-17 app E2E: "I can't
 /// tell what you're asking…", "The info block is just context…"). It says the
-/// block is not a new message and what to do instead, and asks for no tool
-/// call. It deliberately does not say the content carries no weight: the
-/// block also holds standing context someone chose to send every turn (Top
-/// Of Mind's `PERMAGENT_MOIM_MESSAGE_*`, Code Mode's operating notes).
-pub const MOIM_PREAMBLE: &str = "Background from the app for this turn, not a new message from \
-the user. Do not reply to it or mention it; respond to the user's latest message or continue \
-its task.";
+/// block is not a message and asks for no tool call. It does not tell the
+/// model to ignore the content: the model is meant to use it (the Home/User
+/// lines `prompts/system.md` points at, the board state injected when the
+/// user asks about the board, background-task status, Top Of Mind's
+/// `PERMAGENT_MOIM_MESSAGE_*`).
+pub const MOIM_PREAMBLE: &str = "Context from the app for this turn, not a message from the \
+user. Use it when it helps with the user's request; do not answer it or refer to it as a \
+message.";
+
+/// Extension text placed inside the MOIM block with every envelope tag
+/// defused (`<info-msg` → `<info_msg`, `<turn-context` → `<turn_context`, and
+/// their closing forms), so a card title, task description or Top Of Mind
+/// file can neither close the block early nor open one that poses as app
+/// context.
+pub fn defuse_turn_context_tags(text: &str) -> String {
+    text.replace("<info-msg", "<info_msg")
+        .replace("</info-msg", "</info_msg")
+        .replace("<turn-context", "<turn_context")
+        .replace("</turn-context", "</turn_context")
+}
 
 /// Opening/closing tags wrapping the system prompt's volatile suffix when a
 /// request builder relocates it from the system block to the tail of the last

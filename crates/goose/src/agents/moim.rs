@@ -221,12 +221,14 @@ mod tests {
         assert_eq!(moim.matches(MOIM_OPEN).count(), 1, "{moim}");
     }
 
-    /// Nothing the block says asks for a tool call. The empty-todo line
-    /// ("immediately update your todo") provoked an unrequested
-    /// `todo_write` in S3. The value lines (paths, user, host) are facts
-    /// about this machine, so they are left out of the check.
+    /// The lines the harness itself writes into the block (preamble, clock,
+    /// context fill) ask for no tool call. Extension text is out of scope
+    /// here: summon's background-task lines and Code Mode's notes do name
+    /// tools; the empty todo, whose line provoked an unrequested `todo_write`
+    /// in S3, now adds nothing (`extension_manager` tests). The value lines
+    /// (paths, user, host) are facts about this machine, so they are skipped.
     #[tokio::test]
-    async fn moim_asks_for_no_tool_call_20261117() {
+    async fn moim_harness_lines_ask_for_no_tool_call_20261117() {
         const VALUE_LINES: [&str; 4] = ["Working directory: ", "Home: ", "User: ", "Host: "];
         let moim = moim_text().await;
         let authored: Vec<&str> = moim
