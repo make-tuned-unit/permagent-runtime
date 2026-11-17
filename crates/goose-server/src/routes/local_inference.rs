@@ -55,8 +55,18 @@ pub struct LocalModelResponse {
     pub mmproj_status: Option<ModelDownloadStatus>,
 }
 
-/// Add every featured model to the registry (metadata only: id, repo, file,
-/// size), so Settings → Models → Local models can offer it for download.
+/// Where featured-model metadata is looked up; the egress audit's destination.
+const HF_MODELS_DESTINATION: &str = "https://huggingface.co/api/models";
+
+/// Add every MISSING featured model to the registry (metadata only: id, repo,
+/// file, size), so Settings → Models → Local models can offer it for
+/// download. It only adds: nothing already listed is removed or replaced.
+///
+/// Looking a file up on Hugging Face is an outbound connection, so it goes
+/// through the egress guard (audited; refused in sovereign mode) and runs only
+/// when a featured model is actually missing. When refused or offline the row
+/// is seeded as a placeholder (guessed file name, size 0); the download route
+/// re-resolves the real file.
 ///
 /// `download_companions` keeps the original side effect opt-in: when true, a
 /// model that is already on disk but missing its vision encoder (mmproj) gets
@@ -88,7 +98,6 @@ async fn ensure_featured_models_in_registry(
                 .lock()
                 .map_err(|_| ErrorResponse::internal("Failed to acquire registry lock"))?;
             if let Some(existing) = registry.get_model(&model_id) {
-                let needs_backfill = existing.mmproj_path.is_none() && featured.mmproj.is_some();
                 let needs_download = existing.is_downloaded()
                     && featured.mmproj.is_some()
                     && !existing.mmproj_path.as_ref().is_some_and(|p| p.exists());
@@ -104,10 +113,10 @@ async fn ensure_featured_models_in_registry(
                     }
                 }
 
-                if !needs_backfill {
-                    continue;
-                }
-                // Fall through to resolve for backfill
+                // Listed already. Its mmproj metadata is backfilled from the
+                // featured table below (`enrich_with_featured_mmproj`), which
+                // needs no lookup — re-resolving it was a wasted HF call.
+                continue;
             }
         }
 
@@ -119,11 +128,24 @@ async fn ensure_featured_models_in_registry(
         });
     }
 
+    let lookups_allowed = to_resolve.is_empty()
+        || permagent::sovereignty::guard_outbound_egress(
+            permagent::sovereignty::EgressKind::ModelDiscovery,
+            HF_MODELS_DESTINATION,
+            "local-inference featured models",
+        )
+        .await;
+
     let resolved: Vec<(PendingResolve, HfGgufFile)> =
         join_all(to_resolve.into_iter().map(|pending| async move {
-            let hf_file = match resolve_model_spec(pending.spec).await {
-                Ok((_repo, file)) => file,
-                Err(_) => {
+            let looked_up = if lookups_allowed {
+                resolve_model_spec(pending.spec).await.ok()
+            } else {
+                None
+            };
+            let hf_file = match looked_up {
+                Some((_repo, file)) => file,
+                None => {
                     let filename = format!(
                         "{}-{}.gguf",
                         pending.repo_id.split('/').next_back().unwrap_or("model"),
@@ -172,9 +194,10 @@ async fn ensure_featured_models_in_registry(
             .lock()
             .map_err(|_| ErrorResponse::internal("Failed to acquire registry lock"))?;
 
-        if !entries_to_add.is_empty() {
-            registry.sync_with_featured(entries_to_add);
-        }
+        // Add only. `sync_with_featured` would also prune every entry that is
+        // not downloaded, downloading or featured — wrong for a list seeded
+        // automatically at daemon start and every time Settings opens.
+        registry.add_missing_featured(entries_to_add);
 
         // Backfill mmproj data for all registry models and collect any
         // needed mmproj downloads for models already on disk.
@@ -256,7 +279,8 @@ pub struct SyncFeaturedQuery {
 pub async fn sync_featured_models(
     Query(query): Query<SyncFeaturedQuery>,
 ) -> Result<StatusCode, ErrorResponse> {
-    ensure_featured_models_in_registry(query.download_companions.unwrap_or(false)).await?;
+    let download_companions = query.download_companions.unwrap_or(false);
+    ensure_featured_models_in_registry(download_companions).await?;
     Ok(StatusCode::OK)
 }
 
@@ -283,29 +307,15 @@ fn registered_model_ids() -> Option<std::collections::HashSet<String>> {
 /// Seed the featured local models once at daemon start, so a fresh install
 /// (no `models/registry.json`) lists them in Settings → Models → Local models
 /// instead of "No local models in the registry". Metadata only: nothing is
-/// downloaded. It looks the files up on Hugging Face, an unprompted outbound
-/// connection, so it runs only when a featured model is missing and goes
-/// through the egress guard (audited; suppressed in sovereign mode, where the
-/// Settings section still seeds the list when the user opens it).
+/// downloaded, nothing is removed. A no-op when every featured model is
+/// listed; otherwise the Hugging Face lookup is egress-guarded inside
+/// [`ensure_featured_models_in_registry`] (placeholders when refused).
 pub fn spawn_featured_seed() {
     tokio::spawn(async move {
         let Some(registered) = registered_model_ids() else {
             return;
         };
         if missing_featured_ids(&registered).is_empty() {
-            return;
-        }
-        if !permagent::sovereignty::guard_outbound_egress(
-            permagent::sovereignty::EgressKind::ModelDiscovery,
-            "https://huggingface.co/api/models",
-            "local-inference featured models",
-        )
-        .await
-        {
-            tracing::info!(
-                target: "local_inference",
-                "featured local-model seeding skipped: outbound egress refused"
-            );
             return;
         }
         if let Err(e) = ensure_featured_models_in_registry(false).await {
