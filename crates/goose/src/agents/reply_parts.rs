@@ -3168,8 +3168,12 @@ impl Drop for FastReservationUnknownGuard {
 ///   `unknown` at once when the call may have reached the provider. A hold
 ///   is never released after dispatch: that would under-count spend.
 ///
-/// The shared spend governor is not touched on the paths without usage, so a
-/// governed benchmark run's governor rows behave exactly as before.
+/// The shared spend governor: a call that never reached the provider has its
+/// governor hold released and is recorded as not sent, as the loop's own
+/// pre-dispatch cancel does; a call settled from its usage settles the
+/// governor through `record_provider_usage`, as the loop would; a call that
+/// may have reached the provider without usage leaves the governor row as
+/// it was (`held`, then the governor's own lease expiry).
 pub(crate) struct StreamReservationGuard {
     manager: Arc<SessionManager>,
     session_id: String,
@@ -3303,6 +3307,31 @@ async fn conclude_abandoned_stream_reservation(
     let concluded = manager.conclude_abandoned_provider_invocation(reservation_id);
     match concluded.await {
         Ok(Some(state)) => {
+            if state == "released" {
+                // Nothing reached the provider: release the shared governor's
+                // hold and the native attempt journal too, exactly as the
+                // loop's own pre-dispatch cancel does.
+                if let Err(error) = crate::cost_router::spend_governor::finalize_from_env(
+                    invocation_id,
+                    crate::cost_router::spend_governor::GovernorState::Released,
+                    None,
+                ) {
+                    tracing::warn!(
+                        target: "permagent::accounting",
+                        invocation_id,
+                        %error,
+                        "could not release the shared hold of a dropped, unsent call"
+                    );
+                }
+                if let Err(error) = mark_provider_dispatch_not_sent(&manager, invocation).await {
+                    tracing::warn!(
+                        target: "permagent::accounting",
+                        invocation_id,
+                        %error,
+                        "could not record a dropped call as not sent"
+                    );
+                }
+            }
             let cause = if state == "released" {
                 "cancelled_before_dispatch"
             } else {
@@ -4756,33 +4785,12 @@ mod tests {
         }
     }
 
-    /// Live E2E 2026-11-17 (S4), through the real loop: the daemon stops
-    /// polling a cancelled reply and drops it while the provider call is in
-    /// flight. The paid hold becomes `unknown` at once, explicitly marked,
-    /// instead of staying `pending` until its two-hour lease; it is never
-    /// released, and no spend is invented.
-    #[tokio::test]
-    async fn dropping_a_reply_mid_call_concludes_its_hold_as_unknown() {
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().to_str().unwrap().to_string();
-        let _env = env_lock::lock_env([
-            ("PERMAGENT_PATH_ROOT", Some(root.as_str())),
-            ("PERMAGENT_OPENAI_TPM_BUDGET", Some("100000000")),
-            ("PERMAGENT_OPENAI_MIN_INTERVAL_MS", Some("0")),
-        ]);
-        let server = MockServer::start().await;
-        let served = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&served);
-        // The provider accepts the call and holds its response.
-        Mock::given(wiremock::matchers::method("POST"))
-            .respond_with(move |_: &wiremock::Request| {
-                counter.fetch_add(1, Ordering::SeqCst);
-                ResponseTemplate::new(200).set_delay(Duration::from_secs(30))
-            })
-            .mount(&server)
-            .await;
-
+    /// A paid hidden session whose agent calls the OpenAI adapter at
+    /// `server_uri`, set up as `reply_against_sse_bodies` sets it up.
+    async fn paid_reply_agent(
+        directory: &TempDir,
+        server_uri: String,
+    ) -> (Arc<SessionManager>, crate::agents::Agent, Session) {
         let manager = Arc::new(SessionManager::new(directory.path().to_path_buf()));
         let mut agent = crate::agents::Agent::with_config(crate::agents::AgentRunnerConfig::new(
             Arc::clone(&manager),
@@ -4795,7 +4803,7 @@ mod tests {
         let session = manager
             .create_session(
                 directory.path().to_path_buf(),
-                "dropped mid-call".to_string(),
+                "cancelled reply".to_string(),
                 SessionType::Hidden,
                 GooseMode::Auto,
             )
@@ -4807,7 +4815,7 @@ mod tests {
         model.max_tokens = Some(8192);
         let provider = Arc::new(crate::providers::openai::OpenAiProvider::new(
             crate::providers::api_client::ApiClient::new(
-                server.uri(),
+                server_uri,
                 crate::providers::api_client::AuthMethod::NoAuth,
             )
             .unwrap(),
@@ -4815,16 +4823,82 @@ mod tests {
         ));
         agent.update_provider(provider, &session.id).await.unwrap();
         agent.after_turn_manager = crate::after_turn::AfterTurnManager::new();
+        (manager, agent, session)
+    }
+
+    fn reply_config(session: &Session) -> crate::agents::SessionConfig {
+        crate::agents::SessionConfig {
+            id: session.id.clone(),
+            schedule_id: None,
+            max_turns: Some(3),
+            retry_config: None,
+        }
+    }
+
+    async fn session_reservations(manager: &SessionManager, session: &Session) -> Vec<Hold> {
+        let pool = manager.pool_clone().await.unwrap();
+        sqlx::query_as(
+            "SELECT invocation_id, state, unknown_marked_at FROM cost_reservations
+             WHERE session_id = ? ORDER BY rowid",
+        )
+        .bind(&session.id)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    }
+
+    /// `(invocation_id, state, unknown_marked_at)` of one reservation.
+    type Hold = (String, String, Option<String>);
+
+    async fn session_ledger_calls(manager: &SessionManager, session: &Session) -> Vec<String> {
+        let pool = manager.pool_clone().await.unwrap();
+        sqlx::query_scalar("SELECT call_id FROM cost_ledger WHERE session_id = ?")
+            .bind(&session.id)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    }
+
+    /// Live E2E 2026-11-17 (S4), through the real loop: the reply is dropped
+    /// while the provider call is in flight (a daemon cancel whose drain ran
+    /// out). The paid hold becomes `unknown` at once, explicitly marked,
+    /// instead of staying `pending` until its two-hour lease; it is never
+    /// released, and no spend is invented.
+    #[tokio::test]
+    async fn dropping_a_reply_mid_call_concludes_its_hold_as_unknown() {
+        use crate::cost_router::spend_governor;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_str().unwrap().to_string();
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_PATH_ROOT", Some(root.as_str())),
+            ("PERMAGENT_OPENAI_TPM_BUDGET", Some("100000000")),
+            ("PERMAGENT_OPENAI_MIN_INTERVAL_MS", Some("0")),
+            (spend_governor::DB_ENV, None),
+            (spend_governor::SCOPE_ENV, None),
+            (spend_governor::RUN_ID_ENV, None),
+            (spend_governor::RUN_CEILING_ENV, None),
+            (spend_governor::AGGREGATE_CEILING_ENV, None),
+            (spend_governor::PROVIDER_CEILINGS_ENV, None),
+        ]);
+        let server = MockServer::start().await;
+        let served = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&served);
+        // The provider accepts the main call and holds its response.
+        Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::body_string_contains("Say something."))
+            .respond_with(move |_: &wiremock::Request| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                ResponseTemplate::new(200).set_delay(Duration::from_secs(30))
+            })
+            .mount(&server)
+            .await;
+        let (manager, agent, session) = paid_reply_agent(&directory, server.uri()).await;
 
         let mut reply = agent
             .reply(
                 Message::user().with_text("Say something."),
-                crate::agents::SessionConfig {
-                    id: session.id.clone(),
-                    schedule_id: None,
-                    max_turns: Some(3),
-                    retry_config: None,
-                },
+                reply_config(&session),
                 Some(tokio_util::sync::CancellationToken::new()),
             )
             .await
@@ -4841,34 +4915,92 @@ mod tests {
         .expect("the call must reach the provider");
         drop(reply);
 
-        let pool = manager.pool_clone().await.unwrap();
-        let (state, marked_at) = tokio::time::timeout(Duration::from_secs(5), async {
+        let held = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let row: (String, Option<String>) = sqlx::query_as(
-                    "SELECT state, unknown_marked_at FROM cost_reservations
-                     WHERE session_id = ? ORDER BY rowid DESC LIMIT 1",
-                )
-                .bind(&session.id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-                if row.0 != "pending" {
-                    return row;
+                let holds = session_reservations(&manager, &session).await;
+                if holds.iter().all(|(_, state, _)| state != "pending") {
+                    return holds;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
         .expect("dropping the reply must conclude its hold");
+        assert_eq!(held.len(), 1, "only the main call holds a reservation: {held:?}");
+        let (_, state, marked_at) = &held[0];
         assert_eq!(state, "unknown");
         assert!(marked_at.is_some(), "an explicit conclusion, not the lease sweep");
-        let ledger: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM cost_ledger WHERE session_id = ?")
-                .bind(&session.id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(ledger, 0, "no usage arrived, so no spend is recorded");
+        let received = server.received_requests().await.unwrap_or_default();
+        assert_eq!(received.len(), 1);
+        assert!(received[0].url.path().ends_with("responses"), "{}", received[0].url);
+        assert!(session_ledger_calls(&manager, &session).await.is_empty());
+    }
+
+    /// The daemon's cancel drain, through the real loop: the reply is
+    /// cancelled after its first text frame but polled on, so the loop stops
+    /// at the next frame, which carries the call's usage, and settles it
+    /// exactly: one ledger row, a settled hold.
+    #[tokio::test]
+    async fn a_cancelled_reply_polled_on_settles_from_its_usage_frame() {
+        use crate::cost_router::spend_governor;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_str().unwrap().to_string();
+        let _env = env_lock::lock_env([
+            ("PERMAGENT_PATH_ROOT", Some(root.as_str())),
+            ("PERMAGENT_OPENAI_TPM_BUDGET", Some("100000000")),
+            ("PERMAGENT_OPENAI_MIN_INTERVAL_MS", Some("0")),
+            (spend_governor::DB_ENV, None),
+            (spend_governor::SCOPE_ENV, None),
+            (spend_governor::RUN_ID_ENV, None),
+            (spend_governor::RUN_CEILING_ENV, None),
+            (spend_governor::AGGREGATE_CEILING_ENV, None),
+            (spend_governor::PROVIDER_CEILINGS_ENV, None),
+        ]);
+        let server = MockServer::start().await;
+        let body = sse_body(&[
+            sse_created("resp_cancelled"),
+            sse_delta("Hello"),
+            sse_completed(),
+        ]);
+        Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(body),
+            )
+            .mount(&server)
+            .await;
+        let (manager, agent, session) = paid_reply_agent(&directory, server.uri()).await;
+
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let mut reply = agent
+            .reply(
+                Message::user().with_text("Say something."),
+                reply_config(&session),
+                Some(cancel.clone()),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while let Some(event) = reply.next().await {
+                if let Ok(crate::agents::AgentEvent::Message(message)) = &event {
+                    if message.as_concat_text().contains("Hello") {
+                        cancel.cancel();
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the cancelled reply must end");
+        drop(reply);
+
+        assert!(cancel.is_cancelled(), "the reply never produced its text");
+        let holds = session_reservations(&manager, &session).await;
+        assert_eq!(holds.len(), 1, "{holds:?}");
+        assert_eq!(holds[0].1, "settled", "{holds:?}");
+        let ledger = session_ledger_calls(&manager, &session).await;
+        assert_eq!(ledger, vec![holds[0].0.clone()]);
     }
 
     async fn reservation_rows(run: &InBandReplyRun) -> Vec<(String, String)> {
@@ -5633,13 +5765,8 @@ mod tests {
         let (_directory, manager, session, invocation) = dropped_stream_fixture().await;
         let reservation_id = invocation.reservation_id.clone().unwrap();
 
-        let guard = StreamReservationGuard::new(
-            Arc::clone(&manager),
-            &session.id,
-            None,
-            None,
-            &invocation,
-        );
+        let guard =
+            StreamReservationGuard::new(Arc::clone(&manager), &session.id, None, None, &invocation);
         drop(guard);
 
         let (_, dispatch, _) = wait_for_hold_state(&manager, &reservation_id, "released").await;
@@ -5718,13 +5845,8 @@ mod tests {
             .await
             .unwrap());
 
-        let guard = StreamReservationGuard::new(
-            Arc::clone(&manager),
-            &session.id,
-            None,
-            None,
-            &invocation,
-        );
+        let guard =
+            StreamReservationGuard::new(Arc::clone(&manager), &session.id, None, None, &invocation);
         drop(guard);
 
         let (marked_at, dispatch, lease_until) =
@@ -5751,13 +5873,8 @@ mod tests {
         let (_directory, manager, session, invocation) = dropped_stream_fixture().await;
         let reservation_id = invocation.reservation_id.clone().unwrap();
 
-        let mut guard = StreamReservationGuard::new(
-            Arc::clone(&manager),
-            &session.id,
-            None,
-            None,
-            &invocation,
-        );
+        let mut guard =
+            StreamReservationGuard::new(Arc::clone(&manager), &session.id, None, None, &invocation);
         guard.disarm();
         drop(guard);
         tokio::time::sleep(Duration::from_millis(100)).await;
