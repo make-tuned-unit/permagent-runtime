@@ -15,7 +15,7 @@ import { useState, useEffect, useRef, useCallback, type CSSProperties } from 're
 import {
   FiFlag, FiHelpCircle, FiCheckCircle, FiBookOpen, FiBell, FiAlertTriangle, FiActivity,
 } from 'react-icons/fi';
-import { duration, ease, font, radius, space, textSize } from '../../../styles/tokens';
+import { duration, ease, font, radius, space, textSize, alpha } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { Button } from '../../common/Button';
 import { StateBlock } from '../../common/StateBlock';
@@ -393,7 +393,7 @@ function TimelineRow({ item, isLast, onOpenDecisions }: {
       >
         <div style={{
           width: 26, height: 26, borderRadius: '50%', flexShrink: 0,
-          background: accent + '26', color: accent,
+          background: alpha(accent, 0.149), color: accent,
           display: 'flex', alignItems: 'center', justifyContent: 'center',
         }}>
           <Icon size={13} />

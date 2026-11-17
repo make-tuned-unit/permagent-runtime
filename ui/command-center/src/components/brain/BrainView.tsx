@@ -638,6 +638,10 @@ export function BrainView() {
               style={chipVars(
                 TOPIC_KEYS.every(k => filters[k])
                   ? colors.cyanSoft
+                  // R1-L1: before A2 this appended '88' to cyanSoft — an rgba token with
+                  // two hex digits appended, an invalid colour, so the wash never
+                  // drew. Deliberate now: the "a topic filter is on" cue is the
+                  // faint wash it was written to be (cyanSoft at ~53%).
                   : TOPIC_KEYS.some(k => filters[k]) ? alpha(colors.cyanSoft, 0.533) : 'transparent',
                 TOPIC_KEYS.some(k => filters[k]), '4px 8px', chipRadius, 11,
               )}

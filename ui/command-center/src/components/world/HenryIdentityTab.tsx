@@ -57,7 +57,7 @@ function arweaveUrl(txId: string): string {
 // ── Theme-derived identity ink (was hardcoded greens/reds) ─────────
 
 function sealedPill(success: string) {
-  return { bg: `${success}1f`, text: success, border: success };
+  return { bg: alpha(success, 0.122), text: success, border: success };
 }
 function connectivityColor(c: { success: string; warning: string; dangerStrong: string }, state: string): string {
   if (state === 'ok') return c.success;

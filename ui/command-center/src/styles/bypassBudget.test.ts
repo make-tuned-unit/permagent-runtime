@@ -67,9 +67,10 @@ const TW_ROUNDED_ARB = /\brounded(?:-[a-z]{1,2})?-\[[^\]]+\]/g;
 const TW_BACKDROP = /\bbackdrop-blur(?:-[a-z0-9]+)?\b/g;
 /** Tailwind `z-10`, `z-[60]`. */
 const TW_Z = /(?<![\w-])z-(?:\d+|\[[^\]]+\])/g;
-/** `${colors.cyan}22` / `colors.danger + '14'` — two hex digits appended to a
- *  token, valid only while the token is #RRGGBB. `alpha()` replaces it. */
-const HEX_ALPHA = /\$\{(?:colors|c|accent|tone|toneColor|color|FINANCIER_TRIM|AGENT_TRIM\.[a-zA-Z]+|COLORS\.[a-zA-Z]+|ENV\.[a-zA-Z]+|p\.trimColor|trimColor)(?:\.[a-zA-Z]+)?\}[0-9a-fA-F]{2}\b|\b(?:colors|c)\.[a-zA-Z]+ \+ '[0-9a-fA-F]{2}'/g;
+/** `${anyColour}22` / `anyColour + '14'` — two hex digits appended to a
+ *  colour, valid only while it is #RRGGBB. `alpha()` replaces it. R1-L1
+ *  widened this from a list of names to ANY identifier. */
+const HEX_ALPHA = /\$\{[A-Za-z_][\w.]*\}[0-9a-fA-F]{2}\b|\b[A-Za-z_][\w.]* \+ '[0-9a-fA-F]{2}'/g;
 /** Inline `outline: 'none'` / `outline: 0` — inline style beats every
  *  stylesheet `:focus-visible` rule, so each one is an element with no
  *  keyboard focus ring unless it draws its own (A8). */
