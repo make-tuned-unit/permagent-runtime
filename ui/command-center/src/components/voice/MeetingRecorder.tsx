@@ -45,6 +45,7 @@ import { Tooltip } from '../common/Tooltip';
 import { useGlass } from '../common/Glass';
 import type { Project } from '../projects/types';
 
+import { isPopoverOpen } from '../common/Popover';
 /** Above this many projects the picker gets a filter field — scrolling a long
  *  list to start a recording is friction at exactly the wrong moment. */
 const FILTER_THRESHOLD = 6;
@@ -297,7 +298,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   useEffect(() => {
     if (!pickerOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.stopPropagation(); setPickerOpen(false); setFilter(''); }
+      if (e.key === 'Escape' && !isPopoverOpen()) { e.stopPropagation(); setPickerOpen(false); setFilter(''); }
       // Native controls own Enter. In particular Cancel/Retry must never
       // have their activation intercepted into acquiring microphone access.
       const shortcutTarget = e.target === filterRef.current || e.target === dialogRef.current;

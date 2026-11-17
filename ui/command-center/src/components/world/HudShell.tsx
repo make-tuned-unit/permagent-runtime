@@ -13,6 +13,7 @@ import {
 } from './hudChrome';
 
 import { Tooltip } from '../common/Tooltip';
+import { isPopoverOpen } from '../common/Popover';
 // ── Tab definition ────────────────────────────────────────────────
 
 export interface HudTab {
@@ -57,6 +58,8 @@ export function HudShell({
     if (!visible) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // A popover/menu on top takes this Escape (common/Popover stack).
+        if (isPopoverOpen()) return;
         e.stopImmediatePropagation();
         onClose();
       }

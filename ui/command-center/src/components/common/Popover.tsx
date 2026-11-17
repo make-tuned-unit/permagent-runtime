@@ -54,6 +54,20 @@ export interface PopoverProps {
   'data-testid'?: string;
 }
 
+/**
+ * The open popovers, innermost last. Only the top one answers Escape, and
+ * other Escape listeners (DetailModal, the World HUD, the recorder picker)
+ * stand down while any is open — one keypress closes one layer.
+ */
+const openStack: symbol[] = [];
+export function isPopoverOpen(): boolean { return openStack.length > 0; }
+
+/** What a focusable control inside a popover looks like. */
+const FOCUSABLE = [
+  'a[href]', 'button:not([disabled])', 'textarea:not([disabled])', 'input:not([disabled])',
+  'select:not([disabled])', '[tabindex]:not([tabindex="-1"])', '[role="menuitem"]:not([aria-disabled="true"])',
+].join(',');
+
 /** Gap between anchor and panel, and the viewport margin it keeps. */
 const GAP = space.sm;
 const MARGIN = space.md;
@@ -84,6 +98,7 @@ export function Popover({
   const wasOpen = useRef(open);
   const [pos, setPos] = useState<Pos | null>(null);
   const present = open || leaving;
+  const token = useRef(Symbol('popover'));
 
   useEffect(() => {
     const was = wasOpen.current;
@@ -106,33 +121,46 @@ export function Popover({
 
   useEffect(() => {
     if (!open) return;
+    const me = token.current;
+    openStack.push(me);
     const onDown = (e: PointerEvent) => {
       const t = e.target as Node;
       if (panelRef.current?.contains(t) || anchorRef.current?.contains(t)) return;
       onClose();
     };
-    // Capture phase: a menu opened inside a DetailModal must take the Escape
-    // before the modal's own document listener (bubble phase) closes both.
+    // Escape closes the TOP popover only, and does not swallow the event:
+    // other listeners consult isPopoverOpen() and stand down instead.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.stopPropagation();
+      if (e.key !== 'Escape' || openStack[openStack.length - 1] !== me) return;
       onClose();
       anchorRef.current?.focus();
+    };
+    // A popover dialog closes when focus leaves it (it does not trap Tab);
+    // focus moving to the anchor is not leaving.
+    const panel = panelRef.current;
+    const onFocusOut = (e: FocusEvent) => {
+      const next = e.relatedTarget as Node | null;
+      if (!next || panel?.contains(next) || anchorRef.current?.contains(next)) return;
+      onClose();
     };
     window.addEventListener('resize', reposition);
     window.addEventListener('scroll', reposition, true);
     document.addEventListener('pointerdown', onDown, true);
-    document.addEventListener('keydown', onKey, true);
-    // Focus in: the first item for a menu, the panel itself otherwise.
-    const first = panelRef.current?.querySelector<HTMLElement>(
-      role === 'menu' ? '[role="menuitem"]:not([aria-disabled="true"])' : '[autofocus]',
+    document.addEventListener('keydown', onKey);
+    panel?.addEventListener('focusout', onFocusOut);
+    // Focus in: the first item for a menu, the first control otherwise (M4).
+    const first = panel?.querySelector<HTMLElement>(
+      role === 'menu' ? '[role="menuitem"]:not([aria-disabled="true"])' : `[autofocus], ${FOCUSABLE}`,
     );
-    (first ?? panelRef.current)?.focus();
+    (first ?? panel)?.focus();
     return () => {
+      const at = openStack.indexOf(me);
+      if (at >= 0) openStack.splice(at, 1);
       window.removeEventListener('resize', reposition);
       window.removeEventListener('scroll', reposition, true);
       document.removeEventListener('pointerdown', onDown, true);
-      document.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('keydown', onKey);
+      panel?.removeEventListener('focusout', onFocusOut);
     };
   }, [open, onClose, anchorRef, panelRef, reposition, role]);
 
@@ -178,13 +206,22 @@ export function Popover({
 
 // ── Menu ──────────────────────────────────────────────────────────────
 
-const MenuCloseContext = createContext<() => void>(() => {});
+interface MenuCtx {
+  close: () => void;
+  anchorRef: RefObject<HTMLElement> | null;
+  /** Set on the first activation; later ones (a second Enter during the
+   *  150ms exit) are ignored until the menu opens again. */
+  chosen: { current: boolean };
+}
+const MenuContext = createContext<MenuCtx>({ close: () => {}, anchorRef: null, chosen: { current: false } });
 
 export interface MenuProps extends Omit<PopoverProps, 'role' | 'kind' | 'onKeyDown' | 'panelRef'> {}
 
 /** A Popover with role="menu" and keyboard navigation between its items. */
 export function Menu({ onClose, children, ...rest }: MenuProps) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const chosen = useRef(false);
+  useEffect(() => { if (rest.open) chosen.current = false; }, [rest.open]);
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const items = Array.from(panelRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])') ?? []);
     if (items.length === 0) return;
@@ -200,11 +237,11 @@ export function Menu({ onClose, children, ...rest }: MenuProps) {
     items[next].focus();
   };
   return (
-    <MenuCloseContext.Provider value={onClose}>
+    <MenuContext.Provider value={{ close: onClose, anchorRef: rest.anchorRef, chosen }}>
       <Popover {...rest} onClose={onClose} kind="menu" role="menu" panelRef={panelRef} onKeyDown={onKeyDown}>
         {children}
       </Popover>
-    </MenuCloseContext.Provider>
+    </MenuContext.Provider>
   );
 }
 
@@ -223,10 +260,19 @@ export interface MenuItemProps {
  *  accent highlight on hover and on keyboard focus alike. Selecting closes. */
 export function MenuItem({ children, onSelect, icon, shortcut, destructive, disabled, ...rest }: MenuItemProps) {
   const { colors } = useTheme();
-  const close = useContext(MenuCloseContext);
+  const { close, anchorRef, chosen } = useContext(MenuContext);
   const id = useId();
   const r = concentric(shape.menu, space.sm, CONCENTRIC_MIN);
-  const run = () => { if (disabled) return; close(); onSelect(); };
+  // Focus goes back to the control that opened the menu BEFORE the action
+  // runs (H1): otherwise it fell to <body>, and a dialog the action opens
+  // recorded a detached opener to return to.
+  const run = () => {
+    if (disabled || chosen.current) return;
+    chosen.current = true;
+    anchorRef?.current?.focus();
+    close();
+    onSelect();
+  };
   return (
     <div
       id={id}

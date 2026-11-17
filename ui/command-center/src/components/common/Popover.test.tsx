@@ -138,3 +138,36 @@ it('takes Escape before an enclosing modal does: one key closes only the menu', 
   expect(modalClose).toHaveBeenCalledTimes(1);
 });
 
+
+it('returns focus to the trigger when an item is chosen, and runs it once (R1-H1)', () => {
+  const onPick = vi.fn();
+  act(() => { root.render(<MenuHarness onPick={onPick} />); });
+  act(() => { document.getElementById('trigger')!.click(); });
+  key('Enter');
+  expect(onPick).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(document.getElementById('trigger'));
+  // A second activation during the exit is ignored.
+  act(() => { items()[0]?.click(); });
+  expect(onPick).toHaveBeenCalledTimes(1);
+});
+
+it('lets a dialog popover opened inside a modal keep focus past its first control (R1-H1)', async () => {
+  const { DetailModal } = await import('./DetailModal');
+  function InModal() {
+    const ref = useRef<HTMLButtonElement>(null);
+    return (
+      <DetailModal title="Dialog" onClose={() => {}}>
+        <button ref={ref}>anchor</button>
+        <Popover open onClose={() => {}} anchorRef={ref}>
+          <button id="p1">one</button><button id="p2">two</button>
+        </Popover>
+      </DetailModal>
+    );
+  }
+  act(() => { root.render(<InModal />); });
+  // M4: focus lands on the first control, not the bare panel.
+  expect(document.activeElement?.id).toBe('p1');
+  act(() => { document.getElementById('p2')!.focus(); });
+  act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })); });
+  expect(document.activeElement?.id).toBe('p2');
+});

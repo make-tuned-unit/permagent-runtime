@@ -25,6 +25,7 @@ import { duration, ease, font, icon, radius, shape, space, textSize, z } from '.
 import { useTheme } from '../../styles/useTheme';
 import { Tooltip } from './Tooltip';
 import { IconButton } from './IconButton';
+import { isPopoverOpen } from './Popover';
 
 interface Props {
   title: string;
@@ -208,7 +209,8 @@ export function DetailModal({
     const panel = panelRef.current;
     // A consumer that autofocuses its own field has already made the better
     // choice — don't take it back.
-    if (panel && !panel.contains(document.activeElement)) {
+    // Focus already inside a popover that belongs to this modal stays there.
+    if (panel && !panel.contains(document.activeElement) && !document.activeElement?.closest('[data-popover]')) {
       // Coordinator finding: focusing the bare panel (a <div tabindex="-1">,
       // not a naturally focusable element) makes Chromium's :focus-visible
       // heuristic assume the focus MUST be keyboard/assistive-tech-driven —
@@ -229,6 +231,8 @@ export function DetailModal({
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // A popover or menu open over this modal takes the Escape (H1).
+        if (isPopoverOpen()) return;
         if (stopEscapePropagation) e.stopPropagation();
         onClose();
         return;
@@ -242,6 +246,8 @@ export function DetailModal({
       if (!panel) return;
       const items = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE));
       const active = document.activeElement;
+      // Focus inside a popover opened FROM this modal is inside the modal.
+      if (active?.closest('[data-popover]')) return;
       if (items.length === 0 || !panel.contains(active)) {
         e.preventDefault();
         (items[0] ?? panel).focus();
