@@ -24266,6 +24266,7 @@ async fn independent_review_before_auto_land(
                             auto_lands_on_approval: auto_land_allowed,
                             weak_evidence_note: weak_evidence_note.as_deref(),
                             ebc_second_opinion_note: ebc_second_opinion_note.as_deref(),
+                            behavior_evidence_rule: false,
                         },
                     )
                     .await;
@@ -42293,11 +42294,25 @@ fn verified_goal_review_task_spec(title: &str, criteria: &[String]) -> String {
     spec
 }
 
+/// The desktop line's reviewer instruction (406b54101) for diff reviews.
+/// Applied only when [`GoalReviewTarget::behavior_evidence_rule`] asks for it:
+/// every headless/benchmark review (the filters and single-owner score round
+/// included) leaves it out until its effect on the benchmark is measured, so
+/// their prompts are what they were before 6a001b5ac.
+const BEHAVIOR_EVIDENCE_RULE: &str =
+    "\n\nBehavior evidence rule: if this change alters runtime or user-visible behavior, \
+     CHECKED must name task-relevant behavioral assertions/tests inspected in the supplied \
+     repository context and connect them to the verification evidence for the reviewed commit. \
+     Request missing test/source context during the context stage. If relevant behavior \
+     evidence cannot be established, return UNCERTAIN. This rule does not require behavioral \
+     tests for changes that are strictly cosmetic or documentation-only.";
+
 fn goal_review_task_spec(
     title: &str,
     criteria: &[String],
     metadata: &serde_json::Value,
     salvage: bool,
+    behavior_evidence_rule: bool,
 ) -> Result<String, String> {
     let mut spec = if salvage {
         format!("{}\n\n{}", title, criteria.join("\n"))
@@ -42311,14 +42326,9 @@ fn goal_review_task_spec(
             spec.push_str(&format!("\n\n{section}"));
         }
     }
-    spec.push_str(
-        "\n\nBehavior evidence rule: if this change alters runtime or user-visible behavior, \
-         CHECKED must name task-relevant behavioral assertions/tests inspected in the supplied \
-         repository context and connect them to the verification evidence for the reviewed \
-         commit. Request missing test/source context during the context stage. If relevant \
-         behavior evidence cannot be established, return UNCERTAIN. This rule does not require \
-         behavioral tests for changes that are strictly cosmetic or documentation-only.",
-    );
+    if behavior_evidence_rule {
+        spec.push_str(BEHAVIOR_EVIDENCE_RULE);
+    }
     // The reviewer sees only the committed diff; name what the checkpoint
     // kept out of it so a missing deliverable is not read as never written.
     if let Some(line) = set_aside_files_line(metadata) {
@@ -42698,6 +42708,7 @@ async fn dispatch_cross_family_reviewer_for_salvage(
             auto_lands_on_approval: true,
             weak_evidence_note: None,
             ebc_second_opinion_note: None,
+            behavior_evidence_rule: false,
         },
     )
     .await
@@ -42750,6 +42761,10 @@ struct GoalReviewTarget<'a> {
     /// `EXPECTED_BEHAVIOUR_CHECKED` line turns out untraceable
     /// (`ebc_second_opinion_note`); used only then.
     ebc_second_opinion_note: Option<&'a str>,
+    /// Whether the task spec carries [`BEHAVIOR_EVIDENCE_RULE`]. Off on every
+    /// headless/benchmark review (all of today's callers) until measured; a
+    /// desktop (owner-run) review turns it on.
+    behavior_evidence_rule: bool,
 }
 
 /// The cross-family reviewer gate on a goal's diff, shared by the salvage path
@@ -42911,6 +42926,7 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
         _ => goal_review_task_spec(
             &card.title, &criteria, &review_metadata,
             matches!(kind, GoalReviewKind::Salvage { .. }),
+            target.behavior_evidence_rule,
         ),
     };
     let task_spec = match task_spec {
@@ -98345,7 +98361,8 @@ mod r65a_tests {
         ];
         for salvage in [false, true] {
             let spec =
-                goal_review_task_spec("Instrument the CTA", &criteria, &metadata, salvage).unwrap();
+                goal_review_task_spec("Instrument the CTA", &criteria, &metadata, salvage, true)
+                    .unwrap();
             let prompt = build_goal_review_prompt(
                 &spec,
                 "diff --git a/a b/a\n+x",
@@ -98379,12 +98396,43 @@ mod r65a_tests {
         let criteria = vec!["empty input parses to an empty list".to_string()];
         for salvage in [false, true] {
             let spec =
-                goal_review_task_spec("Parse empty input", &criteria, &metadata, salvage).unwrap();
+                goal_review_task_spec("Parse empty input", &criteria, &metadata, salvage, true)
+                    .unwrap();
             assert!(spec.contains("Behavior evidence rule"), "{spec}");
+            // Off (every headless/benchmark review, the score round included):
+            // exactly the spec without the rule, as before 6a001b5ac.
+            let off =
+                goal_review_task_spec("Parse empty input", &criteria, &metadata, salvage, false)
+                    .unwrap();
+            assert!(!off.contains("Behavior evidence rule"), "{off}");
+            assert_eq!(off, spec.replacen(BEHAVIOR_EVIDENCE_RULE, "", 1));
         }
         let spec = no_change_review_task_spec("Parse empty input", &criteria, &metadata).unwrap();
         assert!(!spec.contains("Behavior evidence rule"), "{spec}");
         assert!(spec.contains("empty input parses to an empty list"), "{spec}");
+    }
+
+    /// The filters/single-owner score round and every other headless review
+    /// pass `behavior_evidence_rule: false`, so their prompts stay what they
+    /// were before 6a001b5ac (pinned by
+    /// `behavior_evidence_rule_is_on_diff_reviews_and_not_on_no_change_reviews`
+    /// for the spec itself). A source guard: these calls need a live reviewer.
+    #[test]
+    fn headless_reviews_leave_the_behavior_evidence_rule_out() {
+        let wiring = include_str!("orchestrator/acceptance_wiring.rs");
+        let at = wiring
+            .find("async fn score_candidate(")
+            .expect("the score round is still here");
+        let body = wiring.get(at..).expect("find returns a char boundary");
+        let end = body.find("\n}\n").unwrap_or(body.len());
+        let body = body.get(..end).expect("find returns a char boundary");
+        assert!(body.contains("behavior_evidence_rule: false"));
+        for src in [wiring, include_str!("orchestrator.rs")] {
+            assert!(
+                !src.contains(&format!("behavior_evidence_rule: {}", "true")),
+                "no headless review turns the rule on"
+            );
+        }
     }
 
     #[tokio::test]
@@ -98411,7 +98459,7 @@ mod r65a_tests {
         let contract = "Preserve the exact public input contract across retries.";
         let metadata = serde_json::json!({TASK_CONTRACT_METADATA_KEY: {"text": contract}});
         let task_spec =
-            goal_review_task_spec("Review input parsing", &[], &metadata, false).unwrap();
+            goal_review_task_spec("Review input parsing", &[], &metadata, false, true).unwrap();
         let request = r#"CONTEXT_REQUEST: {"status":"need_context","requests":[{"kind":"read","criterion":"input parsing behavior","path":"src/behavior.rs","start_line":1,"end_line":1}]}"#;
         let prompts = std::sync::Mutex::new(Vec::new());
         let calls = AtomicUsize::new(0);
@@ -98490,7 +98538,7 @@ mod r65a_tests {
             serde_json::json!({"source": "headless_launch"}),
         ] {
             let metadata = serde_json::json!({TASK_CONTRACT_METADATA_KEY: contract});
-            assert!(goal_review_task_spec("Goal", &[], &metadata, false).is_err());
+            assert!(goal_review_task_spec("Goal", &[], &metadata, false, true).is_err());
         }
     }
 
@@ -103148,14 +103196,14 @@ mod s_discrimination_tests {
         let with = serde_json::json!({TASK_CONTRACT_METADATA_KEY: {
             "text": "Fix `render_circle`.\n```python\nprint(render_circle(radius=2))\n```\nIt should print `<circle r=\"2\">`.",
         }});
-        let spec = goal_review_task_spec("Goal", &[], &with, false).unwrap();
+        let spec = goal_review_task_spec("Goal", &[], &with, false, true).unwrap();
         assert!(spec.contains("Issue expected behaviour"), "{spec}");
         assert!(spec.contains("render_circle"), "{spec}");
         assert!(crate::cost_router::review_gate::prompt_requires_expected_behaviour(&spec));
         let without = serde_json::json!({TASK_CONTRACT_METADATA_KEY: {
             "text": "Tidy the module layout and rename a few helpers.",
         }});
-        let spec = goal_review_task_spec("Goal", &[], &without, false).unwrap();
+        let spec = goal_review_task_spec("Goal", &[], &without, false, true).unwrap();
         assert!(!crate::cost_router::review_gate::prompt_requires_expected_behaviour(&spec));
     }
 

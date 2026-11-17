@@ -722,6 +722,8 @@ async fn score_candidate(
             auto_lands_on_approval: auto_land_allowed,
             weak_evidence_note: None,
             ebc_second_opinion_note: None,
+            // The score round's prompt stays as it was before 6a001b5ac.
+            behavior_evidence_rule: false,
         },
     )
     .await;
@@ -2564,6 +2566,7 @@ async fn review_no_change_claim(
             auto_lands_on_approval: true,
             weak_evidence_note: None,
             ebc_second_opinion_note: None,
+            behavior_evidence_rule: false,
         },
     )
     .await;
