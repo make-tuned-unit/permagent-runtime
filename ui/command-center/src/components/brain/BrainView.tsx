@@ -27,6 +27,9 @@ import { toast } from '../../lib/notifications';
 
 import { Tooltip } from '../common/Tooltip';
 import { CHAT_LAUNCHER_MARGIN } from '../chat/ChatLauncher';
+
+/** H1: the view-mode enum's labels. */
+const VIEW_MODE_LABEL: Record<ViewMode, string> = { graph: 'Graph', list: 'List' };
 const TOP_FILTERS: { key: keyof TypeFilters; label: string; shape: string }[] = [
   { key: 'person', label: 'people', shape: '●' },
   { key: 'project', label: 'projects', shape: '■' },
@@ -486,8 +489,8 @@ export function BrainView() {
         display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: space.lg,
         background: colors.surface, zIndex: 11 }}>
         <p>The graph could not start. Your saved memories are still available in List.</p>
-        <Button colors={colors} size="medium" onClick={() => setViewMode('list')}>Open memory list</Button>
-        <Button colors={colors} size="medium" onClick={() => setSceneRevision(value => value + 1)}>Retry graph</Button>
+        <Button colors={colors} size="regular" onClick={() => setViewMode('list')}>Open memory list</Button>
+        <Button colors={colors} size="regular" onClick={() => setSceneRevision(value => value + 1)}>Retry graph</Button>
       </div>}
       {/* Empty state overlay */}
       {error && !data && (
@@ -531,7 +534,7 @@ export function BrainView() {
           background: cyanWash,
         }}>
           <Mobius size={160} state={reduceMotion ? 'idle' : 'thinking'} />
-          <p style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, letterSpacing: '0.06em' }}>
+          <p style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim }}>
             recalling the graph…
           </p>
         </div>
@@ -603,9 +606,9 @@ export function BrainView() {
           ...glassMat,
           border: `1px solid ${colors.borderHi}`, borderRadius: shellRadius,
         }}>
-          <span style={{ fontFamily: font.body, fontSize: 10, color: colors.textDim, marginRight: space.xs }}>show</span>
+          <span style={{ fontFamily: font.body, fontSize: textSize.caption1, color: colors.textMuted, marginRight: space.xs }}>show</span>
           {TOP_FILTERS.map(f => (
-            <Button
+            <Button size="legacy"
               key={f.key}
               colors={colors}
               variant="bare"
@@ -613,7 +616,7 @@ export function BrainView() {
               onClick={() => toggleFilter(f.key)}
               style={chipVars(
                 filters[f.key] ? colors.cyanSoft : 'transparent',
-                filters[f.key], '4px 8px', chipRadius, 11,
+                filters[f.key], '4px 8px', chipRadius, textSize.micro,
               )}
             >
               <span style={{ marginRight: space.xs }}>{f.shape}</span>{f.label}
@@ -625,7 +628,7 @@ export function BrainView() {
             display: 'inline-flex', alignItems: 'center', gap: space.xxs,
             borderLeft: `1px solid ${colors.border}`, paddingLeft: space.sm,
           }}>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               type="button"
@@ -645,7 +648,7 @@ export function BrainView() {
                   // drew. Deliberate now: the "a topic filter is on" cue is the
                   // faint wash it was written to be (cyanSoft at ~53%).
                   : TOPIC_KEYS.some(k => filters[k]) ? alpha(colors.cyanSoft, 0.533) : 'transparent',
-                TOPIC_KEYS.some(k => filters[k]), '4px 8px', chipRadius, 11,
+                TOPIC_KEYS.some(k => filters[k]), '4px 8px', chipRadius, textSize.micro,
               )}
             >
               <span style={{ marginRight: space.xs }}>◆</span>topics
@@ -667,7 +670,7 @@ export function BrainView() {
                 '--pa-btn-bg-hover': alpha(colors.cyan, 0.071),
                 '--pa-btn-pad': '2px 4px',
                 '--pa-btn-radius': `${radius.xs}px`,
-                fontFamily: font.mono, fontSize: 10,
+                fontFamily: font.mono, fontSize: textSize.micro,
                 // The rotation is this control's whole read-out, so it stays an
                 // inline transform — which does mean `.pa-btn`'s press scale
                 // cannot apply to this one button. Same spring family as the
@@ -677,7 +680,7 @@ export function BrainView() {
               } as CSSProperties}
             >▸</button>
             {topicsExpanded && TOPIC_SUB_FILTERS.map(f => (
-              <Button
+              <Button size="legacy"
                 key={f.key}
                 colors={colors}
                 variant="bare"
@@ -685,7 +688,7 @@ export function BrainView() {
                 onClick={() => toggleFilter(f.key)}
                 style={chipVars(
                   filters[f.key] ? colors.cyanSoft : 'transparent',
-                  filters[f.key], '3px 6px', chipRadius, 10,
+                  filters[f.key], '3px 6px', chipRadius, textSize.micro,
                 )}
               >
                 <span style={{ marginRight: space.xxs }}>{f.shape}</span>{f.label}
@@ -694,14 +697,14 @@ export function BrainView() {
           </span>
 
           <span style={{ borderLeft: `1px solid ${colors.border}`, paddingLeft: space.sm }}>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               type="button"
               onClick={() => toggleFilter('memory')}
               style={chipVars(
                 filters.memory ? colors.cyanSoft : 'transparent',
-                filters.memory, '4px 8px', chipRadius, 11,
+                filters.memory, '4px 8px', chipRadius, textSize.micro,
               )}
             >
               <span style={{ marginRight: space.xs }}>·</span>memories
@@ -716,7 +719,7 @@ export function BrainView() {
           border: `1px solid ${colors.borderHi}`, borderRadius: shellRadius,
         }}>
           {(['graph', 'list'] as const).map(mode => (
-            <Button
+            <Button size="legacy"
               key={mode}
               colors={colors}
               variant="bare"
@@ -732,15 +735,13 @@ export function BrainView() {
               style={{
                 ...chipVars(
                   viewMode === mode ? colors.cyanSoft : 'transparent',
-                  viewMode === mode, '4px 10px', chipRadius, 10,
+                  viewMode === mode, '4px 10px', chipRadius, textSize.micro,
                 ),
                 '--pa-btn-weight': 600,
                 fontFamily: font.mono,
-                textTransform: 'uppercase',
-                letterSpacing: '0.05em',
               } as CSSProperties}
             >
-              {mode}
+              {VIEW_MODE_LABEL[mode]}
             </Button>
           ))}
         </div>
@@ -781,7 +782,7 @@ export function BrainView() {
         }}>
           {selected && (<>
             {/* Close */}
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               type="button"
@@ -804,16 +805,15 @@ export function BrainView() {
                 the enriched graph copy; styled like the field-provenance chip) */}
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.md }}>
               <span style={{
-                fontFamily: font.mono, fontSize: 10, fontWeight: 600,
-                color: colors.accentText, textTransform: 'uppercase', letterSpacing: '0.1em',
+                fontFamily: font.mono, fontSize: textSize.micro, fontWeight: 600,
+                color: colors.accentText,
               }}>
-                {selected.kind === 'memory' ? 'MEMORY' : (selected.data as GraphEntity)?.type?.toUpperCase() || selected.kind.toUpperCase()}
+                {selected.kind === 'memory' ? 'Memory' : (selected.data as GraphEntity)?.type || selected.kind}
                 {selected.kind === 'memory' && (selected.data as GraphMemory)?.layer && (
                   <span style={{
-                    fontFamily: font.mono, fontSize: 10, fontWeight: 500,
-                    color: colors.textMuted, letterSpacing: '0.06em',
+                    fontFamily: font.mono, fontSize: textSize.micro, fontWeight: 500,
+                    color: colors.textMuted,
                     border: `1px solid ${colors.border}`, borderRadius: radius.pill, padding: `${space.xxs}px ${space.sm}px`,
-                    textTransform: 'uppercase',
                   }}>{(selected.data as GraphMemory).layer}</span>
                 )}
               </span>
@@ -822,11 +822,10 @@ export function BrainView() {
                   <span tabIndex={0}>
                     <span
                       style={{
-                        fontFamily: font.mono, fontSize: 10, padding: `${space.xxs}px ${space.xs}px`, borderRadius: concentric(radius.sm, 3),
+                        fontFamily: font.mono, fontSize: textSize.micro, padding: `${space.xxs}px ${space.xs}px`, borderRadius: concentric(radius.sm, 3),
                         color: colors.warning, border: `1px solid ${colors.warning}`,
-                        textTransform: 'uppercase', letterSpacing: '0.08em',
                       }}
-                    >preview — saved memory not verified</span>
+                    >Preview — saved memory not verified</span>
                   </span>
                 </Tooltip>
               )}
@@ -903,7 +902,7 @@ export function BrainView() {
                   <div style={{ marginBottom: space.xxl, overflowY: 'auto', maxHeight: 200 }}>
                     {fields.map(f => (
                       <div key={f.field_name} style={{ display: 'flex', alignItems: 'baseline', gap: space.md, padding: '5px 0', borderBottom: `1px solid ${colors.border}` }}>
-                        <span style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '0.06em', minWidth: 84 }}>
+                        <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, minWidth: 84 }}>
                           {f.field_name.replace(/_/g, ' ')}
                         </span>
                         <span style={{ fontFamily: font.body, fontSize: textSize.caption, color: colors.text, flex: 1, overflowWrap: 'anywhere' }}>
@@ -912,10 +911,10 @@ export function BrainView() {
                           ) : f.value}
                         </span>
                         <span style={{
-                          fontFamily: font.mono, fontSize: 10, padding: `${space.xxs}px ${space.xs}px`, borderRadius: concentric(radius.sm, 3),
+                          fontFamily: font.mono, fontSize: textSize.micro, padding: `${space.xxs}px ${space.xs}px`, borderRadius: concentric(radius.sm, 3),
                           color: f.source === 'manual' ? colors.accentText : colors.textMuted,
                           border: `1px solid ${f.source === 'manual' ? colors.cyan : colors.border}`,
-                          textTransform: 'uppercase', letterSpacing: '0.08em', flexShrink: 0,
+                          flexShrink: 0,
                         }}>{f.source}</span>
                       </div>
                     ))}
@@ -928,11 +927,11 @@ export function BrainView() {
                     the stat below still searches the whole Brain. */}
                 {linkedMemories.length > 0 && (
                   <div data-testid="brain-entity-memories" style={{ marginBottom: space.xxl, overflowY: 'auto', maxHeight: 240, display: 'flex', flexDirection: 'column', gap: space.xxs }}>
-                    <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: space.xs }}>
+                    <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs }}>
                       Memories
                     </div>
                     {linkedMemories.slice(0, 12).map(m => (
-                      <Button size="medium"
+                      <Button size="regular"
                         key={m.id}
                         colors={colors}
                         variant="bare"
@@ -957,7 +956,7 @@ export function BrainView() {
 
                 {selected.kind === 'project' && projectMatch && (
                   <Tooltip content={`Open ${projectMatch.name} in Projects`}>
-                    <Button size="medium"
+                    <Button size="regular"
                       colors={colors}
                       variant="ghostOn"
                       type="button"
@@ -981,15 +980,15 @@ export function BrainView() {
 
                 <div style={{ display: 'flex', gap: 18, marginTop: 'auto', paddingTop: space.xl, borderTop: `1px solid ${colors.border}` }}>
                   {[
-                    { label: 'CONNECTIONS', value: degree, onClick: undefined as (() => void) | undefined },
+                    { label: 'Connections', value: degree, onClick: undefined as (() => void) | undefined },
                     // Clicking MEMORIES surfaces the memories that mention this
                     // entity — search the entity name, which auto-switches to the
                     // list view (see the search effect above).
                     {
-                      label: 'MEMORIES', value: memLinks,
+                      label: 'Memories', value: memLinks,
                       onClick: memLinks > 0 && ent?.name ? () => setSearch(ent.name) : undefined,
                     },
-                    { label: 'FIELDS', value: fields.length, onClick: undefined },
+                    { label: 'Fields', value: fields.length, onClick: undefined },
                   ].map(stat => {
                     const interactive = !!stat.onClick;
                     return (
@@ -1016,7 +1015,7 @@ export function BrainView() {
                             onBlur={e => { (e.currentTarget as HTMLButtonElement).style.outline = 'none'; }}
                           >
                             <div style={{ fontFamily: font.display, fontSize: 18, fontWeight: 700, color: interactive ? colors.accentText : colors.text }}>{stat.value}</div>
-                            <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, letterSpacing: '0.08em' }}>{stat.label}</div>
+                            <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim }}>{stat.label}</div>
                           </button>
                         </span>
                       </Tooltip>
@@ -1084,7 +1083,7 @@ export function BrainView() {
                                 key={id}
                                 kind="static"
                                 title="This memory references an entity that is not in the graph — nothing to open"
-                                style={{ fontFamily: font.mono, fontSize: 10, letterSpacing: 0, padding: `${space.xs}px ${space.lg}px` }}
+                                style={{ fontFamily: font.mono, fontSize: textSize.micro, letterSpacing: 0, padding: `${space.xs}px ${space.lg}px` }}
                               >
                                 {id}
                               </Chip>
@@ -1092,7 +1091,7 @@ export function BrainView() {
                           }
                           return (
                             <Tooltip key={id} content={`View ${ent.name}`}>
-                              <Button size="medium"
+                              <Button size="regular"
                                 colors={colors}
                                 variant="ghostOn"
                                 type="button"
@@ -1197,15 +1196,15 @@ export function BrainView() {
         ...glassMat,
         border: `1px solid ${colors.borderHi}`, borderRadius: shellRadius,
       }}>
-        <span style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim }}>today</span>
+        <span style={{ fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMuted }}>today</span>
         <input type="range" min={0} max={1} step={0.01} value={timeValue}
           onChange={e => setTimeValue(parseFloat(e.target.value))}
           style={{ flex: 1, accentColor: colors.cyan }}
         />
-        <span style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim }}>all time</span>
+        <span style={{ fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMuted }}>all time</span>
         <Tooltip content="Imported memories are dated by import time, not original event time">
           <span tabIndex={0}>
-            <span style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, opacity: 0.6 }}>
+            <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, opacity: 0.6 }}>
               *
             </span>
           </span>
@@ -1230,7 +1229,7 @@ function Stat({ label, value, tone, title }: {
           {/* The labels are single lowercase words ("recency", "strength"):
               capitalised, not shouted (R1-D1, R2-L) — the DOM text is
               unchanged. */}
-          <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, marginBottom: space.xxs, textTransform: 'capitalize' }}>{label}</div>
+          <div style={{ fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMuted, marginBottom: space.xxs, textTransform: 'capitalize' }}>{label}</div>
           <div style={{
             fontFamily: font.body, fontSize: textSize.small, fontWeight: 600,
             color: tone === 'stale' ? colors.stale : colors.text,

@@ -17,7 +17,7 @@ export function PlaceDirectory({ onOpenPlace, places = W2_PLACE_IDS }: { onOpenP
       <ul style={styles.list}>
         {PLACE_SCHEMAS.filter((p) => places.includes(p.id)).map((p) => (
           <li key={p.id} style={styles.row} data-place-entry={p.id}>
-            <Button colors={colors} flashSuccess={false} aria-describedby={`world-place-desc-${p.id}`} onClick={() => onOpenPlace(p.id)}>{p.accessible.listLabel}</Button>
+            <Button size="legacy" colors={colors} flashSuccess={false} aria-describedby={`world-place-desc-${p.id}`} onClick={() => onOpenPlace(p.id)}>{p.accessible.listLabel}</Button>
             <span id={`world-place-desc-${p.id}`} style={styles.note}>{p.accessible.description}</span>
           </li>
         ))}

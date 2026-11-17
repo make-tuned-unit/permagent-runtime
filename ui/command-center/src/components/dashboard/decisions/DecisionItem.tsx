@@ -115,7 +115,7 @@ export function DecisionActionBar({
       } as CSSProperties)
       : ({ '--pa-btn-pad': role === 'primary' ? `${space.sm}px ${space.xl}px` : BAR_PAD } as CSSProperties);
     return (
-      <Button
+      <Button size="legacy"
         key={a.id}
         colors={colors}
         variant={role === 'primary' ? 'primary' : 'ghost'}
@@ -167,7 +167,7 @@ export function DecisionActionBar({
               className="pa-field__input"
               style={{ boxSizing: 'border-box', fontFamily: font.body, ...type.body, padding: `${space.xs}px 0` }}
             />
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               type="button"
@@ -182,7 +182,7 @@ export function DecisionActionBar({
       )}
       <div role="toolbar" aria-label="Answer this decision" style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap', minWidth: 0 }}>
         <Tooltip content="Keyboard shortcuts" shortcut="?">
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             type="button"
@@ -196,7 +196,7 @@ export function DecisionActionBar({
         </Tooltip>
         {dangers.map(verdictButton)}
         <span style={{ flex: 1 }} />
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"

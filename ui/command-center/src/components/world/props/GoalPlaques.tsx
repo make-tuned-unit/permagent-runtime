@@ -12,7 +12,7 @@ import { Html } from '@react-three/drei';
 import { useActiveGoals, type ActiveGoalLite } from '../agents/goalActivity';
 import { ENV } from '../shared/palette';
 import { useCommandCenter, navigateToTool } from '../../../lib/store';
-import { radius, space, font, transition } from '../../../styles/tokens';
+import { radius, space, font, transition, textSize } from '../../../styles/tokens';
 
 import { Tooltip } from '../../common/Tooltip';
 import { pressable } from '../../common/pressable';
@@ -104,7 +104,7 @@ function PlaqueCard({
             boxShadow: `0 0 ${hover ? 16 : 10}px ${accent}${hover ? '55' : '33'}`,
             color: '#E8E4DD',
             fontFamily: font.mono,
-            fontSize: 10,
+            fontSize: textSize.micro,
             maxWidth: 150,
             whiteSpace: 'nowrap',
             overflow: 'hidden',

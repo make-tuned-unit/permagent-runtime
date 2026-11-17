@@ -25,14 +25,31 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); container.remove(); });
 const btn = () => container.querySelector('button') as HTMLButtonElement;
 
-it('keeps the legacy box when no size is given', () => {
+// C3: regular (24px, 13px label) is the default; the pre-C3 unsized box is
+// only reachable as the explicit size="legacy" migration marker.
+it('is regular when no size is given', () => {
   act(() => { root.render(<Button colors={colors}>Go</Button>); });
-  expect(btn().style.height).toBe('');
-  expect(btn().style.getPropertyValue('--pa-btn-pad')).toBe('6px 10px');
-  expect(btn().dataset.size).toBeUndefined();
+  expect(btn().style.height).toBe(`${control.regular.height}px`);
+  expect(btn().style.fontSize).toBe('13px');
+  expect(btn().dataset.size).toBe('regular');
 });
 
-it.each(['small', 'medium', 'large', 'xl'] as const)('takes its %s geometry from the control tokens', size => {
+it('keeps the legacy box for size="legacy"', () => {
+  act(() => { root.render(<Button colors={colors} size="legacy">Go</Button>); });
+  expect(btn().style.height).toBe('');
+  expect(btn().style.fontSize).toBe('');
+  expect(btn().style.getPropertyValue('--pa-btn-pad')).toBe('6px 10px');
+  expect(btn().dataset.size).toBe('legacy');
+});
+
+it('has no label size for mini (glyph-only)', () => {
+  act(() => { root.render(<Button colors={colors} size="mini" aria-label="x" />); });
+  expect(btn().style.height).toBe('16px');
+  expect(btn().style.fontSize).toBe('');
+  expect(control.mini.fontSize).toBeNull();
+});
+
+it.each(['small', 'regular', 'large', 'extraLarge'] as const)('takes its %s geometry from the control tokens', size => {
   act(() => { root.render(<Button colors={colors} size={size}>Go</Button>); });
   const c = control[size];
   expect(btn().style.height).toBe(`${c.height}px`);
@@ -42,15 +59,16 @@ it.each(['small', 'medium', 'large', 'xl'] as const)('takes its %s geometry from
   expect(btn().dataset.size).toBe(size);
 });
 
-it('makes large and xl capsules and keeps small/medium rounded rectangles (spec §2.3)', () => {
+it('makes large and extraLarge capsules and keeps mini/small/regular rounded rectangles (spec §2.3)', () => {
+  expect(control.mini.radius).toBe(shape.controlSmall);
   expect(control.small.radius).toBe(shape.controlSmall);
-  expect(control.medium.radius).toBe(shape.control);
+  expect(control.regular.radius).toBe(shape.control);
   expect(control.large.radius).toBe(shape.capsule);
-  expect(control.xl.radius).toBe(shape.capsule);
+  expect(control.extraLarge.radius).toBe(shape.capsule);
 });
 
 it('lets a caller style still win over the size', () => {
-  act(() => { root.render(<Button colors={colors} size="medium" style={{ height: 30 }}>Go</Button>); });
+  act(() => { root.render(<Button colors={colors} size="regular" style={{ height: 30 }}>Go</Button>); });
   expect(btn().style.height).toBe('30px');
 });
 
@@ -67,9 +85,11 @@ it('requires a label and puts it on the button as its accessible name', () => {
   expect(btn().getAttribute('aria-pressed')).toBeNull();
 });
 
-it.each(['small', 'medium', 'large', 'toolbar'] as const)('draws a %s box from the tokens', size => {
+it.each(['mini', 'small', 'regular', 'large', 'toolbar'] as const)('draws a %s box from the tokens', size => {
   act(() => { root.render(<IconButton colors={colors} label="x" size={size}><FiX /></IconButton>); });
   const box = ICON_BUTTON[size];
+  // It IS that control size, so the <24px hit-area rule (data-size) applies.
+  expect(btn().dataset.size).toBe(box.control);
   expect(btn().style.width).toBe(`${box.width}px`);
   expect(btn().style.height).toBe(`${box.height}px`);
   expect(btn().style.getPropertyValue('--pa-btn-radius')).toBe(`${box.radius}px`);

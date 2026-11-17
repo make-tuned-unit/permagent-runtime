@@ -31,7 +31,7 @@ export const BUCKET_LABEL: Record<DueBucket, string> = {
   overdue: 'Overdue',
   today: 'Today',
   tomorrow: 'Tomorrow',
-  week: 'This week',
+  week: 'This Week',
   later: 'Later',
 };
 

@@ -42,7 +42,7 @@ describe('DailyPageviewsChart', () => {
     await act(async () => root.render(<DailyPageviewsChart days={days} colors={colors} />));
     expect(container.querySelectorAll('[data-testid="daily-pageviews-bar"]')).toHaveLength(3);
     expect(container.querySelector('[data-testid="daily-pageviews-trendline"]')).toBeTruthy();
-    expect(container.textContent).toContain('Pageviews by day');
+    expect(container.textContent).toContain('Pageviews by Day');
     expect(container.textContent).toContain('Trendline');
     expect(container.querySelector('svg')?.getAttribute('role')).toBe('img');
   });

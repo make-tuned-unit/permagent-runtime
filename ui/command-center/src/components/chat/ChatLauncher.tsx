@@ -449,7 +449,7 @@ export function ChatLauncher() {
     <>
     <style data-testid="chat-launcher-clearance">{clearanceRule}</style>
     <Tooltip content={`Chat with ${agentName}`} disabled={!compact} placement="left">
-    <Button
+    <Button size="legacy"
       colors={colors}
       flashSuccess={false}
       data-chat-launcher=""

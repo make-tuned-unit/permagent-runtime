@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { api } from '../../lib/api';
 import { relativeTimeAgo } from '../../lib/time-decay';
-import { font, space } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { pressable } from '../common/pressable';
 
@@ -107,10 +107,10 @@ const dotStyle = (bg: string): React.CSSProperties => ({
   flexShrink: 0,
 });
 
-const textStyle = (colors: { textDim: string }): React.CSSProperties => ({
-  fontSize: 10,
+const textStyle = (colors: { textMuted: string }): React.CSSProperties => ({
+  fontSize: textSize.caption1,
   fontFamily: font.body,
-  color: colors.textDim,
+  color: colors.textMuted,
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',

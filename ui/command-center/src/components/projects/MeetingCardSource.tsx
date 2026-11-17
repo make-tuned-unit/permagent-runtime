@@ -103,7 +103,7 @@ export function MeetingCardSource({ projectId, metadata, onNavigate }: {
     <section aria-label="Meeting source" style={{ border: `1px solid ${colors.border}`, borderRadius: radius.md, padding: space.lg, display: 'flex', flexDirection: 'column', gap: space.md }}>
       <div style={{ fontFamily: font.body, fontSize: textSize.caption, fontWeight: 600, color: colors.text }}>Source meeting</div>
       <div style={{ fontSize: textSize.micro, color: colors.textMuted }}>Created from meeting triage on this project. Reviewing the source does not run this task.</div>
-      {!expanded ? <Button colors={colors} size="medium" flashSuccess={false} onClick={() => setExpanded(true)}>View meeting source</Button> : <>
+      {!expanded ? <Button colors={colors} size="regular" flashSuccess={false} onClick={() => setExpanded(true)}>View meeting source</Button> : <>
         {!result ? <div role="status">Checking meeting source…</div> : <>
           {result.note && <div style={{ fontSize: textSize.caption, color: colors.text }}>{result.note.title || 'Meeting note'}</div>}
           {result.noteProblem && <div role="status" style={{ color: colors.textMuted }}>{result.noteProblem}</div>}
@@ -111,12 +111,12 @@ export function MeetingCardSource({ projectId, metadata, onNavigate }: {
           {result.triageProblem && <div role="status" style={{ color: colors.textMuted }}>{result.triageProblem}</div>}
           {result.receipt && !result.receipt.sessionId && <div style={{ color: colors.textMuted }}>No triage session is available yet.</div>}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.md }}>
-            {result.note && <Button colors={colors} size="medium" flashSuccess={false} onClick={() => {
+            {result.note && <Button colors={colors} size="regular" flashSuccess={false} onClick={() => {
               useCommandCenter.getState().focusProjectNote(projectId, result.note!.id);
               onNavigate();
             }}>Open source note</Button>}
-            {result.receipt?.sessionId && <Button colors={colors} size="medium" flashSuccess={false} disabled={opening} onClick={openSession}>{opening ? 'Opening…' : 'Open triage session'}</Button>}
-            <Button colors={colors} size="medium" flashSuccess={false} disabled={opening} onClick={() => setRevision(n => n + 1)}>Refresh source</Button>
+            {result.receipt?.sessionId && <Button colors={colors} size="regular" flashSuccess={false} disabled={opening} onClick={openSession}>{opening ? 'Opening…' : 'Open triage session'}</Button>}
+            <Button colors={colors} size="regular" flashSuccess={false} disabled={opening} onClick={() => setRevision(n => n + 1)}>Refresh source</Button>
           </div>
         </>}
         {openError && <div role="alert" style={{ color: colors.danger }}>{openError}</div>}

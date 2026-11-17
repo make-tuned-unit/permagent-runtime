@@ -88,7 +88,7 @@ export function FieldNoteEditor({ placeId, evidenceRefs, drafts, noteWriter, pro
           <option value="">Choose a project…</option>
           {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
-        <Button colors={colors} variant="ghostOn" flashSuccess={false} minPendingMs={0} pending={saving} data-action="save_field_note" disabled={!!disabledReason} onClick={() => { void save(); }}>Save field note to project</Button>
+        <Button size="legacy" colors={colors} variant="ghostOn" flashSuccess={false} minPendingMs={0} pending={saving} data-action="save_field_note" disabled={!!disabledReason} onClick={() => { void save(); }}>Save field note to project</Button>
       </div>
       {disabledReason && body.trim() && <span style={styles.note}>{disabledReason}</span>}
       {projects.length === 0 && <span style={styles.note}>No projects to save to yet. The note stays on this device.</span>}
@@ -101,7 +101,7 @@ export function FieldNoteEditor({ placeId, evidenceRefs, drafts, noteWriter, pro
               <span style={styles.optionMeta}>
                 {n.saved ? `Saved to ${projects.find((p) => p.id === n.saved!.projectId)?.name ?? n.saved.projectId} ${ageLabel(n.saved.savedAt, now)}` : `On this device only · ${ageLabel(n.createdAt, now)}`}
               </span>
-              {n.saved && <span><Button colors={colors} variant="bare" flashSuccess={false} onClick={() => onOpenLink({ to: 'project_note', projectId: n.saved!.projectId, noteId: n.saved!.noteId })}>Open note</Button></span>}
+              {n.saved && <span><Button size="legacy" colors={colors} variant="bare" flashSuccess={false} onClick={() => onOpenLink({ to: 'project_note', projectId: n.saved!.projectId, noteId: n.saved!.noteId })}>Open note</Button></span>}
             </li>
           ))}
         </ul>

@@ -267,7 +267,7 @@ export function ActionCard({
   const canDismiss = lane === 'actions' && !!actionId;
 
   // The buttons take the custom properties so `.pa-btn`'s hover, press and
-  // disabled rules apply; their box is size="medium" (C6). The coding-agent
+  // disabled rules apply; their box is size="regular" (C6). The coding-agent
   // picker is the Field primitive's Select.
   const smallBtn = growSmall(colors);
 
@@ -318,7 +318,7 @@ export function ActionCard({
         )}
       </div>
 
-      <Button colors={colors} variant="ghost" size="medium" aria-expanded={expanded} aria-controls={detailId}
+      <Button colors={colors} variant="ghost" size="regular" aria-expanded={expanded} aria-controls={detailId}
         onClick={() => setExpanded(value => !value)}>{expanded ? 'Hide details' : readOnly ? 'View record' : 'Review action'}</Button>
       <div id={detailId} hidden={!expanded}>
       {/* What this CATEGORY has measurably done elsewhere — derived from
@@ -399,7 +399,7 @@ export function ActionCard({
               colors={colors}
               onClick={() => void copyArtifact()}
               flashSuccess={false}
-              size="medium"
+              size="regular"
               style={smallBtn}
             >{copied ? 'Copied ✓' : 'Copy'}</Button>
             {/* C6: the Field primitive's Select — the token chevron replaces
@@ -408,7 +408,7 @@ export function ActionCard({
                 R3: the medium box (24, as Copy and Send beside it — it was
                 the 22px small field), its 11px label kept. */}
             <Select
-              size="medium"
+              size="regular"
               aria-label="Coding agent"
               value={agentId}
               onChange={(e) => setAgentId(e.target.value)}
@@ -428,7 +428,7 @@ export function ActionCard({
                 colors={colors}
                 onClick={sendToAgent}
                 disabled={sending || !project.rootPath}
-                size="medium"
+                size="regular"
                 style={smallBtn}
               >{sending ? 'Sending…' : 'Send'}</Button>
             </Tooltip>
@@ -482,7 +482,7 @@ export function ActionCard({
             onClick={() => move('archived')}
             disabled={!!moving}
             pending={moving === 'archived'}
-            size="medium"
+            size="regular"
             style={smallBtn}
           >{moving === 'archived' ? 'Filing…' : 'Archive'}</Button>
           {canReopen && (
@@ -491,7 +491,7 @@ export function ActionCard({
               onClick={reopen}
               disabled={!!moving}
               pending={moving === 'reopened'}
-              size="medium"
+              size="regular"
               style={smallBtn}
             >{moving === 'reopened' ? 'Reopening…' : 'Reopen'}</Button>
           )}
@@ -507,7 +507,7 @@ export function ActionCard({
             onClick={() => move('dismissed')}
             disabled={!!moving}
             pending={moving === 'dismissed'}
-            size="medium"
+            size="regular"
             style={smallBtn}
           >{moving === 'dismissed' ? 'Dismissing…' : 'Not interested'}</Button>
           {/* The distinction matters and is the whole reason dismissal is not

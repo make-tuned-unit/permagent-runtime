@@ -38,9 +38,9 @@
 
 .project-collection-group-heading h2 {
   margin: 0;
-  font-size: var(--pa-text-body, 14px);
+  font-size: var(--pa-text-body, 13px);
   font-weight: 650;
-  letter-spacing: 0.01em;
+
 }
 
 .project-collection-group-heading p {
@@ -135,7 +135,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--project-card-text);
-  font-size: var(--pa-text-body, 14px);
+  font-size: var(--pa-text-body, 13px);
   font-weight: 650;
   line-height: 1.45;
   overflow-wrap: anywhere;

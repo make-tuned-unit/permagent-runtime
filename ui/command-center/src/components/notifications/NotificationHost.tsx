@@ -22,6 +22,7 @@ import { ToastCard } from './Toast';
 import { useDecisions } from '../dashboard/decisions/useDecisions';
 import { summarizeDecisions } from '../dashboard/decisions/summary';
 import { trayDecisionState, trayIsQuiet, type TrayDecisionState } from './trayAttention';
+import { listenOutsideClick } from '../../lib/outsideClick';
 
 const TOAST_MS = 6000;
 /** Never more than this many stacked at once — a wall of toasts is its own
@@ -104,19 +105,15 @@ export function NotificationHost() {
     return true;
   };
 
-  // Click-away dismissal: any press outside the tray (and outside the bell
+  // Click-away dismissal: a click outside the tray (and outside the bell
   // row, whose own toggle handles those clicks) closes without acknowledging
-  // unseen items. Capture phase so it wins even when
-  // the clicked surface stops propagation.
+  // unseen items. On the click, not the press (C6, WCAG 2.5.2).
   useEffect(() => {
     if (!open) return;
-    const onPress = (e: MouseEvent) => {
-      const el = e.target as Element | null;
-      if (el?.closest('[data-notifications-ui]')) return;
-      setTrayOpen(false);
-    };
-    document.addEventListener('mousedown', onPress, true);
-    return () => document.removeEventListener('mousedown', onPress, true);
+    return listenOutsideClick(
+      t => Boolean((t instanceof Element ? t : t.parentElement)?.closest('[data-notifications-ui]')),
+      () => setTrayOpen(false),
+    );
   }, [open]);
 
   // The tray hangs off the sidebar rail's real right edge. It used to be a
@@ -163,7 +160,7 @@ export function NotificationHost() {
             padding: `${space.xs}px ${space.lg}px ${space.md}px`,
           }}>Notifications</div>
           {items.some(n => !n.read) && (
-            <Button colors={colors} variant="ghost" size="medium" onClick={markAllRead}>Mark all read</Button>
+            <Button colors={colors} variant="ghost" size="regular" onClick={markAllRead}>Mark all read</Button>
           )}
           {/* The Decision Inbox's own count. The rows below are only the live
               pings since launch, so they alone can't say "nothing needs you"
@@ -189,7 +186,7 @@ export function NotificationHost() {
               {n.body && (
                 <div style={{ fontSize: textSize.micro, color: colors.textMutedOnGlass, marginTop: space.xxs, lineHeight: 1.4 }}>{n.body}</div>
               )}
-              <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textMutedOnGlass, marginTop: space.xxs }}>
+              <div style={{ fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMutedOnGlass, marginTop: space.xxs }}>
                 {new Date(n.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
               </div>
             </ListRow>
@@ -266,7 +263,7 @@ function TrayDecisions({ itemCount }: { itemCount: number }) {
           {state.detail}
         </div>
       )}
-      <Button
+      <Button size="legacy"
         colors={colors}
         variant="bare"
         onClick={open}

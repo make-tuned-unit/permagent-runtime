@@ -271,7 +271,7 @@ export function ConfigureProviderModal({
       footerStyle={{ justifyContent: 'space-between' }}
       footer={<>
           <div className="flex items-center gap-3">
-          <Button size="medium"
+          <Button size="regular"
             colors={colors}
             variant="ghostOn"
             onClick={handleTest}
@@ -288,7 +288,7 @@ export function ConfigureProviderModal({
               remove, and offering the button would imply the reference lives
               in the keychain. */}
           {provider.isConfigured && secretKey && !usesManager && (
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               className="hover:underline"
@@ -304,7 +304,7 @@ export function ConfigureProviderModal({
           )}
         </div>
         <div className="flex gap-2">
-          <Button size="medium"
+          <Button size="regular"
             colors={colors}
             onClick={onClose}
             style={{
@@ -317,7 +317,7 @@ export function ConfigureProviderModal({
           >
             Cancel
           </Button>
-          <Button size="medium"
+          <Button size="regular"
             colors={colors}
             variant="primary"
             onClick={handleSave}
@@ -392,7 +392,7 @@ export function ConfigureProviderModal({
                       type="button"
                       onClick={handleTestSource}
                       disabled={testingSource}
-                      size="medium"
+                      size="regular"
                       style={{
                         '--pa-btn-border': alpha(colors.cyan, 0.302),
                         '--pa-btn-border-hover': alpha(colors.cyan, 0.302),
@@ -483,7 +483,7 @@ export function ConfigureProviderModal({
             {!modelsLoading && modelsError && (
               <div className="text-pa-micro mt-1.5 flex items-center gap-1.5" style={{ fontFamily: font.body, color: colors.textMuted }}>
                 <span>Couldn't refresh the model list{models.length > 0 ? ' — showing known models' : ''}.</span>
-                <Button
+                <Button size="legacy"
                   colors={colors}
                   variant="bare"
                   type="button"

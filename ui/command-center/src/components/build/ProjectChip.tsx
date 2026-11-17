@@ -9,6 +9,7 @@ import { launchTooltip, SUBSCRIPTION_FIRST_HINT } from '../grow/codingAgents';
 import { harnessLaunchDetail, harnessLaunchLine, useHarnessLaunchRoute } from './harnessRoute';
 
 import { Tooltip } from '../common/Tooltip';
+import { listenOutsideClick } from '../../lib/outsideClick';
 const PERSONAL_ID = '00000000-0000-0000-0000-000000000001';
 
 interface Props {
@@ -42,11 +43,8 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
   // Close dropdown on outside click
   useEffect(() => {
     if (!open) return;
-    const handler = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
+    // On the click, not the press (C6, WCAG 2.5.2).
+    return listenOutsideClick(t => !ref.current || ref.current.contains(t), () => setOpen(false));
   }, [open]);
 
   const sorted = [...projects].sort((a, b) => {
@@ -81,7 +79,7 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
     <div ref={ref} style={{ position: 'relative' }}>
       {/* Chip button */}
       <Tooltip content={error ? "Couldn't load your projects" : undefined}>
-        <Button
+        <Button size="legacy"
           colors={colors}
           data-testid="project-chip"
           onClick={() => setOpen(!open)}
@@ -132,7 +130,7 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
               <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.body, lineHeight: 1.45 }}>
                 The projects service didn't respond. Check that the daemon is running.
               </div>
-              <Button colors={colors} type="button" onClick={() => retry()}>Retry</Button>
+              <Button size="legacy" colors={colors} type="button" onClick={() => retry()}>Retry</Button>
             </div>
           )}
 
@@ -141,7 +139,7 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
               <div style={{ fontSize: textSize.caption, color: colors.textMuted, fontFamily: font.body, lineHeight: 1.45 }}>
                 No active projects yet — add one in Projects.
               </div>
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 type="button"
                 onClick={() => { setOpen(false); navigateToTool('projects'); }}
@@ -277,7 +275,7 @@ function ProjectAgents({ project, onLaunch, onVisit }: {
             data-testid="subscription-first-hint"
             style={{
               width: '100%',
-              fontSize: 10,
+              fontSize: textSize.micro,
               fontFamily: font.body,
               color: colors.textDim,
               lineHeight: 1.35,
@@ -328,7 +326,7 @@ function ProjectAgents({ project, onLaunch, onVisit }: {
               data-testid="permagent-launch-route"
               style={{
                 width: '100%',
-                fontSize: 10,
+                fontSize: textSize.micro,
                 fontFamily: font.mono,
                 color: harnessRoute.differsFromChosen ? (colors.warning ?? colors.textMuted) : colors.textDim,
                 lineHeight: 1.35,
@@ -359,7 +357,7 @@ label, disabled, tooltip, onClick }: {
         // R3: the state is stated as well as drawn — aria-disabled, not the
         // DOM attribute, so it keeps its tab stop and its tooltip.
         aria-disabled={disabled || undefined}
-        size="medium"
+        size="regular"
         style={{
           '--pa-btn-bg': disabled ? colors.border : colors.cyanSoft,
           '--pa-btn-fg': disabled ? colors.textDim : colors.accentText,

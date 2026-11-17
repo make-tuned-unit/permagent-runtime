@@ -47,7 +47,7 @@ export function JobHealthStrip({ summary, onOpen, canOpen }: {
             const color = p.kind === 'failing' || p.kind === 'wedged' ? colors.danger : colors.warning;
             const body = (
               <>
-                <span style={{ fontFamily: font.mono, fontSize: 10, color }}>{KIND_WORD[p.kind]}</span>
+                <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color }}>{KIND_WORD[p.kind]}</span>
                 <span style={{ fontSize: textSize.micro, color: colors.text, fontWeight: 600 }}>{p.label}</span>
                 <span style={{ fontSize: textSize.micro, color: colors.textMuted }}>{p.reason}</span>
               </>

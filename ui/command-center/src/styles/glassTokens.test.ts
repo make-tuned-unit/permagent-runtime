@@ -301,9 +301,13 @@ describe('motion tokens', () => {
     expect(smooth).toBe(400);
     expect(snappy).toBe(462);
     expect(bouncy).toBe(785);
-    // Hover 120ms, press 60ms, exits faster than entrances (spec §4.2).
+    // Hover 120ms; press feedback ~100ms (C6, T9: NN/g); menus, popovers
+    // and sheets enter in 200-300ms and leave faster.
     expect(duration.fast).toBe(120);
-    expect(duration.press).toBe(60);
+    expect(duration.press).toBe(100);
+    expect(duration.enter).toBeGreaterThanOrEqual(200);
+    expect(duration.enter).toBeLessThanOrEqual(300);
+    expect(duration.exit).toBeLessThan(duration.enter);
     expect(duration.exit).toBeLessThan(duration.snappy);
   });
 
@@ -326,7 +330,10 @@ describe('motion tokens', () => {
   it('pairs each interaction with its curve and duration', () => {
     expect(transition('hover', 'background-color', 'color'))
       .toBe(`background-color 120ms ${ease.out}, color 120ms ${ease.out}`);
+    // M3: the release is the owner's snappy spring at its settle time; C6:
+    // entrances arrive in 250ms.
     expect(transition('release', 'transform')).toBe(`transform 462ms ${ease.snappy}`);
+    expect(transition('enter', 'opacity')).toBe(`opacity 250ms ${ease.out}`);
     expect(transition('selection', 'transform')).toBe(`transform 400ms ${ease.smooth}`);
     expect(transition('exit', 'opacity')).toBe(`opacity 150ms ${ease.in}`);
   });

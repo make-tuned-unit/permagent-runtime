@@ -4,6 +4,7 @@ import { radius, space, textSize } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { useForumActivity } from './ForumActivity';
 import type { ForumLightingPreference } from './useForumLighting';
+import { listenOutsideClick } from '../../../lib/outsideClick';
 
 /** A one-click HUD control, independent of the Agent desk and its scroll. */
 export function WorldAppearance({ lighting, onLighting, status, failed, pending, onRetry, compact, onLayout }: {
@@ -22,13 +23,12 @@ export function WorldAppearance({ lighting, onLighting, status, failed, pending,
   useEffect(() => {
     if (!open) return;
     select.current?.focus({ preventScroll: true });
-    const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false); };
-    document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
+    // On the click, not the press (C6, WCAG 2.5.2).
+    return listenOutsideClick(t => Boolean(root.current?.contains(t)), () => setOpen(false));
   }, [open]);
   const close = () => { setOpen(false); trigger.current?.focus({ preventScroll: true }); };
   return <div ref={root} className="forum-appearance-control">
-    <Button ref={trigger} colors={colors} variant={open ? 'ghostOn' : 'bare'} flashSuccess={false}
+    <Button size="legacy" ref={trigger} colors={colors} variant={open ? 'ghostOn' : 'bare'} flashSuccess={false}
       aria-expanded={open} aria-controls={id} onClick={() => setOpen(value => !value)}>World appearance</Button>
     <p role="status" aria-live="polite" data-testid="forum-lighting-status" className={!pending && !failed ? 'sr-only' : undefined}
       style={{ margin: 0, fontSize: textSize.micro, maxWidth: 220 }}>{status}</p>
@@ -41,10 +41,10 @@ export function WorldAppearance({ lighting, onLighting, status, failed, pending,
           <option value="system">System appearance</option><option value="day">Warm daylight</option><option value="night">Lantern night</option>
         </select>
       </label>
-      {failed && <Button colors={colors} flashSuccess={false} onClick={onRetry}>Retry lighting</Button>}
+      {failed && <Button size="legacy" colors={colors} flashSuccess={false} onClick={onRetry}>Retry lighting</Button>}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, marginTop: space.xl }}>
-        <Button colors={colors} flashSuccess={false} onClick={onLayout}>{compact ? 'Previous campus' : 'Compact garden'}</Button>
-        <Button colors={colors} flashSuccess={false} onClick={close}>Done</Button>
+        <Button size="legacy" colors={colors} flashSuccess={false} onClick={onLayout}>{compact ? 'Previous campus' : 'Compact garden'}</Button>
+        <Button size="legacy" colors={colors} flashSuccess={false} onClick={close}>Done</Button>
       </div>
     </div>
   </div>;

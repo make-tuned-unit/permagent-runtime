@@ -77,7 +77,7 @@ export function ProjectWorkspace({ project, projects, onSwitchProject, onBack, o
         padding: `${space.lg}px ${space.huge}px`, borderBottom: `1px solid ${colors.border}`, flexShrink: 0,
         display: 'flex', alignItems: 'center', gap: space.xl,
       }}>
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           variant="bare"
           onClick={onBack}
@@ -128,7 +128,7 @@ function ProjectSwitcher({ project, projects, onSwitch }: {
 
   return (
     <div style={{ position: 'relative' }}>
-      <Button
+      <Button size="legacy"
         ref={triggerRef}
         colors={colors}
         variant="bare"
@@ -148,7 +148,7 @@ function ProjectSwitcher({ project, projects, onSwitch }: {
         <FiChevronDown size={11} color={colors.textMuted}
           style={{ marginLeft: space.md, verticalAlign: 'middle', transform: open ? 'rotate(180deg)' : 'none', transition: transition('hover', 'transform') }} />
       </Button>
-      <div style={{ fontSize: 10, color: colors.textMuted, marginTop: -2 }}>{project.slug}</div>
+      <div style={{ fontSize: textSize.caption1, color: colors.textMuted, marginTop: -2 }}>{project.slug}</div>
 
       {/* C4: a Menu — portalled panel glass at z.popover, shape.menu, the
           snappy morph in and 150ms exit, ↑/↓/Home/End, Escape / outside

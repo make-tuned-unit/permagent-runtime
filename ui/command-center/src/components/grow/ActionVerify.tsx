@@ -105,7 +105,7 @@ export function ActionVerify({
   // Set through `--pa-btn-*`: an inline `background`/`color` would outrank
   // `.pa-btn:hover`, and the dimming these carried by hand is now what
   // `.pa-btn:disabled` and `[data-pending]` say for themselves.
-  // Box: size="medium" at each caller (C6). The pickers are the Field
+  // Box: size="regular" at each caller (C6). The pickers are the Field
   // primitive's Select, small (their 11px label as before), the corner
   // concentric with the card.
   const button = growSmall(colors);
@@ -261,7 +261,7 @@ export function ActionVerify({
               onClick={() => verify(targetBody())}
               disabled={busy}
               pending={busy}
-              size="medium"
+              size="regular"
               style={{ ...button, alignSelf: 'flex-start' }}
             >{busy ? 'Re-checking…' : 'Re-check'}</Button>
           )}
@@ -319,7 +319,7 @@ export function ActionVerify({
                   onClick={() => verify(targetBody())}
                   disabled={busy}
                   pending={busy}
-                  size="medium"
+                  size="regular"
                   style={button}
                 >{busy ? 'Checking…' : 'I did this — start measuring'}</Button>
               </div>
@@ -333,7 +333,7 @@ export function ActionVerify({
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap' }}>
                 <Select
-                  size="medium"
+                  size="regular"
                   aria-label="Target metric"
                   value={metric}
                   onChange={(e) => setMetric(e.target.value)}
@@ -345,7 +345,7 @@ export function ActionVerify({
                   ))}
                 </Select>
                 <Select
-                  size="medium"
+                  size="regular"
                   aria-label="Target direction"
                   value={dir}
                   onChange={(e) => setDir(e.target.value)}
@@ -360,7 +360,7 @@ export function ActionVerify({
                   onClick={() => verify({ targetMetric: metric, targetDir: dir })}
                   disabled={busy || !metric || !dir}
                   pending={busy}
-                  size="medium"
+                  size="regular"
                   style={button}
                 >{busy ? 'Checking…' : 'Verify change'}</Button>
               </div>
@@ -412,7 +412,7 @@ export function ActionVerify({
               onClick={() => verify({ ...targetBody(), selfAttested: true })}
               disabled={busy}
               pending={busy}
-              size="medium"
+              size="regular"
               style={{ ...button, alignSelf: 'flex-start' }}
             >It did land — record my word</Button>
           )}

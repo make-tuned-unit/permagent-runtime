@@ -26,15 +26,15 @@ export function AgentDeskProfile(props: Props) {
       </div>
     </div>
     <div className="agent-desk-primary-actions" role="group" aria-label="Conversation and briefs">
-      <Button colors={colors} variant="primary" flashSuccess={false} onClick={props.onChat}>Chat <span aria-hidden="true">↗</span></Button>
-      {props.sovereign && <Button colors={colors} flashSuccess={false} aria-label={`Sit with ${props.name}`} onClick={props.onSit}>Sit together</Button>}
-      <Button colors={colors} flashSuccess={false} onClick={props.onBrief}>Write a brief</Button>
+      <Button size="legacy" colors={colors} variant="primary" flashSuccess={false} onClick={props.onChat}>Chat <span aria-hidden="true">↗</span></Button>
+      {props.sovereign && <Button size="legacy" colors={colors} flashSuccess={false} aria-label={`Sit with ${props.name}`} onClick={props.onSit}>Sit together</Button>}
+      <Button size="legacy" colors={colors} flashSuccess={false} onClick={props.onBrief}>Write a brief</Button>
     </div>
     <p className="agent-desk-chat-context">Chat continues your shared conversation.{!props.sovereign && ' Briefs include this role as context for your orchestrator.'}</p>
     <div className="agent-desk-question">
-      <span className="eyebrow">START WITH A QUESTION</span>
+      <span className="eyebrow">Start with a Question</span>
       <p className="agent-desk-suggested-question">“{props.question}”</p>
-      <Button colors={colors} variant="bare" flashSuccess={false} onClick={props.onQuestion}>Try a question for this role <span aria-hidden="true">↗</span></Button>
+      <Button size="legacy" colors={colors} variant="bare" flashSuccess={false} onClick={props.onQuestion}>Try a question for this role <span aria-hidden="true">↗</span></Button>
     </div>
     <details className="agent-desk-disclosure">
       <summary>Role & working style</summary>
@@ -46,7 +46,7 @@ export function AgentDeskProfile(props: Props) {
         : props.wire === 'sim'
           ? 'Ambient presence. Idle movement is simulated; it is not evidence of a running job.'
           : 'Static presence. This character has no live activity emitter.'}</p>
-      <Button colors={colors} variant="bare" flashSuccess={false} onClick={props.onLearn}>How agents work ↗</Button>
+      <Button size="legacy" colors={colors} variant="bare" flashSuccess={false} onClick={props.onLearn}>How agents work ↗</Button>
     </details>
     {props.sovereign && <details className="agent-desk-disclosure" onToggle={event => setPassportOpen(event.currentTarget.open)}>
       <summary>Identity & passport <span>Optional</span></summary>

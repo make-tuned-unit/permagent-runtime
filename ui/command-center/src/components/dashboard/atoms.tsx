@@ -54,8 +54,8 @@ export function StatCompact({ label, value, cyan, delta }: {
   return (
     <div style={{ minWidth: 0 }}>
       <div style={{
-        fontFamily: font.body, fontSize: 9.5, fontWeight: 600, letterSpacing: '0.08em',
-        textTransform: 'uppercase', color: colors.textDim, marginBottom: space.xxs,
+        fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
+        color: colors.textDim, marginBottom: space.xxs,
         whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
       }}>{label}</div>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: space.xs }}>
@@ -64,7 +64,7 @@ export function StatCompact({ label, value, cyan, delta }: {
           letterSpacing: '-0.015em', ...tabularNums,
           color: cyan ? colors.accentText : colors.text,
         }}>{value}</span>
-        {delta && <span style={{ fontSize: 10, fontWeight: 600, color: colors.success }}>{delta}</span>}
+        {delta && <span style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.success }}>{delta}</span>}
       </div>
     </div>
   );
@@ -76,8 +76,8 @@ export function Stat({ label, value, suffix, delta, cyan }: {
   const { colors } = useTheme();
   return (
     <div>
-      <div style={{ fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.10em',
-        textTransform: 'uppercase', color: colors.textDim, marginBottom: space.sm }}>{label}</div>
+      <div style={{ fontSize: textSize.micro, fontWeight: 600,
+        color: colors.textDim, marginBottom: space.sm }}>{label}</div>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: space.md }}>
         <div style={{ fontFamily: font.display, fontSize: textSize.display, fontWeight: 600,
           letterSpacing: '-0.02em', ...tabularNums,
@@ -196,7 +196,7 @@ export function CardScrollBody({ children, style, testId, className }: {
         {children}
       </div>
       {hidden !== null && (
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"

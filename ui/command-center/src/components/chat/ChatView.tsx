@@ -134,7 +134,7 @@ export function ChatView() {
           absolutely-positioned layer (`bottom: space.huge`, `zIndex: 70`) above
           the orb's own `inset: 0` takeover: nothing tied the two boxes
           together, and the orb centres its state labels in the full surface
-          height, so `SAY "HEY HENRY"` and `click anywhere to end the
+          height, so `SAY "Hey Henry"` and `click anywhere to end the
           conversation` rendered straight through the decision cards' text
           (reported 2026-09-18). As the orb's footer they are flex siblings of
           the orb block, so the orb gives up the height they take. */}

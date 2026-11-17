@@ -115,7 +115,7 @@ export function ProvidersSection() {
     <div className="space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <p className="text-xs flex-1 basis-60" style={{ fontFamily: font.body, color: colors.textMuted }}>Configure LLM providers and API keys. Connected keys sit on their own tab so the catalogue does not bury them. The default provider is used for new chat sessions.</p>
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           variant="ghostOn"
           type="button"
@@ -163,7 +163,7 @@ export function ProvidersSection() {
       {providers.length === 0 && !loading && providersError && (
         <div className="rounded-lg p-4 text-center space-y-2" style={{ backgroundColor: colors.surface, border: `1px solid ${colors.border}` }}>
           <div className="text-xs" style={{ fontFamily: font.body, color: colors.danger }}>Couldn't load providers. Check that the daemon is running.</div>
-          <Button size="medium"
+          <Button size="regular"
             colors={colors}
             variant="ghostOn"
             type="button"
@@ -219,14 +219,14 @@ export function ProvidersSection() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-3 min-w-0">
               <div
-                className="w-8 h-8 rounded flex items-center justify-center text-xs uppercase"
+                className="w-8 h-8 rounded flex items-center justify-center text-xs"
                 style={{ backgroundColor: colors.cyanSoft, color: colors.accentText, fontFamily: font.display, fontWeight: 700 }}
               >
-                {p.displayName.slice(0, 2)}
+                {p.displayName.slice(0, 2).toUpperCase()}
               </div>
               <div>
                 <div className="text-sm" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>{p.displayName}</div>
-                <div className="text-[10px]" style={{ fontFamily: font.body, color: colors.textMuted }}>{p.description}</div>
+                <div className="text-pa-micro" style={{ fontFamily: font.body, color: colors.textMuted }}>{p.description}</div>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -236,7 +236,7 @@ export function ProvidersSection() {
                 keyless ? (
                   <span
                     data-testid={`provider-status-${p.name}`}
-                    className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded"
+                    className="flex items-center gap-1 text-pa-caption1 px-2 py-0.5 rounded"
                     style={{ backgroundColor: alpha(colors.textMuted, 0.149), color: colors.textMuted }}
                   >
                     No key needed
@@ -244,7 +244,7 @@ export function ProvidersSection() {
                 ) : credentialUnknown ? (
                   <span
                     data-testid={`provider-status-${p.name}`}
-                    className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded"
+                    className="flex items-center gap-1 text-pa-caption1 px-2 py-0.5 rounded"
                     style={{ backgroundColor: alpha(colors.textMuted, 0.149), color: colors.textMuted }}
                   >
                     Key saved?
@@ -252,7 +252,7 @@ export function ProvidersSection() {
                 ) : (
                   <span
                     data-testid={`provider-status-${p.name}`}
-                    className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded"
+                    className="flex items-center gap-1 text-pa-micro px-2 py-0.5 rounded"
                     style={{ backgroundColor: alpha(colors.success, 0.149), color: colors.success }}
                   >
                     <FiCheck size={10} /> Connected
@@ -261,7 +261,7 @@ export function ProvidersSection() {
               ) : (
                 <span
                   data-testid={`provider-status-${p.name}`}
-                  className="text-[10px] px-2 py-0.5 rounded"
+                  className="text-pa-caption1 px-2 py-0.5 rounded"
                   style={{ backgroundColor: alpha(colors.textMuted, 0.149), color: colors.textMuted }}
                 >
                   Not configured
@@ -274,7 +274,7 @@ export function ProvidersSection() {
                 // mouse-only.
                 <Tooltip content={sourceProblem ?? `${keyName} is read from ${sourceEntry.label} (${sourceEntry.reference})`}>
                   <span
-                    className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded"
+                    className="flex items-center gap-1 text-pa-micro px-2 py-0.5 rounded"
                     tabIndex={0}
                     style={
                       sourceProblem
@@ -288,7 +288,7 @@ export function ProvidersSection() {
               )}
               {p.isDefault && (
                 <span
-                  className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded"
+                  className="flex items-center gap-1 text-pa-micro px-2 py-0.5 rounded"
                   style={{ backgroundColor: colors.cyanSoft, color: colors.accentText }}
                 >
                   <FiStar size={10} /> Default
@@ -298,7 +298,7 @@ export function ProvidersSection() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 mt-3">
-            <Button size="medium"
+            <Button size="regular"
               colors={colors}
               type="button"
               onClick={() => setConfiguring(p)}
@@ -315,7 +315,7 @@ export function ProvidersSection() {
               </span>
             </Button>
             {p.isConfigured && !p.isDefault && (
-              <Button size="medium"
+              <Button size="regular"
                 colors={colors}
                 variant="ghostOn"
                 type="button"
@@ -338,7 +338,7 @@ export function ProvidersSection() {
               // Wave A's inline two-step: this arms the confirmation on the
               // card, it does not remove anything, so there is nothing to await
               // and a tick here would claim a removal that has not happened.
-              <Button size="medium"
+              <Button size="regular"
                 colors={colors}
                 type="button"
                 className="ml-auto"
@@ -359,7 +359,7 @@ export function ProvidersSection() {
             )}
             {p.providerType === 'Custom' && confirmRemove === p.name && (
               <div className="flex items-center gap-2 ml-auto">
-                <Button size="medium"
+                <Button size="regular"
                   colors={colors}
                   type="button"
                   onClick={() => { setConfirmRemove(null); setRemoveError(null); }}
@@ -373,7 +373,7 @@ export function ProvidersSection() {
                 >
                   Cancel
                 </Button>
-                <Button size="medium"
+                <Button size="regular"
                   colors={colors}
                   type="button"
                   onClick={() => handleRemove(p)}

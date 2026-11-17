@@ -214,7 +214,7 @@ export function BootScreen({ onReady, onMalformed }: Props) {
         )}
         {(status === 'failed' || status === 'unpaired') && (
           <div style={{ marginTop: space.xxl, display: 'flex', justifyContent: 'center' }}>
-            <Button colors={colors} variant="primary" size="medium" onClick={() => setDeadline(Date.now() + BOOT_DEADLINE_MS)}>
+            <Button colors={colors} variant="primary" size="regular" onClick={() => setDeadline(Date.now() + BOOT_DEADLINE_MS)}>
               Retry
             </Button>
           </div>

@@ -104,7 +104,7 @@ export function ProjectOverview({ project, onProjectUpdated }: {
           {/* Build → Grow bridge: take the finished work to market. */}
           <Button
             colors={colors}
-            size="xl"
+            size="extraLarge"
             onClick={() => growProject(project.id)}
             style={{
               '--pa-btn-bg': `linear-gradient(90deg, ${alpha(colors.cyan, 0.133)}, ${alpha(colors.purple, 0.133)})`,
@@ -185,7 +185,7 @@ function SummaryPanel({ project, onProjectUpdated }: {
     <Panel
       title="Summary"
       action={!editing ? (
-        <Button colors={colors} variant="bare" className="hover:underline" onClick={startEditing} style={panelActionVars(colors)}>Edit</Button>
+        <Button size="legacy" colors={colors} variant="bare" className="hover:underline" onClick={startEditing} style={panelActionVars(colors)}>Edit</Button>
       ) : undefined}
     >
       <div style={{ fontFamily: font.display, fontSize: 18, fontWeight: 600, letterSpacing: '-0.01em' }}>
@@ -295,7 +295,7 @@ export function WatcherInsightsPanel({ project }: { project: Project }) {
   const unavailable = check?.status === 'failed' || check?.status === 'unavailable';
   if (insights.length === 0 && !unavailable) return null;
   return (
-    <Panel title="Changes to review">
+    <Panel title="Changes to Review">
       {unavailable && <div role="status" style={{ color: colors.textMuted, fontSize: textSize.caption, marginBottom: space.md }}>
         Watcher couldn't complete its latest check. Earlier observations may be out of date.
       </div>}
@@ -355,7 +355,7 @@ export function WatcherInsightsPanel({ project }: { project: Project }) {
                   ))}
                 </div>
               )}
-              <div style={{ fontSize: 10, color: colors.textDim, marginTop: space.xs }}>{formatDate(i.created_at)}</div>
+              <div style={{ fontSize: textSize.caption1, color: colors.textMuted, marginTop: space.xs }}>{formatDate(i.created_at)}</div>
             </div>
           </div>
         ))}
@@ -379,7 +379,7 @@ export function KeyFactsPanel({ project }: { project: Project }) {
   ];
 
   return (
-    <Panel title="Key facts">
+    <Panel title="Key Facts">
       <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
         {facts.map(f => (
           <div key={f.label} style={{ display: 'flex', alignItems: 'baseline', gap: space.lg }}>
@@ -399,8 +399,8 @@ export function KeyFactsPanel({ project }: { project: Project }) {
             <div style={{ display: 'flex', gap: space.xs, flexWrap: 'wrap' }}>
               {project.tags.map((tag, ti) => (
                 <span key={`${tag}-${ti}`} style={{
-                  fontSize: 10, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.xs,
-                  background: chipVeil, color: colors.textDim,
+                  fontSize: textSize.caption1, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.xs,
+                  background: chipVeil, color: colors.textMuted,
                 }}>
                   {tag}
                 </span>
@@ -575,7 +575,7 @@ export function LinksPanel({ project, onProjectUpdated, title = 'Links' }: {
                 <TextField value={l.url} placeholder="URL" disabled={saving} aria-label={`Link ${i + 1} URL`}
                   onChange={e => setDraftLinks(ls => ls.map((x, xi) => xi === i ? { ...x, url: e.target.value } : x))}
                   style={{ ...fieldReset, flex: 1, minWidth: 0 }} />
-                <Button colors={colors} variant="bare"
+                <Button size="legacy" colors={colors} variant="bare"
                   onClick={() => setDraftLinks(ls => ls.filter((_, xi) => xi !== i))}
                   disabled={saving} aria-label={`Remove link ${i + 1}`}
                   style={{
@@ -587,7 +587,7 @@ export function LinksPanel({ project, onProjectUpdated, title = 'Links' }: {
                 </Button>
               </div>
             ))}
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               className="hover:underline"
@@ -607,7 +607,7 @@ export function LinksPanel({ project, onProjectUpdated, title = 'Links' }: {
   return (
     <Panel
       title={title}
-      action={<Button colors={colors} variant="bare" className="hover:underline" onClick={startEditing} style={panelActionVars(colors)}>Edit</Button>}
+      action={<Button size="legacy" colors={colors} variant="bare" className="hover:underline" onClick={startEditing} style={panelActionVars(colors)}>Edit</Button>}
     >
       {links.length === 0 ? (
         <div style={{ fontSize: textSize.micro, color: colors.textDim }}>
@@ -703,8 +703,8 @@ export function TasksPanel({ columns, cards, loading, error, onRetry, onOpenGoal
       action={
         error || loading
           ? undefined
-          : onViewAll ? <Button colors={colors} variant="bare" onClick={onViewAll} style={panelActionVars(colors)}>View board ({total})</Button>
-          : <span style={{ fontSize: 10, color: colors.textDim }}>{total} card{total !== 1 ? 's' : ''}</span>
+          : onViewAll ? <Button size="legacy" colors={colors} variant="bare" onClick={onViewAll} style={panelActionVars(colors)}>View board ({total})</Button>
+          : <span style={{ fontSize: textSize.caption1, color: colors.textMuted }}>{total} card{total !== 1 ? 's' : ''}</span>
       }
     >
       {error ? (
@@ -729,10 +729,10 @@ export function TasksPanel({ columns, cards, loading, error, onRetry, onOpenGoal
             return (
               <div key={col.id}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: space.xs }}>
-                  <span style={{ fontSize: 10, fontWeight: 600, color: colors.textMuted, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  <span style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.textMuted }}>
                     {col.name}
                   </span>
-                  <span style={{ fontSize: 10, color: colors.textDim, background: chipVeil, padding: '0 5px', borderRadius: radius.md }}>
+                  <span style={{ fontSize: textSize.caption1, color: colors.textMuted, background: chipVeil, padding: '0 5px', borderRadius: radius.md }}>
                     {previewLimit && cards.filter(c => c.columnId === col.id && !c.archivedAt).length > colCards.length ? `${colCards.length} of ${cards.filter(c => c.columnId === col.id && !c.archivedAt).length}` : colCards.length}
                   </span>
                 </div>
@@ -834,7 +834,7 @@ function fieldLabel(colors: ThemeColors): React.CSSProperties {
   return {
     display: 'flex', flexDirection: 'column', gap: space.xs,
     // Written case, no tracking (R1-D1; R2-L): "Description", "Website".
-    fontSize: 10, fontWeight: 600, color: colors.textDim,
+    fontSize: textSize.micro, fontWeight: 600, color: colors.textDim,
   };
 }
 
@@ -864,7 +864,7 @@ function EditControls({ saving, error, onSave, onCancel }: {
       <div style={{ display: 'flex', gap: space.sm }}>
         {/* The work runs in the caller's `onSave`, so the in-flight state is
             handed in rather than awaited off the click. */}
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           variant="ghostOn"
           onClick={onSave}
@@ -882,7 +882,7 @@ function EditControls({ saving, error, onSave, onCancel }: {
         >
           {saving ? 'Saving…' : 'Save'}
         </Button>
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           onClick={onCancel}
           disabled={saving}
@@ -911,7 +911,7 @@ function StatusPill({ status }: { status: string }) {
   const color = map[status] ?? colors.textMuted;
   return (
     <span style={{
-      fontSize: 10, fontWeight: 600, textTransform: 'capitalize',
+      fontSize: textSize.micro, fontWeight: 600, textTransform: 'capitalize',
       padding: `${space.xxs}px ${space.md}px`, borderRadius: radius.xs, color,
       background: colors.fillHover, border: `1px solid ${alpha(color, 0.2)}`,
     }}>

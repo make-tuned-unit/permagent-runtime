@@ -171,13 +171,12 @@ export function CanvasLegend({
     '--pa-btn-radius': `${chipRadius > 0 ? chipRadius : radius.xs}px`,
     fontFamily: font.mono,
     fontSize: textSize.micro,
-    letterSpacing: '0.08em',
   } as CSSProperties;
 
   if (!open) {
     return (
       <div ref={onElement} style={anchor}>
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"
@@ -240,12 +239,10 @@ export function CanvasLegend({
         <span style={{
           fontFamily: font.mono,
           fontSize: textSize.micro,
-          letterSpacing: '0.14em',
-          textTransform: 'uppercase',
           color: pal.dim,
         }}>{title}</span>
         <span style={{ flex: 1 }} />
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"
@@ -271,8 +268,6 @@ function Section({ label, palette, children }: { label: string; palette: LegendP
       <span style={{
         fontFamily: font.mono,
         fontSize: textSize.micro,
-        letterSpacing: '0.12em',
-        textTransform: 'uppercase',
         color: palette.dim,
         opacity: 0.75,
       }}>{label}</span>

@@ -121,7 +121,6 @@ export function CouncilCard() {
       >
         <div style={{
           fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
-          letterSpacing: '0.10em', textTransform: 'uppercase',
           color: colors.textDim, marginBottom: space.sm,
         }}>
           Council
@@ -133,7 +132,7 @@ export function CouncilCard() {
               Couldn't load the Council report — the daemon didn't answer.
             </div>
             <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>{error}</div>
-            <Button colors={colors} type="button" size="medium" onClick={() => load()}>Retry</Button>
+            <Button colors={colors} type="button" size="regular" onClick={() => load()}>Retry</Button>
           </div>
         )}
 
@@ -157,7 +156,7 @@ export function CouncilCard() {
         {data && (
           <div style={{ display: 'flex', gap: space.lg, alignItems: 'center', flexWrap: 'wrap', marginBottom: space.sm }}>
             {viewing && (
-              <Button
+              <Button size="legacy"
                 colors={colors} variant="bare" type="button" className="hover:underline"
                 onClick={() => setViewing(null)}
                 style={{
@@ -198,7 +197,7 @@ export function CouncilCard() {
             {pastState.kind === 'error' && (
               <div style={{ padding: space.md, display: 'flex', gap: space.sm, alignItems: 'center', fontSize: textSize.micro, color: colors.danger }}>
                 Couldn't load past sessions.
-                <Button colors={colors} type="button" size="medium" onClick={loadPast}>Retry</Button>
+                <Button colors={colors} type="button" size="regular" onClick={loadPast}>Retry</Button>
               </div>
             )}
             {pastState.kind === 'ready' && pastState.sessions.length === 0 && (
@@ -283,7 +282,7 @@ export function CouncilCard() {
               >
                 {openTakes ? 'Hide takes' : 'Per-model takes'}
               </button>
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 variant="bare"
                 type="button"

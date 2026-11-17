@@ -100,7 +100,7 @@ export function PeoplePanel({ project }: { project: Project }) {
     <Panel
       title="People"
       action={
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           className="hover:underline"
@@ -136,7 +136,7 @@ export function PeoplePanel({ project }: { project: Project }) {
       ) : status === 'error' ? (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
           <span style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't load people.</span>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"
@@ -158,7 +158,7 @@ export function PeoplePanel({ project }: { project: Project }) {
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
           {people.map(p => (
-            <Button size="medium"
+            <Button size="regular"
               key={p.entity_uuid}
               colors={colors}
               variant="ghost"
@@ -198,7 +198,7 @@ export function PeoplePanel({ project }: { project: Project }) {
       )}
       {meetings.length > 0 && (
         <div style={{ marginTop: space.xl, display: 'flex', flexDirection: 'column', gap: space.xs }}>
-          <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, textTransform: 'uppercase', letterSpacing: '.04em' }}>
+          <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>
             Meetings
           </div>
           {meetings.slice(0, 8).map(m => (

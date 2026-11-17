@@ -47,12 +47,12 @@ export function ChatSetupCard({ state, onRetry }: { state: Exclude<ChatSetupStat
         fontFamily: font.body,
       }}
     >
-      <p style={{ margin: 0, color: colors.textMuted, fontFamily: font.mono, fontSize: textSize.micro, letterSpacing: '0.08em' }}>CHAT SETUP</p>
+      <p style={{ margin: 0, color: colors.textMuted, fontFamily: font.mono, fontSize: textSize.micro }}>Chat Setup</p>
       <h2 style={{ margin: `${space.md}px 0 ${space.sm}px`, color: colors.text, fontFamily: font.display, fontSize: textSize.title, fontWeight: 600, lineHeight: 1.25 }}>{title}</h2>
       <p role={checking ? 'status' : undefined} style={{ margin: 0, color: colors.textMuted, fontSize: textSize.small, lineHeight: 1.55 }}>{description}</p>
       <div className="flex flex-wrap items-center" style={{ gap: space.sm, marginTop: space.xxl }}>
-        <Button type="button" colors={colors} variant="primary" size="medium" flashSuccess={false} onClick={openChatModelSetup}>Open model setup</Button>
-        {unavailable && <Button type="button" colors={colors} variant="ghost" size="medium" flashSuccess={false} onClick={onRetry}>Retry check</Button>}
+        <Button type="button" colors={colors} variant="primary" size="regular" flashSuccess={false} onClick={openChatModelSetup}>Open model setup</Button>
+        {unavailable && <Button type="button" colors={colors} variant="ghost" size="regular" flashSuccess={false} onClick={onRetry}>Retry check</Button>}
       </div>
       {!checking && <p style={{ margin: `${space.lg}px 0 0`, color: colors.textMuted, fontSize: textSize.caption, lineHeight: 1.5 }}>Settings → Models includes local models and a route to provider API keys. Opening setup does not send a message.</p>}
     </section>

@@ -54,12 +54,12 @@ afterEach(() => {
 });
 
 it('says the Mesh is not connected while the shared status is offline', () => {
-  expect(render().textContent).toContain('MESH: NOT CONNECTED');
+  expect(render().textContent).toContain('Mesh: Not Connected');
 });
 
 it('says the Mesh is connecting while the shared status is connecting', () => {
   status.value = { state: 'connecting' };
-  expect(render().textContent).toContain('MESH: CONNECTING');
+  expect(render().textContent).toContain('Mesh: Connecting');
 });
 
 it('prints the real peer count only when the shared status is connected', () => {

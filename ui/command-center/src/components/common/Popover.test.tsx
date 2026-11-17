@@ -90,17 +90,43 @@ it('closes on Escape and returns focus to the anchor', () => {
   expect(document.activeElement).toBe(document.getElementById('trigger'));
 });
 
-it('closes on an outside press but not on a press inside', () => {
+it('closes on an outside click but not on a press inside', () => {
   const onClose = vi.fn();
   function P() {
     const ref = useRef<HTMLButtonElement>(null);
     return <><button ref={ref}>a</button><Popover open onClose={onClose} anchorRef={ref}><span id="in">x</span></Popover></>;
   }
   act(() => { root.render(<P />); });
-  act(() => { document.getElementById('in')!.dispatchEvent(new Event('pointerdown', { bubbles: true })); });
+  const press = (el: Element) => act(() => {
+    el.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    el.dispatchEvent(new Event('pointerup', { bubbles: true }));
+    el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  press(document.getElementById('in')!);
   expect(onClose).not.toHaveBeenCalled();
+  // C6 (WCAG 2.5.2): the outside PRESS alone does nothing — it closes on the click.
   act(() => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })); });
+  expect(onClose).not.toHaveBeenCalled();
+  act(() => {
+    document.body.dispatchEvent(new Event('pointerup', { bubbles: true }));
+    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
   expect(onClose).toHaveBeenCalled();
+});
+
+it('stays open when a press that began inside is released outside (a drag out of it)', () => {
+  const onClose = vi.fn();
+  function P() {
+    const ref = useRef<HTMLButtonElement>(null);
+    return <><button ref={ref}>a</button><Popover open onClose={onClose} anchorRef={ref}><span id="in">x</span></Popover></>;
+  }
+  act(() => { root.render(<P />); });
+  act(() => {
+    document.getElementById('in')!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    document.body.dispatchEvent(new Event('pointerup', { bubbles: true }));
+    document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  expect(onClose).not.toHaveBeenCalled();
 });
 
 it('goes opaque under Reduce Transparency, and skips the motion under Reduce Motion', () => {

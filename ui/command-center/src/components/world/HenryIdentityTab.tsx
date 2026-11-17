@@ -133,34 +133,33 @@ export function HenryIdentityTab() {
             borderRadius: radius.xs,
             fontSize: textSize.micro,
             fontWeight: 700,
-            letterSpacing: '0.08em',
             background: sealedPill(colors.success).bg,
             color: sealedPill(colors.success).text,
             border: `1px solid ${sealedPill(colors.success).border}`,
             marginTop: space.xxs,
           }}>
-            {id.status.toUpperCase()}
+            {id.status}
           </div>
         </div>
       </div>
 
       {/* SOUL */}
-      <Section title="SOUL" trimColor={colors.success}>
+      <Section title="Soul" trimColor={colors.success}>
         <StatRow label="DID" value={id.did} />
         <StatRow label="Born" value={formatDate(id.bornAt)} />
         <StatRow label="Owner" value={truncAddr(id.owner)} />
       </Section>
 
       {/* VERIFICATION */}
-      <Section title="VERIFICATION" trimColor={colors.success}>
-        <StatRow label="Status" value={id.status.toUpperCase()} />
+      <Section title="Verification" trimColor={colors.success}>
+        <StatRow label="Status" value={id.status} />
         <StatRow label="Soul" value={id.soulValid ? 'Valid' : 'Invalid'} />
         <StatRow label="Last verified" value={eligibility.verifiedDaysAgo != null ? `${eligibility.verifiedDaysAgo}d ago` : 'N/A'} />
         <StatRow label="Alignment" value={id.alignmentScore != null ? String(id.alignmentScore) : 'N/A'} />
       </Section>
 
       {/* ON-CHAIN */}
-      <Section title="ON-CHAIN" trimColor={colors.warning}>
+      <Section title="On-Chain" trimColor={colors.warning}>
         <LinkRow label="SBT" value={`#${id.sbtId}`} href={sbtUrl(id.sbtContract, id.sbtId)} />
         <LinkRow label="Passport" value={`#${id.passportId}`} href={passportUrl(id.passportId)} />
         <LinkRow label="Chain" value="Base L2" />
@@ -168,7 +167,7 @@ export function HenryIdentityTab() {
       </Section>
 
       {/* PORTAL READINESS */}
-      <Section title="PORTAL READINESS" trimColor={colors.cyan}>
+      <Section title="Portal Readiness" trimColor={colors.cyan}>
         <CheckRow
           label="Sealed"
           pass={eligibility.sealed}
@@ -194,12 +193,11 @@ export function HenryIdentityTab() {
         <div style={{
           fontSize: textSize.micro,
           fontWeight: 700,
-          letterSpacing: '0.06em',
           marginTop: space.md,
           color: eligibility.ready ? colors.success : colors.textDim,
         }}>
           {eligibility.ready
-            ? 'READY'
+            ? 'Ready'
             : 'NOT READY — verification actions coming soon'}
         </div>
       </Section>
@@ -209,7 +207,6 @@ export function HenryIdentityTab() {
         <div style={{
           fontSize: textSize.micro,
           fontWeight: 700,
-          letterSpacing: '0.1em',
           color: colors.textDim,
           marginBottom: space.sm,
         }}>
@@ -315,7 +312,7 @@ function ActionButton({ label, disabled, onClick }: {
   // press give and focus ring arrive.
   const { colors } = useTheme();
   return (
-    <Button
+    <Button size="legacy"
       colors={colors}
       variant="bare"
       type="button"
@@ -332,7 +329,6 @@ function ActionButton({ label, disabled, onClick }: {
         flex: 1,
         fontSize: textSize.micro,
         fontFamily: font.mono,
-        letterSpacing: '0.04em',
       } as CSSProperties}
     >
       {label}

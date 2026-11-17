@@ -169,7 +169,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
 
   if (status === 'loading') {
     return (
-      <Panel title="Verification approval">
+      <Panel title="Verification Approval">
         <div style={{ fontSize: textSize.micro, color: colors.textDim }}>Loading…</div>
       </Panel>
     );
@@ -177,12 +177,12 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
 
   if (status === 'error' || !data) {
     return (
-      <Panel title="Verification approval">
+      <Panel title="Verification Approval">
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
           <span style={{ fontSize: textSize.micro, color: colors.danger }}>
             Couldn't load verification approval settings{error ? `: ${error}` : '.'}
           </span>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"
@@ -210,9 +210,9 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
 
   return (
     <Panel
-      title="Verification approval"
+      title="Verification Approval"
       action={
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           className="hover:underline"
@@ -245,10 +245,9 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
         }}
       >
         <span style={{
-          fontSize: textSize.micro, fontWeight: 700, color: levelColor, textTransform: 'uppercase',
-          letterSpacing: '0.04em',
+          fontSize: textSize.micro, fontWeight: 700, color: levelColor,
         }}>
-          {level === 'full' ? 'Full' : level === 'read_only' ? 'Read-only' : 'None'}
+          {level === 'full' ? 'Full' : level === 'read_only' ? 'Read-Only' : 'None'}
         </span>
         <Tooltip content={GLOSSARY.cleanRuns}>
           <span tabIndex={0}>
@@ -287,7 +286,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
             style={{ width: 56 }}
           />
         </label>
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           variant="ghostOn"
           onClick={saveThresholds}
@@ -304,7 +303,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
       </div>
 
       {/* Allowlist — add/remove */}
-      <div style={{ fontSize: 10, fontWeight: 600, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: space.sm }}>
+      <div style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.textDim, marginBottom: space.sm }}>
         Allowlist
       </div>
       <div style={{ display: 'flex', gap: space.sm, marginBottom: space.md }}>
@@ -315,7 +314,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
           placeholder="Command token to allow — e.g. cargo"
           style={{ flex: 1, minWidth: 0 }}
         />
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           variant="ghostOn"
                     onClick={addEntry}
@@ -352,7 +351,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
               <Tooltip content={`Remove ${token}`}>
                 {/* A tab stop only while the button is disabled (R2-L). */}
                 <span tabIndex={saving ? 0 : -1} style={{ display: 'inline-flex' }}>
-                  <Button
+                  <Button size="legacy"
                     colors={colors}
                     variant="bare"
                     onClick={() => removeEntry(token)}
@@ -375,8 +374,8 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
       )}
 
       {/* Recent audit */}
-      <div style={{ fontSize: 10, fontWeight: 600, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: space.sm }}>
-        Recent activity
+      <div style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.textDim, marginBottom: space.sm }}>
+        Recent Activity
       </div>
       {visibleAudit.length === 0 ? (
         <div style={{ fontSize: textSize.micro, color: colors.textDim }}>No checks recorded yet.</div>
@@ -398,12 +397,12 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
                   {row.command}
                 </span>
                 {row.at && (
-                  <span style={{ fontSize: 10, color: colors.textDim, flexShrink: 0 }}>
+                  <span style={{ fontSize: textSize.caption1, color: colors.textMuted, flexShrink: 0 }}>
                     {formatAge(row.at)}
                   </span>
                 )}
               </div>
-              <div style={{ fontSize: 10, color: colors.textMuted, marginTop: space.xxs }}>
+              <div style={{ fontSize: textSize.caption1, color: colors.textMuted, marginTop: space.xxs }}>
                 {row.decision.replace(/_/g, ' ')}
                 {row.reason ? ` — ${row.reason}` : ''}
               </div>
@@ -412,7 +411,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
         </div>
       )}
       {auditNewestFirst.length > 8 && (
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           className="hover:underline"

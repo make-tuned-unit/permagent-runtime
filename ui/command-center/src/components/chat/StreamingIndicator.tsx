@@ -52,7 +52,14 @@ export function StreamingIndicator() {
           </span>
           <div className="flex gap-1 ml-1">
             {reduceMotion ? (
-              <span className="text-[10px]" style={{ fontFamily: font.mono, color: colors.textDim }}>...</span>
+              // C6: under Reduce Motion the dots stop bouncing but keep
+              // breathing in place (opacity only) — a busy indicator that
+              // freezes reads as stuck (HIG: keep progress indicators moving).
+              <span data-testid="streaming-dots-reduced" className="flex gap-1">
+                {[0, 200, 400].map(delay => (
+                  <span key={delay} className="h-1.5 w-1.5 rounded-full pa-agent-pulse" style={{ backgroundColor: colors.cyan, animationDelay: `${delay}ms` }} />
+                ))}
+              </span>
             ) : (
               <>
                 <span className="h-1.5 w-1.5 rounded-full animate-bounce" style={{ backgroundColor: colors.cyan, animationDelay: '0ms' }} />

@@ -424,7 +424,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
       >
         <span className="flex items-baseline" style={{ gap: space.sm }}>
           <span
-            className="text-pa-micro uppercase tracking-wider"
+            className="text-pa-micro"
             style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
           >
             Sessions
@@ -447,7 +447,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
             variant="bare"
             onClick={handleNewSession}
             // C8: the medium control box (was '4px 8px' with a 10px label).
-            size="medium"
+            size="regular"
             style={{
               '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': colors.cyanSoft,
@@ -461,7 +461,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
             <Tooltip content="Close (Esc)">
               <IconButton
                 colors={colors}
-                size="medium"
+                size="regular"
                 onClick={onClose}
                 label="Close"
               >
@@ -536,7 +536,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
             style={{ fontFamily: font.mono }}
           >
             <span style={{ color: colors.danger }}>Couldn't load sessions — the daemon may be unreachable.</span>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               className="hover:underline"
@@ -564,7 +564,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
           >
             <FiMessageSquare size={20} className="opacity-30" />
             <div>No sessions yet.</div>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               className="hover:underline"
@@ -736,7 +736,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
                 <Tooltip content="Fork — copy into a new session">
                   <IconButton
                     colors={colors}
-                    size="medium"
+                    size="regular"
                     disabled={forking === s.id}
                     onClick={(e) => { e.stopPropagation(); handleFork(s.id); }}
                     label="Fork session"
@@ -749,7 +749,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
                 <Tooltip content="Delete session">
                   <IconButton
                     colors={colors}
-                    size="medium"
+                    size="regular"
                     onClick={(e) => { e.stopPropagation(); setConfirmDelete(s.id); }}
                     label="Delete session"
                     style={{ '--pa-btn-fg-hover': colors.danger } as CSSProperties}
@@ -875,7 +875,7 @@ function PreviewMessage({ label, text }: { label: string; text: string | null })
     <div>
       <div style={{
         fontSize: textSize.micro, fontWeight: 600, color: colors.textMuted,
-        marginBottom: space.xxs, textTransform: 'uppercase', letterSpacing: '0.06em',
+        marginBottom: space.xxs,
       }}>
         {label}
       </div>

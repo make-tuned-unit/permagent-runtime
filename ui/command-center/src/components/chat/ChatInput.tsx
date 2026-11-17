@@ -19,13 +19,14 @@ const MAX_FILE_SIZE = 50 * 1024 * 1024;
 
 /** The composer's controls are square and share the text field's height, so the
  *  row reads as one control rather than three sizes stacked beside a field. */
-const COMPOSER_CONTROL = control.xl.height;
-/** The composer's square controls: the xl control height (36), the control
- *  corner — an IconButton box sized to the field beside it. */
-const composerBox = {
-  width: COMPOSER_CONTROL, height: COMPOSER_CONTROL, flexShrink: 0,
+const composerControl = () => control.extraLarge.height;
+/** The composer's square controls: the xl control height (36 at 100% text
+ *  size, read at render so it follows the text scale, C7), the control corner
+ *  — an IconButton box sized to the field beside it. */
+const composerBox = () => ({
+  width: composerControl(), height: composerControl(), flexShrink: 0,
   '--pa-btn-radius': `${shape.control}px`,
-} as CSSProperties;
+} as CSSProperties);
 
 export interface ChatInputHandle {
   addFiles: (files: File[]) => void;
@@ -270,7 +271,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
           <summary style={{ cursor: 'pointer' }}>Tailscale setup request is ready. Your current draft is unchanged.</summary>
           <p style={{ margin: `${space.sm}px 0 0`, whiteSpace: 'pre-wrap' }}>{pendingSetup.text}</p>
           <p style={{ margin: `${space.sm}px 0 0` }}>Send or clear your current draft to edit this request in the composer.</p>
-          <Button colors={colors} variant="bare" type="button" disabled={disabled} onClick={() => { if (discardChatSetupIntent(pendingSetup.id)) setPendingSetup(peekChatSetupIntentRecord()); }}>Dismiss setup request</Button>
+          <Button size="legacy" colors={colors} variant="bare" type="button" disabled={disabled} onClick={() => { if (discardChatSetupIntent(pendingSetup.id)) setPendingSetup(peekChatSetupIntentRecord()); }}>Dismiss setup request</Button>
         </details>
       )}
       {pendingFiles.length > 0 && (
@@ -292,7 +293,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       {needsModelNotice && modelReadiness === 'needs-model' && (
         <div role="alert" style={{ marginBottom: space.md, color: colors.warning, fontFamily: font.body, fontSize: textSize.caption }}>
           No model is configured, so this draft has not been sent. Set up a model, then send it.
-          <Button colors={colors} variant="bare" type="button" onClick={openChatModelSetup}>Open model setup</Button>
+          <Button size="legacy" colors={colors} variant="bare" type="button" onClick={openChatModelSetup}>Open model setup</Button>
         </div>
       )}
       <div className="flex items-end" style={{ gap: space.md }}>
@@ -307,7 +308,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
               disabled={disabled}
               label="Attach files"
               style={{
-                ...composerBox,
+                ...composerBox(),
                 '--pa-btn-bg': colors.inputBg,
                 '--pa-btn-border': colors.border,
                 '--pa-btn-border-hover': colors.borderHi,
@@ -382,7 +383,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
             // field matches them so the row reads as one group.
             borderRadius: shape.control,
             caretColor: colors.cyan,
-            minHeight: COMPOSER_CONTROL,
+            minHeight: composerControl(),
             maxHeight: '120px',
           }}
         />
@@ -411,7 +412,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
                 disabled={stopping}
                 label="Stop generating"
                 style={{
-                  ...composerBox,
+                  ...composerBox(),
                   // The failed attempt stays visible on the control itself until
                   // the next press, not just in the line above it.
                   '--pa-btn-bg': stopFailed ? alpha(colors.danger, 0.149) : colors.inputBg,
@@ -448,7 +449,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
                 // The xl control box (36), square: the prominent send keeps
                 // the primary variant (its hover/press brightness), so it is a
                 // sized Button rather than an IconButton (which is bare).
-                size="xl"
+                size="extraLarge"
                 // Flat accent, not the brand ribbon: the gradient belongs to
                 // the mark, and on a control it read as a sticker pasted onto
                 // the composer — with hover and press set to the SAME gradient
@@ -456,7 +457,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
                 // it" fill, it squares up with the field's height and radius,
                 // and it goes quiet when there is nothing to send.
                 style={{
-                  ...composerBox,
+                  ...composerBox(),
                   '--pa-btn-pad': '0',
                   '--pa-btn-bg': canSend ? colors.cyan : colors.inputBg,
                   '--pa-btn-fg': canSend ? colors.textOnCyan : colors.textDim,

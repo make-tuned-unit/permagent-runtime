@@ -34,6 +34,7 @@ import { onRepaintRegain, forceCompositorRepaint } from './lib/repaintOnRegain';
 import { clearPageBackgroundForVibrancy, NATIVE_WINDOW_IS_OPAQUE, TITLEBAR_HEIGHT } from './lib/windowChrome';
 import { initReduceTransparencyBridge } from './styles/reduceTransparency';
 import { initWindowFocusBridge } from './styles/windowFocus';
+import { useTextSizeShortcuts } from './hooks/useTextSizeShortcuts';
 
 // Re-exported: the startup classifier lives with the connect loop's helpers.
 export { classifyStartupConfig } from './lib/startupConfig';
@@ -181,6 +182,9 @@ function App() {
   useEffect(() => { initReduceTransparencyBridge(); }, []);
   // Window focus -> <html data-inactive> (X3): inactive-window styling.
   useEffect(() => initWindowFocusBridge(), []);
+  // ⌘+ / ⌘− / ⌘0: text size (C7). The browser pane keeps the keys for its
+  // own page zoom only while focus is in it (M2) — not merely while visible.
+  useTextSizeShortcuts(() => Boolean((document.activeElement as Element | null)?.closest?.('[data-browser-pane]')));
 
   // Colour only — the part that genuinely tracks the theme.
   useEffect(() => {
@@ -385,8 +389,8 @@ function App() {
         {(dictationReadiness.status === 'unavailable' || dictationReadiness.status === 'error') && !dictationBannerDismissed && (
           <div role="status" style={{ padding: `${space.md}px ${space.xxl}px`, color: colors.text, background: colors.surface, fontSize: textSize.caption, display: 'flex', gap: space.xl, alignItems: 'center' }}>
             <span style={{ flex: 1 }}>{dictationReadiness.message} Recording is available after this check succeeds.</span>
-            <Button colors={colors} size="medium" onClick={dictationReadiness.retry}>Retry transcription setup</Button>
-            <Button colors={colors} size="medium" onClick={() => setDictationBannerDismissed(true)}>Dismiss</Button>
+            <Button colors={colors} size="regular" onClick={dictationReadiness.retry}>Retry transcription setup</Button>
+            <Button colors={colors} size="regular" onClick={() => setDictationBannerDismissed(true)}>Dismiss</Button>
           </div>
         )}
         <div className="flex flex-1 min-h-0">

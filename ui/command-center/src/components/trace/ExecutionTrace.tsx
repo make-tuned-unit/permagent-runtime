@@ -43,13 +43,13 @@ export function ExecutionTrace({ onClose, activity = false }: { onClose?: () => 
   return (
     <div className="flex h-full flex-col overflow-hidden" style={{ backgroundColor: colors.bg }}>
       <div className="px-4 py-2 flex items-center justify-between" style={{ borderBottom: `1px solid ${colors.border}` }}>
-        <h2 className="text-xs tracking-wider" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>{scope === 'work' ? 'WORK ACTIVITY' : 'EVENT TRACE'}</h2>
+        <h2 className="text-xs" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>{scope === 'work' ? 'Work Activity' : 'Event Trace'}</h2>
         {onClose && (
           <Button
             colors={colors}
             onClick={onClose}
             // C8: the medium control box (was '0 10px' at 26px, 12px label).
-            size="medium"
+            size="regular"
             style={{
               '--pa-btn-fg': colors.textMuted,
               '--pa-btn-fg-hover': colors.text,
@@ -80,7 +80,7 @@ export function ExecutionTrace({ onClose, activity = false }: { onClose?: () => 
                 className="flex items-start gap-2 py-1"
                 style={{ borderBottom: `1px solid ${colors.border}` }}
               >
-                <span className="text-[10px] shrink-0" style={{ fontFamily: font.mono, color: colors.textMuted }}>
+                <span className="text-pa-caption1 shrink-0" style={{ fontFamily: font.mono, color: colors.textMuted }}>
                   {new Date(ev.timestamp).toLocaleString()}
                 </span>
                 <Tooltip content={ev.event_type}>
@@ -90,7 +90,7 @@ export function ExecutionTrace({ onClose, activity = false }: { onClose?: () => 
                 {summary && (
                   <Tooltip content={summary}>
                     <span tabIndex={0}>
-                      <span className="text-[10px] truncate min-w-0" style={{ fontFamily: font.mono, color: colors.textMuted }}>
+                      <span className="text-pa-caption1 truncate min-w-0" style={{ fontFamily: font.mono, color: colors.textMuted }}>
                         {summary}
                       </span>
                     </span>

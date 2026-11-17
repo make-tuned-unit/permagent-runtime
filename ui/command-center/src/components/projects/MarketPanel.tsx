@@ -129,7 +129,7 @@ export function MarketPanel({ project }: { project: Project }) {
     <Panel title="Market">
       {status === 'loading' && <div style={{ color: colors.textDim, fontSize: textSize.micro }}>Loading market series…</div>}
       {status === 'error' && (
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"
@@ -164,7 +164,7 @@ export function MarketPanel({ project }: { project: Project }) {
               <div key={row.seriesId} style={{ borderLeft: `2px solid ${forecastable ? colors.cyan : colors.border}`, paddingLeft: space.md }}>
                 <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: space.md }}>
                   <div style={{ color: colors.text, fontSize: textSize.caption, fontWeight: 600 }}>{row.subject}</div>
-                  <div style={{ color: colors.textMuted, fontSize: 10 }}>{row.sourceLabel}</div>
+                  <div style={{ color: colors.textMuted, fontSize: textSize.caption1 }}>{row.sourceLabel}</div>
                 </div>
 
                 {poly && (
@@ -201,7 +201,7 @@ export function MarketPanel({ project }: { project: Project }) {
                       )}
                     </div>
                     {/* The method label is never optional and never hidden. */}
-                    <div style={{ fontFamily: font.mono, fontSize: 9, color: colors.textDim, marginTop: space.xxs }}>
+                    <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, marginTop: space.xxs }}>
                       method: {row.forecast.methodLabel}
                       {row.forecast.maseVsBaseline != null && (
                         <> · MASE {row.forecast.maseVsBaseline.toFixed(2)}× baseline over {row.forecast.folds} folds</>
@@ -214,7 +214,7 @@ export function MarketPanel({ project }: { project: Project }) {
                   </div>
                 )}
 
-                <div style={{ display: 'flex', gap: space.md, alignItems: 'center', marginTop: space.xxs, fontFamily: font.mono, fontSize: 9, color: colors.textDim }}>
+                <div style={{ display: 'flex', gap: space.md, alignItems: 'center', marginTop: space.xxs, fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim }}>
                   <span>{row.points} pts · {row.cadence}</span>
                   {row.snapshotOnly && <Tooltip content="This source cannot hand over history; it accumulates one point per sweep."><span tabIndex={0}><span>snapshot-only</span></span></Tooltip>}
                   {!row.officialSource && <Tooltip content="Not a supported API; used anyway, and said out loud."><span tabIndex={0}><span>unofficial source</span></span></Tooltip>}

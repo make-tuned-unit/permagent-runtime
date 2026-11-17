@@ -122,8 +122,8 @@ function StatusChip({ status }: { status: ProjectHealthRow['status'] }) {
   const color = status === 'stalled' ? colors.danger : status === 'active' ? colors.success : colors.textDim;
   return (
     <span style={{
-      fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em',
-      textTransform: 'uppercase', color, flexShrink: 0,
+      fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
+      color, flexShrink: 0,
     }}>{STATUS_LABEL[status]}</span>
   );
 }

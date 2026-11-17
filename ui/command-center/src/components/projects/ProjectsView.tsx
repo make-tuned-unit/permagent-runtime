@@ -417,21 +417,21 @@ projects, onOpenProject, onStatusChange }: {
                 } as CSSProperties}
               >
                 <span style={{
-                  fontSize: 10, transform: isOpen ? 'rotate(90deg)' : 'none',
+                  fontSize: textSize.micro, transform: isOpen ? 'rotate(90deg)' : 'none',
                   transition: transition('hover', 'transform'), display: 'inline-block',
                 }}>▶</span>
                 <span style={{ fontSize: textSize.micro, fontWeight: 600 }}>
                   {col.label}
                 </span>
-                <span style={{ fontSize: 10, color: colors.textDim, background: chipVeil, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.md }}>
+                <span style={{ fontSize: textSize.micro, color: colors.textDim, background: chipVeil, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.md }}>
                   {colProjects.length}
                 </span>
                 {!isOpen && colProjects.length > 0 && (
-                  <span style={{ fontSize: 10, color: colors.textDim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <span style={{ fontSize: textSize.micro, color: colors.textDim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {colProjects.slice(0, 4).map(p => p.name).join(' · ')}{colProjects.length > 4 ? ' · …' : ''}
                   </span>
                 )}
-                {isOver && <span style={{ fontSize: 10, color: colors.accentText, marginLeft: 'auto' }}>drop to {col.label.toLowerCase()}</span>}
+                {isOver && <span style={{ fontSize: textSize.micro, color: colors.accentText, marginLeft: 'auto' }}>drop to {col.label.toLowerCase()}</span>}
               </button>
               {isOpen && colProjects.length > 0 && (
                 <div id={shelfId} className="project-card-grid project-shelf-grid">
@@ -502,7 +502,7 @@ function ProjectCard({
       onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(); } }}
     >
       <div className="project-collection-card-heading">
-        {isPersonal && <Chip kind="static" tone="accent">DEFAULT</Chip>}
+        {isPersonal && <Chip kind="static" tone="accent">Default</Chip>}
         <span className="project-collection-card-title">
           {project.name}
         </span>
@@ -531,7 +531,7 @@ function ProjectCard({
           )}
           {signal!.lastActivityAt && (
             <Tooltip content={new Date(signal!.lastActivityAt).toLocaleString()}>
-              <span style={{ fontSize: 10, color: colors.textDim }}>
+              <span style={{ fontSize: textSize.caption1, color: colors.textMuted }}>
                 {relativeTimeAgo(signal!.lastActivityAt) || 'just now'}
               </span>
             </Tooltip>
@@ -919,7 +919,7 @@ export function ProjectKanban({ project }: { project: Project }) {
   return (
     <div style={{ width: '100%', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: gradient.workspace, color: colors.text, fontFamily: font.body }}>
       <nav aria-label="Board scope" style={{ display: 'flex', flexWrap: 'wrap', gap: space.md, padding: space.lg }}>
-        {(['active', 'history', 'all'] as const).map(value => <Button key={value} colors={colors} size="medium"
+        {(['active', 'history', 'all'] as const).map(value => <Button key={value} colors={colors} size="regular"
           variant={scope === value ? 'ghostOn' : 'ghost'} aria-pressed={scope === value} onClick={() => setScope(value)}>
           {value === 'active' ? `Active work (${cards.length - historyCount})` : value === 'history' ? `History (${historyCount})` : `All tasks (${cards.length})`}
         </Button>)}
@@ -967,7 +967,7 @@ export function ProjectKanban({ project }: { project: Project }) {
                 borderBottom: `1px solid ${isScrolled ? colors.border : 'transparent'}`,
                 transition: reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.out}`,
               }}>
-                <span style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, textTransform: 'uppercase', letterSpacing: '0.05em', flex: 1 }}>
+                <span style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, flex: 1 }}>
                   {col.name}
                 </span>
                 <span style={{
@@ -1044,7 +1044,7 @@ export function ProjectKanban({ project }: { project: Project }) {
                     <Button
                       colors={colors}
                       variant="ghostOn"
-                      size="medium"
+                      size="regular"
                       onClick={() => handleAddCard(col.id)}
                       style={{
                         '--pa-btn-bg': colors.cyanSoft,
@@ -1059,7 +1059,7 @@ export function ProjectKanban({ project }: { project: Project }) {
                     </Button>
                     <Button
                       colors={colors}
-                      size="medium"
+                      size="regular"
                       onClick={() => { setAddingCardCol(null); setNewCardTitle(''); }}
                       style={{
                         '--pa-btn-fg': colors.textMuted,
@@ -1074,7 +1074,7 @@ export function ProjectKanban({ project }: { project: Project }) {
                   </div>
                 </div>
               ) : (
-                <Button
+                <Button size="legacy"
                   colors={colors}
                   onClick={() => setAddingCardCol(col.id)}
                   style={{
@@ -1103,7 +1103,7 @@ export function ProjectKanban({ project }: { project: Project }) {
       </div>
       {moreRight && (
         <div style={{ position: 'absolute', top: 0, right: 0, bottom: 0, width: 1, background: colors.borderHi, pointerEvents: 'none' }}>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             flashSuccess={false}
@@ -1344,7 +1344,7 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
         />
       ) : dueDate ? (
         <Tooltip content={onSetDueDate ? 'Change the due date' : undefined}>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onPointerDown={e => e.stopPropagation()}

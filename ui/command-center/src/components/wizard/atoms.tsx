@@ -5,6 +5,7 @@ import { useTheme } from '../../styles/useTheme';
 import { Button, sizeVars } from '../common/Button';
 import { TextArea as FieldTextArea, TextField } from '../common/Field';
 import { useForumReducedMotion } from '../world/forum/useForumReducedMotion';
+import { listenOutsideClick } from '../../lib/outsideClick';
 
 // ── WizardHeading / WizardSubhead ──────────────────────────────────────
 // One heading scale for every step, so the flow reads as one designed object.
@@ -85,7 +86,7 @@ export function PrimaryButton({
     <Button
       colors={colors}
       variant="primary"
-      size="xl"
+      size="extraLarge"
       type={buttonType}
       onClick={onClick}
       disabled={disabled}
@@ -123,7 +124,7 @@ export function SecondaryButton({ children, onClick, disabled, style = {} }: {
       // C8: the medium control box (24px) — it sits beside the 24px fields
       // ("Add", "Save & test"), as Settings' "Add folder" does (C5); was an
       // 8px-pad box held at 36px.
-      size="medium"
+      size="regular"
       style={{
         '--pa-btn-bg': 'transparent',
         '--pa-btn-fg': colors.text,
@@ -144,7 +145,7 @@ export function GhostLink({ children, onClick, style = {}, ariaLabel }: {
 }) {
   const { colors } = useTheme();
   return (
-    <Button
+    <Button size="legacy"
       colors={colors}
       variant="bare"
       type="button"
@@ -230,9 +231,8 @@ export function Select({
   const optionRefs = useRef<Array<HTMLDivElement | null>>([]);
   const listId = useId();
   useEffect(() => {
-    const onDoc = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener('mousedown', onDoc);
-    return () => document.removeEventListener('mousedown', onDoc);
+    // On the click, not the press (C6, WCAG 2.5.2).
+    return listenOutsideClick(t => !ref.current || ref.current.contains(t), () => setOpen(false));
   }, []);
   const current = options.find(o => o.value === value);
   const selectedIndex = Math.max(0, options.findIndex(o => o.value === value));
@@ -299,7 +299,7 @@ export function Select({
           // C8: the field's box — the medium control height (24, as the
           // fields beside it) with the field corner; the open state is the
           // accent border, not a `0 0 0 3px cyanGlow` halo (A7/D13).
-          ...sizeVars('medium'),
+          ...sizeVars('regular'),
           '--pa-btn-radius': `${shape.field}px`,
           '--pa-btn-weight': 500,
           width: '100%', justifyContent: 'space-between',
@@ -421,7 +421,7 @@ export function BackChevron({ onClick, disabled }: { onClick: () => void; disabl
       flashSuccess={false}
       aria-label="Back to the previous step"
       // C8: the medium control box (was a 6px-pad box with a 13px label).
-      size="medium"
+      size="regular"
       style={{
         '--pa-btn-fg': colors.textMuted,
         '--pa-btn-fg-hover': colors.text,
@@ -446,7 +446,7 @@ export function StepProgress({ labels, current }: { labels: readonly string[]; c
   const text = `Step ${current + 1} of ${labels.length} · ${labels[current]}`;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: space.sm }}>
-      <div aria-live="polite" style={{ fontFamily: font.body, fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, letterSpacing: '0.01em' }}>
+      <div aria-live="polite" style={{ fontFamily: font.body, fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted }}>
         {text}
       </div>
       <div aria-hidden style={{ display: 'flex', gap: space.xs }}>

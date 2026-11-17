@@ -4,6 +4,9 @@ import type { SkillState } from '../../lib/store';
 import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
+/** H1: the skill status enum's display labels; anything else shows as sent. */
+const SKILL_STATUS_LABEL: Record<string, string> = { active: 'Active', paused: 'Paused', draft: 'Draft', archived: 'Archived', disabled: 'Disabled' };
+
 interface SkillCardProps {
   skill: SkillState;
   isSelected: boolean;
@@ -46,7 +49,7 @@ export function SkillCard({ skill, isSelected, onSelect }: SkillCardProps) {
           {skill.description && (
             <p className="text-xs mb-2 line-clamp-2 pl-3.5" style={{ fontFamily: font.body, color: colors.textMuted }}>{skill.description}</p>
           )}
-          <div className="flex items-center gap-3 text-[10px] pl-3.5" style={{ fontFamily: font.mono, color: colors.textMuted }}>
+          <div className="flex items-center gap-3 text-pa-micro pl-3.5" style={{ fontFamily: font.mono, color: colors.textMuted }}>
             {skill.trigger_type && (
               <span className="flex items-center gap-1">
                 <FiZap size={9} />
@@ -65,12 +68,12 @@ export function SkillCard({ skill, isSelected, onSelect }: SkillCardProps) {
           </div>
         </div>
         {skill.status && (
-          <span style={{ fontFamily: font.mono }} className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] uppercase ${
+          <span style={{ fontFamily: font.mono }} className={`shrink-0 rounded px-1.5 py-0.5 text-pa-micro ${
             skill.status === 'active' ? 'bg-emerald-400/10 text-emerald-400' :
             skill.status === 'paused' ? 'bg-amber-400/10 text-amber-400' :
             'bg-slate-400/10 text-slate-400'
           }`}>
-            {skill.status}
+            {SKILL_STATUS_LABEL[skill.status] ?? skill.status}
           </span>
         )}
       </div>

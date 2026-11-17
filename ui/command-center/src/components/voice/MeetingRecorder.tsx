@@ -48,6 +48,7 @@ import { useGlass } from '../common/Glass';
 import type { Project } from '../projects/types';
 
 import { isPopoverOpen } from '../common/Popover';
+import { listenOutsideClick } from '../../lib/outsideClick';
 /** Above this many projects the picker gets a filter field — scrolling a long
  *  list to start a recording is friction at exactly the wrong moment. */
 const FILTER_THRESHOLD = 6;
@@ -207,6 +208,32 @@ export function MeetingRecorder({ open }: { open: boolean }) {
   // this, focus stayed on the rail behind the scrim and keyboard/assistive
   // users were operating a page they could not see.
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const scrimRef = useRef<HTMLDivElement | null>(null);
+  // H2 (review): dismiss on a click OUTSIDE THE DIALOG that both went down
+  // and came up outside it (lib/outsideClick.ts) — a text drag that starts
+  // in the filter field and is released over the scrim no longer closes the
+  // picker (or navigates). The scrim covers the rail too, so a click on a nav
+  // row used to only dismiss the modal and leave the nav highlighting a view
+  // the content never switched to (QA 2026-10-07 Q16): close, then hand the
+  // click to the rail control under the pointer.
+  useEffect(() => {
+    if (!pickerOpen) return;
+    return listenOutsideClick(
+      t => Boolean(dialogRef.current?.contains(t)),
+      e => {
+        setPickerOpen(false);
+        setFilter('');
+        if (e.type !== 'click') return;
+        const scrim = scrimRef.current;
+        const under = document.elementsFromPoint?.(e.clientX, e.clientY)?.find(el => el !== scrim && !scrim?.contains(el));
+        const target = under?.closest('button, a, [role="button"]') as HTMLElement | null;
+        if (target && target.closest('[data-pa-rail]')) {
+          // After the portal unmounts, so the nav sees a clean page.
+          setTimeout(() => target.click(), 0);
+        }
+      },
+    );
+  }, [pickerOpen]);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     if (!pickerOpen) return;
@@ -382,7 +409,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
       '--pa-btn-fg-hover': kind === 'quiet' ? colors.text : ink,
       '--pa-btn-bg-active': fill,
       // C8: colours only — the box (24px, 13px label; was a 6px-pad box with
-      // an 11px label) is the caller's size="medium".
+      // an 11px label) is the caller's size="regular".
       '--pa-btn-weight': kind === 'primary' ? 600 : 400,
       fontFamily: font.body,
     } as CSSProperties;
@@ -436,7 +463,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
           it snaps with the rail, like every other nav row. See the margin note
           below — an inline `all` here is what used to make it jiggle. */}
       <Tooltip content={recordButtonTooltip(state)} placement="right">
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           onClick={onButton}
@@ -510,23 +537,8 @@ export function MeetingRecorder({ open }: { open: boolean }) {
       {/* Confirm-first project picker. */}
       {pickerOpen && createPortal(
         <div
-          onMouseDown={e => {
-            if (e.target !== e.currentTarget) return;
-            // The scrim covers the rail too, so a click on a nav row used to
-            // only dismiss the modal and leave the nav highlighting a view the
-            // content never switched to (QA 2026-10-07 Q16). Close, then hand
-            // the click to whatever is under the pointer.
-            const { clientX, clientY } = e;
-            const scrim = e.currentTarget;
-            setPickerOpen(false);
-            setFilter('');
-            const under = document.elementsFromPoint(clientX, clientY).find(el => el !== scrim && !scrim.contains(el));
-            const target = under?.closest('button, a, [role="button"]') as HTMLElement | null;
-            if (target && target.closest('[data-pa-rail]')) {
-              // After the portal unmounts, so the nav sees a clean page.
-              setTimeout(() => target.click(), 0);
-            }
-          }}
+          ref={scrimRef}
+          data-testid="record-picker-scrim"
           style={{
             position: 'fixed', inset: 0, zIndex: z.recorderPicker,
             // The theme's own scrim. `rgba(0,0,0,0.45)` is a blackout on the
@@ -566,7 +578,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             <div role="status" style={{ fontSize: textSize.micro, color: dictationReadiness.status === 'ready' ? colors.textMuted : colors.danger, lineHeight: 1.5, marginBottom: space.lg }}>
               {dictationReadiness.message || (dictationReadiness.status === 'checking' ? 'Checking local transcription…' : 'Local transcription setup needs attention.')}
               {dictationReadiness.status !== 'ready' && dictationReadiness.status !== 'checking' && (
-                <Button size="medium" colors={colors} flashSuccess={false} onClick={() => { void dictationReadiness.retry(); }} style={btnVars('quiet')}>
+                <Button size="regular" colors={colors} flashSuccess={false} onClick={() => { void dictationReadiness.retry(); }} style={btnVars('quiet')}>
                   Retry transcription setup
                 </Button>
               )}
@@ -648,7 +660,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                       <span style={{ fontSize: textSize.micro, color: colors.textMuted, lineHeight: 1.5 }}>
                         Chosen: {chosenApp.name} — can't be captured by this build.
                       </span>
-                      <Button size="medium" colors={colors} flashSuccess={false} onClick={() => setSystemAudioApp(null)} style={btnVars('quiet')}>
+                      <Button size="regular" colors={colors} flashSuccess={false} onClick={() => setSystemAudioApp(null)} style={btnVars('quiet')}>
                         Use all system audio
                       </Button>
                     </div>
@@ -706,7 +718,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             {loadError && (
               <div style={{ fontSize: textSize.micro, color: colors.danger, marginBottom: space.md, display: 'flex', gap: space.md, alignItems: 'center' }}>
                 Couldn't load projects.
-                <Button
+                <Button size="legacy"
                   colors={colors}
                   variant="bare"
                   onClick={loadProjects}
@@ -780,7 +792,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             )}
 
             <div style={{ display: 'flex', gap: space.md, justifyContent: 'flex-end', alignItems: 'center' }}>
-              <span style={{ fontSize: 10, color: colors.textDim, marginRight: 'auto' }}>
+              <span style={{ fontSize: textSize.caption1, color: colors.textMuted, marginRight: 'auto' }}>
                 Esc to cancel · Enter to start
               </span>
               <Button
@@ -836,7 +848,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
               Recording draft recovered
             </div>
             {recoveredDrafts.length > 1 && (
-              <span style={{ fontSize: 10, color: colors.textDim }}>
+              <span style={{ fontSize: textSize.caption1, color: colors.textMuted }}>
                 1 of {recoveredDrafts.length}
               </span>
             )}
@@ -855,7 +867,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             <div role="alert" style={{ fontSize: textSize.micro, color: colors.danger, lineHeight: 1.4 }}>{draftPersistenceError}</div>
           )}
           <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap' }}>
-            <Button size="medium"
+            <Button size="regular"
               colors={colors}
               onClick={async () => {
                 setRecovering(newestDraft.startedAt);
@@ -871,10 +883,10 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             >
               {recovering === newestDraft.startedAt ? 'Saving…' : 'Save recovered note'}
             </Button>
-            <Button size="medium" colors={colors} onClick={() => dismissDraft(newestDraft)} style={btnVars('quiet')}>
+            <Button size="regular" colors={colors} onClick={() => dismissDraft(newestDraft)} style={btnVars('quiet')}>
               Discard
             </Button>
-            <Button size="medium"
+            <Button size="regular"
               colors={colors}
               onClick={() => {
                 const url = URL.createObjectURL(new Blob([meetingDraftExportJson(newestDraft)], { type: 'application/json' }));
@@ -924,14 +936,14 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                 <div style={{ fontSize: textSize.micro, color: colors.danger, lineHeight: 1.4 }}>{triage.error}</div>
               )}
               <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap' }}>
-                <Button size="medium"
+                <Button size="regular"
                   colors={colors}
                   flashSuccess={false}
                   onClick={() => useCommandCenter.getState().focusProjectNote(projectId, noteId)}
                   style={btnVars('quiet')}
                 >Open note</Button>
                 {firstCard && (
-                  <Button size="medium"
+                  <Button size="regular"
                     colors={colors}
                     flashSuccess={false}
                     onClick={() => useCommandCenter.getState().openCardOnBoard(projectId, firstCard)}
@@ -939,7 +951,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                   >Open board</Button>
                 )}
                 {r?.sessionId && (
-                  <Button size="medium"
+                  <Button size="regular"
                     colors={colors}
                     flashSuccess={false}
                     onClick={() => {
@@ -950,12 +962,12 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                   >Open triage session</Button>
                 )}
                 {canRetry && (
-                  <Button size="medium" colors={colors} onClick={retryTriage} style={btnVars('primary')}>Retry triage</Button>
+                  <Button size="regular" colors={colors} onClick={retryTriage} style={btnVars('primary')}>Retry triage</Button>
                 )}
                 {triage.stalled && (
-                  <Button size="medium" colors={colors} flashSuccess={false} onClick={refreshTriage} style={btnVars('quiet')}>Check again</Button>
+                  <Button size="regular" colors={colors} flashSuccess={false} onClick={refreshTriage} style={btnVars('quiet')}>Check again</Button>
                 )}
-                <Button size="medium" colors={colors} flashSuccess={false} onClick={dismissTriage} style={btnVars('quiet')}>Dismiss</Button>
+                <Button size="regular" colors={colors} flashSuccess={false} onClick={dismissTriage} style={btnVars('quiet')}>Dismiss</Button>
               </div>
             </div>
           );
@@ -1020,7 +1032,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
           </div>
 
           {(state === 'recording' || state === 'paused' || state === 'stop-unconfirmed' || state === 'pausing' || state === 'resuming') && (
-            <div style={{ fontSize: 10, color: colors.textDim }}>
+            <div style={{ fontSize: textSize.caption1, color: colors.textMuted }}>
               {activeSources && captureLine(activeSources, nearChunksHeard, farChunksHeard)}
               {' · transcribed locally on this device'}
               {failedChunks > 0 && ` · ${failedChunks} segment${failedChunks > 1 ? 's' : ''} failed to transcribe`}
@@ -1032,7 +1044,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
               border: `1px solid ${colors.border}`, borderRadius: radius.md,
               padding: `${space.sm}px ${space.md}px`, maxHeight: 180, overflowY: 'auto',
             }}>
-              <div style={{ fontSize: 10, color: colors.textDim, marginBottom: space.xs }}>
+              <div style={{ fontSize: textSize.caption1, color: colors.textMuted, marginBottom: space.xs }}>
                 Completed transcript chunks · updates in 45-second audio windows
               </div>
               {liveTranscript ? (
@@ -1045,7 +1057,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                 </div>
               )}
               {pendingTranscriptions > 0 && (
-                <div role="status" style={{ fontSize: 10, color: colors.textDim, marginTop: space.xs }}>
+                <div role="status" style={{ fontSize: textSize.caption1, color: colors.textMuted, marginTop: space.xs }}>
                   Transcribing captured audio locally…
                 </div>
               )}
@@ -1080,7 +1092,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                   transition: reduceMotion ? 'none' : `height ${duration.smooth}ms ${ease.smooth}`,
                 }}
               />
-              <div style={{ fontSize: 10, color: colors.textDim }}>
+              <div style={{ fontSize: textSize.micro, color: colors.textDim }}>
                 {draftPersistenceError
                   ? 'Local recovery save failed · stop and save now, or keep this window open while you free storage'
                   : userNotes.trim()
@@ -1108,16 +1120,16 @@ export function MeetingRecorder({ open }: { open: boolean }) {
           <div style={{ display: 'flex', gap: space.md }}>
             {state === 'recording' && (
               <>
-                <Button size="medium" colors={colors} onClick={() => { void pause(); }} flashSuccess={false} style={btnVars('quiet')}>
+                <Button size="regular" colors={colors} onClick={() => { void pause(); }} flashSuccess={false} style={btnVars('quiet')}>
                   Pause
                 </Button>
                 {/* Stopping is confirmed by the panel changing to "Transcribing
                     & writing your notes…" and then going away — a tick on top
                     of that would be a second, later claim about the same act. */}
-                <Button size="medium" colors={colors} onClick={handleStop} flashSuccess={false} style={btnVars('primary')}>
+                <Button size="regular" colors={colors} onClick={handleStop} flashSuccess={false} style={btnVars('primary')}>
                   Stop &amp; save
                 </Button>
-                <Button size="medium"
+                <Button size="regular"
                   colors={colors}
                   onClick={() => (confirmDiscard ? discard() : setConfirmDiscard(true))}
                   style={confirmDiscard ? btnVars('danger') : btnVars('quiet')}
@@ -1144,14 +1156,14 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             {(state === 'paused' || state === 'stop-unconfirmed') && (
               <>
                 {!stopRequested && !draftPersistenceError && !captureRecoveryWriteFailed && (
-                  <Button size="medium" colors={colors} onClick={() => { void resume(); }} flashSuccess={false} style={btnVars('primary')}>
+                  <Button size="regular" colors={colors} onClick={() => { void resume(); }} flashSuccess={false} style={btnVars('primary')}>
                     {state === 'stop-unconfirmed' ? 'Confirm shutdown & resume' : 'Resume recording'}
                   </Button>
                 )}
-                <Button size="medium" colors={colors} onClick={handleStop} flashSuccess={false} style={btnVars('quiet')}>
+                <Button size="regular" colors={colors} onClick={handleStop} flashSuccess={false} style={btnVars('quiet')}>
                   {stopRequested ? 'Retry stop & save' : 'Stop & save'}
                 </Button>
-                <Button size="medium"
+                <Button size="regular"
                   colors={colors}
                   onClick={() => (confirmDiscard ? discard() : setConfirmDiscard(true))}
                   style={confirmDiscard ? btnVars('danger') : btnVars('quiet')}
@@ -1164,9 +1176,9 @@ export function MeetingRecorder({ open }: { open: boolean }) {
               <>
                 {hasUnsavedTranscript && (
                   <>
-                    <Button size="medium" colors={colors} onClick={handleRetry} style={btnVars('primary')}>Retry save</Button>
+                    <Button size="regular" colors={colors} onClick={handleRetry} style={btnVars('primary')}>Retry save</Button>
                     {unsavedRecovery && (
-                      <Button size="medium"
+                      <Button size="regular"
                         colors={colors}
                         onClick={() => {
                           const url = URL.createObjectURL(new Blob([unsavedMeetingExportJson(unsavedRecovery)], { type: 'application/json' }));
@@ -1186,7 +1198,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                 {/* With a transcript still unsaved, Dismiss deletes it — the
                     whole meeting — so it takes the same two steps as Discard. */}
                 {hasUnsavedTranscript ? (
-                  <Button size="medium"
+                  <Button size="regular"
                     colors={colors}
                     onClick={() => (confirmDiscard ? discard() : setConfirmDiscard(true))}
                     style={confirmDiscard ? btnVars('danger') : btnVars('quiet')}
@@ -1194,7 +1206,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                     {confirmDiscard ? 'Delete transcript — sure?' : 'Dismiss'}
                   </Button>
                 ) : (
-                  <Button size="medium" colors={colors} onClick={discard} style={btnVars('quiet')}>Dismiss</Button>
+                  <Button size="regular" colors={colors} onClick={discard} style={btnVars('quiet')}>Dismiss</Button>
                 )}
               </>
             )}

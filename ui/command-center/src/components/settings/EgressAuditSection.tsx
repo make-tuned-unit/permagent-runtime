@@ -124,7 +124,7 @@ export function EgressAuditSection({ log, logError, onRefresh }: {
   return (
     <Section title="Egress audit" sub="Every cloud call, allowed or blocked — newest first. BLOCKED means sovereign mode refused it before anything left this machine.">
       <Row label="Cloud inference calls" hint={`${log?.length ?? 0} recorded`}>
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           onClick={onRefresh}
           style={{

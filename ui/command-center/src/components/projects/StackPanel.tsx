@@ -172,7 +172,7 @@ export function StackPanel({ project }: { project: Project }) {
       title="Stack"
       action={
         form ? (
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"
@@ -191,7 +191,7 @@ export function StackPanel({ project }: { project: Project }) {
             <FiX size={11} /> Cancel
           </Button>
         ) : (
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"
@@ -271,7 +271,7 @@ export function StackPanel({ project }: { project: Project }) {
             >
               {saving ? 'Saving…' : form.id ? 'Save changes' : 'Add to stack'}
             </Button>
-            <span style={{ fontSize: 10, color: colors.textDim }}>
+            <span style={{ fontSize: textSize.caption1, color: colors.textMuted }}>
               No passwords or secrets — those stay in your password manager.
             </span>
           </div>
@@ -289,7 +289,7 @@ export function StackPanel({ project }: { project: Project }) {
       {status === 'error' && (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
           <span style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't load the stack.</span>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"
@@ -319,8 +319,8 @@ export function StackPanel({ project }: { project: Project }) {
           {groups.map(group => (
             <div key={group.category}>
               <div style={{
-                fontSize: 10, fontWeight: 600, color: colors.textDim,
-                textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: space.xs,
+                fontSize: textSize.micro, fontWeight: 600, color: colors.textDim,
+                marginBottom: space.xs,
               }}>
                 {STACK_CATEGORY_LABELS[group.category]}
               </div>
@@ -372,7 +372,7 @@ export function StackPanel({ project }: { project: Project }) {
                       )}
                       {entry.dashboard_url && (
                         <Tooltip content={`Open ${entry.dashboard_url} in the in-app browser`}>
-                          <Button
+                          <Button size="legacy"
                             colors={colors}
                             variant="bare"
                             className="hover:underline"
@@ -385,7 +385,7 @@ export function StackPanel({ project }: { project: Project }) {
                               marginTop: space.xs,
                               gap: space.xs,
                               fontFamily: font.body,
-                              fontSize: 10,
+                              fontSize: textSize.micro,
                             } as CSSProperties}
                           >
                             Dashboard <FiExternalLink size={9} />

@@ -142,12 +142,12 @@ export function DecisionInbox({ inbox, onClose, placement = 'center' }: Props) {
         headerLeft={inList ? (
           <ReviewHeader state={review} />
         ) : (
-          <Button colors={colors} variant="bare" type="button" onClick={() => setView('list')} style={quietLink(colors)}>
+          <Button size="legacy" colors={colors} variant="bare" type="button" onClick={() => setView('list')} style={quietLink(colors)}>
             ← Back
           </Button>
         )}
         headerRight={inList && !coldError ? (
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             type="button"
@@ -192,7 +192,7 @@ export function DecisionInbox({ inbox, onClose, placement = 'center' }: Props) {
                 detail={handledSentence(handled, agentName) ?? `${goals} active goal${goals === 1 ? '' : 's'}.`}
               />
               {handledHistoryFilter(handled) === 'agent' && (
-                <Button colors={colors} variant="ghost" type="button" onClick={() => { void openHistory('agent'); }}>
+                <Button size="legacy" colors={colors} variant="ghost" type="button" onClick={() => { void openHistory('agent'); }}>
                   Review what {agentName} did
                 </Button>
               )}
@@ -252,7 +252,7 @@ function HistoryList({ items, failed, onRetry, filter, since, onShowAll, agentNa
     <div style={{ display: 'flex', flexDirection: 'column' }}>
       {filter === 'agent' && (
         <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: space.md }}>
-          <Button colors={colors} variant="bare" type="button" onClick={onShowAll} style={quietLink(colors)}>Show everything</Button>
+          <Button size="legacy" colors={colors} variant="bare" type="button" onClick={onShowAll} style={quietLink(colors)}>Show everything</Button>
         </div>
       )}
       {rows.map((item, index) => (

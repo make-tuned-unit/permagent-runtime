@@ -40,7 +40,6 @@ export function ReasoningBlock({ thinking, hasAnswer }: { thinking: string; hasA
           gap: space.sm,
           fontFamily: font.mono,
           fontSize: textSize.micro,
-          letterSpacing: '0.04em',
         } as CSSProperties}
       >
         <span style={{ color: colors.accentText, opacity: hasAnswer ? 0.65 : 1 }}>✦</span>

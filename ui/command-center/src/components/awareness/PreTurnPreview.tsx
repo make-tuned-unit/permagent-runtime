@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from 'react';
 import { api } from '../../lib/api';
-import { font, ease, space, duration } from '../../styles/tokens';
+import { font, ease, space, duration, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
 interface Props {
@@ -49,7 +49,7 @@ export function PreTurnPreview({ visible }: Props) {
   return (
     <div style={{
       padding: `${space.xxs}px ${space.xl}px ${space.xs}px`,
-      fontSize: 10,
+      fontSize: textSize.micro,
       fontFamily: font.body,
       fontStyle: 'italic',
       color: colors.textDim,

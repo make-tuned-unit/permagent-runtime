@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, type CSSProperties } from 'react';
 import { FiCopy, FiCheck, FiAlertCircle } from 'react-icons/fi';
-import { font, space } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useCopyToClipboard } from '../../lib/clipboard';
 import { Button } from '../common/Button';
@@ -67,8 +67,8 @@ export function CodeBlock({ language, code }: { language: string; code: string }
         className="flex items-center justify-between px-3 py-1"
         style={{ backgroundColor: colors.surface, borderBottom: `1px solid ${colors.border}` }}
       >
-        <span className="text-[10px]" style={{ fontFamily: font.mono, color: colors.textMuted }}>{language}</span>
-        <Button
+        <span className="text-pa-caption1" style={{ fontFamily: font.mono, color: colors.textMuted }}>{language}</span>
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           onClick={handleCopy}
@@ -82,7 +82,7 @@ export function CodeBlock({ language, code }: { language: string; code: string }
             '--pa-btn-bg-hover': 'transparent',
             '--pa-btn-pad': '0',
             fontFamily: font.mono,
-            fontSize: 10,
+            fontSize: textSize.micro,
             gap: space.xs,
           } as CSSProperties}
         >

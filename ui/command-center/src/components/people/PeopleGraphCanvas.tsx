@@ -254,13 +254,11 @@ export function PeopleGraph() {
               {/* A chip, not bare text: these labels sit in a 3D scene and
                   always draw on top, so over a face or a dense cluster the
                   letters used to land on the nodes themselves (QA 2026-09-20,
-                  "HARBOURVIEW RESIDENTS' ASSOCIATION" across an avatar). The
+                  "Harbourview Residents' Association" across an avatar). The
                   World's place labels already wear the same chip. */}
               <div style={{
                 fontFamily: font.mono,
-                fontSize: 10,
-                letterSpacing: '0.06em',
-                textTransform: 'uppercase',
+                fontSize: textSize.micro,
                 color: colors.textMuted,
                 whiteSpace: 'nowrap',
                 padding: `${space.xxs}px ${space.sm}px`,

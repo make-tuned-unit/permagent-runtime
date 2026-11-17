@@ -422,7 +422,7 @@ export function DetailModal({
             {/* B8: the shared IconButton — hover, press, focus ring and a
                 required name, at the 28px hit target (spec §2.2), instead of
                 a raw .pa-btn with a 4px pad. */}
-            <IconButton colors={colors} label="Close" onClick={onClose} size="medium">
+            <IconButton colors={colors} label="Close" onClick={onClose} size="regular">
               <FiX size={icon.md} />
             </IconButton>
           </Tooltip>

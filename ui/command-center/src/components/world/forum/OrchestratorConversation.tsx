@@ -43,7 +43,7 @@ export function OrchestratorConversation({ name, onLeave }: { name: string; onLe
   const end = () => { if (engine) { void engine.setHandsFree(false); engine.deactivate(); } };
   useEffect(() => { const key=(event:KeyboardEvent)=>{if(event.key==='Escape'){event.preventDefault();end();onLeave();}};window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key); }, [engine,onLeave]);
   return <section className="orchestrator-conversation" aria-label={`One on one with ${name}`}>
-    <div className="orchestrator-conversation-heading"><span>AT THE COMMONS TABLE</span><button aria-label={active?'Leave table and end voice chat':'Leave table'} onClick={() => { end(); onLeave(); }}>Leave table <span aria-hidden="true">↗</span></button></div>
+    <div className="orchestrator-conversation-heading"><span>At the Commons Table</span><button aria-label={active?'Leave table and end voice chat':'Leave table'} onClick={() => { end(); onLeave(); }}>Leave table <span aria-hidden="true">↗</span></button></div>
     <h2>{name}<span>Your orchestrator</span></h2>
     <p className="orchestrator-voice-state" role="status"><i data-speaking={engine?.state === 'playing'} />{travel?.moving ? `${name} is joining you…` : travel?.label.startsWith('No clear') || travel?.label.startsWith('Route occupied') ? travel.label : status}</p>
     <div className="orchestrator-conversation-actions">

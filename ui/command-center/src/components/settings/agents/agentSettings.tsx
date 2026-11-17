@@ -372,7 +372,7 @@ export function LibrarianScheduleSettings() {
         </Row>
       )}
       <Row label="Needs your input" hint="Your answers become memories your agent can use.">
-        <Button colors={colors} size="medium" onClick={() => setReviewContext(v => !v)}>{reviewContext ? 'Hide requests' : 'Review requests'}</Button>
+        <Button colors={colors} size="regular" onClick={() => setReviewContext(v => !v)}>{reviewContext ? 'Hide requests' : 'Review requests'}</Button>
       </Row>
       {reviewContext && <LibrarianAwaiting onCount={setAwaitingContext} />}
       <Row label="Run now" hint="Manually warm-load the model and trigger a Librarian run.">

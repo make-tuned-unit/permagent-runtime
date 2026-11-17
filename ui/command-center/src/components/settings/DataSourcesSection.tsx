@@ -148,14 +148,14 @@ export function DataSourcesSection() {
               className="pa-btn"
               aria-selected={on}
               onClick={() => setCategory(c.name)}
-              data-size="medium"
+              data-size="regular"
               style={{
                 // C5: the medium control box from the size tokens (24px,
                 // 13px label, the control corner) — was a literal 6x10 pad
                 // with an 11px label. A wrapping filter of every catalogue
                 // category, so not equal segments (Segmented would be a
                 // layout redesign); it keeps its tab semantics.
-                ...sizeVars('medium'),
+                ...sizeVars('regular'),
                 '--pa-btn-bg': 'transparent',
                 '--pa-btn-fg': on ? colors.accentText : colors.text,
                 '--pa-btn-border': on ? colors.cyan : colors.border,
@@ -220,7 +220,7 @@ export function DataSourcesSection() {
                   onChange={(ev) => setKeyDraft((d) => ({ ...d, [e.slug]: ev.target.value }))}
                   style={{ flex: 1, minWidth: 0, fontFamily: font.mono }}
                 />
-                <Button size="medium"
+                <Button size="regular"
                   colors={colors}
                   variant="ghostOn"
                   type="button"

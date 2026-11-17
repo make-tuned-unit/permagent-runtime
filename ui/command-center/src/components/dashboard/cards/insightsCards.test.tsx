@@ -108,7 +108,7 @@ it('OvernightDigestCard: shows only the buckets that actually happened, named', 
     },
   }));
   await render(<OvernightDigestCard />);
-  expect(container.textContent).toContain('New decisions');
+  expect(container.textContent).toContain('New Decisions');
   expect(container.textContent).toContain('Approve the People merge');
   expect(container.textContent).not.toContain('Newly stalled');
   expect(container.textContent).not.toContain('Finished');

@@ -49,7 +49,7 @@ export function WorkspaceSaveErrorChip() {
               resolves either way, so a tick could confirm a save that did not
               happen — and a save that DID happen clears the failure, which
               unmounts this chip. */}
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onClick={() => retry()}
@@ -66,7 +66,7 @@ export function WorkspaceSaveErrorChip() {
             Retry
           </Button>
           <Tooltip content="Dismiss">
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               onClick={dismiss}

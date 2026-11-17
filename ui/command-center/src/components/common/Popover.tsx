@@ -38,6 +38,7 @@ import {
 } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { ShapeInsetContext, glassSurface } from './Glass';
+import { listenOutsideClick } from '../../lib/outsideClick';
 
 export type PopoverPlacement = 'bottom-start' | 'bottom-end' | 'top-start' | 'top-end';
 
@@ -153,11 +154,9 @@ export function Popover({
     if (!open) return;
     const me = token.current;
     openStack.push(me);
-    const onDown = (e: PointerEvent) => {
-      const t = e.target as Node;
-      if (panelRef.current?.contains(t) || anchorRef.current?.contains(t)) return;
-      onClose();
-    };
+    // C6 (WCAG 2.5.2): an outside press closes it on the CLICK, not the
+    // pointer-down — the down only records where the press began.
+    const isInside = (t: Node) => Boolean(panelRef.current?.contains(t) || anchorRef.current?.contains(t));
     // Escape closes the TOP popover only, and does not swallow the event:
     // other listeners consult isPopoverOpen() and stand down instead.
     const onKey = (e: KeyboardEvent) => {
@@ -175,7 +174,7 @@ export function Popover({
     };
     window.addEventListener('resize', reposition);
     window.addEventListener('scroll', reposition, true);
-    document.addEventListener('pointerdown', onDown, true);
+    const stopOutside = listenOutsideClick(isInside, () => onClose());
     document.addEventListener('keydown', onKey);
     panel?.addEventListener('focusout', onFocusOut);
     // Focus in (M4, R2-M3): the caller's [data-autofocus], else the first
@@ -187,7 +186,7 @@ export function Popover({
       if (at >= 0) openStack.splice(at, 1);
       window.removeEventListener('resize', reposition);
       window.removeEventListener('scroll', reposition, true);
-      document.removeEventListener('pointerdown', onDown, true);
+      stopOutside();
       document.removeEventListener('keydown', onKey);
       panel?.removeEventListener('focusout', onFocusOut);
     };

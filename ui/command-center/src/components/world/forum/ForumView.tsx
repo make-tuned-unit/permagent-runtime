@@ -210,7 +210,7 @@ function useNarrowShell(ref: RefObject<HTMLElement | null>, threshold: number): 
 function DismissCard({ label, onDismiss }: { label: string; onDismiss: () => void }) {
   const { colors } = useTheme();
   return (
-    <Button
+    <Button size="legacy"
       colors={colors}
       variant="bare"
       className="forum-card-dismiss"
@@ -538,7 +538,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
 
   // The HUD rests when you are not driving; flying counts as driving.
   const hud = useHudPresence({ walking: walking || flying, enabled: active && !agoraOpen });
-  const workFeed = <section className="forum-work"><div className="eyebrow">WORK IN FLIGHT</div>{!loaded ? <p>Waiting for the job feed. No activity is inferred.</p> : goals.length === 0 ? <p>No active jobs reported.</p> : goals.map(g=><div className="forum-job" key={g.id}><b>{g.title}</b><span>{g.state.replace(/_/g,' ')}</span>{onOpenGoal&&g.project_id&&<Button colors={colors} flashSuccess={false} onClick={()=>onOpenGoal(g.project_id!,g.id)}>Open job</Button>}</div>)}</section>;
+  const workFeed = <section className="forum-work"><div className="eyebrow">Work in Flight</div>{!loaded ? <p>Waiting for the job feed. No activity is inferred.</p> : goals.length === 0 ? <p>No active jobs reported.</p> : goals.map(g=><div className="forum-job" key={g.id}><b>{g.title}</b><span>{g.state.replace(/_/g,' ')}</span>{onOpenGoal&&g.project_id&&<Button size="legacy" colors={colors} flashSuccess={false} onClick={()=>onOpenGoal(g.project_id!,g.id)}>Open job</Button>}</div>)}</section>;
   const capabilities = <ForumCapabilities onManageAgent={onManageAgent} onSkills={onNavigate?()=>onNavigate('skills'):undefined} onDevelop={()=>{
         setSelected('henry');setKind('Capability');setTab('task');setSaved(false);
         setBrief('Using our conversation and existing goals, identify a missing capability that would help. Build and test it with the existing tools, preserve the established permissions, and save a reusable skill with evidence of what it can do.');
@@ -619,8 +619,8 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
       {/* First in the lane and never dismissible: an unpaired or refused tab
           otherwise reads as a quiet world (see ForumAuthNotice). */}
       <ForumAuthNotice compact={compact} />
-      {sceneryNotice && stageState !== 'failed' && <div className="habitat-asset-alert" role="status">{sceneryNotice}{(assetNotice || assetHealth.timedOut > 0) && <> <Button colors={colors} flashSuccess={false} onClick={retryStage}>Retry World</Button></>}</div>}
-      {!cards.isDismissed('brand') && <header className="forum-brand"><DismissCard label="the world title" onDismiss={()=>cards.dismiss('brand')} /><div><div className="eyebrow">{compact ? 'PERMAGENT / WORLD' : 'WORLD / SOLAR FORUM'}</div><h1 style={typeRamp.display}>The Solar Forum</h1><p>Living forum · <span data-testid="forum-appearance">{light.applied ? light.applied === 'night' ? 'Night' : 'Day' : 'Preparing lighting'} / {lighting === 'system' ? 'follows system appearance' : 'World lighting override'}</span></p></div></header>}
+      {sceneryNotice && stageState !== 'failed' && <div className="habitat-asset-alert" role="status">{sceneryNotice}{(assetNotice || assetHealth.timedOut > 0) && <> <Button size="legacy" colors={colors} flashSuccess={false} onClick={retryStage}>Retry World</Button></>}</div>}
+      {!cards.isDismissed('brand') && <header className="forum-brand"><DismissCard label="the world title" onDismiss={()=>cards.dismiss('brand')} /><div><div className="eyebrow">{compact ? 'Permagent / World' : 'World / Solar Forum'}</div><h1 style={typeRamp.display}>The Solar Forum</h1><p>Living forum · <span data-testid="forum-appearance">{light.applied ? light.applied === 'night' ? 'Night' : 'Day' : 'Preparing lighting'} / {lighting === 'system' ? 'follows system appearance' : 'World lighting override'}</span></p></div></header>}
       <ForumPlaceRail
         places={places.map(d => ({ id: d.id, name: d.name, subtitle: d.subtitle }))}
         activeId={districtId}
@@ -633,13 +633,13 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
         }}
         onHold={hud.hold}
       />
-      {!cards.isDismissed('place') && <div className="forum-location"><DismissCard label="the place card" onDismiss={()=>cards.dismiss('place')} /><span>{agoraOpen ? 'MESH AGORA' : district.name.toUpperCase()}</span><p>{agoraOpen ? 'The antechamber beyond the gate' : district.subtitle}</p></div>}
+      {!cards.isDismissed('place') && <div className="forum-location"><DismissCard label="the place card" onDismiss={()=>cards.dismiss('place')} /><span>{agoraOpen ? 'Mesh Agora' : district.name}</span><p>{agoraOpen ? 'The antechamber beyond the gate' : district.subtitle}</p></div>}
       {!cards.isDismissed('feed') && <div className="forum-live"><DismissCard label="the job feed" onDismiss={()=>cards.dismiss('feed')} />{loaded ? `${goals.length} active jobs reported` : 'Job feed unavailable / connecting'}<small>Architecture preview · existing World agent feeds</small></div>}
       {/* In the left lane, not centred on its own: centred at bottom:22px it sat
           on the control hints, which span the same row. */}
       {cards.hiddenCount > 0 && (
         <div className="forum-restore" onPointerEnter={()=>hud.hold(true)} onPointerLeave={()=>hud.hold(false)}>
-          <Button colors={colors} variant="ghost" flashSuccess={false} style={SCENE_BUTTON} onClick={cards.restoreAll}>
+          <Button size="legacy" colors={colors} variant="ghost" flashSuccess={false} style={SCENE_BUTTON} onClick={cards.restoreAll}>
             {`Show ${cards.hiddenCount} hidden card${cards.hiddenCount === 1 ? '' : 's'}`}
           </Button>
         </div>
@@ -653,7 +653,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
       </div>
       {meshPrompt && walking && !agoraOpen && <div className="forum-gate-prompt" role="status">E · Enter the MESH</div>}
       {!compact && <div className="forum-desk-toggle">
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="ghost"
           flashSuccess={false}
@@ -675,20 +675,20 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
           covering half of "Walk the world". The lane's bottom clears whatever
           the pill currently measures (null while it is hidden). */}
       <div className={`forum-lane forum-lane-right ${compact ? 'habitat-view-tools' : ''}`} role={compact ? 'group' : undefined} aria-label={compact ? 'Explore World' : undefined} style={compact ? undefined : { bottom: forumRightLaneBottom(chatLauncherSize) }}>
-      {agoraOpen && <div className="forum-agora-return"><Button colors={colors} variant="primary" flashSuccess={false} onClick={leaveMesh}>Return to the Forum</Button></div>}
-      {compact && <Button colors={colors} variant={overview && !walking ? 'ghostOn' : 'bare'} flashSuccess={false} aria-pressed={overview && !walking} onClick={showOverview}>Overview</Button>}
+      {agoraOpen && <div className="forum-agora-return"><Button size="legacy" colors={colors} variant="primary" flashSuccess={false} onClick={leaveMesh}>Return to the Forum</Button></div>}
+      {compact && <Button size="legacy" colors={colors} variant={overview && !walking ? 'ghostOn' : 'bare'} flashSuccess={false} aria-pressed={overview && !walking} onClick={showOverview}>Overview</Button>}
       <WorldAppearance lighting={lighting} onLighting={setLighting} compact={compact} pending={light.pending} failed={Boolean(light.error)}
         status={light.error ? `Could not apply ${requestedAppearance} lighting. Previous lighting retained.` : light.pending ? `Preparing ${requestedAppearance} lighting…${light.applied ? ` ${light.applied === 'day' ? 'Day' : 'Night'} is still applied.` : ''}` : `${light.applied === 'day' ? 'Day' : 'Night'} lighting applied.`}
         onRetry={() => { clearForumLightingPreparation(requestedAppearance); light.retry(); }}
         onLayout={()=>{setWalking(false);setFlying(false);setAgoraOpen(false);setWalkFrom(null);setWalkStartOverride(null);setDistrictId('commons');setFocusAgent(null);setOverview(false);setCompact(v=>!v);}} />
-      {!compact && <div className="forum-fly"><Button colors={colors} variant={flying?'ghostOn':'ghost'} flashSuccess={false} style={SCENE_BUTTON} onClick={()=>{
+      {!compact && <div className="forum-fly"><Button size="legacy" colors={colors} variant={flying?'ghostOn':'ghost'} flashSuccess={false} style={SCENE_BUTTON} onClick={()=>{
         if (flying) { setFlying(false); return; }
         setWalking(false);
         setFlying(true);
         const canvas=worldRef.current?.querySelector('canvas');
         if(canvas){canvas.tabIndex=0;canvas.focus({preventScroll:true});}
       }}>{flying?'Leave the skiff':'Fly the skiff'}</Button></div>}
-      {(!compact || !walking) && <div className="forum-play"><Button colors={colors} variant={compact ? (walking ? 'ghostOn' : 'bare') : (walking?'ghost':'primary')} flashSuccess={false} onClick={()=>{
+      {(!compact || !walking) && <div className="forum-play"><Button size="legacy" colors={colors} variant={compact ? (walking ? 'ghostOn' : 'bare') : (walking?'ghost':'primary')} flashSuccess={false} onClick={()=>{
         if(walking){exitWalk();return;}
         setOverview(false);setWalking(true);
         const canvas=worldRef.current?.querySelector('canvas');
@@ -697,21 +697,21 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
         // available, so exploration does not depend on that browser feature.
         try { const result=canvas?.requestPointerLock?.(); if(result && typeof result.catch==='function')void result.catch(()=>{}); } catch { /* drag look remains available */ }
       }}>{walking?'Return to overview':'Walk the world'}</Button></div>}
-      {compact && <Button ref={deskToggleRef} colors={colors} variant={deskOpen ? 'ghostOn' : 'bare'} flashSuccess={false} aria-expanded={deskOpen} aria-controls="forum-agent-desk" onClick={toggleDesk}>Agent desk</Button>}
+      {compact && <Button size="legacy" ref={deskToggleRef} colors={colors} variant={deskOpen ? 'ghostOn' : 'bare'} flashSuccess={false} aria-expanded={deskOpen} aria-controls="forum-agent-desk" onClick={toggleDesk}>Agent desk</Button>}
       </div>
     </section>
     <aside className="forum-panel" id="forum-agent-desk" aria-label="Agent learning and task desk" aria-hidden={!deskOpen} style={{ display: deskOpen ? 'flex' : 'none', flexDirection: 'column', padding: 0, overflow: 'hidden' }}>
-      <div className="agent-desk-header" style={{ position: 'sticky', top: 0, flexShrink: 0, margin: 0, padding: space.xxxl, background: colors.surface, borderBottom: `1px solid ${colors.border}` }}><h2>Agent desk</h2><Button colors={colors} variant="ghost" flashSuccess={false} aria-label="Close agent desk" onClick={toggleDesk}>Close</Button></div>
+      <div className="agent-desk-header" style={{ position: 'sticky', top: 0, flexShrink: 0, margin: 0, padding: space.xxxl, background: colors.surface, borderBottom: `1px solid ${colors.border}` }}><h2>Agent desk</h2><Button size="legacy" colors={colors} variant="ghost" flashSuccess={false} aria-label="Close agent desk" onClick={toggleDesk}>Close</Button></div>
       <div className="agent-desk-body" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: space.xxxl }}>
-      {!compact && <><div className="eyebrow">AGENT DESK</div><h2 style={typeRamp.title}>Meet your collaborators.</h2><p className="intro">{district.description}</p></>}
-      {onNavigate && district.tool && district.id !== 'commons' && <Button colors={colors} variant="ghost" onClick={()=>onNavigate(district.tool!)} flashSuccess={false}>Open {district.name} ↗</Button>}
-      {district.id === 'mesh' && <div className="note"><b>The MESH gate</b><p>Mesh is Permagent's peer network. Walk out through the ring, or enter from here. The Agora reports the real connection state and nothing else — there is no live Mesh to connect to today.</p><Button colors={colors} variant={agoraOpen?'ghost':'primary'} flashSuccess={false} onClick={agoraOpen?leaveMesh:enterMesh}>{agoraOpen ? 'Return to the Forum' : 'Enter the MESH ↗'}</Button></div>}
-      {!compact && <div className="note"><b>{configuredName || 'Your agent'}</b><p>Your sovereign orchestrator · leads your team</p><Button colors={colors} flashSuccess={false} onClick={()=>{
+      {!compact && <><div className="eyebrow">Agent Desk</div><h2 style={typeRamp.title}>Meet your collaborators.</h2><p className="intro">{district.description}</p></>}
+      {onNavigate && district.tool && district.id !== 'commons' && <Button size="legacy" colors={colors} variant="ghost" onClick={()=>onNavigate(district.tool!)} flashSuccess={false}>Open {district.name} ↗</Button>}
+      {district.id === 'mesh' && <div className="note"><b>The MESH gate</b><p>Mesh is Permagent's peer network. Walk out through the ring, or enter from here. The Agora reports the real connection state and nothing else — there is no live Mesh to connect to today.</p><Button size="legacy" colors={colors} variant={agoraOpen?'ghost':'primary'} flashSuccess={false} onClick={agoraOpen?leaveMesh:enterMesh}>{agoraOpen ? 'Return to the Forum' : 'Enter the MESH ↗'}</Button></div>}
+      {!compact && <div className="note"><b>{configuredName || 'Your agent'}</b><p>Your sovereign orchestrator · leads your team</p><Button size="legacy" colors={colors} flashSuccess={false} onClick={()=>{
         setWalking(false); selectAndFocusAgent('henry', { markUnsaved: true });
       }}>Find {configuredName || 'your orchestrator'}</Button></div>}
       <label className={compact ? "agent-desk-chooser-label" : "field-label"} htmlFor="forum-agent">{compact ? "Collaborator" : "Choose an agent"}</label>
       <select id="forum-agent" aria-label="Choose an agent" value={selected} onChange={e => selectAndFocusAgent(e.target.value, { markUnsaved: true })}>{ROSTER.map(a => <option key={a.id} value={a.id}>{a.isHenry ? `${configuredName || 'Your agent'} · Sovereign orchestrator` : a.name}</option>)}</select>
-      <nav className="forum-tabs" aria-label="Agent desk">{(compact ? ['meet','learn','evidence','task','conversation'] : ['meet','learn','task','conversation']).map(t => <Button colors={colors} flashSuccess={false} key={t} aria-pressed={tab===t} onClick={() => setTab(t)}>{t==='meet' ? 'Meet' : t==='learn' ? 'Learn' : t==='evidence' ? 'Evidence' : t==='task' ? (compact ? 'Brief' : 'Give a brief') : (compact ? 'Chat' : 'Conversation')}</Button>)}</nav>
+      <nav className="forum-tabs" aria-label="Agent desk">{(compact ? ['meet','learn','evidence','task','conversation'] : ['meet','learn','task','conversation']).map(t => <Button size="legacy" colors={colors} flashSuccess={false} key={t} aria-pressed={tab===t} onClick={() => setTab(t)}>{t==='meet' ? 'Meet' : t==='learn' ? 'Learn' : t==='evidence' ? 'Evidence' : t==='task' ? (compact ? 'Brief' : 'Give a brief') : (compact ? 'Chat' : 'Conversation')}</Button>)}</nav>
       {tab==='meet' && (compact ? <AgentDeskProfile key={selected} id={agent.id} name={agent.name} role={profile.archetype}
         signature={profile.signature} color={agent.trimColor} status={selectedState?.hudState}
         description={profiles[selected] ?? `${agent.name} is part of the existing World roster. Its dedicated panel in the main World describes its capabilities and operating limits.`}
@@ -719,23 +719,23 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
         onChat={()=>{setTab('conversation');useCommandCenter.getState().openChatDock();}}
         onSit={sitWithOrchestrator} onBrief={()=>{setKind('Job');setTab('task');setSaved(false);}}
         onQuestion={()=>{setBrief(profile.question);setKind('Query');setTab('task');setSaved(false);}}
-        onLearn={()=>setTab('learn')} /> : <section>{compact && agent.isHenry && <Button colors={colors} variant="primary" flashSuccess={false} onClick={sitWithOrchestrator}>Sit with {configuredName || 'Your orchestrator'} ↗</Button>}<div className="forum-agent-portrait" style={{borderColor:agent.trimColor}}><HeroAgentPortrait id={agent.id} size="desk" label={profile.signature} /><div><span className="eyebrow">{profile.archetype}</span><h3>{agent.name}</h3></div></div>{deskOpen && agent.isHenry && <div className="forum-passport-detail"><ForumPassport /></div>}<p role="status">Reported status: {selectedState ? selectedState.hudState : 'not yet available'}</p><p>{profiles[selected] ?? `${agent.name} is part of the existing World roster. Its dedicated panel in the main World describes its capabilities and operating limits.`}</p><div className="forum-character"><b>Working style</b><p>{profile.manner}</p><p className="forum-voice">“{profile.voice}”</p><Button colors={colors} flashSuccess={false} onClick={()=>{setBrief(profile.question);setKind('Query');setTab('task');setSaved(false);}}>Try a question for this role ↗</Button></div><div className="note"><b>What does its presence mean?</b><p>{agent.wire==='daemon' ? 'This agent has a daemon event source. Its presence alone does not confirm a connection or a running job.' : agent.wire==='sim' ? 'Ambient presence. Idle movement is simulated; it is not evidence of a running job.' : 'Static presence. This character has no live activity emitter.'}</p></div><Button colors={colors} flashSuccess={false} variant="primary" className="forum-primary" onClick={() => setTab('learn')}>How agents work ↗</Button></section>)}
+        onLearn={()=>setTab('learn')} /> : <section>{compact && agent.isHenry && <Button size="legacy" colors={colors} variant="primary" flashSuccess={false} onClick={sitWithOrchestrator}>Sit with {configuredName || 'Your orchestrator'} ↗</Button>}<div className="forum-agent-portrait" style={{borderColor:agent.trimColor}}><HeroAgentPortrait id={agent.id} size="desk" label={profile.signature} /><div><span className="eyebrow">{profile.archetype}</span><h3>{agent.name}</h3></div></div>{deskOpen && agent.isHenry && <div className="forum-passport-detail"><ForumPassport /></div>}<p role="status">Reported status: {selectedState ? selectedState.hudState : 'not yet available'}</p><p>{profiles[selected] ?? `${agent.name} is part of the existing World roster. Its dedicated panel in the main World describes its capabilities and operating limits.`}</p><div className="forum-character"><b>Working style</b><p>{profile.manner}</p><p className="forum-voice">“{profile.voice}”</p><Button size="legacy" colors={colors} flashSuccess={false} onClick={()=>{setBrief(profile.question);setKind('Query');setTab('task');setSaved(false);}}>Try a question for this role ↗</Button></div><div className="note"><b>What does its presence mean?</b><p>{agent.wire==='daemon' ? 'This agent has a daemon event source. Its presence alone does not confirm a connection or a running job.' : agent.wire==='sim' ? 'Ambient presence. Idle movement is simulated; it is not evidence of a running job.' : 'Static presence. This character has no live activity emitter.'}</p></div><Button size="legacy" colors={colors} flashSuccess={false} variant="primary" className="forum-primary" onClick={() => setTab('learn')}>How agents work ↗</Button></section>)}
       {tab==='evidence' && <HabitatLearning />}
-      {tab==='learn' && <section><div className="lesson-count">FIELD GUIDE / 0{lesson+1}</div><h3>{lessons[lesson][0]}</h3><p>{lessons[lesson][1]}</p><div className="lesson-steps">{lessons.map((l,i) => <Button colors={colors} flashSuccess={false} key={l[0]} aria-label={l[0]} aria-pressed={lesson===i} onClick={() => setLesson(i)}>{i+1}</Button>)}</div><div className="note"><b>Try asking {agent.name}</b><p>{lessons[lesson][2]}</p></div><Button colors={colors} flashSuccess={false} variant="primary" className="forum-primary" onClick={() => { setBrief(lessons[lesson][2]); setKind('Query'); setSaved(false); setTab('task'); }}>Use this question ↗</Button></section>}
-      {tab==='task' && <section><h3>A clear brief is a good beginning.</h3><p>Prepare a query or job for {agent.name}. Send a question, job or capability request to your orchestrator through the shared conversation. Execution and approvals use the existing runtime; exporting alone does not dispatch work.</p><label className="field-label" htmlFor="forum-kind">Type</label><select id="forum-kind" value={kind} onChange={e => { setKind(e.target.value); setSaved(false); }}><option>Query</option><option>Job</option><option>Capability</option></select><label className="field-label" htmlFor="forum-brief">What would you like to achieve?</label><textarea id="forum-brief" value={brief} placeholder="Describe the outcome and context…" onChange={e => { setBrief(e.target.value); setSaved(false); }} /><label className="field-label" htmlFor="forum-criteria">What would count as done?</label><textarea id="forum-criteria" className="short" value={criteria} placeholder="An artifact, a cited answer, a passing check…" onChange={e => { setCriteria(e.target.value); setSaved(false); }} /><Button colors={colors} flashSuccess={false} variant="primary" className="forum-primary" disabled={!brief.trim()} onClick={async()=>{
+      {tab==='learn' && <section><div className="lesson-count">FIELD GUIDE / 0{lesson+1}</div><h3>{lessons[lesson][0]}</h3><p>{lessons[lesson][1]}</p><div className="lesson-steps">{lessons.map((l,i) => <Button size="legacy" colors={colors} flashSuccess={false} key={l[0]} aria-label={l[0]} aria-pressed={lesson===i} onClick={() => setLesson(i)}>{i+1}</Button>)}</div><div className="note"><b>Try asking {agent.name}</b><p>{lessons[lesson][2]}</p></div><Button size="legacy" colors={colors} flashSuccess={false} variant="primary" className="forum-primary" onClick={() => { setBrief(lessons[lesson][2]); setKind('Query'); setSaved(false); setTab('task'); }}>Use this question ↗</Button></section>}
+      {tab==='task' && <section><h3>A clear brief is a good beginning.</h3><p>Prepare a query or job for {agent.name}. Send a question, job or capability request to your orchestrator through the shared conversation. Execution and approvals use the existing runtime; exporting alone does not dispatch work.</p><label className="field-label" htmlFor="forum-kind">Type</label><select id="forum-kind" value={kind} onChange={e => { setKind(e.target.value); setSaved(false); }}><option>Query</option><option>Job</option><option>Capability</option></select><label className="field-label" htmlFor="forum-brief">What would you like to achieve?</label><textarea id="forum-brief" value={brief} placeholder="Describe the outcome and context…" onChange={e => { setBrief(e.target.value); setSaved(false); }} /><label className="field-label" htmlFor="forum-criteria">What would count as done?</label><textarea id="forum-criteria" className="short" value={criteria} placeholder="An artifact, a cited answer, a passing check…" onChange={e => { setCriteria(e.target.value); setSaved(false); }} /><Button size="legacy" colors={colors} flashSuccess={false} variant="primary" className="forum-primary" disabled={!brief.trim()} onClick={async()=>{
         setQueryError('');
         try { await askFromForum(brief, configuredName && agent.isHenry ? configuredName : agent.name, criteria, profile.voice, kind==='Job'?'job':kind==='Capability'?'capability':'query'); setTab('conversation'); }
         catch (error) { setQueryError(error instanceof Error ? error.message : 'Could not send your question.'); return false; }
       }}>{kind==='Query'?'Ask':kind==='Job'?'Ask to run job ·':'Develop capability with'} {configuredName || 'your orchestrator'}</Button>
       {queryError && <p role="alert">{queryError}</p>}
-      <Button colors={colors} flashSuccess={false} variant="ghost" className="forum-primary" disabled={!brief.trim()} onClick={downloadBrief}>Export brief ↓</Button><p role="status" className="save-state">{saved ? 'Brief exported. No job was dispatched.' : 'Export keeps this as a draft. Send requests work through your orchestrator.'}</p></section>}
+      <Button size="legacy" colors={colors} flashSuccess={false} variant="ghost" className="forum-primary" disabled={!brief.trim()} onClick={downloadBrief}>Export brief ↓</Button><p role="status" className="save-state">{saved ? 'Brief exported. No job was dispatched.' : 'Export keeps this as a draft. Send requests work through your orchestrator.'}</p></section>}
       {tab==='conversation' && <ForumConversation />}
       {compact ? <div className="agent-desk-support">
         <details className="agent-desk-disclosure"><summary>Work in flight <span>{loaded ? `${goals.length} active` : 'Feed pending'}</span></summary>{workFeed}</details>
         <details className="agent-desk-disclosure"><summary>Tools & skills</summary>{capabilities}</details>
         <details className="habitat-world-settings"><summary>World details & attribution</summary><p className="note">Milky Way backdrop: ESA/Gaia/DPAC; CC BY-SA 3.0 IGO; acknowledgement A. Moitinho. <a href="https://www.esa.int/ESA_Multimedia/Images/2020/12/The_colour_of_the_sky_from_Gaia_s_Early_Data_Release_32" target="_blank" rel="noreferrer">Source</a> · <a href="https://creativecommons.org/licenses/by-sa/3.0/igo/" target="_blank" rel="noreferrer">License</a>. Artistic orientation and exposure; not epoch-calibrated. Procedural planets remain illustrative.</p></details>
       </div> : <>{workFeed}{capabilities}</>}
-      <footer>{compact ? 'PERMAGENT / WORLD' : 'WORLD / SOLAR FORUM'} <span>{compact ? 'The Solar Forum' : 'Architecture study'}</span></footer>
+      <footer>{compact ? 'Permagent / World' : 'World / Solar Forum'} <span>{compact ? 'The Solar Forum' : 'Architecture study'}</span></footer>
       </div>
     </aside>
   </main></ForumActivity.Provider>;

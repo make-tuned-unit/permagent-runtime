@@ -273,7 +273,7 @@ export function BrainList({
       {/* Stats bar — pinned above the scrolling rows; see `listScrolled`. */}
       <div style={{
         padding: `${space.md}px ${space.xxl}px`, display: 'flex', justifyContent: 'space-between',
-        fontFamily: font.mono, fontSize: 10, color: colors.textDim,
+        fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMuted,
         borderBottom: `1px solid ${listScrolled ? colors.borderHi : 'transparent'}`,
         transition: reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.out}`,
       }}>
@@ -343,8 +343,8 @@ export function BrainList({
         {showEntities && !isSearch && filteredEntities.length > 0 && (
           <>
             <div style={{
-              padding: `${space.sm}px 14px ${space.xs}px`, fontFamily: font.mono, fontSize: 10,
-              color: colors.textDim, textTransform: 'uppercase', letterSpacing: '0.08em',
+              padding: `${space.sm}px 14px ${space.xs}px`, fontFamily: font.mono, fontSize: textSize.micro,
+              color: colors.textDim,
             }}>
               Entities ({filteredEntities.length})
             </div>
@@ -365,8 +365,8 @@ export function BrainList({
             ))}
             {showMemories && (
               <div style={{
-                padding: `${space.lg}px 14px ${space.xs}px`, fontFamily: font.mono, fontSize: 10,
-                color: colors.textDim, textTransform: 'uppercase', letterSpacing: '0.08em',
+                padding: `${space.lg}px 14px ${space.xs}px`, fontFamily: font.mono, fontSize: textSize.micro,
+                color: colors.textDim,
               }}>
                 Memories
               </div>
@@ -405,7 +405,7 @@ export function BrainList({
               {isSearch ? `Could not search your Brain: ${displayError}` : "Couldn't load memories."}
             </div>
             {!isSearch && (
-              <Button size="medium"
+              <Button size="regular"
                 colors={colors}
                 variant="ghostOn"
                 type="button"
@@ -433,7 +433,7 @@ export function BrainList({
         )}
 
         {showMemories && !isSearch && state.hasMore && !state.loading && (
-          <div style={{ padding: space.xl, textAlign: 'center', fontFamily: font.mono, fontSize: 10, color: colors.textDim }}>
+          <div style={{ padding: space.xl, textAlign: 'center', fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMuted }}>
             Scroll for more...
           </div>
         )}
@@ -511,12 +511,12 @@ function MemoryRow({ memory, selected, highlightTerms, onClick, onForget }: {
           {highlightText(title, highlightTerms, colors)}
           {memory.layer && (
             <span style={{
-              marginLeft: space.md, fontFamily: font.mono, fontSize: 10, fontWeight: 500,
-              color: `var(--pa-row-dim, ${colors.textDim})`, textTransform: 'uppercase', letterSpacing: '0.06em',
+              marginLeft: space.md, fontFamily: font.mono, fontSize: textSize.micro, fontWeight: 500,
+              color: `var(--pa-row-dim, ${colors.textDim})`,
             }}>{memory.layer}</span>
           )}
         </div>
-        <span style={{ fontFamily: font.mono, fontSize: 10, color: `var(--pa-row-dim, ${colors.textDim})`, flexShrink: 0 }}>
+        <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color: `var(--pa-row-dim, ${colors.textDim})`, flexShrink: 0 }}>
           {formatMemoryDate(memory.timestamp)}
         </span>
       </div>
@@ -534,7 +534,7 @@ function MemoryRow({ memory, selected, highlightTerms, onClick, onForget }: {
 
       {/* Content preview */}
       <div style={{
-        fontFamily: font.mono, fontSize: 10, color: `var(--pa-row-dim, ${colors.textDim})`, lineHeight: 1.4,
+        fontFamily: font.mono, fontSize: textSize.micro, color: `var(--pa-row-dim, ${colors.textDim})`, lineHeight: 1.4,
         overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
       }}>
         {highlightText(preview, highlightTerms, colors)}
@@ -543,7 +543,7 @@ function MemoryRow({ memory, selected, highlightTerms, onClick, onForget }: {
       {/* Metadata footer */}
       <div style={{
         display: 'flex', alignItems: 'center', gap: space.xxl, marginTop: space.sm,
-        fontFamily: font.mono, fontSize: 10, color: `var(--pa-row-dim, ${colors.textDim})`,
+        fontFamily: font.mono, fontSize: textSize.micro, color: `var(--pa-row-dim, ${colors.textDim})`,
       }}>
         {/* The same field the graph panel shows. It used to say "signal" here
             and "reinforcement" there — one number, one tab, two words. */}
@@ -663,8 +663,8 @@ function EntityRow({ entity, stats, selected, onClick }: {
           width: 6, height: 6, borderRadius: radius.pill, background: typeColor, flexShrink: 0,
         }} />
         <span style={{
-          fontFamily: font.mono, fontSize: 10, fontWeight: 600,
-          color: `var(--pa-row-muted, ${colors.textMuted})`, textTransform: 'uppercase', letterSpacing: '0.06em',
+          fontFamily: font.mono, fontSize: textSize.micro, fontWeight: 600,
+          color: `var(--pa-row-muted, ${colors.textMuted})`,
           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         }}>
           {entity.type}

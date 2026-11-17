@@ -9,6 +9,7 @@ import { font, radius, space } from './styles/tokens';
 import { useTheme } from './styles/useTheme';
 import { initReduceTransparencyBridge } from './styles/reduceTransparency';
 import { initWindowFocusBridge } from './styles/windowFocus';
+import { useTextSizeShortcuts } from './hooks/useTextSizeShortcuts';
 import { Button } from './components/common/Button';
 import { Tooltip } from './components/common/Tooltip';
 import { Mobius } from './components/mobius/Mobius';
@@ -83,6 +84,9 @@ export default function ChatApp() {
   useEffect(() => { initReduceTransparencyBridge(); }, []);
   // Window focus -> <html data-inactive> (X3): inactive-window styling.
   useEffect(() => initWindowFocusBridge(), []);
+  // ⌘+ / ⌘− / ⌘0: text size (C7), shared with the main window through the
+  // stored preference.
+  useTextSizeShortcuts();
 
   // Sync native window titlebar appearance with theme. `null` under the
   // System preference hands the decision back to macOS, exactly as App.tsx
@@ -298,7 +302,7 @@ export default function ChatApp() {
           <ModelPicker />
 
           <Tooltip content="What your agent sees">
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               onClick={() => setInspectionOpen(!inspectionOpen)}
@@ -318,7 +322,7 @@ export default function ChatApp() {
               <FiEye size={12} />
             </Button>
           </Tooltip>
-          <Button colors={colors} variant="bare" type="button" disabled={returning}
+          <Button size="legacy" colors={colors} variant="bare" type="button" disabled={returning}
             onClick={() => { void returnToDock(); }} aria-label="Return to dock"
             style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs, whiteSpace: 'nowrap' }}>
             <FiArrowLeft size={13} /> Return to dock
@@ -330,7 +334,7 @@ export default function ChatApp() {
       <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         {returning && <div role="status" style={{ padding: space.sm, color: colors.textMuted }}>Saving your unsent draft and attachments…</div>}
         {returnError && <div role="alert" style={{ padding: space.sm, color: colors.warning }}>
-          {returnError} <Button colors={colors} variant="bare" type="button" onClick={() => { void returnToDock(); }}>Retry</Button>
+          {returnError} <Button size="legacy" colors={colors} variant="bare" type="button" onClick={() => { void returnToDock(); }}>Retry</Button>
         </div>}
         <DropZone onDrop={handleDrop}>
           <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>

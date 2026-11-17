@@ -301,7 +301,7 @@ export function Dashboard() {
               colors={colors}
               type="button"
               onClick={retry}
-              size="medium"
+              size="regular"
               style={{
                 '--pa-btn-bg': colors.cyanSoft,
                 '--pa-btn-fg': colors.accentText,
@@ -396,7 +396,7 @@ export function Dashboard() {
           <Button
             colors={colors}
             type="button"
-            size="medium"
+            size="regular"
             flashSuccess={false}
             onClick={() => refresh()}
           >
@@ -425,7 +425,7 @@ export function Dashboard() {
           colors={colors}
           type="button"
           onClick={() => setShowLayouts(true)}
-          size="medium"
+          size="regular"
           style={{
             '--pa-btn-bg': colors.surface,
             '--pa-btn-fg': colors.textMuted,
@@ -769,7 +769,7 @@ function RemoveButton({ disabled, onClick }: { disabled: boolean; onClick: () =>
     <Tooltip content={disabled ? 'Dashboard needs at least one card' : 'Remove this card'}>
       <IconButton
         colors={colors}
-        size="medium"
+        size="regular"
         type="button"
         onClick={e => { e.stopPropagation(); if (!disabled) onClick(); }}
         label="Remove this card"

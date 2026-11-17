@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useCommandCenter, type ProviderInfo } from '../../lib/store';
 import { ProviderModelPicker } from '../settings/ProviderModelPicker';
 import { isChatSelectableModel } from '../../lib/chatModelFilter';
+import { textSize } from '../../styles/tokens';
 
 export type PickerModel = {
   providerName: string;
@@ -60,6 +61,6 @@ export function ModelPicker() {
 
   return <div>
     <ProviderModelPicker value={{ provider: selectedProvider, model: displayModel }} compact onChange={v => void handleSelect(v.provider, v.model)} aria-label="Choose chat provider and model" />
-    {switchError && <div role="alert" className="text-right" style={{ fontSize: 10, color: '#ef6b73' }}>Couldn't switch to {switchError.provider}/{switchError.model}. Current: {selectedProvider ?? 'default'}/{displayModel ?? 'no model'}.</div>}
+    {switchError && <div role="alert" className="text-right" style={{ fontSize: textSize.micro, color: '#ef6b73' }}>Couldn't switch to {switchError.provider}/{switchError.model}. Current: {selectedProvider ?? 'default'}/{displayModel ?? 'no model'}.</div>}
   </div>;
 }

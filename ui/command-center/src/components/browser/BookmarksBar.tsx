@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { FiStar, FiX, FiLayers, FiTrash2, FiCornerUpLeft } from 'react-icons/fi';
-import { font, radius } from '../../styles/tokens';
+import { font, radius, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { api, type BrowserBookmark, type BrowserTabSet } from '../../lib/api';
@@ -22,10 +22,10 @@ import {
 } from './browserChrome';
 
 import { Tooltip } from '../common/Tooltip';
-/** Dense chrome caption — was literal `10` / `text-[10px]` across this bar.
- *  Not on the type ramp (micro=11); changing it would thicken the row and
- *  shrink the webview. Request a ramp step from A1c if one is wanted. */
-const CHROME_CAPTION = 10;
+import { listenOutsideClick } from '../../lib/outsideClick';
+// The bar's one label size was a 10px constant; every use is a control's
+// label, so it is `textSize.micro` (11px, C2.2), read at render so it follows
+// the text-size setting (M2).
 
 interface BookmarksBarProps {
   /** URL/title of the active tab — what the star bookmarks. */
@@ -93,14 +93,11 @@ export function BookmarksBar({
   // ── Close the sets menu on outside click ──
   useEffect(() => {
     if (!setsOpen) return;
-    const onMouseDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setSetsOpen(false);
-        setArmedDelete(null);
-      }
-    };
-    document.addEventListener('mousedown', onMouseDown);
-    return () => document.removeEventListener('mousedown', onMouseDown);
+    // On the click, not the press (C6, WCAG 2.5.2).
+    return listenOutsideClick(
+      t => !menuRef.current || menuRef.current.contains(t),
+      () => { setSetsOpen(false); setArmedDelete(null); },
+    );
   }, [setsOpen]);
 
   /** Optimistic update + daemon persist; revert on failure so the row never
@@ -196,7 +193,7 @@ export function BookmarksBar({
         {/* C7: shows the ring; a tab stop only while the star is disabled
             (keeps the tip reachable), never a second stop before it (R2). */}
         <span tabIndex={canStar ? -1 : 0} style={{ display: 'inline-flex' }}>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onClick={handleStar}
@@ -222,7 +219,7 @@ export function BookmarksBar({
             role={loadFailed ? 'alert' : undefined}
             style={{
               fontFamily: font.body,
-              fontSize: CHROME_CAPTION,
+              fontSize: textSize.micro,
               padding: `0 ${CHROME_GEOM.bookmarksGap}px`,
               color: loadFailed ? colors.danger : colors.textMuted,
               opacity: loadFailed ? 1 : 0.6,
@@ -243,15 +240,20 @@ export function BookmarksBar({
                     radiusPx: CHIP_RADIUS,
                   }),
                   fontFamily: font.body,
-                  fontSize: CHROME_CAPTION,
+                  fontSize: textSize.micro,
                   gap: CHROME_GEOM.chipPadY * 2,
                 } as CSSProperties}
               >
-                <Button colors={colors} variant="bare" aria-label={`Open bookmark: ${b.title || b.url}`} onClick={() => onNavigate(b.url)} style={{ ...chromeBareVars(colors, { pad: '0', radiusPx: 0 }), minWidth: 0 }}>
+                {/* M6: no extended hit area inside this horizontal scroller —
+                    it would add scrollable overflow — and none on Remove, so a
+                    click in the gap between them can never remove. The chips
+                    are wide and alone in their row (WCAG 2.5.8 spacing). */}
+                <Button size="legacy" hitArea="none" colors={colors} variant="bare" aria-label={`Open bookmark: ${b.title || b.url}`} onClick={() => onNavigate(b.url)} style={{ ...chromeBareVars(colors, { pad: '0', radiusPx: 0 }), minWidth: 0 }}>
                 <span className="truncate max-w-[140px]">{b.title || b.url}</span>
                 </Button>
                 <Tooltip content="Remove bookmark">
-                  <Button
+                  <Button size="legacy"
+                    hitArea="none"
                     colors={colors}
                     variant="bare"
                     type="button"
@@ -278,7 +280,7 @@ export function BookmarksBar({
       {/* Saved tab sets */}
       <div className="relative shrink-0" ref={menuRef}>
         <Tooltip content="Saved tab sets">
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onClick={() => {
@@ -293,7 +295,7 @@ export function BookmarksBar({
                 radiusPx: CHIP_RADIUS,
               }),
               fontFamily: font.body,
-              fontSize: CHROME_CAPTION,
+              fontSize: textSize.micro,
               gap: CHROME_GEOM.chipPadY * 2,
             } as CSSProperties}
           >
@@ -340,14 +342,14 @@ export function BookmarksBar({
                 className="bookmarks-set-name flex-1 bg-transparent outline-none"
                 style={{
                   fontFamily: font.mono,
-                  fontSize: CHROME_CAPTION,
+                  fontSize: textSize.micro,
                   color: colors.text,
                   padding: `${CHROME_GEOM.bookmarksGap}px`,
                   borderRadius: CHIP_RADIUS,
                 }}
               />
               <style>{`.bookmarks-set-name::placeholder { color: ${colors.textMuted}; opacity: 0.6; }`}</style>
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 variant="bare"
                 onClick={handleSaveTabs}
@@ -360,7 +362,7 @@ export function BookmarksBar({
                     radiusPx: CHIP_RADIUS,
                   }),
                   fontFamily: font.body,
-                  fontSize: CHROME_CAPTION,
+                  fontSize: textSize.micro,
                 } as CSSProperties}
               >
                 Save
@@ -372,7 +374,7 @@ export function BookmarksBar({
                 style={{
                   padding: `${CHROME_GEOM.chipPadX}px ${CHROME_GEOM.tabPadX}px`,
                   fontFamily: font.body,
-                  fontSize: CHROME_CAPTION,
+                  fontSize: textSize.micro,
                   color: colors.textMuted,
                   opacity: 0.6,
                 }}
@@ -392,12 +394,12 @@ export function BookmarksBar({
                         radiusPx: 0,
                       }),
                       fontFamily: font.body,
-                      fontSize: CHROME_CAPTION,
+                      fontSize: textSize.micro,
                       gap: CHROME_GEOM.bookmarksGap + 2,
                       textAlign: 'left',
                     } as CSSProperties}
                   >
-                    <Button colors={colors} variant="bare" aria-label={`Restore tab set: ${set.name} (${set.tabs.length} tab${set.tabs.length !== 1 ? 's' : ''})`} onClick={() => handleRestore(set)} style={{ ...chromeBareVars(colors, { pad: '0', radiusPx: 0 }), gap: CHROME_GEOM.bookmarksGap, flex: 1, minWidth: 0 }}>
+                    <Button size="legacy" colors={colors} variant="bare" aria-label={`Restore tab set: ${set.name} (${set.tabs.length} tab${set.tabs.length !== 1 ? 's' : ''})`} onClick={() => handleRestore(set)} style={{ ...chromeBareVars(colors, { pad: '0', radiusPx: 0 }), gap: CHROME_GEOM.bookmarksGap, flex: 1, minWidth: 0 }}>
                     <FiCornerUpLeft size={10} style={{ color: colors.accentText }} />
                     <span className="flex-1 truncate">{set.name}</span>
                     <span className="shrink-0" style={{ opacity: 0.7 }}>
@@ -405,7 +407,7 @@ export function BookmarksBar({
                     </span>
                     </Button>
                     <Tooltip content={armedDelete === set.name ? 'Click again to delete' : 'Delete set'}>
-                      <Button
+                      <Button size="legacy"
                         colors={colors}
                         variant="bare"
                         type="button"

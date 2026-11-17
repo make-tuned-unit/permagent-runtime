@@ -267,7 +267,7 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
               borderRadius: SEGMENT_STRIP_RADIUS, background: colors.bgDeeper, border: `1px solid ${colors.border}`,
             }}>
               {CALENDAR_VIEWS.map(v => (
-                <Button key={v} colors={colors} role="tab" id={tabId(v)} aria-selected={v === view} tabIndex={v === view ? 0 : -1}
+                <Button size="legacy" key={v} colors={colors} role="tab" id={tabId(v)} aria-selected={v === view} tabIndex={v === view ? 0 : -1}
                   aria-controls={panelId} data-testid={`calendar-view-${v}`} onClick={() => switchView(v)} flashSuccess={false}
                   style={{ ...segmentedTab(colors, v === view), width: '100%', minWidth: 0, whiteSpace: 'nowrap' }}>
                   {VIEW_LABEL[v]}
@@ -277,17 +277,17 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
           </div>
           <div data-testid="calendar-period-controls" style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: space.sm }}>
             <Tooltip content="Previous" shortcut="←">
-              <IconButton colors={colors} size="medium" type="button" label="Previous period" onClick={() => step(-1)}
+              <IconButton colors={colors} size="regular" type="button" label="Previous period" onClick={() => step(-1)}
                 flashSuccess={false} data-testid="calendar-prev" style={ghost}>
                 <FiChevronLeft size={14} />
               </IconButton>
             </Tooltip>
             <Tooltip content="Jump to today" shortcut="T">
-              <Button colors={colors} type="button" size="medium" onClick={goToday} flashSuccess={false}
+              <Button colors={colors} type="button" size="regular" onClick={goToday} flashSuccess={false}
                 data-testid="calendar-today" style={ghost}>Today</Button>
             </Tooltip>
             <Tooltip content="Next" shortcut="→">
-              <IconButton colors={colors} size="medium" type="button" label="Next period" onClick={() => step(1)}
+              <IconButton colors={colors} size="regular" type="button" label="Next period" onClick={() => step(1)}
                 flashSuccess={false} data-testid="calendar-next" style={ghost}>
                 <FiChevronRight size={14} />
               </IconButton>
@@ -307,7 +307,7 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
 
       {compact && readFailed && <div data-testid="calendar-failed" role="status" style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
         <EmptyNote>The calendar could not be read just now</EmptyNote>
-        <Button colors={colors} type="button" size="medium" onClick={ahead.refresh} flashSuccess={false} data-testid="calendar-retry" style={ghost}>Retry</Button>
+        <Button colors={colors} type="button" size="regular" onClick={ahead.refresh} flashSuccess={false} data-testid="calendar-retry" style={ghost}>Retry</Button>
       </div>}
       {compact ? (
         <CompactList events={ahead.events} nowMs={nowMs} onPick={pick} loading={loadingFirst} />
@@ -317,7 +317,7 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
           {readFailed ? (
             <div data-testid="calendar-failed" style={{ display: 'flex', alignItems: 'center', gap: space.lg, marginBottom: space.md }}>
               <EmptyNote>The calendar could not be read just now</EmptyNote>
-              <Button colors={colors} type="button" size="medium" onClick={main.refresh} flashSuccess={false}
+              <Button colors={colors} type="button" size="regular" onClick={main.refresh} flashSuccess={false}
                 data-testid="calendar-retry" style={ghost}>Retry</Button>
             </div>
           ) : main.source === 'eventkit' && main.events.length === 0 && !main.loading && view !== 'month' ? (
@@ -402,7 +402,7 @@ function CompactDateHeader({ nowMs, events, loading, source, failed, onOpenView 
         borderRadius: SEGMENT_STRIP_RADIUS, background: colors.bgDeeper, border: `1px solid ${colors.border}`,
       }}>
         {CALENDAR_VIEWS.map(v => (
-          <Button key={v} colors={colors} type="button" aria-label={`Open ${VIEW_LABEL[v]} calendar`}
+          <Button size="legacy" key={v} colors={colors} type="button" aria-label={`Open ${VIEW_LABEL[v]} calendar`}
             data-testid={`calendar-open-${v}`} onClick={() => onOpenView(v)} flashSuccess={false}
             style={{ ...segmentedTab(colors, false), width: '100%', minWidth: 0, whiteSpace: 'nowrap' }}>
             {VIEW_LABEL[v]}
@@ -478,13 +478,13 @@ function CompactList({ events, nowMs, onPick, loading }: {
   const list = stillToday.length > 0
     ? sortEvents(today.filter(e => e.allDay || e.endMs > nowMs)).slice(0, 5)
     : upcomingEvents(events, nowMs, 3);
-  const heading = stillToday.length > 0 ? 'Today' : 'Coming up';
+  const heading = stillToday.length > 0 ? 'Today' : 'Coming Up';
   if (loading) return null;
   if (list.length === 0) return null;
   return (
     <div data-testid="calendar-compact-list" style={{ display: 'flex', flexDirection: 'column', gap: space.xxs, minWidth: 0 }}>
-      <div style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em',
-        textTransform: 'uppercase', color: colors.textDim, paddingBottom: space.xs }}>{heading}</div>
+      <div style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
+        color: colors.textDim, paddingBottom: space.xs }}>{heading}</div>
       {list.map(e => <EventListRow key={eventKey(e)} event={e} onPick={onPick} />)}
     </div>
   );

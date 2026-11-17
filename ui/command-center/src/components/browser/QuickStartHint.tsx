@@ -27,7 +27,7 @@ export function QuickStartHint({ template, colors, onFocusAddress }: {
   }
   return (
     <div className="flex flex-wrap justify-center" style={{ gap: space.md, maxWidth: '100%' }}>
-      <Button
+      <Button size="legacy"
         colors={colors}
         variant="bare"
         data-testid="browser-quickstart-search"

@@ -1,7 +1,7 @@
 import { useState, type CSSProperties } from 'react';
 import { FiTrash2, FiEdit2, FiX, FiChevronDown, FiChevronRight } from 'react-icons/fi';
 import { useCommandCenter, type SkillState } from '../../lib/store';
-import { font, space, alpha } from '../../styles/tokens';
+import { font, space, alpha, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { IconButton } from '../common/IconButton';
@@ -122,14 +122,14 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
         <div className="mx-4 mt-3 rounded-lg border border-red-400/30 bg-red-400/5 p-3">
           <p className="text-xs text-red-300 mb-2" style={{ fontFamily: font.mono }}>Delete this skill permanently?</p>
           <div className="flex gap-2">
-            <Button colors={colors} type="button" size="medium" onClick={handleDelete} style={dangerVars}>
+            <Button colors={colors} type="button" size="regular" onClick={handleDelete} style={dangerVars}>
               Delete
             </Button>
             <Button
               colors={colors}
               variant="bare"
               type="button"
-              size="medium"
+              size="regular"
               onClick={() => { setDeleteFailed(false); setConfirmDelete(false); }}
               style={{ fontFamily: font.mono, color: colors.textMuted }}
             >
@@ -154,7 +154,7 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
             {skill.description && (
               <div>
                 <label
-                  className="block text-[10px] uppercase mb-1"
+                  className="block text-pa-micro mb-1"
                   style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
                 >
                   Description
@@ -177,7 +177,7 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
             {skill.steps && skill.steps.length > 0 && (
               <div>
                 <label
-                  className="block text-[10px] uppercase mb-2"
+                  className="block text-pa-micro mb-2"
                   style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
                 >
                   Steps
@@ -185,14 +185,14 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
                 <div className="space-y-1.5">
                   {skill.steps.map((step, i) => (
                     <div key={i} className="flex items-start gap-2 rounded p-2" style={{ backgroundColor: alpha(colors.surface, 0.502) }}>
-                      <span className="text-[10px] shrink-0 mt-0.5" style={{ fontFamily: font.mono, color: colors.textMuted }}>{i + 1}.</span>
+                      <span className="text-pa-caption1 shrink-0 mt-0.5" style={{ fontFamily: font.mono, color: colors.textMuted }}>{i + 1}.</span>
                       <div className="min-w-0">
                         <span className="text-xs" style={{ fontFamily: font.body, color: colors.text }}>{step.action}</span>
                         {step.tool && (
-                          <span className="ml-2 text-[10px]" style={{ fontFamily: font.mono, color: colors.accentText, opacity: 0.7 }}>{step.tool}</span>
+                          <span className="ml-2 text-pa-micro" style={{ fontFamily: font.mono, color: colors.accentText, opacity: 0.7 }}>{step.tool}</span>
                         )}
                         {step.description && (
-                          <p className="text-[10px] mt-0.5" style={{ fontFamily: font.body, color: colors.textMuted }}>{step.description}</p>
+                          <p className="text-pa-micro mt-0.5" style={{ fontFamily: font.body, color: colors.textMuted }}>{step.description}</p>
                         )}
                       </div>
                     </div>
@@ -210,7 +210,7 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
                   aria-expanded / aria-controls pairing describes it. */}
               <button
                 type="button"
-                className="pa-btn uppercase"
+                className="pa-btn"
                 aria-expanded={showDefinition}
                 aria-controls={definitionId}
                 onClick={() => setShowDefinition(!showDefinition)}
@@ -220,7 +220,7 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
                   '--pa-btn-pad': '0',
                   '--pa-btn-weight': 600,
                   fontFamily: font.display,
-                  fontSize: 10,
+                  fontSize: textSize.micro,
                   lineHeight: '15px',
                   gap: space.xs,
                 } as CSSProperties}
@@ -231,7 +231,7 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
               {showDefinition && (
                 <pre
                   id={definitionId}
-                  className="mt-2 rounded p-3 text-[10px] overflow-x-auto max-h-64 overflow-y-auto"
+                  className="mt-2 rounded p-3 text-pa-micro overflow-x-auto max-h-64 overflow-y-auto"
                   style={{ fontFamily: font.mono, backgroundColor: alpha(colors.surface, 0.502), color: colors.textMuted }}
                 >
                   {JSON.stringify(skill, null, 2)}
@@ -253,7 +253,7 @@ function MetaField({ label, value }: { label: string; value: string }) {
   return (
     <div>
       <label
-        className="block text-[10px] uppercase mb-0.5"
+        className="block text-pa-micro mb-0.5"
         style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
       >
         {label}

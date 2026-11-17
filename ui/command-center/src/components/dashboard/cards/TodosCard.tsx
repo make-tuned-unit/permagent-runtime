@@ -64,7 +64,7 @@ export const TodosCard = memo(function TodosCard({ todos }: Props) {
             colors={colors}
             type="button"
             onClick={refresh}
-            size="medium"
+            size="regular"
             style={{
               '--pa-btn-bg': 'transparent',
               '--pa-btn-fg': colors.textMuted,
@@ -108,7 +108,7 @@ function Group({ group, today, todos }: { group: DueGroup; today: string; todos:
   return (
     <div style={{ marginBottom: 14 }}>
       <div style={{
-        fontSize: 10, textTransform: 'uppercase', letterSpacing: 0.6,
+        fontSize: textSize.micro,
         color: overdue ? colors.danger : colors.textDim,
         fontWeight: 600, marginBottom: space.sm, position: 'sticky', top: 0,
         background: colors.surface, paddingBottom: space.xs,
@@ -217,7 +217,7 @@ function TodoRow({
             />
           ) : (
             <Tooltip content="Change the due date">
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 variant="bare"
                 type="button"
@@ -236,7 +236,8 @@ function TodoRow({
                   '--pa-btn-pad': '0',
                   '--pa-btn-radius': `${radius.sm}px`,
                   '--pa-btn-weight': overdue ? 600 : 400,
-                  fontSize: 10.5, whiteSpace: 'nowrap', flexShrink: 0,
+                  // C3: a control's label is never under 11px (was 10.5).
+                  fontSize: textSize.micro, whiteSpace: 'nowrap', flexShrink: 0,
                   // Underlined by the ROW's hover: `.pa-hover-underline`.
                 } as CSSProperties}
               >{relativeDueLabel(todo.dueDate, today)}</Button>

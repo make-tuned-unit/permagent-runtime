@@ -26,7 +26,7 @@ it('is a .pa-field with its height and colours from tokens', () => {
   act(() => { root.render(<TextField aria-label="Name" />); });
   const input = q<HTMLInputElement>('input');
   expect(input.className).toBe('pa-field');
-  expect(input.style.getPropertyValue('--pa-field-h')).toBe(`${metrics.field.medium}px`);
+  expect(input.style.getPropertyValue('--pa-field-h')).toBe(`${metrics.field.regular}px`);
   expect(input.style.getPropertyValue('--pa-field-bg')).toBe(colors.inputBg);
   expect(input.style.getPropertyValue('--pa-field-placeholder')).toBe(colors.textMuted);
   expect(input.style.outline).toBe('');

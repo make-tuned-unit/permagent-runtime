@@ -117,7 +117,7 @@ export function DocumentsPanel({ project }: { project: Project }) {
       <Panel
         title="Documents"
         action={
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"
@@ -186,7 +186,7 @@ export function DocumentsPanel({ project }: { project: Project }) {
         {status === 'error' && (
           <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
             <span style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't load documents.</span>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               className="hover:underline"
@@ -221,7 +221,7 @@ export function DocumentsPanel({ project }: { project: Project }) {
                 } as CSSProperties}
               >
                 <Tooltip content="Open">
-                  <Button
+                  <Button size="legacy"
                     colors={colors}
                     variant="bare"
                     onClick={() => setViewing(doc)}
@@ -245,7 +245,7 @@ export function DocumentsPanel({ project }: { project: Project }) {
                     <span style={{ fontSize: textSize.caption, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {doc.filename}
                     </span>
-                    <span style={{ fontSize: 10, color: colors.textDim, flexShrink: 0 }}>{formatSize(doc.size_bytes)}</span>
+                    <span style={{ fontSize: textSize.micro, color: colors.textDim, flexShrink: 0 }}>{formatSize(doc.size_bytes)}</span>
                   </Button>
                 </Tooltip>
                 <Tooltip content="Delete">

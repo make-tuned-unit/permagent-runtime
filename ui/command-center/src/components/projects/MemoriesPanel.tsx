@@ -81,11 +81,11 @@ export function MemoriesPanel({ project }: { project: Project }) {
       action={
         status === 'ready' ? (
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.md }}>
-            <span style={{ fontSize: 10, color: colors.textDim }}>
+            <span style={{ fontSize: textSize.caption1, color: colors.textMuted }}>
               {memories.length} linked
             </span>
             <Tooltip content="Refresh">
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 variant="bare"
                 onClick={load}
@@ -111,7 +111,7 @@ export function MemoriesPanel({ project }: { project: Project }) {
       {status === 'error' && (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
           <span style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't load memories.</span>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"
@@ -159,7 +159,7 @@ export function MemoriesPanel({ project }: { project: Project }) {
                   }}>
                     {plainText(m.description || m.content || '') || '(empty memory)'}
                   </div>
-                  <div style={{ fontSize: 10, color: colors.textDim, marginTop: space.xs, display: 'flex', gap: space.md, alignItems: 'center', minWidth: 0 }}>
+                  <div style={{ fontSize: textSize.caption1, color: colors.textMuted, marginTop: space.xs, display: 'flex', gap: space.md, alignItems: 'center', minWidth: 0 }}>
                     <span style={{ flexShrink: 0 }}>{relativeTime(m.associated_at)}</span>
                     {m.description && m.content && (
                       <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: font.mono, opacity: 0.85 }}>

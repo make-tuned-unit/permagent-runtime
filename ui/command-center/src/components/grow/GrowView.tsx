@@ -350,7 +350,7 @@ export function GrowView() {
             )}
             {active && (
               <Tooltip content={`Open ${active.name} in Projects`} placement="bottom">
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 variant="bare"
                 type="button"

@@ -86,8 +86,8 @@ export function CouncilEscalation() {
       </div>
       {state !== 'started' && (
         <>
-          <Button colors={colors} onClick={dismiss} disabled={state === 'starting'}>Not now</Button>
-          <Button colors={colors} variant="primary" onClick={convene} disabled={state === 'starting'}>
+          <Button size="legacy" colors={colors} onClick={dismiss} disabled={state === 'starting'}>Not now</Button>
+          <Button size="legacy" colors={colors} variant="primary" onClick={convene} disabled={state === 'starting'}>
             {state === 'starting' ? 'Starting…' : 'Convene Council'}
           </Button>
         </>

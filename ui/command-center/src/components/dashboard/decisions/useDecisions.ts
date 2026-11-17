@@ -14,12 +14,43 @@ import { decisionsClient } from './client';
 import { nextOrphanDueIn, sendOrphanedHolds } from './DecisionReview.heldStore';
 import { emitActivity } from '../../../lib/emitActivity';
 import { useCommandCenter } from '../../../lib/store';
-import type { AnswerBody, Decision, DecisionsResponse, HistoryItem } from './types';
-import { DecisionConflictError } from './types';
+import type { AnswerBody, Decision, DecisionsResponse, HistoryItem, OwnerReviewView } from './types';
+import { DecisionConflictError, reviewIsActive } from './types';
+import { toast } from '../../../lib/notifications';
 
 export type AnswerResult =
   | { ok: true; decision: Decision; effect: string | null; effect_error: string | null }
-  | { ok: false; conflict: true };
+  /** 409 — resolved elsewhere or a conflict. `reason`: the daemon's own
+   *  sentence, when it sent one. */
+  | { ok: false; conflict: true; reason?: string | null }
+  /** 202 — approving started (or found running) an independent review. The
+   *  decision is still open and nothing has landed. */
+  | { ok: false; reviewing: true; decision: Decision; review: OwnerReviewView }
+  /** 422 — refused with the daemon's reason; the decision is still open. */
+  | { ok: false; refused: true; decision: Decision; reason: string | null };
+
+/** Review states already notified, so the many useDecisions() instances on
+ *  screen send ONE notification per outcome (HIG: never several for the same
+ *  thing). Keyed by job and state. */
+const notifiedReviews = new Set<string>();
+
+/**
+ * Tell the user a review finished — but only when the window is NOT focused
+ * (HIG Notifications: an app's own notifications don't appear while it is in
+ * front; the card shows the result in place). Uses the existing notification
+ * path (the tray, plus the OS notification when the user enabled it).
+ */
+function notifyReviewFinished(review: OwnerReviewView, headline: string | null) {
+  const key = `${review.jobId}:${review.state}`;
+  if (notifiedReviews.has(key)) return;
+  notifiedReviews.add(key);
+  if (typeof document !== 'undefined' && typeof document.hasFocus === 'function' && document.hasFocus()) return;
+  const what = headline ?? 'A goal';
+  const title = review.state === 'approved' ? 'Independent review approved'
+    : review.state === 'cancelled' ? 'Independent review stopped'
+      : 'Independent review did not approve';
+  toast(title, review.state === 'approved' ? `${what} — landing now.` : `${what}: ${review.reason ?? 'see the decision for why.'}`, undefined, { force: true });
+}
 
 export interface AnswerOptions {
   /** Send as a request that survives the page closing (the hold's exit flush). */
@@ -37,6 +68,20 @@ export function useDecisions() {
   const showAllRef = useRef(false);
   const intervalRef = useRef<ReturnType<typeof setInterval>>();
   const requestGeneration = useRef(0);
+  /** Approve-then-review: the latest review per decision id. Seeded from the
+   *  list's ownerReviews (so a running review survives a reload), updated by
+   *  a 202 answer and by decision_review_changed events. */
+  const [reviews, setReviews] = useState<Record<string, OwnerReviewView>>({});
+  const reviewsRef = useRef(reviews);
+  reviewsRef.current = reviews;
+  const headlines = useRef(new Map<string, string>());
+  const putReview = useCallback((review: OwnerReviewView) => {
+    const prev = reviewsRef.current[review.decisionId];
+    if (prev && reviewIsActive(prev) && !reviewIsActive(review) && prev.jobId === review.jobId) {
+      notifyReviewFinished(review, headlines.current.get(review.decisionId) ?? null);
+    }
+    setReviews(r => ({ ...r, [review.decisionId]: review }));
+  }, []);
 
   const fetchDecisions = useCallback(async () => {
     const generation = ++requestGeneration.current;
@@ -48,6 +93,8 @@ export function useDecisions() {
       if (!result || !Array.isArray(result.decisions)) throw new Error('Invalid decisions response');
       setData(result);
       setError(false);
+      for (const d of result.decisions) headlines.current.set(d.id, d.headline);
+      for (const review of result.owner_reviews ?? []) putReview(review);
     } catch {
       if (generation !== requestGeneration.current) return;
       // Stale data stays (matching useDashboard); flag only the cold failure.
@@ -104,6 +151,20 @@ export function useDecisions() {
         ) {
           fetchDecisions();
         }
+        // Approve-then-review: a review's state changed. Re-read THAT
+        // decision's review; once it is no longer running the decision itself
+        // may have landed (or been sent back), so refresh the list too.
+        if (type === 'decision_review_changed') {
+          const p = parsed as { decision_id?: unknown; data?: { decision_id?: unknown }; payload?: { decision_id?: unknown } };
+          const id = [p.decision_id, p.data?.decision_id, p.payload?.decision_id].find((v): v is string => typeof v === 'string');
+          if (id) {
+            void decisionsClient.review(id).then(review => {
+              if (!review) return;
+              putReview(review);
+              if (!reviewIsActive(review)) void fetchDecisions();
+            }).catch(() => {});
+          }
+        }
       };
       ws.onerror = () => ws?.close();
       ws.onclose = () => {
@@ -118,7 +179,7 @@ export function useDecisions() {
       ws?.close();
       ws = null;
     };
-  }, [fetchDecisions]);
+  }, [fetchDecisions, putReview]);
 
   /** Expand past the 10-item cap ("+M more"). Sticky for subsequent polls. */
   const showAll = useCallback(async () => {
@@ -127,14 +188,25 @@ export function useDecisions() {
   }, [fetchDecisions]);
 
   /**
-   * Answer one decision. 409 (already resolved elsewhere) is reported as
-   * `{ ok: false, conflict: true }` so the item can show a refresh state;
-   * other errors propagate.
+   * Answer one decision. 409 (resolved elsewhere, or refused by a gate) is
+   * reported as `{ ok: false, conflict: true, reason }` so the item can show
+   * the daemon's reason in place; other errors propagate.
    */
   const answer = useCallback(
     async (id: string, body: AnswerBody, opts?: AnswerOptions): Promise<AnswerResult> => {
       try {
         const outcome = await decisionsClient.answer(id, body, opts);
+        // 202: approving started (or found running) an independent review.
+        // NOT resolved: no decision_resolved, no refetch — the card stays.
+        if (outcome.kind === 'review') {
+          headlines.current.set(id, outcome.decision.headline);
+          putReview(outcome.review);
+          return { ok: false, reviewing: true, decision: outcome.decision, review: outcome.review };
+        }
+        // 422: refused with a reason; still open, nothing to refetch.
+        if (outcome.kind === 'refused') {
+          return { ok: false, refused: true, decision: outcome.decision, reason: outcome.reason };
+        }
         // The user answered a decision — genuine engagement with the Decision
         // Inbox. Report it so the onboarding coach stops offering to teach it.
         emitActivity('decision_resolved', 'dashboard', {
@@ -157,12 +229,12 @@ export function useDecisions() {
         };
       } catch (e) {
         if (e instanceof DecisionConflictError) {
-          return { ok: false, conflict: true };
+          return { ok: false, conflict: true, reason: e.reason };
         }
         throw e;
       }
     },
-    [fetchDecisions],
+    [fetchDecisions, putReview],
   );
 
   // An answer held for Undo when the app quit (or its window closed) is still
@@ -196,6 +268,13 @@ export function useDecisions() {
     return items;
   }, []);
 
+  /** Re-read one decision's review (GET /api/decisions/{id}/review). */
+  const refreshReview = useCallback(async (id: string): Promise<OwnerReviewView | null> => {
+    const review = await decisionsClient.review(id);
+    if (review) putReview(review);
+    return review;
+  }, [putReview]);
+
   return {
     data,
     loading,
@@ -205,5 +284,8 @@ export function useDecisions() {
     answer,
     discardStaged,
     loadHistory,
+    /** The latest independent review per open decision id. */
+    reviews,
+    refreshReview,
   };
 }

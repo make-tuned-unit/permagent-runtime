@@ -106,7 +106,7 @@ export function PostStill({
   // app's one detail shell, which owns Escape, the focus trap and focus return.
   return (
     <>
-      <Button
+      <Button size="legacy"
         colors={colors}
         variant="bare"
         type="button"

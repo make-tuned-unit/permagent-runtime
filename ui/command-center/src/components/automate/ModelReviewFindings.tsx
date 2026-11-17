@@ -124,7 +124,7 @@ export function ModelReviewFindings() {
         <div role="alert" style={{ fontSize: textSize.caption, color: colors.danger, overflowWrap: 'anywhere' }}>
           Couldn&apos;t load model findings: {loadError}
           {' '}
-          <Button colors={colors} variant="bare" flashSuccess={false}
+          <Button size="legacy" colors={colors} variant="bare" flashSuccess={false}
             style={{ fontSize: textSize.caption, '--pa-btn-fg': colors.accentText, '--pa-btn-pad': '0' } as CSSProperties}
             onClick={() => load()}>Retry</Button>
         </div>
@@ -162,7 +162,7 @@ export function ModelReviewFindings() {
       {groups.map(group => (
         <section key={group.state} aria-label={group.label}>
           <div style={{
-            fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase',
+            fontSize: textSize.micro, fontWeight: 600,
             color: colors.textDim, marginBottom: space.xs,
           }}>
             {group.label} &middot; {group.rows.length}

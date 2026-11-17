@@ -279,7 +279,7 @@ it('groups projects by status and keeps each bounded card control inside its own
   expect(activeCard.querySelectorAll('.project-collection-tag')).toHaveLength(4);
   expect(activeCard.querySelector('.project-collection-tag-more')?.textContent).toBe('+2');
   expect(container.querySelector('[aria-label="Status for Personal"]')).toBeNull();
-  expect(container.querySelector('[aria-label="Open project Personal"]')?.textContent).toContain('DEFAULT');
+  expect(container.querySelector('[aria-label="Open project Personal"]')?.textContent).toContain('Default');
 
   const filter = container.querySelector<HTMLSelectElement>('[aria-label="Filter projects by status"]')!;
   await act(async () => {

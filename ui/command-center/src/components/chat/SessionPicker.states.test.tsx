@@ -183,6 +183,28 @@ describe('SessionPicker focus with cached sessions (R3-N1)', () => {
     expect(trigger().getAttribute('aria-expanded')).toBe('false');
   });
 
+  // C9: focus the user put in a frame (the browser pane, a preview) stays
+  // there. The refocus is for focus that is LOST — no element, <body> — or
+  // parked on the bare panel; it used to pull focus back from anywhere
+  // outside the panel on every refresh.
+  it('does not pull focus back out of an iframe on a refresh', async () => {
+    useCommandCenter.setState({ sessions: cached as unknown as Sessions });
+    act(() => { root.render(<SessionPicker />); });
+    await openAndRefresh();
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    const active = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(frame);
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+    // A refresh lands while focus is in the frame.
+    await act(async () => { useCommandCenter.setState({ sessions: [...cached].reverse() as unknown as Sessions }); await flush(); });
+    expect(focus).not.toHaveBeenCalled();
+    // Focus that is genuinely lost (<body>) is still handed back.
+    active.mockReturnValue(document.body);
+    await act(async () => { useCommandCenter.setState({ sessions: cached as unknown as Sessions }); await flush(); });
+    expect(focus).toHaveBeenCalled();
+    active.mockRestore(); focus.mockRestore(); frame.remove();
+  });
+
   it('falls back to the panel, not <body>, when a refresh of cached rows fails', async () => {
     useCommandCenter.setState({ sessions: cached as unknown as Sessions });
     getSessions.mockRejectedValueOnce(new Error('network'));

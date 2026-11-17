@@ -190,11 +190,11 @@ describe('every body section survived the rebuild', () => {
     expect(text(), 'association line').toContain('Advisor');
     expect(container.querySelector('[data-testid="person-projects"]'), 'B7 projects').toBeTruthy();
     expect(container.querySelector('[data-testid="person-projects-cluster"]'), 'B7 graph cluster').toBeTruthy();
-    expect(text()).toContain('Related people');   // B8
+    expect(text()).toContain('Related People');   // B8
     expect(text()).toContain('Ken Adeyemi');
     expect(text()).toContain('Meetings');         // B9
     expect(text()).toContain('Coffee');
-    expect(text()).toContain('Recent activity');  // B10
+    expect(text()).toContain('Recent Activity');  // B10
     expect(text()).toContain('Pricing note');
   });
 

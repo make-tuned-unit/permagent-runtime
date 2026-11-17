@@ -82,9 +82,9 @@ describe('.pa-btn motion (D9)', () => {
     expect(activeStart).toBeGreaterThan(-1);
     const activeBlock = css.slice(activeStart, css.indexOf('}', activeStart));
     expect(activeBlock).toMatch(/transform:\s*scale\(0\.96\)/);
-    // A6: the press-in is `--pa-dur-press` (60ms, spec §4.2) on the press curve.
+    // C6: the press-in is `--pa-dur-press` (~100ms, T9/NN/g) on the press curve.
     expect(activeBlock).toMatch(/transition-duration:\s*var\(--pa-dur-press/);
-    expect(duration.press).toBe(60);
+    expect(duration.press).toBe(100);
     expect(activeBlock).toMatch(/transition-timing-function:\s*var\(--pa-ease-press/);
   });
 });
@@ -171,7 +171,7 @@ describe('skeleton shimmer, modal/popover entrance, agent pulse, toast springs',
     expect(kf).not.toMatch(/transform/);
   });
 
-  it('toast enter is a spring, exit is quicker than enter', () => {
+  it('toast enter is 250ms, exit is quicker than enter', () => {
     const inMatch = css.match(new RegExp(`\\.pa-toast-in\\s*{\\s*animation:\\s*pa-toast-in\\s+(${DUR})`));
     const outMatch = css.match(new RegExp(`\\.pa-toast-out\\s*{\\s*animation:\\s*pa-toast-out\\s+(${DUR})`));
     expect(inMatch).toBeTruthy();
@@ -264,3 +264,72 @@ describe('springs are paired with their own settle time, in TS/TSX too', () => {
   });
 });
 
+
+/**
+ * C6 (validation report T9): press feedback ~100ms with no bounce; menus,
+ * popovers and sheets arrive in 200-300ms and leave faster; and Reduce
+ * Motion reduces rather than removes — colour feedback stays as a short
+ * fade, entrances and exits become fades, progress keeps moving.
+ */
+describe('C6 motion: durations and a Reduce Motion that reduces', () => {
+  const css = readFileSync(CSS_PATH, 'utf8');
+  // The rule whose selector is exactly this one, at the start of a line.
+  const decl = (selector: string) => {
+    const at = css.search(new RegExp(`(?:^|\\n)${selector.replace('.', '\\.')} \\{`));
+    expect(at, selector).toBeGreaterThan(-1);
+    return css.slice(at, css.indexOf('}', at));
+  };
+
+  it('presses in over --pa-dur-press and releases on the owner\'s snappy spring (M3)', () => {
+    expect(pabtnTransitionBlock(css)).toMatch(/transform\s+var\(--pa-dur-snappy[^)]*\)\s+var\(--pa-ease-snappy\)/);
+    const active = css.slice(css.indexOf('.pa-btn:active:not(:disabled) {'), css.indexOf('}', css.indexOf('.pa-btn:active:not(:disabled) {')));
+    expect(active).toMatch(/transition-duration:\s*var\(--pa-dur-press/);
+    expect(duration.press).toBe(100);
+  });
+
+  it('under Reduce Motion the press has no transform left to spring (both scopes)', () => {
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.pa-btn:active,[\s\S]*?transform:\s*none !important/);
+    expect(css).toMatch(/:root\[data-reduce-motion='true'\] \.pa-btn:active,[\s\S]*?transform:\s*none !important/);
+  });
+
+  it.each(['.pa-modal-in', '.pa-popover-in', '.pa-toast-in', '.pa-scrim-in', '.pa-enter'])('%s arrives in 200-300ms', sel => {
+    const m = decl(sel).match(new RegExp(`animation:\\s*[\\w-]+\\s+(${DUR})`));
+    expect(m).toBeTruthy();
+    expect(ms(m![1])).toBeGreaterThanOrEqual(200);
+    expect(ms(m![1])).toBeLessThanOrEqual(300);
+  });
+
+  it.each(['.pa-modal-out', '.pa-popover-out', '.pa-toast-out', '.pa-scrim-out'])('%s leaves faster than things arrive', sel => {
+    const m = decl(sel).match(new RegExp(`animation:\\s*[\\w-]+\\s+(${DUR})`));
+    expect(ms(m![1])).toBeLessThan(duration.enter);
+  });
+
+  for (const scope of ['@media (prefers-reduced-motion: reduce)', ":root[data-reduce-motion='true']"]) {
+    // The C6 block for this scope: everything after the C6 marker.
+    const c6 = css.slice(css.indexOf('C6 — Reduce Motion REDUCES'));
+    const inScope = (selector: string, body: RegExp) => {
+      const sel = scope.startsWith('@media') ? selector : `${scope} ${selector}`;
+      const re = new RegExp(`${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^{]*\\{[^}]*${body.source}`);
+      return re.test(scope.startsWith('@media') ? c6.slice(c6.indexOf(scope), c6.indexOf(":root[data-reduce-motion='true']")) : c6);
+    };
+    it(`keeps press/hover colour feedback as a short fade, with no transform (${scope})`, () => {
+      expect(inScope('.pa-btn', /transition-property:\s*background-color, border-color, color, box-shadow, opacity !important/)).toBe(true);
+      expect(inScope('.pa-btn', /transition-duration:\s*var\(--pa-dur-fast/)).toBe(true);
+    });
+    it(`turns entrances and exits into fades (${scope})`, () => {
+      expect(inScope('.pa-modal-in', /animation-name:\s*pa-fade-in !important/)).toBe(true);
+      expect(inScope('.pa-modal-out', /animation-name:\s*pa-fade-out !important/)).toBe(true);
+    });
+    it(`keeps progress moving: the spinner turns, travelling bars pulse (${scope})`, () => {
+      expect(inScope('.pa-spin', /animation-iteration-count:\s*infinite !important/)).toBe(true);
+      expect(inScope('.pa-job-sweep', /animation-name:\s*pa-agent-pulse !important/)).toBe(true);
+    });
+  }
+
+  it('fades with keyframes that move nothing', () => {
+    expect(css).toMatch(/@keyframes pa-fade-in\s*\{\s*from\s*\{\s*opacity:\s*0;\s*\}\s*to\s*\{\s*opacity:\s*1;\s*\}\s*\}/);
+    expect(css).toMatch(/@keyframes pa-fade-out\s*\{\s*from\s*\{\s*opacity:\s*1;\s*\}\s*to\s*\{\s*opacity:\s*0;\s*\}\s*\}/);
+    const pulse = css.slice(css.indexOf('@keyframes pa-agent-pulse'), css.indexOf('@keyframes pa-agent-pulse') + 120);
+    expect(pulse).not.toMatch(/transform/);
+  });
+});

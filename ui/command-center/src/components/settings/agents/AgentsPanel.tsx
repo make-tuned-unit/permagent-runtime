@@ -125,7 +125,7 @@ function WorldLink({ agentId }: { agentId: string }) {
   }
   return (
     <div>
-      <Button
+      <Button size="legacy"
         colors={colors}
         variant="bare"
         type="button"
@@ -648,7 +648,7 @@ function AgentDetailPane({
 
   return (
     <div>
-      <Button
+      <Button size="legacy"
         colors={colors}
         variant="bare"
         type="button"
@@ -874,7 +874,7 @@ export function AgentsPanel({ goto }: PanelProps) {
   }, [selectedId]);
 
   if (error && !roster) {
-    return <div role="status" style={{ color: colors.textMuted, fontSize: textSize.small }}>{error}<Button colors={colors} size="medium" onClick={loadRoster}>Retry</Button></div>;
+    return <div role="status" style={{ color: colors.textMuted, fontSize: textSize.small }}>{error}<Button colors={colors} size="regular" onClick={loadRoster}>Retry</Button></div>;
   }
   if (!roster) {
     return <div style={{ color: colors.textDim, fontSize: textSize.small }}>Loading agents…</div>;
@@ -896,7 +896,7 @@ export function AgentsPanel({ goto }: PanelProps) {
   if (selectedId && detailError) {
     return (
       <div>
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"
@@ -1147,7 +1147,7 @@ function CapabilityRow({
         </>
       }
       trailing={
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"

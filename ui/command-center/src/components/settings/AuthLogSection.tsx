@@ -52,7 +52,7 @@ export function AuthLogSection() {
       sub="Every request that used your daemon's credential, admitted or refused — for actions that run code, touch secrets, spend money, or write your data. This cannot tell same-user processes apart; treat a row as evidence and an empty log as no evidence either way, not as a guarantee."
     >
       <Row label="Auth events" hint={`${log?.length ?? 0} recorded`}>
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           onClick={refresh}
           style={{

@@ -11,6 +11,7 @@ import { SearchField } from '../common/Field';
 import { ModelFreshness } from './ModelFreshness';
 import { catalogue, describeModel, matchesQuery, mergeModelLists, type ModelEntry } from './modelCatalog';
 import { isChatSelectableModel } from '../../lib/chatModelFilter';
+import { listenOutsideClick } from '../../lib/outsideClick';
 
 export type ProviderModelValue = { provider: string | null; model: string | null };
 
@@ -154,16 +155,15 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
 
   useEffect(() => {
     if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node;
-      // The panel is portalled, so it is NOT inside rootRef any more.
-      if (rootRef.current?.contains(target) || panelRef.current?.contains(target)) return;
-      setOpen(false);
-    };
+    // The panel is portalled, so it is NOT inside rootRef any more. Closes on
+    // the click, not the press (C6, WCAG 2.5.2).
+    const stopOutside = listenOutsideClick(
+      t => Boolean(rootRef.current?.contains(t) || panelRef.current?.contains(t)),
+      () => setOpen(false),
+    );
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false); };
-    document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
-    return () => { document.removeEventListener('pointerdown', onPointerDown); document.removeEventListener('keydown', onKeyDown); };
+    return () => { stopOutside(); document.removeEventListener('keydown', onKeyDown); };
   }, [open]);
 
   // Fetching is driven by what is expanded, not by the click that expanded it:
@@ -301,7 +301,7 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
             '--pa-btn-bg-hover': colors.surfaceHi,
             // The medium control box (24px, 13px label) — a menu row's
             // height; full-bleed in the panel, so no corner.
-            ...sizeVars('medium'),
+            ...sizeVars('regular'),
             '--pa-btn-radius': '0',
             justifyContent: 'space-between',
             fontFamily: font.body,
@@ -326,7 +326,7 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
               style={{
                 '--pa-btn-fg': colors.text,
                 '--pa-btn-bg-hover': colors.surfaceHi,
-                    ...sizeVars('medium'),
+                    ...sizeVars('regular'),
                 '--pa-btn-radius': '0',
                 justifyContent: 'space-between',
                 fontFamily: font.body,

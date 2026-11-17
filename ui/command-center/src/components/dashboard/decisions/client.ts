@@ -36,7 +36,8 @@ import type {
   HistoryItem,
   InboxSummary,
 } from './types';
-import { DecisionConflictError } from './types';
+import { DecisionConflictError, conflictReasonFrom, plainReason } from './types';
+import type { OwnerReviewView } from './types';
 
 // ── Wire envelopes (daemon-side shapes before UI flattening) ────────────────
 
@@ -45,12 +46,23 @@ interface WireInboxResponse {
   summary: InboxSummary;
   /** Absent on daemons older than wave 1 — flatten to []. */
   attentionGoals?: AttentionGoal[];
+  /** Latest independent review per open approve_review (approve-then-review). */
+  ownerReviews?: OwnerReviewView[];
 }
 
 interface WireAnswerResponse {
   decision: Decision;
   effect: string | null;
   effectError: string | null;
+  /** 202 only: the review approving started (or found running). */
+  review?: OwnerReviewView;
+}
+
+/** 422: refused with a reason; the decision is still open. */
+interface WireRefusedResponse {
+  decision: Decision;
+  refused: true;
+  reason?: string | null;
 }
 
 interface WireHistoryResponse {
@@ -65,8 +77,16 @@ interface WireHistoryResponse {
  */
 let lastToken: string | null = null;
 
-/** apiFetch-alike that surfaces HTTP 409 as DecisionConflictError. */
-async function decisionsFetch<T>(endpoint: string, options?: RequestInit): Promise<T> {
+/** Statuses a caller handles itself instead of having them thrown. */
+type Handled = 202 | 404 | 422;
+
+/**
+ * apiFetch-alike that surfaces the HTTP status: 409 is thrown as
+ * DecisionConflictError (with the daemon's reason); any status in `handled`
+ * comes back as `{ status, body }` for the caller to read; any other non-2xx
+ * throws. The body is parsed as JSON when it is JSON, else left as text.
+ */
+async function decisionsRequest<T>(endpoint: string, options?: RequestInit, handled: readonly Handled[] = []): Promise<{ status: number; body: T }> {
   const token = options?.keepalive && lastToken ? lastToken : await loadDaemonToken();
   lastToken = token;
   const headers: Record<string, string> = {
@@ -75,21 +95,47 @@ async function decisionsFetch<T>(endpoint: string, options?: RequestInit): Promi
   };
   if (token) headers['Authorization'] = `Bearer ${token}`;
   const response = await fetch(`${getApiBaseUrl()}${endpoint}`, { ...options, headers });
-  if (response.status === 409) throw new DecisionConflictError();
-  if (!response.ok) {
+  // The body is the daemon's reason (text/plain, routes/decisions.rs): carry
+  // it, bounded and as plain text, so the card can say why in place.
+  if (response.status === 409) {
+    const body = await response.text().catch(() => '');
+    throw new DecisionConflictError(conflictReasonFrom(body));
+  }
+  if (!response.ok && !(handled as readonly number[]).includes(response.status)) {
     const error = await response.json().catch(() => ({ message: 'Unknown error' }));
     throw new Error(error.message || error.error || `HTTP ${response.status}`);
   }
   // Some mutation routes return a bare 2xx with an empty body; response.json()
   // rejects on empty input, turning those successes into client-side
   // "failures" (the #561/#568 incident class — same guard as lib/api apiFetch).
-  const text = await response.text();
-  return (text ? JSON.parse(text) : undefined) as T;
+  const text = await response.text().catch(() => '');
+  let body: unknown = undefined;
+  if (text) { try { body = JSON.parse(text); } catch { body = text; } }
+  return { status: response.status, body: body as T };
+}
+
+/** The common case: the body of a 2xx, everything else thrown. */
+async function decisionsFetch<T>(endpoint: string, options?: RequestInit): Promise<T> {
+  return (await decisionsRequest<T>(endpoint, options)).body;
+}
+
+/** A server review view made safe to show: plain-text reason and findings,
+ *  bounded as the contract says (600 / 10 x 400). */
+export function normalizeReview(r: OwnerReviewView): OwnerReviewView {
+  return {
+    ...r,
+    reason: plainReason(r.reason, 600),
+    findings: (Array.isArray(r.findings) ? r.findings : [])
+      .slice(0, 10)
+      .map(f => plainReason(typeof f === 'string' ? f : String(f), 400))
+      .filter((f): f is string => !!f),
+    cancelNote: plainReason(r.cancelNote, 600),
+  };
 }
 
 export const realDecisionsClient: DecisionsClient = {
   async list(opts?: { all?: boolean }): Promise<DecisionsResponse> {
-    const { items, summary, attentionGoals } = await decisionsFetch<WireInboxResponse>(
+    const { items, summary, attentionGoals, ownerReviews } = await decisionsFetch<WireInboxResponse>(
       `/api/decisions${opts?.all ? '?all=1' : ''}`,
     );
     return {
@@ -103,6 +149,8 @@ export const realDecisionsClient: DecisionsClient = {
       // Windowed agent-only count (inbox redesign D3). Passed through only
       // when the daemon sends it, so older daemons flatten exactly as before.
       ...(summary.handled ? { handled: summary.handled } : {}),
+      // Approve-then-review: restores a running review's state after reload.
+      owner_reviews: (Array.isArray(ownerReviews) ? ownerReviews : []).map(normalizeReview),
     };
   },
 
@@ -112,11 +160,24 @@ export const realDecisionsClient: DecisionsClient = {
     if (body.note !== undefined) wireBody.note = body.note;
     if (body.choice_id !== undefined) wireBody.choiceId = body.choice_id;
     if (body.input_text !== undefined) wireBody.inputText = body.input_text;
-    const res = await decisionsFetch<WireAnswerResponse>(
+    const { status, body: res } = await decisionsRequest<WireAnswerResponse & WireRefusedResponse>(
       `/api/decisions/${encodeURIComponent(id)}/answer`,
       { method: 'POST', body: JSON.stringify(wireBody), ...(opts?.keepalive ? { keepalive: true } : {}) },
+      [202, 422],
     );
-    return { decision: res.decision, effect: res.effect, effect_error: res.effectError };
+    // 422: refused with a reason; the decision is still open.
+    if (status === 422) return { kind: 'refused', decision: res.decision, reason: plainReason(res.reason) };
+    // 202: approving started (or found running) an independent review. The
+    // decision is still open and nothing has landed.
+    if (status === 202 && res.review) {
+      return { kind: 'review', decision: res.decision, effect: res.effect ?? null, effect_error: null, review: normalizeReview(res.review) };
+    }
+    return { kind: 'answered', decision: res.decision, effect: res.effect, effect_error: res.effectError };
+  },
+
+  async review(id: string): Promise<OwnerReviewView | null> {
+    const { status, body } = await decisionsRequest<OwnerReviewView>(`/api/decisions/${encodeURIComponent(id)}/review`, undefined, [404]);
+    return status === 404 || !body || typeof body !== 'object' ? null : normalizeReview(body);
   },
 
   async history(): Promise<DecisionHistoryResponse> {
@@ -196,5 +257,6 @@ export const decisionsClient: DecisionsClient = useMock
       dispatchEvidence: async (...args) => (await mockClient()).dispatchEvidence(...args),
       cancelGoal: async (...args) => (await mockClient()).cancelGoal(...args),
       discardStaged: async (...args) => (await mockClient()).discardStaged(...args),
+      review: async (...args) => (await mockClient()).review(...args),
     }
   : realDecisionsClient;

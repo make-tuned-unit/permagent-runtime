@@ -240,7 +240,7 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
         colors={colors}
         onClick={onClick}
         disabled={disabled}
-        size="medium"
+        size="regular"
         style={{
           '--pa-btn-bg': active ? colors.fillSubtle : 'transparent',
           '--pa-btn-fg': disabled ? colors.textDim : colors.text,
@@ -285,7 +285,7 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
             <Button
               colors={colors}
               onClick={dismiss}
-              size="medium"
+              size="regular"
               style={{
                 '--pa-btn-fg': colors.textMutedOnGlass,
                 '--pa-btn-fg-hover': colors.text,
@@ -403,7 +403,7 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
                     </Tooltip>
                     <div>
                       <span style={{
-                        fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.04em',
+                        fontSize: textSize.micro, fontWeight: 600,
                         padding: `${space.xxs}px ${space.md}px`,
                         borderRadius: radius.pill,
                         border: `1px solid ${colors.border}`,

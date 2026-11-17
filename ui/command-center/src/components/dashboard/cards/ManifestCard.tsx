@@ -186,7 +186,7 @@ export function ManifestCard({ manifest }: Props) {
           data-testid="manifest-card-as-of"
           style={{
             marginTop: 'auto', paddingTop: space.md,
-            fontFamily: font.body, fontSize: 10,
+            fontFamily: font.body, fontSize: textSize.micro,
           }}
         >
           <AsOf
@@ -249,7 +249,7 @@ export function ManifestCard({ manifest }: Props) {
                 colors={colors}
                 variant="primary"
                 type="button"
-                size="medium"
+                size="regular"
                 onClick={submitConfig}
                 disabled={configBusy || !configValue.trim()}
                 style={{ fontFamily: font.body } as CSSProperties}
@@ -378,8 +378,8 @@ export function ManifestCard({ manifest }: Props) {
         <div style={{ display: 'flex', alignItems: 'center', gap: space.md, minHeight: 0 }}>
           <CardIcon name={hero.icon} size={14} />
           <span style={{
-            fontFamily: font.body, fontSize: 10, fontWeight: 600, letterSpacing: '0.08em',
-            textTransform: 'uppercase', color: colors.textDim, flexShrink: 0,
+            fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
+            color: colors.textDim, flexShrink: 0,
             whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           }}>
             {hero.label || manifest.name}
@@ -400,8 +400,7 @@ export function ManifestCard({ manifest }: Props) {
         <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, color: colors.textDim }}>
           <CardIcon name={hero.icon} size={13} />
           <span style={{
-            fontFamily: font.body, fontSize: 10, fontWeight: 600, letterSpacing: '0.08em',
-            textTransform: 'uppercase',
+            fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
             whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           }}>
             {hero.label || manifest.name}
@@ -462,8 +461,8 @@ export function ManifestCard({ manifest }: Props) {
                     }}
                   >
                     <span style={{
-                      fontSize: 9.5, fontWeight: 600, letterSpacing: '0.06em',
-                      textTransform: 'uppercase', color: colors.textDim,
+                      fontSize: textSize.micro, fontWeight: 600,
+                      color: colors.textDim,
                     }}>{c.label}</span>
                     <CardIcon name={c.icon} size={13} />
                     <span style={{
@@ -471,7 +470,7 @@ export function ManifestCard({ manifest }: Props) {
                       whiteSpace: 'nowrap',
                     }}>{c.value}</span>
                     {c.sub && (
-                      <span style={{ fontSize: 9, color: colors.textDim, whiteSpace: 'nowrap' }}>{c.sub}</span>
+                      <span style={{ fontSize: textSize.micro, color: colors.textDim, whiteSpace: 'nowrap' }}>{c.sub}</span>
                     )}
                   </div>
                 </span>

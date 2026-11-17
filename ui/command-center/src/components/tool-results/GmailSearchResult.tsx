@@ -41,12 +41,12 @@ export function GmailSearchResult({ emails }: GmailSearchResultProps) {
                 {email.from || 'Unknown'}
               </span>
               {email.date && (
-                <span className="text-[9px] shrink-0" style={{ fontFamily: font.mono, color: colors.textDim }}>{email.date}</span>
+                <span className="text-pa-micro shrink-0" style={{ fontFamily: font.mono, color: colors.textDim }}>{email.date}</span>
               )}
             </div>
             <div className="text-pa-micro truncate" style={{ fontFamily: font.mono, color: colors.text }}>{email.subject || '(no subject)'}</div>
             {email.snippet && (
-              <div className="text-[10px] truncate" style={{ fontFamily: font.mono, color: colors.textMuted }}>{email.snippet}</div>
+              <div className="text-pa-micro truncate" style={{ fontFamily: font.mono, color: colors.textMuted }}>{email.snippet}</div>
             )}
           </div>
           {email.unread && (

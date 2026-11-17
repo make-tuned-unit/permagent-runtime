@@ -533,8 +533,6 @@ export function VoiceOrb({
             fontFamily: font.display,
             fontSize: textSize.small,
             fontWeight: 600,
-            letterSpacing: '0.1em',
-            textTransform: 'uppercase',
             color: stateColor,
             // The state word is the one thing on this screen that must not
             // snap between colours, so it gets the no-overshoot spring at its

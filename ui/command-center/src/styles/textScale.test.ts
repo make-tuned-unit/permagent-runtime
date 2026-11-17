@@ -20,20 +20,31 @@
  *      number. This one is absolute and app-wide — there is no frontier,
  *      because the codemod finished.
  *
- *   2. A SIZE THE RAMP DOES NOT OWN is FROZEN, not banned. 313 remain, 248 of
- *      them 10px — a size below every reference console's floor and below the
- *      ramp's own smallest role. Whether 10px becomes 11 (labels, numbers) or
- *      12 (prose) is a product call about density on a 1280x800 window, and it
- *      is the user's to make (U2 §2.2 / J1), not a codemod's. So the budget below
- *      says how many exist today and refuses to let the number grow. Adding a
- *      `nano: 10` token is the one option explicitly ruled out: it would
- *      ratify solving density by shrinking, which R7 forbids.
+ *   2. A SIZE THE RAMP DOES NOT OWN is FROZEN, not banned. The budget
+ *      below says how many exist today and refuses to let the number grow.
  *
- * The remaining 314, by size: 10 x249, 9 x20, 18 x12, 10.5 x8, 22 x5, 12.5 x4,
- * 28 x4, 26 x3, 9.5 x3, 24 x2, 19 x2, 36 x1, 11.5 x1. The half-pixels and the
- * display-ish outliers (18/19/22/24/26/28/36, sitting next to `title` at 20 and
- * `display` at 32) are a by-hand pass, not a codemod — each one is a real
- * visual decision, which is why none of them moved here.
+ * PREMISE CHANGED 2026-11-17 (C2.2, validation report T1/T4). This gate used
+ * to hold 10px off the ramp — 249 sites "frozen pending a product ruling"
+ * (U2 §2.2 / J1), with a `nano: 10` token "explicitly ruled out" as solving
+ * density by shrinking (R7). The ruling has now been made, by the owner's C2
+ * brief and on the research's evidence:
+ *
+ *   - Apple defines THREE 10pt text styles — Footnote, Caption 1, Caption 2
+ *     (HIG Typography; `labelFontSize` = 10 on 26.2). 10px is macOS's own
+ *     minimum, not a size below it. So 10 joins the ramp as those three
+ *     roles (`textSize.footnote / caption1 / caption2`), not as a `nano`.
+ *   - It is NOT a density tool: 10px is for glanceable metadata only, never a
+ *     control's label and never body content, and only in an ink proven at
+ *     4.5:1 on every surface (`CAPTION_INKS`; semanticContrast.test.ts holds
+ *     both). R7's worry — shrinking to fit — is what that rule forbids.
+ *   - Below 10 there is nothing at all (textFloor.test.ts).
+ *
+ * The 192 hand-written 10px sites were swept in the same commit: 62 that are
+ * metadata in an AA ink became `caption1` (still 10px); 130 that are control
+ * labels, body text, section labels, status lines, inherited or non-AA inks,
+ * or dimmed with opacity became `micro` (11px). So did forum.css's 14 (HUD
+ * glass, where no secondary ink clears 4.5:1 worst case) and BrainView's 5
+ * chip labels passed as a number. The budget lines dropped with them.
  *
  * TO LOWER A BUDGET: change the number in the same commit that removes the
  * sizes. It only ever moves down.
@@ -44,7 +55,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { textSize, type } from './tokens';
+import { textSize, textStyle, type } from './tokens';
 
 const SRC = fileURLToPath(new URL('..', import.meta.url));
 
@@ -59,47 +70,17 @@ const TOKENS_FILE = 'styles/tokens.ts';
  * no 3D `<Text>` in this app sizes itself in px anyway.
  */
 const OFF_RAMP_BUDGET: Record<string, number> = {
-  // 2026-11-17 (Liquid Glass phase 2, A3): every entry lowered to the live
-  // count. Several had drifted above it (these are ceilings, so a shed size
-  // never forced the number down); A3 itself moved six 26/22/15px literals
-  // onto the re-seated display/title/heading roles.
-  'components/automate': 23,
-  'components/awareness': 7,
-  'components/brain': 25,
-  'components/browser': 1,
-  // 5, up from 4, and voice 8, up from 6: drift that landed BEFORE the
-  // Liquid Glass phase-2 branch (already over budget at 35f2a7013 —
-  // ProjectChip.tsx and MeetingRecorder.tsx/VoiceButton.tsx 10px labels).
-  // Recorded so the gate is green again at the branch point, not endorsed:
-  // the 10px cohort is still the product ruling's (U2 J1) to settle.
-  'components/build': 3,
-  'components/chat': 6,
-  // components/common: 2 -> 0 in Liquid Glass phase 2 (B8 DetailModal badge,
-  // B10 Chip: 10px -> textSize.micro). Entry deleted per the stale-budget gate.
-  'components/dashboard': 26,
+  // C2.2 (2026-11-17): 10px joined the ramp as the three 10pt roles and its
+  // 192 literals were swept, so every entry fell to the live count of what
+  // is left (18, 10.5, 12.5, 28, 36 …), and the ten directories with none
+  // left (awareness, browser, build, inspection, notifications, people,
+  // skills, tool-results, voice, world) lost their lines.
+  'components/automate': 5,
+  'components/brain': 3,
+  'components/chat': 1,
+  'components/dashboard': 11,
   'components/finance': 1,
-  // components/grow: 52 → 0 in R9; components/inbox: 4 → 0 in R17 (fontSize
-  // 18/10 migrated to type.title / type.label / textSize.micro). Both entries
-  // deleted per the stale-budget gate.
-  'components/inspection': 9,
-  'components/notifications': 1,
-  'components/people': 4,
-  'components/projects': 42,
-  // components/settings is GONE from this table, not lowered to zero: lane R8
-  // took its 18 off-ramp sizes to zero while rebuilding the pane language on
-  // the grouped inset list. The uppercase 10px micro-labels became `type.label`
-  // (11px, 600, 0.08em, uppercase) — the ramp role they were hand-rolling — and
-  // the lone 24px page title became `type.title`. `components/history`, the
-  // four record panes lifted out of Settings, arrives with none and gets no
-  // budget line for the same reason.
-  'components/skills': 2,
-  'components/tool-results': 2,
-  // 6, down from 7: the Orb's 28px teach-word is now `type.display`. The six
-  // that remained were all 10px, and the ruling above says that cohort is a
-  // product call about density, not a screen lane's to make. Now 8 — see the
-  // pre-branch drift note on `components/build` above.
-  'components/voice': 8,
-  'components/world': 10,
+  'components/projects': 1,
 };
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
@@ -146,19 +127,42 @@ function offRampByDir(): Map<string, string[]> {
 
 describe('type ramp', () => {
   it('exposes the size of every role and invents none', () => {
-    // A3 (Liquid Glass spec §3.2): display/title/heading re-seated on the
-    // macOS Large Title 26, Title 1 22 and Title 3 15 (were 32/20/16). The
-    // sizes the HIG table shares with the old ramp (14 kept, 13, 12, 11) stay.
+    // C2 (2026-11-17): every role is a row of Apple's macOS text-style table
+    // (tokens.ts `textStyle`; validation report T1). body is Apple's Body, 13
+    // (was 14); title2 (17) and headline (13 bold) complete the table.
     expect(textSize).toEqual({
-      display: 26, title: 22, heading: 15, body: 14, small: 13, caption: 12, micro: 11,
+      display: 26, title: 22, title2: 17, heading: 15, headline: 13, body: 13, small: 13, caption: 12, micro: 11,
+      // C2.2: the three 10pt metadata styles (premise change above).
+      footnote: 10, caption1: 10, caption2: 10,
     });
     // Derived, so it cannot drift: change `type` and this moves with it.
     for (const [role, px] of Object.entries(textSize)) {
       expect(type[role as keyof typeof textSize].fontSize).toBe(px);
     }
-    // `label` is a role you spread whole, for its tracking and its uppercase.
-    // Its size is `micro`, so it deliberately has no `textSize` entry of its own.
+    // `label` is a role you spread whole. Its size is `micro`, so it
+    // deliberately has no `textSize` entry of its own.
     expect(type.label.fontSize).toBe(textSize.micro);
+  });
+
+  it('builds every role from one Apple text style at its own or its emphasized weight', () => {
+    // The one deliberate deviation, recorded in tokens.ts: micro keeps 500,
+    // the research's house rule (T3, (D)) for control labels under 13px.
+    const HOUSE_WEIGHT: Partial<Record<keyof typeof type, number>> = { micro: 500 };
+    for (const [role, t] of Object.entries(type) as [keyof typeof type, (typeof type)[keyof typeof type]][]) {
+      const rows = Object.entries(textStyle).filter(([, a]) => a.fontSize === t.fontSize && `${a.lineHeight}px` === t.lineHeight);
+      expect(rows.length, `${role}: ${t.fontSize}/${t.lineHeight} is not a row of the macOS table`).toBeGreaterThan(0);
+      const weights = rows.flatMap(([, a]) => [a.weight, a.emphasized]);
+      if (HOUSE_WEIGHT[role] !== undefined) expect(t.fontWeight, role).toBe(HOUSE_WEIGHT[role]);
+      else expect(weights, `${role}: weight ${t.fontWeight} is neither the style's weight nor its emphasized weight`).toContain(t.fontWeight);
+    }
+  });
+
+  it('matches the HIG macOS table exactly (T1)', () => {
+    expect(Object.fromEntries(Object.entries(textStyle).map(([k, a]) => [k, [a.fontSize, a.lineHeight, a.weight, a.emphasized]]))).toEqual({
+      largeTitle: [26, 32, 400, 700], title1: [22, 26, 400, 700], title2: [17, 22, 400, 700], title3: [15, 20, 400, 600],
+      headline: [13, 16, 700, 800], body: [13, 16, 400, 600], callout: [12, 15, 400, 600], subheadline: [11, 14, 400, 600],
+      footnote: [10, 13, 400, 600], caption1: [10, 13, 400, 500], caption2: [10, 13, 500, 600],
+    });
   });
 
   it('is never re-typed as the number it already is', () => {
@@ -189,8 +193,7 @@ describe('type ramp', () => {
     expect(
       over,
       'the off-ramp sizes are frozen: pick a textSize role, or say why the '
-        + 'budget must rise. 10px in particular is blocked on a product ruling '
-        + '(U2 J1) and is not getting a token.',
+        + 'budget must rise.',
     ).toEqual([]);
   });
 

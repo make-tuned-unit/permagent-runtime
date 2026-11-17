@@ -110,6 +110,27 @@ describe('Record picker focus', () => {
     expect(document.activeElement).toBe(last);
   });
 
+  // H2 (review): a text drag that starts in the dialog (the filter field)
+  // and is released over the scrim must not close the picker; a click that
+  // goes down and up on the scrim, or a right-click there, does.
+  it('stays open after a drag from inside released on the scrim; closes on a scrim click or right-click', async () => {
+    act(() => recordButton().click());
+    await flush();
+    const scrim = document.querySelector('[data-testid="record-picker-scrim"]')!;
+    const fire = (el: Element, type: string) => act(() => {
+      el.dispatchEvent(type === 'click' || type === 'contextmenu' ? new MouseEvent(type, { bubbles: true }) : new Event(type, { bubbles: true }));
+    });
+    const field = dialog()!.querySelector('input') ?? dialog()!;
+    fire(field, 'pointerdown'); fire(scrim, 'pointerup'); fire(scrim, 'click');
+    expect(dialog()).not.toBeNull();
+    fire(scrim, 'pointerdown'); fire(scrim, 'pointerup'); fire(scrim, 'click');
+    expect(dialog()).toBeNull();
+    act(() => recordButton().click());
+    await flush();
+    fire(document.querySelector('[data-testid="record-picker-scrim"]')!, 'contextmenu');
+    expect(dialog()).toBeNull();
+  });
+
   it('Escape closes the dialog and returns focus to the Record button', async () => {
     recordButton().focus();
     act(() => recordButton().click());

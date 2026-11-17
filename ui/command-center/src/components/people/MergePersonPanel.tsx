@@ -227,7 +227,7 @@ function PickStep({
         Merge another record into <strong style={{ color: colors.text }}>{personName}</strong>. Pick who they're the same person as.
       </div>
 
-      <SectionLabel colors={colors}>Likely duplicates</SectionLabel>
+      <SectionLabel colors={colors}>Likely Duplicates</SectionLabel>
       {suggestionsStatus === 'loading' && <Small colors={colors}>Looking for likely duplicates…</Small>}
       {suggestionsStatus === 'error' && <Small colors={colors}>Couldn't load duplicate suggestions.</Small>}
       {suggestionsStatus === 'ready' && suggestions.length === 0 && (
@@ -241,7 +241,7 @@ function PickStep({
           key={other.entity_uuid}
           colors={colors}
           onClick={() => onPick(other)}
-          size="medium"
+          size="regular"
           className="pa-btn--row"
           style={rowBtn(colors)}
         >
@@ -257,7 +257,7 @@ function PickStep({
         </Button>
       ))}
 
-      <SectionLabel colors={colors}>Or search the directory</SectionLabel>
+      <SectionLabel colors={colors}>Or Search the Directory</SectionLabel>
       <TextField
         autoFocus
         value={query}
@@ -278,7 +278,7 @@ function PickStep({
               key={p.entity_uuid}
               colors={colors}
               onClick={() => onPick({ entity_uuid: p.entity_uuid, display_name: p.display_name })}
-              size="medium"
+              size="regular"
               className="pa-btn--row"
               style={rowBtn(colors)}
             >
@@ -292,7 +292,7 @@ function PickStep({
       )}
 
       <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-        <Button colors={colors} size="medium" onClick={onCancel} style={ghostBtn(colors)}>Cancel</Button>
+        <Button colors={colors} size="regular" onClick={onCancel} style={ghostBtn(colors)}>Cancel</Button>
       </div>
     </>
   );
@@ -323,10 +323,10 @@ function PreviewStep({
         Keep <strong>{survivor.display_name}</strong>, absorb <strong>{duplicate.display_name}</strong>.
       </div>
       <div style={{ display: 'flex', gap: space.sm }}>
-        <Button colors={colors} size="medium" onClick={onBack} style={miniBtn(colors)}>Back</Button>
+        <Button colors={colors} size="regular" onClick={onBack} style={miniBtn(colors)}>Back</Button>
         {/* R3: one line in the 24px box — a long name ellipsizes (the
             button may shrink in the row; its label span truncates). */}
-        <Button colors={colors} size="medium" onClick={onSwap} style={{ ...miniBtn(colors), minWidth: 0 }}>
+        <Button colors={colors} size="regular" onClick={onSwap} style={{ ...miniBtn(colors), minWidth: 0 }}>
           <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Swap: keep {duplicate.display_name} instead</span>
         </Button>
       </div>
@@ -335,7 +335,7 @@ function PreviewStep({
       {status === 'error' && (
         <Small colors={colors}>
           Couldn't load the merge preview.{' '}
-          <Button colors={colors} variant="bare" onClick={onRetry} className="hover:underline" style={linkBtn(colors)}>Retry</Button>
+          <Button size="legacy" colors={colors} variant="bare" onClick={onRetry} className="hover:underline" style={linkBtn(colors)}>Retry</Button>
         </Small>
       )}
 
@@ -347,7 +347,7 @@ function PreviewStep({
           </div>
 
           <section>
-            <SectionLabel colors={colors}>Project links</SectionLabel>
+            <SectionLabel colors={colors}>Project Links</SectionLabel>
             {preview.project_links.length === 0 && <Small colors={colors}>No project links to move.</Small>}
             {preview.project_links.map(link => (
               <div key={link.project_id} style={{ fontSize: textSize.micro, color: colors.textMuted, padding: '3px 0' }}>
@@ -379,7 +379,7 @@ function PreviewStep({
 
           {preview.aliases.length > 0 && (
             <section>
-              <SectionLabel colors={colors}>Aliases recorded</SectionLabel>
+              <SectionLabel colors={colors}>Aliases Recorded</SectionLabel>
               <Small colors={colors}>{preview.aliases.join(', ')}</Small>
             </section>
           )}
@@ -393,8 +393,8 @@ function PreviewStep({
               fontSize: textSize.micro, color: colors.textMuted, borderRadius: radius.md,
               border: `1px solid ${colors.border}`, padding: `${space.md}px ${space.lg}px`,
             }}>
-              <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '.04em', marginBottom: space.xs }}>
-                What stays put
+              <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs }}>
+                What Stays Put
               </div>
               {preview.retained.map((line, i) => <div key={i}>{line}</div>)}
             </div>
@@ -407,8 +407,8 @@ function PreviewStep({
       )}
 
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: space.md }}>
-        <Button colors={colors} size="medium" onClick={onCancel} disabled={confirming} style={ghostBtn(colors)}>Cancel</Button>
-        <Button colors={colors} size="medium" onClick={onConfirm} disabled={disabled} style={dangerBtn(colors)}>
+        <Button colors={colors} size="regular" onClick={onCancel} disabled={confirming} style={ghostBtn(colors)}>Cancel</Button>
+        <Button colors={colors} size="regular" onClick={onConfirm} disabled={disabled} style={dangerBtn(colors)}>
           {confirming ? 'Merging…' : `Merge and delete ${duplicate.display_name}`}
         </Button>
       </div>
@@ -419,7 +419,7 @@ function PreviewStep({
 // ── shared bits ────────────────────────────────────────────────────────────
 
 function SectionLabel({ colors, children }: { colors: ReturnType<typeof useTheme>['colors']; children: React.ReactNode }) {
-  return <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, textTransform: 'uppercase', letterSpacing: '.04em' }}>{children}</div>;
+  return <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>{children}</div>;
 }
 function Small({ colors, children }: { colors: ReturnType<typeof useTheme>['colors']; children: React.ReactNode }) {
   return <div style={{ fontSize: textSize.micro, color: colors.textDim, marginTop: space.xs }}>{children}</div>;

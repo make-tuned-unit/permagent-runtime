@@ -147,7 +147,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: space.lg }}>
-        <div style={{ fontFamily: font.display, fontSize: textSize.small, fontWeight: 600, color: colors.text, letterSpacing: 0.2 }}>
+        <div style={{ fontFamily: font.display, fontSize: textSize.small, fontWeight: 600, color: colors.text }}>
           Agents at work
         </div>
         <span style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.body }}>
@@ -168,7 +168,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
       {status === 'error' && (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
           <span style={{ fontSize: textSize.caption, color: colors.danger, fontFamily: font.body }}>Couldn't load activity.</span>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onClick={load}
@@ -242,13 +242,13 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
                   </span>
                   {r.status === 'paused' && (
                     <span data-testid="roster-paused" style={{
-                      fontSize: 10, fontWeight: 600, color: colors.warning, fontFamily: font.body, flexShrink: 0,
+                      fontSize: textSize.micro, fontWeight: 600, color: colors.warning, fontFamily: font.body, flexShrink: 0,
                       padding: `0 ${space.sm}px`, borderRadius: radius.pill, border: `1px solid ${colors.warning}`,
                     }}>
                       Paused
                     </span>
                   )}
-                  <span style={{ fontSize: 10, color: colors.textDim, fontFamily: font.body, flexShrink: 0 }}>
+                  <span style={{ fontSize: textSize.caption1, color: colors.textMuted, fontFamily: font.body, flexShrink: 0 }}>
                     {KIND_LABEL[r.kind]}
                   </span>
                 </div>
@@ -291,7 +291,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
                 })()}
               </div>
               {r.last_activity && (
-                <span style={{ fontSize: 10, color: colors.textDim, fontFamily: font.body, flexShrink: 0 }}>
+                <span style={{ fontSize: textSize.caption1, color: colors.textMuted, fontFamily: font.body, flexShrink: 0 }}>
                   {relativeTimeAgo(r.last_activity)}
                 </span>
               )}

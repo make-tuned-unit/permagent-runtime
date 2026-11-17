@@ -105,7 +105,7 @@ export function AddCustomProviderModal({ onClose }: Props) {
       width="min(448px, 92vw)"
       stopEscapePropagation
       footer={<>
-          <Button size="medium"
+          <Button size="regular"
           colors={colors}
           onClick={onClose}
           style={{
@@ -119,7 +119,7 @@ export function AddCustomProviderModal({ onClose }: Props) {
           {created ? 'Done' : 'Cancel'}
         </Button>
         {!created && (
-          <Button size="medium"
+          <Button size="regular"
             colors={colors}
             variant="primary"
             onClick={handleCreate}

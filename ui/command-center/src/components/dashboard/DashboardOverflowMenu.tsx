@@ -32,7 +32,7 @@ export function DashboardOverflowMenu({ items }: Props) {
   return (
     <div style={{ position: 'relative' }}>
       <Tooltip content="More actions">
-        <Button
+        <Button size="legacy"
           ref={trigger}
           colors={colors}
           type="button"

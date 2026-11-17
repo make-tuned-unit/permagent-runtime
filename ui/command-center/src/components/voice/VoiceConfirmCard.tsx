@@ -15,6 +15,7 @@ import {
   type VoiceConfirm,
 } from '../../lib/voiceConfirm';
 import { subscribeWorldEvents } from '../world/shared/worldEvents';
+import { useCommandCenter } from '../../lib/store';
 import { font, radius, space, type, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
@@ -25,6 +26,8 @@ export function secondsLeft(expiresAtMs: number, nowMs: number): number {
 
 function ConfirmRow({ card, now }: { card: VoiceConfirm; now: number }) {
   const { colors } = useTheme();
+  // C10: the configured agent name, not a hard-coded persona.
+  const agentName = useCommandCenter(s => s.agentName);
   const [failure, setFailure] = useState<string | null>(null);
   const resolve = async (decision: 'approve' | 'deny') => {
     setFailure(null);
@@ -58,7 +61,7 @@ function ConfirmRow({ card, now }: { card: VoiceConfirm; now: number }) {
         gap: space.md,
       }}
     >
-      <div style={{ ...type.label, color: colors.textMuted }}>Henry is waiting for your tap</div>
+      <div style={{ ...type.label, color: colors.textMuted }}>{agentName} is waiting for your tap</div>
       <div style={{ ...type.body }}>{card.summary}</div>
       {card.argsPreview && (
         <div style={{ ...type.caption, color: colors.textMuted, fontFamily: font.mono, wordBreak: 'break-word' }}>
@@ -67,8 +70,8 @@ function ConfirmRow({ card, now }: { card: VoiceConfirm; now: number }) {
       )}
       {failure && <div role="alert" style={{ ...type.caption, color: colors.danger }}>{failure}</div>}
       <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
-        <Button colors={colors} variant="primary" size="medium" onClick={() => resolve('approve')}>Confirm</Button>
-        <Button colors={colors} variant="ghost" size="medium" onClick={() => resolve('deny')}>Cancel</Button>
+        <Button colors={colors} variant="primary" size="regular" onClick={() => resolve('approve')}>Confirm</Button>
+        <Button colors={colors} variant="ghost" size="regular" onClick={() => resolve('deny')}>Cancel</Button>
         <span style={{ ...type.caption, color: colors.textMuted, marginLeft: 'auto' }} aria-live="off">
           {secondsLeft(card.expiresAtMs, now)}s
         </span>

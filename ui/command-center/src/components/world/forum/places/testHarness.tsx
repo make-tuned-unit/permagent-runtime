@@ -18,6 +18,7 @@ import { createWorldSnapshotLoader, type PlaceSnapshot, type WorldSnapshotLoader
 import type { PlaceSections } from '../data/types';
 import { createFixtureClient, FIXTURE_NOW, FIXTURE_PROJECT, WORLD_FIXTURES, type WorldFixture } from '../data/fixtures/worldFixtures';
 import type { PlaceHostProps, PlaceSendAck } from './integration';
+import { renumberReactIds } from '../../../../test/stableIdSerializer';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -176,9 +177,13 @@ export function type(el: Element | null, value: string) {
  * Stable DOM for snapshots: React's useId values depend on test order, and
  * inline token styles are asserted separately (layout tests), so the snapshot
  * records structure, text and state attributes.
+ *
+ * C9: ids are RENUMBERED (`:id1:`, `:id2:` …) exactly as the suite's DOM
+ * snapshot serializer does, not collapsed to one `:id:` — collapsed, a label
+ * pointing at the wrong field produced the same snapshot.
  */
 export function stableHtml(el: Element): string {
-  return el.outerHTML.replace(/:r[0-9a-z]+:/g, ':id:').replace(/ style="[^"]*"/g, '');
+  return renumberReactIds(el.cloneNode(true) as Element).outerHTML.replace(/ style="[^"]*"/g, '');
 }
 
 /** Every button whose activation is a selection, navigation, local action or layer toggle — never the explicit send / save. */

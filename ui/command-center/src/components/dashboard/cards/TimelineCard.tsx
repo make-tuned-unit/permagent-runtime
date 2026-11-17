@@ -276,7 +276,6 @@ export function TimelineCard() {
                   padding: `${space.sm}px 0 ${space.xs}px`,
                   background: colors.surface,
                   fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
-                  letterSpacing: '0.10em', textTransform: 'uppercase',
                   color: colors.textDim,
                 }}>{group.label}</div>
                 {group.items.map((item, i) => (
@@ -399,7 +398,7 @@ function TimelineRow({ item, isLast, onOpenDecisions }: {
           )}
         </div>
         <span style={{
-          fontFamily: font.mono, fontSize: 10, color: colors.textDim,
+          fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMuted,
           flexShrink: 0,
         }}>{item.actor}</span>
         <span style={{

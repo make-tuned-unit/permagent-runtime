@@ -52,8 +52,6 @@ export function growLabel(colors: ThemeColors, color?: string): CSSProperties {
   return {
     fontFamily: font.mono,
     fontSize: textSize.micro,
-    letterSpacing: '0.08em',
-    textTransform: 'uppercase',
     color: color ?? colors.textDim,
   };
 }

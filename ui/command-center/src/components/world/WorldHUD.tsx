@@ -92,7 +92,7 @@ export function WorldHUD({
 
       <div style={hudStyle}>
         <div style={badgeStyle}>
-          {mode === 'orbit' ? 'ORBIT' : 'WALKING'}
+          {mode === 'orbit' ? 'Orbit' : 'Walking'}
           {mode === 'third-person' && (
             <span style={{ opacity: 0.6, marginLeft: space.md }}>WASD to walk · ESC to exit</span>
           )}

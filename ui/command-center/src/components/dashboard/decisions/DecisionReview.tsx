@@ -24,7 +24,7 @@ import type { CSSProperties } from 'react';
 import { apiFetch, type CouncilLatest } from '../../../lib/api';
 import { useCommandCenter } from '../../../lib/store';
 import { retireToastAction, toast } from '../../../lib/notifications';
-import { concentric, duration, ease, font, radius, space, tabularNums, textSize, type } from '../../../styles/tokens';
+import { concentric, duration, ease, font, radius, readingLeading, space, tabularNums, textSize, type } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { AnimatedNumber } from '../../common/AnimatedNumber';
 import { Button } from '../../common/Button';
@@ -37,7 +37,7 @@ import { DecisionActionBar } from './DecisionItem';
 import { DiscussionPane } from './DiscussionPane';
 import { EvidenceDigest, type LeadFacts } from './EvidenceDigest';
 import {
-  decisionPlan, effectRows, pushedRejectWarning, recommendedLabel, returnTarget, stagedCommit, toolArgumentsText,
+  decisionPlan, effectRows, planForReview, pushedRejectWarning, recommendedLabel, returnTarget, stagedCommit, toolArgumentsText,
   type VerdictAction,
 } from './decisionEffects';
 import {
@@ -51,7 +51,8 @@ import { useHeldAnswers } from './DecisionReview.undo';
 import { useDecisionQueue } from './useDecisionQueue';
 import type { useDecisions } from './useDecisions';
 import type { AnswerBody, Decision } from './types';
-import { checkApprovalOf, draftText, stagedSummary } from './types';
+import { checkApprovalOf, draftText, reviewIsActive, stagedSummary } from './types';
+import { OwnerReviewPanel, ApprovalNote } from './OwnerReviewPanel';
 
 /** Horizontal body padding; the technical block's corner is concentric with it. */
 export const REVIEW_PAD_X = space.xxxl;
@@ -82,6 +83,24 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
   /** Ids the user just resolved through ConfirmDialog (not held): they leave
    *  the queue by the user's own hand, not "elsewhere". */
   const resolvedHere = useRef(new Set<string>());
+  /** C8: the daemon refused an answer (409) and said why. The decision is
+   *  still open, so the reason is shown ON its card, where the next answer
+   *  is made, instead of in a toast that says it "may have been answered
+   *  elsewhere". Cleared by the next verdict on that decision. */
+  const [refusal, setRefusal] = useState<{ id: string; reason: string } | null>(null);
+  const refuse = (id: string, reason: string) => {
+    setRefusal({ id, reason });
+    setRefocus(id);
+    setAnnouncement(`That answer wasn't accepted. ${reason}`);
+  };
+  // If the refresh shows the decision really is gone (it WAS answered
+  // elsewhere), there is no card to carry the reason: say it in a toast.
+  useEffect(() => {
+    if (!refusal || inbox.loading || all.some(item => item.id === refusal.id)) return;
+    toast("That answer wasn't accepted", `${titleOf(refusal.id)}: ${refusal.reason}`, undefined, { force: true });
+    setRefusal(null);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [all, refusal, inbox.loading]);
 
   const held = useHeldAnswers({
     send: inbox.answer,
@@ -91,10 +110,18 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
         toast('Answer recorded — but the follow-through failed', result.effect_error, undefined, { tone: 'danger', force: true });
       }
     },
-    onConflict: id => {
+    onConflict: (id, _label, reason) => {
       held.release(id);
       void inbox.refresh();
+      if (reason) { refuse(id, reason); return; }
       toast("That answer wasn't accepted", `${titleOf(id)}: it may have been answered elsewhere, or verification isn't ready yet. The inbox has been refreshed.`, undefined, { force: true });
+    },
+    onReviewing: (id) => {
+      setRefocus(id);
+      setAnnouncement(`Independent review started: ${titleOf(id)}.`);
+    },
+    onRefused: (id, reason) => {
+      refuse(id, reason ?? "The daemon refused this answer and didn't say why.");
     },
     onFailed: (id, error) => {
       setRefocus(id);
@@ -130,7 +157,12 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const askRef = useRef<HTMLTextAreaElement>(null);
 
-  const plan = useMemo(() => (d ? decisionPlan(d, agentName) : null), [d, agentName]);
+  // Approve-then-review: the decision's latest independent review, if any —
+  // from the list's ownerReviews (survives a reload), a 202 answer, or a
+  // decision_review_changed event (useDecisions).
+  const review = d ? inbox.reviews?.[d.id] ?? null : null;
+  const [starting, setStarting] = useState<string | null>(null);
+  const plan = useMemo(() => (d ? planForReview(decisionPlan(d, agentName), review) : null), [d, agentName, review]);
   const fieldAction = d && plan && field?.decisionId === d.id
     ? plan.actions.find(a => a.id === field.actionId) ?? null
     : null;
@@ -166,6 +198,7 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
   }, [held]);
 
   const hold = (target: Decision, action: VerdictAction, body: AnswerBody) => {
+    if (refusal?.id === target.id) setRefusal(null);
     held.hold(target.id, body, action.doneLabel, decisionTitle(target));
     setField(null);
     setShortcutsOpen(false);
@@ -179,9 +212,65 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
   };
 
   /** A verdict was chosen (click, key or Return). */
+  /**
+   * Approve & Land on a goal: sent at once, not held for Undo — the decision
+   * stays where it is and the review that starts is itself the pending state,
+   * with Send back as its cancel. Nothing is shown as landed until a 200 (or
+   * the review's `approved`) arrives.
+   */
+  const startReview = async (target: Decision, action: VerdictAction, body: AnswerBody) => {
+    setStarting(target.id);
+    setField(null);
+    if (refusal?.id === target.id) setRefusal(null);
+    setAnnouncement(`Starting the independent review: ${decisionTitle(target)}.`);
+    try {
+      const result = await inbox.answer(target.id, body);
+      if (result.ok) {
+        resolvedHere.current.add(target.id);
+        setAnnouncement(`${action.doneLabel}: ${decisionTitle(target)}.`);
+        if (result.effect_error) toast('Answer recorded — but the follow-through failed', result.effect_error, undefined, { tone: 'danger', force: true });
+        else toast(action.doneLabel, decisionTitle(target), undefined, { force: true });
+      } else if ('reviewing' in result) {
+        setAnnouncement(`Independent review running: ${decisionTitle(target)}.`);
+      } else if ('refused' in result) {
+        refuse(target.id, result.reason ?? "The daemon refused this approval and didn't say why.");
+      } else if (result.reason) {
+        refuse(target.id, result.reason);
+      } else {
+        await inbox.refresh();
+        toast("That answer wasn't accepted", 'It may have been answered elsewhere. The inbox has been refreshed.', undefined, { force: true });
+      }
+    } catch (error) {
+      const why = error instanceof Error && error.message ? `${error.message}. ` : '';
+      toast("Couldn't send your answer", `${why}${decisionTitle(target)} is still in your queue.`, undefined, { tone: 'danger', force: true });
+    } finally {
+      setStarting(null);
+    }
+  };
+
   const choose = (action: VerdictAction, text?: string) => {
     if (!d) return;
     if (action.id === 'cancel_goal') { setConfirm({ decision: d, action, body: null }); return; }
+    if (d.kind === 'approve_review' && action.body?.answer === 'approve') {
+      if (starting === d.id || reviewIsActive(review)) return;
+      void startReview(d, action, { ...action.body });
+      return;
+    }
+    // Send back while a review runs is its cancel: confirmed, saying what
+    // stopping costs (the server's cancelNote), and sent as it is.
+    if (d.kind === 'approve_review' && action.body?.answer === 'reject' && reviewIsActive(review)) {
+      const note = review?.cancelNote ?? 'Money already spent on the review is not refunded.';
+      const stopping: VerdictAction = {
+        ...action,
+        confirm: {
+          title: 'Send back and stop the review?',
+          consequence: `Sends the work back and stops the independent review. ${note}`,
+          confirmLabel: 'Send back',
+        },
+      };
+      setConfirm({ decision: d, action: stopping, body: { ...action.body } });
+      return;
+    }
     if (action.field && text === undefined) {
       setField({ decisionId: d.id, actionId: action.id, text: action.field === 'edit' ? draftText(d) ?? '' : '' });
       return;
@@ -222,6 +311,7 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
     // Marked before the send: the answer's own refetch drops the decision
     // before the send resolves, and that is not an outside resolution.
     resolvedHere.current.add(target.id);
+    if (refusal?.id === target.id) setRefusal(null);
     try {
       if (action.id === 'cancel_goal') {
         await decisionsClient.cancelGoal(target.project_id!, target.goal_id!);
@@ -230,11 +320,21 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
         toast('Goal cancelled', decisionTitle(target), undefined, { force: true });
       } else if (body) {
         const result = await inbox.answer(target.id, body);
-        if (!result.ok) {
-          // Someone else did resolve it: the refresh may say so.
+        if (!result.ok && 'reviewing' in result) {
+          // 202 on a confirmed answer: a review started; the card stays.
+          resolvedHere.current.delete(target.id);
+          setAnnouncement(`Independent review running: ${decisionTitle(target)}.`);
+        } else if (!result.ok && 'refused' in result) {
+          // 422: refused with a reason; still open, no refetch needed.
+          resolvedHere.current.delete(target.id);
+          refuse(target.id, result.reason ?? "The daemon refused this answer and didn't say why.");
+        } else if (!result.ok) {
+          // Refused: the daemon's own reason goes on the card; without one,
+          // someone else did resolve it and the refresh may say so.
           resolvedHere.current.delete(target.id);
           await inbox.refresh();
-          toast("That answer wasn't accepted", 'It may have been answered elsewhere. The inbox has been refreshed.', undefined, { force: true });
+          if (result.reason) refuse(target.id, result.reason);
+          else toast("That answer wasn't accepted", 'It may have been answered elsewhere. The inbox has been refreshed.', undefined, { force: true });
         } else {
           setAnnouncement(`${action.doneLabel}: ${decisionTitle(target)}.`);
           if (result.effect_error) {
@@ -266,7 +366,7 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
 
   const complete = (inbox.data?.total_pending ?? 0) <= all.length;
   return {
-    all, queue, d, plan, complete, announcement, held, undo,
+    all, queue, d, plan, complete, announcement, held, undo, refusal, review, starting,
     field, setField, fieldAction, fieldRef, askRef,
     confirm, setConfirm, runConfirm,
     shortcutsOpen, setShortcutsOpen,
@@ -304,11 +404,11 @@ export function ReviewHeader({ state }: { state: DecisionReviewState }) {
           </span>
           <span style={{ display: 'inline-flex', gap: space.xxs }}>
             <Tooltip content="Previous" shortcut="K">
-              <Button colors={colors} variant="bare" aria-label="Previous decision" aria-keyshortcuts="K"
+              <Button size="legacy" colors={colors} variant="bare" aria-label="Previous decision" aria-keyshortcuts="K"
                 disabled={!!report || position.index === 0} onClick={queue.prev} style={quietBare(colors)}>‹</Button>
             </Tooltip>
             <Tooltip content="Next" shortcut="J">
-              <Button colors={colors} variant="bare" aria-label="Next decision" aria-keyshortcuts="J"
+              <Button size="legacy" colors={colors} variant="bare" aria-label="Next decision" aria-keyshortcuts="J"
                 disabled={!!report || position.index === position.total - 1} onClick={queue.next} style={quietBare(colors)}>›</Button>
             </Tooltip>
           </span>
@@ -487,7 +587,7 @@ export function LoadingShape({ onRetry }: { onRetry?: () => void }) {
       {onRetry && (
         <div style={{ ...type.caption, color: colors.textDim }}>
           Still loading?{' '}
-          <Button colors={colors} variant="bare" flashSuccess={false} onClick={onRetry} style={quietBare(colors)}>Retry</Button>
+          <Button size="legacy" colors={colors} variant="bare" flashSuccess={false} onClick={onRetry} style={quietBare(colors)}>Retry</Button>
         </div>
       )}
     </div>
@@ -500,19 +600,19 @@ function CouncilReport({ state }: { state: DecisionReviewState }) {
   return (
     <section aria-label="Council report" className="pa-enter" style={{ display: 'flex', flexDirection: 'column', gap: space.xl }}>
       <div>
-        <Button colors={colors} variant="bare" onClick={state.closeReport} style={quietBare(colors)}>← Back to decision</Button>
+        <Button size="legacy" colors={colors} variant="bare" onClick={state.closeReport} style={quietBare(colors)}>← Back to decision</Button>
       </div>
       {report.error ? (
         <div role="alert" style={{ display: 'flex', gap: space.md, alignItems: 'center', ...type.small, color: colors.danger }}>
           {report.error}
-          <Button colors={colors} variant="ghost" onClick={() => state.openReport(report.id)}>Retry</Button>
+          <Button size="legacy" colors={colors} variant="ghost" onClick={() => state.openReport(report.id)}>Retry</Button>
         </div>
       ) : !report.data ? (
         <SkeletonText lines={4} />
       ) : report.data.report ? (
         <>
           <h3 style={{ margin: 0, ...type.heading, fontFamily: font.display }}>{report.data.report.headline}</h3>
-          <p style={{ margin: 0, ...type.body, color: colors.textMuted, whiteSpace: 'pre-wrap' }}>{report.data.report.markdown}</p>
+          <p style={{ margin: 0, ...type.body, lineHeight: readingLeading, color: colors.textMuted, whiteSpace: 'pre-wrap' }}>{report.data.report.markdown}</p>
         </>
       ) : (
         <p style={{ margin: 0, ...type.small, color: colors.textMuted }}>No report exists for this Council session.</p>
@@ -587,10 +687,33 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
           )}
         </div>
         {clamped ? <Tooltip content={title}>{titleEl}</Tooltip> : titleEl}
-        <p data-testid="decision-cause" style={{ margin: 0, ...type.body, color: colors.textMuted, maxWidth: '64ch' }}>
+        <p data-testid="decision-cause" style={{ margin: 0, ...type.body, lineHeight: readingLeading, color: colors.textMuted, maxWidth: '64ch' }}>
           {plainCause(d, agentName)}
         </p>
       </header>
+
+      {/* C8: the daemon refused the last answer (409) and said why. Plain
+          text from the response body (conflictReasonFrom), never markup; the
+          live region above announces it. */}
+      {state.refusal?.id === d.id && (
+        <div
+          data-testid={`refusal-${d.id}`}
+          style={{
+            display: 'flex', flexDirection: 'column', gap: space.xs,
+            padding: `${space.md}px ${space.xl}px`, borderRadius: radius.md,
+            background: colors.fillSubtle, border: `1px solid ${colors.border}`, ...type.small, color: colors.text,
+            maxWidth: '64ch', overflowWrap: 'anywhere',
+          }}
+        >
+          <strong style={{ fontWeight: 600 }}>That answer wasn&apos;t accepted</strong>
+          <span>{state.refusal.reason}</span>
+        </div>
+      )}
+
+      {d.kind === 'approve_review' && <ApprovalNote />}
+      {d.kind === 'approve_review' && (
+        <OwnerReviewPanel review={state.review} starting={state.starting === d.id} />
+      )}
 
       {staged && commit && (
         <div data-testid={`staged-${d.id}`} style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap', ...type.small, color: colors.textMuted }}>
@@ -605,11 +728,11 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
             {staged.note ? ` Said with it: ${staged.note}` : ''}
           </span>
           {commit.rowAction && (
-            <Button colors={colors} variant="ghost" flashSuccess={false} onClick={() => state.choose(commit.rowAction!)} style={{ fontFamily: font.body }}>
+            <Button size="legacy" colors={colors} variant="ghost" flashSuccess={false} onClick={() => state.choose(commit.rowAction!)} style={{ fontFamily: font.body }}>
               {commit.rowAction.label}
             </Button>
           )}
-          <Button colors={colors} variant="bare" onClick={async () => { await state.discardStaged(d.id); }} style={quietBare(colors)}>
+          <Button size="legacy" colors={colors} variant="bare" onClick={async () => { await state.discardStaged(d.id); }} style={quietBare(colors)}>
             Discard
           </Button>
         </div>
@@ -634,16 +757,16 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.md }}>
             <SectionLabel>Evidence</SectionLabel>
             {target.kind === 'dispatch' && (
-              <Button colors={colors} variant="ghost" onClick={() => { state.setEvidenceGoal(true); openGoalDetail(target.projectId, target.goalId); }}>
+              <Button size="legacy" colors={colors} variant="ghost" onClick={() => { state.setEvidenceGoal(true); openGoalDetail(target.projectId, target.goalId); }}>
                 {target.label}
               </Button>
             )}
             {target.kind === 'council_report' && (
-              <Button colors={colors} variant="ghost" onClick={() => state.openReport(target.councilSessionId)}>{target.label}</Button>
+              <Button size="legacy" colors={colors} variant="ghost" onClick={() => state.openReport(target.councilSessionId)}>{target.label}</Button>
             )}
           </div>
           {state.evidenceGoal && goalDetail && (
-            <Button colors={colors} variant="bare" onClick={() => { closeGoalDetail(); state.setEvidenceGoal(false); }}>← Back to decision</Button>
+            <Button size="legacy" colors={colors} variant="bare" onClick={() => { closeGoalDetail(); state.setEvidenceGoal(false); }}>← Back to decision</Button>
           )}
           {target.kind === 'dispatch' && (
             <EvidenceDigest compact projectId={target.projectId} goalId={target.goalId} leadFacts={leadFacts} />

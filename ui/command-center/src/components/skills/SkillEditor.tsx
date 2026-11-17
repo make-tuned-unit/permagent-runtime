@@ -46,7 +46,7 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
     <div className="space-y-3">
       <div>
         <label
-          className="block text-[10px] uppercase mb-1"
+          className="block text-pa-micro mb-1"
           style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
         >
           Name
@@ -61,7 +61,7 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
       </div>
       <div>
         <label
-          className="block text-[10px] uppercase mb-1"
+          className="block text-pa-micro mb-1"
           style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
         >
           Description
@@ -81,7 +81,7 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
           type="button"
           onClick={handleSave}
           disabled={!hasChanges || !name.trim() || saving}
-          size="medium"
+          size="regular"
           style={{
             '--pa-btn-bg': colors.cyanSoft,
             '--pa-btn-fg': colors.accentText,
@@ -104,7 +104,7 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
           variant="bare"
           type="button"
           onClick={onClose}
-          size="medium"
+          size="regular"
           style={{
             '--pa-btn-fg': colors.textMuted,
             '--pa-btn-fg-hover': colors.text,
@@ -120,7 +120,7 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
         </Button>
       </div>
       {error && (
-        <p className="text-[10px] text-red-400" style={{ fontFamily: font.mono }}>{error}</p>
+        <p className="text-pa-micro text-red-400" style={{ fontFamily: font.mono }}>{error}</p>
       )}
     </div>
   );

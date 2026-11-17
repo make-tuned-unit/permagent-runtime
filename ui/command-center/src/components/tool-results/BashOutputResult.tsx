@@ -13,7 +13,7 @@ export function BashOutputResult({ stdout, stderr, exitCode }: BashOutputResultP
     <div className="space-y-1.5">
       {stdout && (
         <div>
-          <div className="text-[9px] uppercase mb-0.5" style={{ fontFamily: font.mono, color: colors.textMuted }}>stdout</div>
+          <div className="text-pa-micro mb-0.5" style={{ fontFamily: font.mono, color: colors.textMuted }}>stdout</div>
           <pre
             className="rounded p-2 text-pa-micro overflow-x-auto max-h-[200px] overflow-y-auto whitespace-pre-wrap"
             style={{ fontFamily: font.mono, backgroundColor: colors.codeBg, color: colors.success }}
@@ -24,7 +24,7 @@ export function BashOutputResult({ stdout, stderr, exitCode }: BashOutputResultP
       )}
       {stderr && (
         <div>
-          <div className="text-[9px] uppercase mb-0.5" style={{ fontFamily: font.mono, color: colors.textMuted }}>stderr</div>
+          <div className="text-pa-micro mb-0.5" style={{ fontFamily: font.mono, color: colors.textMuted }}>stderr</div>
           <pre
             className="rounded p-2 text-pa-micro overflow-x-auto max-h-[200px] overflow-y-auto whitespace-pre-wrap"
             style={{ fontFamily: font.mono, backgroundColor: colors.codeBg, color: colors.danger }}
@@ -34,7 +34,7 @@ export function BashOutputResult({ stdout, stderr, exitCode }: BashOutputResultP
         </div>
       )}
       {exitCode !== undefined && (
-        <div className="text-[10px]" style={{ fontFamily: font.mono, color: colors.textMuted }}>
+        <div className="text-pa-micro" style={{ fontFamily: font.mono, color: colors.textMuted }}>
           exit code: <span style={{ color: exitCode === 0 ? colors.success : colors.danger }}>{exitCode}</span>
         </div>
       )}

@@ -61,18 +61,18 @@ export function ForumPassport({ onOpen }: { onOpen?: () => void }) {
   // "UNVERIFIED" next to "Soul: sealed · valid". The record's wording gets its
   // own row below, where it cannot contradict the seal.
   const status = !everFetched
-    ? { label: loading ? 'READING PASSPORT' : 'NOT YET READ', tone: 'pending' as const }
+    ? { label: loading ? 'Reading Passport' : 'Not Yet Read', tone: 'pending' as const }
     : connectivity === 'offline'
-      ? { label: 'LAST KNOWN · OFFLINE', tone: 'stale' as const }
+      ? { label: 'Last Known · Offline', tone: 'stale' as const }
       : verified
-        ? { label: 'SOVEREIGN · VERIFIED', tone: 'ok' as const }
-        : { label: 'NOT VERIFIED', tone: 'warn' as const };
+        ? { label: 'Sovereign · Verified', tone: 'ok' as const }
+        : { label: 'Not Verified', tone: 'warn' as const };
   const recordStatus = data.status?.trim();
 
   if (linked === false) {
     return (
       <div className="forum-passport" data-testid="forum-passport" data-tone="pending" role="group" aria-label="Optional on-chain identity">
-        <div className="forum-passport-head"><span className="eyebrow">ON-CHAIN IDENTITY</span></div>
+        <div className="forum-passport-head"><span className="eyebrow">On-Chain Identity</span></div>
         <div className="forum-passport-name">{configuredName?.trim() || 'Your agent'}</div>
         <IdentityUnlinked compact />
       </div>
@@ -88,7 +88,7 @@ export function ForumPassport({ onOpen }: { onOpen?: () => void }) {
       aria-label="Sovereign digital passport"
     >
       <div className="forum-passport-head">
-        <span className="eyebrow">SOVEREIGN PASSPORT</span>
+        <span className="eyebrow">Sovereign Passport</span>
         <span className="forum-passport-status" data-testid="forum-passport-status">{status.label}</span>
       </div>
       <div className="forum-passport-name">{data.name?.trim() || configuredName?.trim() || 'Your agent'}</div>
@@ -117,7 +117,7 @@ export function ForumPassport({ onOpen }: { onOpen?: () => void }) {
         )}
       </dl>
       {onOpen && (
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           className="forum-passport-more"

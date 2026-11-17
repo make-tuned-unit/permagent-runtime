@@ -54,13 +54,13 @@ export function StrategyLens({
           <Button
             colors={colors}
             onClick={() => send(runAllPrompt(active.name))}
-            size="medium"
+            size="regular"
             style={{ ...growAccent(colors), '--pa-btn-weight': 600 } as CSSProperties}
           >✦ Generate</Button>
         </Tooltip>
       </div>
       <nav aria-label="Strategy sections" style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, marginBottom: space.xl }}>
-        {[...PILLARS, { key: 'brand', label: 'Brand' }].map(item => <Button key={item.key} colors={colors} size="medium"
+        {[...PILLARS, { key: 'brand', label: 'Brand' }].map(item => <Button key={item.key} colors={colors} size="regular"
           variant={selected === item.key ? 'ghostOn' : 'ghost'} aria-pressed={selected === item.key}
           aria-controls={`strategy-${item.key}`} onClick={() => setSelected(item.key)}>{item.label}</Button>)}
       </nav>
@@ -175,10 +175,10 @@ function PillarCard({
         />
         {saveError && <span style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't save — try again.</span>}
         <div style={{ display: 'flex', gap: space.md }}>
-          <Button colors={colors} onClick={() => commit()} disabled={saving} size="medium" style={{ ...growAccent(colors), '--pa-btn-weight': 600 } as CSSProperties}>
+          <Button colors={colors} onClick={() => commit()} disabled={saving} size="regular" style={{ ...growAccent(colors), '--pa-btn-weight': 600 } as CSSProperties}>
             {saving ? 'Saving…' : 'Save'}
           </Button>
-          <Button colors={colors} variant="bare" onClick={() => setEditing(false)} style={growBare(colors)}>
+          <Button size="legacy" colors={colors} variant="bare" onClick={() => setEditing(false)} style={growBare(colors)}>
             Cancel
           </Button>
         </div>
@@ -195,7 +195,7 @@ function PillarCard({
         <span style={{ fontFamily: font.body, fontSize: textSize.body, fontWeight: 600, color: colors.text, flex: 1 }}>{label}</span>
         {saved && (
           <Tooltip content={saved.updated_at ? `Saved ${new Date(saved.updated_at).toLocaleString()}` : 'Edit'}>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               onClick={() => { setDraft(saved.content); setSaveError(false); setEditing(true); }}
@@ -308,10 +308,10 @@ function BrandCard({
                 .then(() => { setEditing(false); return true; })
                 .finally(() => setSaving(false));
             }}
-            size="medium"
+            size="regular"
             style={{ ...growAccent(colors), '--pa-btn-weight': 600 } as CSSProperties}
           >{saving ? 'Saving…' : 'Save'}</Button>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             type="button"
@@ -327,8 +327,8 @@ function BrandCard({
       <div style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
         <div style={{ fontFamily: font.body, fontSize: textSize.body, fontWeight: 600, color: colors.text }}>Brand</div>
         <div style={{ flex: 1 }} />
-        <Button colors={colors} type="button" size="medium" onClick={onAsk} style={growChip()}>Ask {agentName}</Button>
-        <Button colors={colors} type="button" size="medium" onClick={() => { setDraft(brand); setEditing(true); }} style={growChip()}>Edit</Button>
+        <Button colors={colors} type="button" size="regular" onClick={onAsk} style={growChip()}>Ask {agentName}</Button>
+        <Button colors={colors} type="button" size="regular" onClick={() => { setDraft(brand); setEditing(true); }} style={growChip()}>Edit</Button>
       </div>
       {filled ? (
         <>

@@ -162,12 +162,12 @@ it('GM7: A2A inbox and sent messages render as a Messages section', async () => 
 
 it("dagK Q2: renders the worker's own plan with its attempt when the server captured one", async () => {
   await renderModal(null, CARD_WITH_PLAN);
-  expect(document.body.textContent).toContain("Worker's plan");
+  expect(document.body.textContent).toContain("Worker's Plan");
   expect(document.body.textContent).toContain('reproduce the bug with a failing test first');
   expect(document.body.textContent).toContain('Attempt 2');
 });
 
 it("dagK Q2: renders no plan section at all when the server never captured one — never a guess", async () => {
   await renderModal();
-  expect(document.body.textContent).not.toContain("Worker's plan");
+  expect(document.body.textContent).not.toContain("Worker's Plan");
 });

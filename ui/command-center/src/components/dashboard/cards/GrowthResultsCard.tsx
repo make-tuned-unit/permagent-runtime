@@ -101,7 +101,7 @@ export const GrowthResultsCard = memo(function GrowthResultsCard() {
           }}>
             <StatCompact label="Helped" value={fleet.helped} cyan={fleet.helped > 0} />
             <StatCompact label="Hindered" value={fleet.hindered} />
-            <StatCompact label="No change" value={fleet.noEffect} />
+            <StatCompact label="No Change" value={fleet.noEffect} />
             <StatCompact label="Inconclusive" value={fleet.inconclusive} />
           </div>
 
@@ -122,7 +122,7 @@ export const GrowthResultsCard = memo(function GrowthResultsCard() {
             <Tooltip content="All projects, last 12 weeks">
               <div {...pressable(openFleet, { label: 'All projects, last 12 weeks — open growth results' })} style={{ cursor: 'pointer', marginTop: space.xl }}>
                 <div style={{
-                  fontFamily: font.mono, fontSize: 9, color: colors.textDim, marginBottom: space.xs,
+                  fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs,
                 }}>All projects</div>
                 <GrowthSparkline points={trend} colors={colors} height={52} />
               </div>
@@ -132,7 +132,7 @@ export const GrowthResultsCard = memo(function GrowthResultsCard() {
           {byProject.length > 0 && (
             <CardScrollBody testId="growth-by-project" style={{ marginTop: space.lg }}>
               <div style={{
-                fontFamily: font.mono, fontSize: 9, color: colors.textDim, marginBottom: space.xs,
+                fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, marginBottom: space.xs,
               }}>By project</div>
               {/* Rows read the card's corner (cardSurface, padding 16):
                   max(12 − 16, 4) = 4, the radius they were drawn with. */}
@@ -155,7 +155,7 @@ export const GrowthResultsCard = memo(function GrowthResultsCard() {
                         minWidth: 0, flex: 1,
                       }}>{row.projectName}</span>
                       <span style={{
-                        fontFamily: font.mono, fontSize: 10, color: colors.textDim, flexShrink: 0,
+                        fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMuted, flexShrink: 0,
                       }}>
                         {decisive ? (
                           <>

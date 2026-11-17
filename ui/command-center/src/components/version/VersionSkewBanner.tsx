@@ -32,7 +32,7 @@ export function VersionSkewBanner({ skew }: { skew: VersionSkew | null }) {
       style={{ flexShrink: 0, background: bg, color: fg, borderBottom: `1px solid ${border}` }}
     >
       <span className="truncate">{state.message}</span>
-      <Button
+      <Button size="legacy"
         colors={colors}
         variant="bare"
         type="button"

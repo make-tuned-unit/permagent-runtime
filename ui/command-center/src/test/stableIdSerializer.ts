@@ -46,22 +46,31 @@ function hasReactId(root: DomRoot): boolean {
   return elementsOf(root).some(el => el.getAttributeNames().some(name => HAS_REACT_ID.test(el.getAttribute(name) ?? '')));
 }
 
+/**
+ * Renumber React ids in place, in the order described above. Exported so a
+ * string snapshot (the forum places' `stableHtml`) numbers ids exactly as a
+ * DOM snapshot does, rather than collapsing them all to one placeholder.
+ */
+export function renumberReactIds<T extends DomRoot>(root: T): T {
+  const ids = new Map<string, string>();
+  for (const el of elementsOf(root)) {
+    for (const name of el.getAttributeNames().sort()) {
+      const value = el.getAttribute(name) ?? '';
+      if (!HAS_REACT_ID.test(value)) continue;
+      el.setAttribute(name, value.replace(REACT_ID, id => {
+        let stable = ids.get(id);
+        if (!stable) { stable = `:id${ids.size + 1}:`; ids.set(id, stable); }
+        return stable;
+      }));
+    }
+  }
+  return root;
+}
+
 const serializer: SnapshotSerializer = {
   test: val => isDomRoot(val) && hasReactId(val),
   serialize(val, config, indentation, depth, refs, printer) {
-    const clone = (val as DomRoot).cloneNode(true) as DomRoot;
-    const ids = new Map<string, string>();
-    for (const el of elementsOf(clone)) {
-      for (const name of el.getAttributeNames().sort()) {
-        const value = el.getAttribute(name) ?? '';
-        if (!HAS_REACT_ID.test(value)) continue;
-        el.setAttribute(name, value.replace(REACT_ID, id => {
-          let stable = ids.get(id);
-          if (!stable) { stable = `:id${ids.size + 1}:`; ids.set(id, stable); }
-          return stable;
-        }));
-      }
-    }
+    const clone = renumberReactIds((val as DomRoot).cloneNode(true) as DomRoot);
     return printer(clone, config, indentation, depth, refs);
   },
 };

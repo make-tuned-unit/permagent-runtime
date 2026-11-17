@@ -24,7 +24,7 @@ import { useTheme } from '../../styles/useTheme';
 import type { ThemeColors } from '../../styles/useTheme';
 import { VoiceVisualizer } from './VoiceVisualizer';
 import { handsFreeStatusLabel } from './voiceStatus';
-import { radius, space, alpha } from '../../styles/tokens';
+import { radius, space, alpha, textSize } from '../../styles/tokens';
 import { Button } from '../common/Button';
 import { Tooltip } from '../common/Tooltip';
 
@@ -212,7 +212,7 @@ export function VoiceButton() {
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: space.xs }}>
       <Tooltip content={micTip}>
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           onClick={handleClick}
@@ -250,7 +250,7 @@ export function VoiceButton() {
           in), no spacebar needed. Click again to leave. */}
       {handsFree ? (
         <Tooltip content="Hands-free conversation is ON — click to stop listening">
-          <Button
+          <Button size="legacy"
             colors={colors}
             onClick={() => {
               void setHandsFree(false);
@@ -271,7 +271,7 @@ export function VoiceButton() {
             {state === 'playing' ? (
               <VoiceVisualizer getAnalyser={getAnalyser} active />
             ) : (
-              <span style={{ fontSize: 10, color: colors.accentText, whiteSpace: 'nowrap' }}>
+              <span style={{ fontSize: textSize.micro, color: colors.accentText, whiteSpace: 'nowrap' }}>
                 {handsFreeStatusLabel(state, gatedWakePhrase)}
               </span>
             )}
@@ -282,7 +282,7 @@ export function VoiceButton() {
         // hover fill would sit flush against the bars and read as a glitch.
         // Press give and focus still arrive from `.pa-btn`.
         <Tooltip content="Click to go hands-free — always listening, talk naturally">
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onClick={() => void setHandsFree(true)}
@@ -301,7 +301,7 @@ export function VoiceButton() {
         </Tooltip>
       ) : showLabel ? (
         <span style={{
-          fontSize: 10,
+          fontSize: textSize.micro,
           color: error ? colors.danger : stateColor,
           whiteSpace: 'nowrap',
           maxWidth: 80,

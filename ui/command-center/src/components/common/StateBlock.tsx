@@ -43,7 +43,7 @@ export function StateBlock({ tone, title, detail, onRetry, compact }: {
         </div>
       )}
       {onRetry && (
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="ghostOn"
           onClick={onRetry}

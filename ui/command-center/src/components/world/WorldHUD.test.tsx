@@ -98,9 +98,9 @@ describe('World key', () => {
 
   it('keeps the camera-mode badge it always had', () => {
     render('orbit');
-    expect(container.textContent).toContain('ORBIT');
+    expect(container.textContent).toContain('Orbit');
     render('third-person');
-    expect(container.textContent).toContain('WALKING');
+    expect(container.textContent).toContain('Walking');
   });
 
   it('goes quiet for good once dismissed', () => {

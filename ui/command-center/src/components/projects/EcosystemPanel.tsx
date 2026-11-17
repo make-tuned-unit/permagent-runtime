@@ -116,9 +116,9 @@ export function EcosystemPanel({ project }: { project: Project }) {
 
   return (
     <Panel
-      title="Ecosystem intelligence"
+      title="Ecosystem Intelligence"
       action={(
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"
@@ -139,7 +139,7 @@ export function EcosystemPanel({ project }: { project: Project }) {
     >
       {status === 'loading' && <div style={{ color: colors.textDim, fontSize: textSize.micro }}>Loading intelligence…</div>}
       {status === 'error' && (
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           type="button"
@@ -161,11 +161,11 @@ export function EcosystemPanel({ project }: { project: Project }) {
         <div style={{ color: colors.textDim, fontSize: textSize.micro }}>No researched intelligence yet.</div>
       )}
       {status === 'ready' && freshness && (
-        <div style={{ color: colors.textDim, fontSize: 10 }}>Last researched {freshness}</div>
+        <div style={{ color: colors.textMuted, fontSize: textSize.caption1 }}>Last researched {freshness}</div>
       )}
       {status === 'ready' && groups.map(([label, items]) => items.length > 0 && (
         <section key={label} style={{ marginTop: space.lg }}>
-          <div style={{ color: colors.textMuted, fontSize: 10, fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: space.sm }}>
+          <div style={{ color: colors.textMuted, fontSize: textSize.micro, fontWeight: 700, marginBottom: space.sm }}>
             {label}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
@@ -192,7 +192,7 @@ export function EcosystemPanel({ project }: { project: Project }) {
                   </Tooltip>
                 </div>
                 {item.note && <div style={{ color: colors.textMuted, fontSize: textSize.micro, marginTop: space.xxs }}>{item.note}</div>}
-                <div style={{ display: 'flex', gap: space.md, alignItems: 'center', marginTop: space.xxs, fontSize: 10 }}>
+                <div style={{ display: 'flex', gap: space.md, alignItems: 'center', marginTop: space.xxs, fontSize: textSize.micro }}>
                   {isSafeHttpUrl(item.source_url) ? (
                     <a href={item.source_url} target="_blank" rel="noreferrer" style={{ color: colors.accentText }}>Source</a>
                   ) : (

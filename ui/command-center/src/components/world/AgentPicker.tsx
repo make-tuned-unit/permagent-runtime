@@ -103,7 +103,7 @@ export function AgentPicker({ selectedAgentId, onSelectAgent }: AgentPickerProps
     }}>
       <div style={{ position: 'relative' }}>
         <div style={glassChip}>
-          <Button
+          <Button size="legacy"
             colors={colors}
             type="button"
             onClick={() => setOpen(!open)}
@@ -124,7 +124,7 @@ export function AgentPicker({ selectedAgentId, onSelectAgent }: AgentPickerProps
             {ROSTER.map((agent) => {
               const selectedRow = agent.id === selectedAgentId;
               return (
-                <Button
+                <Button size="legacy"
                   key={agent.id}
                   colors={colors}
                   onClick={() => {
@@ -166,7 +166,7 @@ export function AgentPicker({ selectedAgentId, onSelectAgent }: AgentPickerProps
 
       {manageableAgentId && (
         <div style={glassChip}>
-          <Button
+          <Button size="legacy"
             colors={colors}
             type="button"
             onClick={() => openAgentSettings(manageableAgentId)}

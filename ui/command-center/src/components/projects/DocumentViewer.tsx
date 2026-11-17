@@ -114,7 +114,7 @@ export function DocumentViewer({ projectId, doc, onClose }: {
       width="min(1000px, 94vw)"
       height="88vh"
       headerRight={<>
-        <span style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, flexShrink: 0 }}>
+        <span style={{ fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMuted, flexShrink: 0 }}>
           {doc.mime_type} · {formatSize(doc.size_bytes)}
         </span>
         <IconButton title="Download" onClick={download} colors={colors}><FiDownload size={15} /></IconButton>
@@ -283,7 +283,7 @@ function IconButton({ title, onClick, colors, children }: {
   return (
     <Tooltip content={title}>
       <PaIconButton
-        size="medium"
+        size="regular"
         colors={colors}
         // The only child is a glyph, so the title has to be said out loud too.
         label={title}

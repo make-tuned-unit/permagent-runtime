@@ -87,7 +87,7 @@ export function WorldDataFixturePanel({ runs, initialFixtureId }: { runs: readon
       <p role="note" style={{ margin: '0 0 8px', fontWeight: 600, color: '#8a3b00' }}>{FIXTURE_MARKER}</p>
       <div role="group" aria-label="Fixture state" style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm, marginBottom: space.lg }}>
         {runs.map((r) => (
-          <Button key={r.fixture.id} colors={COLORS} flashSuccess={false} aria-pressed={r.fixture.id === run.fixture.id} onClick={() => setSelected(r.fixture.id)}>
+          <Button size="legacy" key={r.fixture.id} colors={COLORS} flashSuccess={false} aria-pressed={r.fixture.id === run.fixture.id} onClick={() => setSelected(r.fixture.id)}>
             {r.fixture.item}. {r.fixture.title}
           </Button>
         ))}

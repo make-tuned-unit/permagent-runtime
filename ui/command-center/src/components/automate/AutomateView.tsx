@@ -293,7 +293,7 @@ function actionVars(colors: ThemeColors, tone: 'plain' | 'danger' = 'plain'): CS
 }
 
 /** `Btn ... primary` was the `primary` variant with a wider pad; the box is
- *  now the caller's `size="medium"` (C6). */
+ *  now the caller's `size="regular"` (C6). */
 const PRIMARY_ACTION_VARS = {
   fontFamily: font.body,
 } as CSSProperties;
@@ -808,16 +808,16 @@ export function AutomateView() {
                 is 24; this and Create were large (28). */}
             <IconButton
               colors={colors}
-              size="medium"
+              size="regular"
               type="button"
               label={`Filter ${AUTOMATION.many}`}
               aria-expanded={showSearch}
               aria-controls="automate-filter"
               onClick={() => setShowSearch(!showSearch)}
             >
-              <FiSearch size={ICON_BUTTON.medium.glyph} />
+              <FiSearch size={ICON_BUTTON.regular.glyph} />
             </IconButton>
-            <Button size="medium"
+            <Button size="regular"
               colors={colors}
               variant="primary"
               onClick={() => setShowModal(true)}
@@ -841,7 +841,7 @@ export function AutomateView() {
             reachable only by scrolling past everything above it. */}
         <nav aria-label="Automate views" style={{ display: 'flex', flexWrap: 'wrap', gap: space.md, marginBottom: space.xxl }}>
           {(['automations', 'activity', 'skills'] as const).map(value => (
-            <Button key={value} colors={colors} variant={area === value ? 'ghostOn' : 'ghost'} size="medium"
+            <Button key={value} colors={colors} variant={area === value ? 'ghostOn' : 'ghost'} size="regular"
               aria-pressed={area === value} aria-controls={`automate-view-${value}`}
               onClick={() => { setArea(value); if (scrollRootRef.current) scrollRootRef.current.scrollTop = 0; }}>
               {{ automations: 'Automations', activity: 'Activity', skills: 'Skills' }[value]}
@@ -879,7 +879,7 @@ export function AutomateView() {
               colors={colors}
               variant="primary"
               onClick={() => reviewCompleted(completionToast.jobId, completionToast.name)}
-              size="medium"
+              size="regular"
               style={{
                 '--pa-btn-bg': colors.success,
                 '--pa-btn-bg-hover': colors.success,
@@ -938,7 +938,7 @@ export function AutomateView() {
                 style={{ fontFamily: font.body }}
               >Schedule a task</Button>
             </div>
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               onClick={() => { setArea('skills'); toggleInstalledExpanded(true); }}
@@ -1005,8 +1005,8 @@ export function AutomateView() {
                       <Tooltip content={run.jobId} disabled={displayName === run.jobId}>
                         <span style={{ fontSize: textSize.caption, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{displayName}</span>
                       </Tooltip>
-                      <span style={{ fontSize: 10, color: colors.textDim, fontFamily: font.mono, flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{run.messageCount} msgs</span>
-                      <span style={{ fontSize: 10, color: colors.textDim, flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{timeAgo(run.createdAt)}</span>
+                      <span style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{run.messageCount} msgs</span>
+                      <span style={{ fontSize: textSize.micro, color: colors.textDim, flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{timeAgo(run.createdAt)}</span>
                     </button>
                   );
                 })}
@@ -1143,7 +1143,7 @@ export function AutomateView() {
                 {filteredExtensions.map(ext => {
                   const isSelected = detail?.kind === 'extension' && detail.ext.name === ext.name;
                   return (
-                    <Button
+                    <Button size="legacy"
                       key={ext.name}
                       colors={colors}
                       variant={isSelected ? 'ghostOn' : 'ghost'}
@@ -1168,7 +1168,7 @@ export function AutomateView() {
                       } as CSSProperties}
                     >
                       <div style={{ fontWeight: 600, marginBottom: space.xxs }}>{ext.display_name}</div>
-                      <div style={{ fontSize: 10, color: colors.textDim, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ext.description}</div>
+                      <div style={{ fontSize: textSize.micro, color: colors.textDim, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ext.description}</div>
                     </Button>
                   );
                 })}
@@ -1216,7 +1216,7 @@ function Section({ id, title, count, accentColor, collapsed, children }: {
       style={{ marginBottom: 28, scrollMarginTop: id ? SECTION_NAV_OFFSET : undefined }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: space.md, marginBottom: space.xl }}>
-        <div style={{ fontSize: 10, fontWeight: 700, fontFamily: font.mono, letterSpacing: '0.08em', textTransform: 'uppercase', color: accentColor || colors.textDim }}>
+        <div style={{ fontSize: textSize.micro, fontWeight: 700, fontFamily: font.mono, color: accentColor || colors.textDim }}>
           {title}
         </div>
         {/* R6: the one count-chip style, via the shared primitive. */}
@@ -1333,7 +1333,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
           reason ("why did it fail?") to explain. */}
       <div data-testid="automation-chips" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm, marginBottom: space.md }}>
         <Chip kind="state" tone={approvalPending ? 'warning' : 'accent'} pulse={job.currently_running} data-testid="automation-state-chip">
-          {job.currently_running ? 'RUNNING' : approvalPending ? 'REVIEW NEEDED' : job.paused ? 'PAUSED' : 'SCHEDULED'}
+          {job.currently_running ? 'Running' : approvalPending ? 'Review Needed' : job.paused ? 'Paused' : 'Scheduled'}
         </Chip>
         {!job.currently_running && runStatus && (
           <Chip
@@ -1358,7 +1358,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
       {approvalPending && <div data-testid="automation-approval-note" style={{ fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5, marginBottom: space.md }}>
         Paused for your review. It will follow its schedule only after you enable it.
       </div>}
-      <div style={{ fontSize: 10, color: colors.textDim, fontFamily: font.mono, marginBottom: failure.kind === 'historical' ? space.xs : space.lg }}>
+      <div style={{ fontSize: textSize.caption1, color: colors.textMuted, fontFamily: font.mono, marginBottom: failure.kind === 'historical' ? space.xs : space.lg }}>
         {cronHint ? (
           <Tooltip content={cronHint}><span tabIndex={0}>{schedule}</span></Tooltip>
         ) : schedule}
@@ -1371,26 +1371,26 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
         {hasUpdate && <> &middot; <span style={{ color: colors.warning }}>Update available</span></>}
       </div>
       {failure.kind === 'historical' && (
-        <div data-testid="automation-failure-history" style={{ fontSize: 10, color: colors.textMuted, fontFamily: font.body, lineHeight: 1.4, marginBottom: space.lg }}>
+        <div data-testid="automation-failure-history" style={{ fontSize: textSize.micro, color: colors.textMuted, fontFamily: font.body, lineHeight: 1.4, marginBottom: space.lg }}>
           {historicalFailureNote(failure, job, schedule)}
         </div>
       )}
       <div style={{ display: 'flex', gap: space.sm, flexWrap: 'wrap' }} onClick={e => e.stopPropagation()}>
         {job.currently_running ? (
           // No tick on Stop: the run leaving "RUNNING" is the confirmation.
-          <Button colors={colors} onClick={() => onKill(job.id)} flashSuccess={false} size="medium" style={actionVars(colors, 'danger')}>Stop</Button>
+          <Button colors={colors} onClick={() => onKill(job.id)} flashSuccess={false} size="regular" style={actionVars(colors, 'danger')}>Stop</Button>
         ) : (
           <>
             {approvalPending
-              ? <Button colors={colors} variant="primary" onClick={onSelect} size="medium" style={PRIMARY_ACTION_VARS}>Review to enable</Button>
-              : <Button colors={colors} variant="primary" onClick={() => onRunNow(job.id)} size="medium" style={PRIMARY_ACTION_VARS}>Run Now</Button>}
+              ? <Button colors={colors} variant="primary" onClick={onSelect} size="regular" style={PRIMARY_ACTION_VARS}>Review to enable</Button>
+              : <Button colors={colors} variant="primary" onClick={() => onRunNow(job.id)} size="regular" style={PRIMARY_ACTION_VARS}>Run Now</Button>}
             {approvalPending ? null : job.paused
-              ? <Button colors={colors} onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} size="medium" style={actionVars(colors)}>Resume</Button>
-              : <Button colors={colors} onClick={() => guardedAction(`${job.id}:pause`, () => onPause(job.id), onActionDone)} size="medium" style={actionVars(colors)}>Pause</Button>}
+              ? <Button colors={colors} onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} size="regular" style={actionVars(colors)}>Resume</Button>
+              : <Button colors={colors} onClick={() => guardedAction(`${job.id}:pause`, () => onPause(job.id), onActionDone)} size="regular" style={actionVars(colors)}>Pause</Button>}
           </>
         )}
         {((job.user_customized && job.starter_id) || actionStates[`${job.id}:reset`]) && (
-          <Button colors={colors} onClick={() => guardedAction(`${job.id}:reset`, () => onResetToDefault(job.id), onActionDone)} size="medium" style={actionVars(colors)}>Reset to default</Button>
+          <Button colors={colors} onClick={() => guardedAction(`${job.id}:reset`, () => onResetToDefault(job.id), onActionDone)} size="regular" style={actionVars(colors)}>Reset to default</Button>
         )}
         <DeleteAutomationControl name={name} onDelete={() => onDelete(job.id)} />
       </div>
@@ -1551,7 +1551,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, onOpenLas
           {/* Benchmark research §4: the run that produced this error is one
               click away, not just its message. Opening it also clears the
               card's own "needs attention" alert. */}
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onClick={() => { acknowledgeFailure(job.id, detailFailure); onOpenLastRun(job.id); }}
@@ -1566,7 +1566,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, onOpenLas
         <div data-testid="automation-failure-history" style={{ marginBottom: space.xxxl, padding: `${space.md}px ${space.xl}px`, borderRadius: radius.sm, background: colors.surface, border: `1px solid ${colors.border}`, fontSize: textSize.micro, color: colors.textMuted, fontFamily: font.body, lineHeight: 1.5, wordBreak: 'break-word' }}>
           <div>{historicalFailureNote(detailFailure, job, scheduleSummary(job))}</div>
           <div style={{ fontFamily: font.mono, color: colors.textDim, marginTop: space.xs }}>That run's error: {detailFailure.cause}</div>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             onClick={() => onOpenLastRun(job.id)}
@@ -1595,19 +1595,19 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, onOpenLas
       )}
       <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap' }}>
         {job.currently_running ? (
-          <Button colors={colors} onClick={() => onKill(job.id)} flashSuccess={false} size="medium" style={actionVars(colors, 'danger')}>Stop</Button>
+          <Button colors={colors} onClick={() => onKill(job.id)} flashSuccess={false} size="regular" style={actionVars(colors, 'danger')}>Stop</Button>
         ) : (
           <>
             {approvalPending
-              ? <Button colors={colors} variant="primary" onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} size="medium" style={PRIMARY_ACTION_VARS}>Enable schedule</Button>
-              : <Button colors={colors} variant="primary" onClick={() => onRunNow(job.id)} size="medium" style={PRIMARY_ACTION_VARS}>Run Now</Button>}
+              ? <Button colors={colors} variant="primary" onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} size="regular" style={PRIMARY_ACTION_VARS}>Enable schedule</Button>
+              : <Button colors={colors} variant="primary" onClick={() => onRunNow(job.id)} size="regular" style={PRIMARY_ACTION_VARS}>Run Now</Button>}
             {approvalPending ? null : job.paused
-              ? <Button colors={colors} onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} size="medium" style={actionVars(colors)}>Resume</Button>
-              : <Button colors={colors} onClick={() => guardedAction(`${job.id}:pause`, () => onPause(job.id), onActionDone)} size="medium" style={actionVars(colors)}>Pause</Button>}
+              ? <Button colors={colors} onClick={() => guardedAction(`${job.id}:unpause`, () => onUnpause(job.id), onActionDone)} size="regular" style={actionVars(colors)}>Resume</Button>
+              : <Button colors={colors} onClick={() => guardedAction(`${job.id}:pause`, () => onPause(job.id), onActionDone)} size="regular" style={actionVars(colors)}>Pause</Button>}
           </>
         )}
         {((job.user_customized && job.starter_id) || actionStates[`${job.id}:reset`]) && (
-          <Button colors={colors} onClick={() => guardedAction(`${job.id}:reset`, () => onResetToDefault(job.id), onActionDone)} size="medium" style={actionVars(colors)}>Reset to default</Button>
+          <Button colors={colors} onClick={() => guardedAction(`${job.id}:reset`, () => onResetToDefault(job.id), onActionDone)} size="regular" style={actionVars(colors)}>Reset to default</Button>
         )}
         <DeleteAutomationControl name={name} onDelete={() => onDelete(job.id)} />
       </div>
@@ -1623,8 +1623,8 @@ function ExtensionDetail({ ext }: { ext: ExtensionInfo }) {
       <div style={{ fontSize: textSize.small, color: colors.textMuted, lineHeight: 1.6, marginBottom: space.xxl }}>{ext.description}</div>
       <MetaField label="Type" value={ext.type} />
       <div style={{ marginTop: space.xxl }}>
-        <div style={{ fontSize: 10, fontFamily: font.mono, textTransform: 'uppercase', color: colors.textDim, marginBottom: space.sm, letterSpacing: '0.05em' }}>
-          Tools provided
+        <div style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.textDim, marginBottom: space.sm }}>
+          Tools Provided
         </div>
         {ext.available_tools.length > 0 ? (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
@@ -1903,7 +1903,7 @@ export function RunDetail({ run, displayName, lastStatus, starterId }: {
           colors={colors}
           variant="ghostOn"
           onClick={openConversation}
-          size="medium"
+          size="regular"
           style={{
             '--pa-btn-bg': colors.cyanSoft,
             '--pa-btn-border': colors.borderHi,
@@ -1930,7 +1930,7 @@ export function RunDetail({ run, displayName, lastStatus, starterId }: {
             type="button"
             disabled={recovering}
             onClick={() => { void recoverSavedScan(); }}
-            size="medium"
+            size="regular"
             style={{ fontFamily: font.body, fontWeight: 600 }}
           >
             {recovering ? 'Recovering saved scan results…' : 'Recover saved scan results'}
@@ -2015,7 +2015,7 @@ function ReferenceIdField({ id }: { id: string }) {
   const { state, copy } = useCopyToClipboard();
   return (
     <div>
-      <div style={{ fontSize: 10, fontFamily: font.mono, textTransform: 'uppercase', color: colors.textDim, marginBottom: space.xxs, letterSpacing: '0.05em' }}>
+      <div style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.textDim, marginBottom: space.xxs }}>
         Reference ID
       </div>
       {/* Same reason as the Recent Activity row: the UUID truncates because it
@@ -2044,7 +2044,7 @@ function ReferenceIdField({ id }: { id: string }) {
         >
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{id}</span>
           <span style={{
-            flexShrink: 0, fontSize: 10, fontFamily: font.body,
+            flexShrink: 0, fontSize: textSize.micro, fontFamily: font.body,
             color: state === 'failed' ? colors.danger : state === 'copied' ? colors.success : colors.textDim,
           }}>
             {state === 'copied' ? 'copied' : state === 'failed' ? "couldn't copy" : 'copy'}
@@ -2060,7 +2060,7 @@ function MetaField({ label, value, mono, hint }: { label: string; value: string;
   const body = <div style={{ fontSize: textSize.caption, color: colors.textMuted, fontFamily: mono ? font.mono : font.body }}>{value}</div>;
   return (
     <div>
-      <div style={{ fontSize: 10, fontFamily: font.mono, textTransform: 'uppercase', color: colors.textDim, marginBottom: space.xxs, letterSpacing: '0.05em' }}>{label}</div>
+      <div style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.textDim, marginBottom: space.xxs }}>{label}</div>
       {/* A2: the human summary is what's shown; the raw cron (when there is
           one) is one hover/focus away, never printed alongside it. */}
       {hint ? <Tooltip content={hint}><span tabIndex={0} style={{ display: 'block' }}>{body}</span></Tooltip> : body}
@@ -2104,7 +2104,7 @@ export function DeleteAutomationControl({ name, onDelete }: {
       <Button
         colors={colors}
         onClick={() => { setError(null); setConfirming(true); }}
-        size="medium" style={actionVars(colors, 'danger')}
+        size="regular" style={actionVars(colors, 'danger')}
       >
         Delete
       </Button>
@@ -2142,11 +2142,11 @@ export function DeleteAutomationControl({ name, onDelete }: {
       <Button
         colors={colors}
         onClick={() => { setConfirming(false); setError(null); }}
-        size="medium" style={actionVars(colors)}
+        size="regular" style={actionVars(colors)}
       >
         Cancel
       </Button>
-      <Button colors={colors} onClick={run} size="medium" style={actionVars(colors, 'danger')}>
+      <Button colors={colors} onClick={run} size="regular" style={actionVars(colors, 'danger')}>
         {deleting ? 'Deleting…' : 'Delete automation'}
       </Button>
       <div style={{ ...line, color: colors.textMuted }}>
@@ -2406,7 +2406,7 @@ runId, findings, actionInFlight, onAction, onBulkAction, totalRecovered, allActi
           </div>
         )}
         {totalPending > 0 && (
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="primary"
             onClick={() => openCleanup('__all__')}
@@ -2588,11 +2588,11 @@ export function BulkConfirmDialog({
         </label>
       </div>
       {renderItems('Excluded — will not be removed', excluded)}
-      {onRecheck && <Button colors={colors} disabled={checking || sweep.running} onClick={onRecheck} size="medium" style={actionVars(colors)}>Recheck availability</Button>}
+      {onRecheck && <Button colors={colors} disabled={checking || sweep.running} onClick={onRecheck} size="regular" style={actionVars(colors)}>Recheck availability</Button>}
       {sweep.phase !== 'idle' && <JobProgress job={sweep} label="Cleanup sweep" />}
       <div style={{ padding: space.xl, display: 'flex', flexWrap: 'wrap', gap: space.md, justifyContent: 'flex-end' }}>
-        <Button colors={colors} disabled={sweep.running} onClick={onCancel} size="medium" style={actionVars(colors)}>Cancel</Button>
-        <Button colors={colors} variant="primary" disabled={checking || !!checkError || sweep.running || completedProfiles.length > 0 || eligible.length === 0}
+        <Button colors={colors} disabled={sweep.running} onClick={onCancel} size="regular" style={actionVars(colors)}>Cancel</Button>
+        <Button size="legacy" colors={colors} variant="primary" disabled={checking || !!checkError || sweep.running || completedProfiles.length > 0 || eligible.length === 0}
           minPendingMs={0} flashSuccess={false} onClick={() => onConfirm(eligible)}
           // Unsized on purpose: its label wraps at narrow widths, and a
           // sized box has a fixed height. Keeps the action pad it had.
@@ -2771,7 +2771,7 @@ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
             <Button
               key={t.id}
               colors={colors}
-              size="medium"
+              size="regular"
               // Inside a `<form>` a button with no type IS a submit button, so
               // picking a schedule kind would have submitted the form.
               type="button"

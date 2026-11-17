@@ -32,9 +32,14 @@ export const color = {
   purpleSoft: 'rgba(141,68,174,0.18)',
   purpleGlow: 'rgba(141,68,174,0.45)',
   text: '#FFFFFF',
-  // R1-H2/M7: was #8A94A6 — 4.49:1 on surfaceHi (modals, popovers). Now
-  // 7.10 / 5.87 / 5.20 on bg / surface / surfaceHi.
-  textMuted: '#96A0B1',
+  // R1-H2/M7: was #8A94A6 — 4.49:1 on surfaceHi (modals, popovers).
+  // C5 (2026-11-17): was #96A0B1, which held 4.5:1 on the opaque surfaces
+  // but only 3.52:1 on the bar glass tier with white content beneath it —
+  // passed by a 3:1 "secondary text on glass" floor that WCAG reserves for
+  // LARGE text (>= 24px, or >= 18.5px bold; T7). textMuted is worn at 11-13px,
+  // so it needs 4.5:1 there too. #B0B7C3 (the on-glass step it now equals):
+  // 4.60 worst case on glass, 9.28 / 7.68 / 6.80 on bg / surface / surfaceHi.
+  textMuted: '#B0B7C3',
   // A8 + R1-H2/M7: was #5A6478 (2.60:1 on `surface`, 471 text sites). Now
   // AA on bg / surface / surfaceHi (6.28 / 5.20 / 4.60), a step below textMuted.
   textDim: '#8C96A8',
@@ -68,76 +73,163 @@ export const font = {
 } as const;
 
 /**
+ * Text size (C7; validation report T5). macOS gives apps no Dynamic Type, and
+ * Tauri ships its zoom hotkeys off, yet the HIG asks for text enlargement to
+ * at least 200% "through custom UI" (HIG Accessibility; WCAG 1.4.4). This is
+ * that UI's state — capped at 150% for now (see TEXT_SCALES): one multiplier on the type ramp — and on the controls,
+ * fields and rows that hold text, so a label never outgrows its box. Every
+ * size below reads it through a getter, so it is EXACTLY the measured value
+ * at 100%, and a change re-renders through `onThemeChange` and re-writes the
+ * CSS bridge (`--pa-text-*`, `--pa-control-*`, `--pa-type-scale`).
+ *
+ * Deliberately not a page zoom: zoom would also scale the geometry the
+ * renderer hands to native code (the browser pane's bounds, the window's
+ * traffic-light inset), and those must stay in points.
+ */
+// M2 (review): capped at 150% until the layouts are verified at the larger
+// sizes in a real window; the HIG's 200% target is the next step, not this one.
+export const TEXT_SCALES = [1, 1.1, 1.25, 1.5] as const;
+export const MAX_TEXT_SCALE = 1.5;
+let _textScale = 1;
+/** A text size (px) at the current text scale. */
+function _txt(px: number): number { return _textScale === 1 ? px : Math.round(px * _textScale * 100) / 100; }
+/** A box dimension (px) that holds text, at the current text scale. */
+function _box(px: number): number { return _textScale === 1 ? px : Math.round(px * _textScale); }
+/** A fixed box that holds text (a badge, a day cell), sized at render so it
+ *  grows with the text-size setting instead of clipping it (M2). */
+export function textBox(px: number): number { return _box(px); }
+
+/**
+ * Apple's macOS built-in text styles — the HIG Typography table, verbatim
+ * (validation report T1, CONFIRMED; the same sizes, line heights and weights
+ * come back from `NSFont.preferredFont(forTextStyle:)` on 26.2, and from
+ * WebKit's `-apple-system-*` font keywords inside our WKWebView). Sizes and
+ * line heights in px, which ARE points here (T5: 1 CSS px = 1 AppKit pt at
+ * 100% zoom; CSS `pt` is not). `weight` is the style's own weight;
+ * `emphasized` is the HIG's "emphasized weight" column (Heavy = 800).
+ *
+ * This is the source the roles below are built from, so a role can only be a
+ * row of this table at one of its two weights (textScale.test.ts holds that).
+ */
+export const textStyle = {
+  largeTitle:  { fontSize: 26, lineHeight: 32, weight: 400, emphasized: 700 },
+  title1:      { fontSize: 22, lineHeight: 26, weight: 400, emphasized: 700 },
+  title2:      { fontSize: 17, lineHeight: 22, weight: 400, emphasized: 700 },
+  title3:      { fontSize: 15, lineHeight: 20, weight: 400, emphasized: 600 },
+  headline:    { fontSize: 13, lineHeight: 16, weight: 700, emphasized: 800 },
+  body:        { fontSize: 13, lineHeight: 16, weight: 400, emphasized: 600 },
+  callout:     { fontSize: 12, lineHeight: 15, weight: 400, emphasized: 600 },
+  subheadline: { fontSize: 11, lineHeight: 14, weight: 400, emphasized: 600 },
+  footnote:    { fontSize: 10, lineHeight: 13, weight: 400, emphasized: 600 },
+  caption1:    { fontSize: 10, lineHeight: 13, weight: 400, emphasized: 500 },
+  caption2:    { fontSize: 10, lineHeight: 13, weight: 500, emphasized: 600 },
+} as const;
+export type TextStyleName = keyof typeof textStyle;
+
+/** A role: one Apple style at one weight, as the CSS properties it sets —
+ *  its size and leading at the current text scale (C7). */
+function role<S extends TextStyleName, W extends number>(style: S, weight: W) {
+  const t = textStyle[style];
+  return {
+    get fontSize(): number { return _txt(t.fontSize); },
+    get lineHeight(): string { return `${_txt(t.lineHeight)}px`; },
+    fontWeight: weight,
+  };
+}
+
+/**
  * Fixed type ramp (design audit: "no arbitrary sizes"). Role-based — each style
- * bundles size + line-height + weight (+ tracking where it is a role's voice),
- * so callers spread one token (`style={{ ...type.body }}`) instead of setting
- * them ad hoc. Sizes in px, which equal pt at 100% zoom (macOS has no Dynamic
- * Type, so px is the native unit).
+ * bundles size + line-height + weight, so callers spread one token
+ * (`style={{ ...type.body }}`) instead of setting them ad hoc.
  *
- * Liquid Glass phase 2 (step A3) re-seated each role on the macOS text style
- * of the same size, from the HIG macOS table (spec §3.2; identical on 26.2 via
- * `NSFont.preferredFont(forTextStyle:)`):
+ * Every role is a row of `textStyle` (Apple's macOS table) at its own or its
+ * emphasized weight (C2, 2026-11-17):
  *
- *   display  Large Title 26/32  (was 32/38)   heading  Title 3  15/20 (was 16/22)
- *   title    Title 1     22/26  (was 20/26)   small    Body     13/16 (was 13/19)
- *   caption  Callout     12/15  (was 12/16)   micro    Subheadline 11/14 (unchanged)
+ *   display  Large Title 26/32 emphasized 700   heading  Title 3   15/20 emphasized 600
+ *   title    Title 1     22/26 emphasized 700   headline Headline  13/16 700
+ *   title2   Title 2     17/22 regular    400   body     Body      13/16 400
+ *   small    Body        13/16 400 (= body)     caption  Callout   12/15 400
+ *   micro    Subheadline 11/14 500 (*)          label    Subheadline 11/14 emphasized 600
  *
- * `body` stays 14/21: macOS has no 14pt style (Body is 13, which is `small`),
- * and 14 is this app's prose-reading size — chat, notes, documents. Folding it
- * into 13 would make two roles one; that is a product call, not a token one.
- * `label` keeps its size and weight; its uppercase and 0.08em tracking are
- * gone (review R1-D1, HIG: section headers in title case, no tracking). The
- * strings are already written in sentence/title case, so they render as
- * written — no CSS capitalisation, which would mangle "Send to" into "Send To".
- * 10px Footnote/Caption are not adopted: below the spec's own on-glass minimum
- * and blocked by the 10px ruling in textScale.test.ts.
+ * What changed, and why:
+ * - `body` is Apple's Body, 13/16 (was 14/21). macOS has no 14pt style; the
+ *   default and body size is 13 (HIG "macOS | 13 pt | 10 pt"). The earlier
+ *   note here kept 14 as "a product call"; the owner's C2 brief makes it:
+ *   body 13. `small` was already Body and is now the same role — kept as a
+ *   name so its 167 call sites need no churn.
+ * - `display` and `title` take Apple's EMPHASIZED weight, Bold 700 (were 600,
+ *   which is not in either column for those two styles). Headings are
+ *   emphasized text; the regular 400 would read as body copy at 22px.
+ * - (*) `micro` stays 500, the one deliberate deviation: Subheadline is
+ *   Regular 400 / emphasized 600. The validation report (T3) records the
+ *   "weight >= 500 below 13px for control labels" rule as a house rule (D)
+ *   with no Apple source and says to keep it; micro is the control-label
+ *   voice (`.pa-btn`'s 11px label), so it keeps it.
+ * - `label` (section headers) is Subheadline emphasized, 11/14 Semibold; no
+ *   uppercase and no tracking (T6, C4).
  *
- * Headings keep weight 600 (Title 3's emphasized weight; Apple's 700 for the
- * two largest was not adopted — heavier headings are a visible shift with no
- * legibility gain). The old negative tracking (-0.02/-0.01/-0.005em) is gone:
- * it was tuned for Manrope, and SF tracks itself per size in `system-ui`
- * (spec §3.2 ships manual tracking opt-in only).
+ * SF tracks itself per size in `system-ui` (HIG: "the system font dynamically
+ * adjusts tracking at every point size"), so no role carries letter-spacing.
  */
 export const type = {
-  display: { fontSize: 26, lineHeight: '32px', fontWeight: 600 },
-  title:   { fontSize: 22, lineHeight: '26px', fontWeight: 600 },
-  heading: { fontSize: 15, lineHeight: '20px', fontWeight: 600 },
-  body:    { fontSize: 14, lineHeight: '21px', fontWeight: 400 },
-  small:   { fontSize: 13, lineHeight: '16px', fontWeight: 400 },
-  caption: { fontSize: 12, lineHeight: '15px', fontWeight: 400 },
-  micro:   { fontSize: 11, lineHeight: '14px', fontWeight: 500 },
-  label:   { fontSize: 11, lineHeight: '14px', fontWeight: 600 },
+  display:  role('largeTitle', textStyle.largeTitle.emphasized),
+  title:    role('title1', textStyle.title1.emphasized),
+  title2:   role('title2', textStyle.title2.weight),
+  heading:  role('title3', textStyle.title3.emphasized),
+  headline: role('headline', textStyle.headline.weight),
+  body:     role('body', textStyle.body.weight),
+  small:    role('body', textStyle.body.weight),
+  caption:  role('callout', textStyle.callout.weight),
+  micro:    role('subheadline', 500),
+  label:    role('subheadline', textStyle.subheadline.emphasized),
+  // The three 10pt styles (C2.2). Glanceable METADATA only — a timestamp, a
+  // count, a byline — never a control's label and never body content, and
+  // only in a `CAPTION_INKS` colour (semanticContrast.test.ts checks both).
+  footnote: role('footnote', textStyle.footnote.weight),
+  caption1: role('caption1', textStyle.caption1.weight),
+  caption2: role('caption2', textStyle.caption2.weight),
 } as const;
 
 /**
- * The ramp's sizes on their own — the same eight roles, nothing added.
+ * The leading for long-form prose people READ — a decision's explanation, a
+ * report, a transcript (LOW, review). Apple's Body is 13/16 (1.23), a UI
+ * leading for labels and rows; a paragraph needs more air. Unitless, so it
+ * follows the text size.
+ */
+export const readingLeading = 1.45;
+
+/**
+ * The ramp's sizes on their own — the same roles, nothing added.
  *
- * `type` bundles size with line-height, weight and tracking, and spreading it
- * is the right call when the element is that whole role. But the app also
- * writes a thousand-odd sizes into style objects that already own their weight
- * and their leading (`{ fontSize: 11, color: …, lineHeight: 1.5 }`), and for
+ * `type` bundles size with line-height and weight, and spreading it is the
+ * right call when the element is that whole role. But the app also writes a
+ * thousand-odd sizes into style objects that already own their weight and
+ * their leading (`{ fontSize: 11, color: …, lineHeight: 1.5 }`), and for
  * those, spreading `...type.micro` would change the rendering — it carries
- * `fontWeight: 500` and a 14px leading with it. So they used to re-type the
- * number instead, and the ramp had 1,372 hand-written competitors.
+ * `fontWeight: 500` and a 14px leading with it.
  *
  * `textSize` is the size half, so a caller who needs only the size can still
  * name the role. It is derived from `type` and cannot drift from it. There is
- * no `label` entry: `label` is a role you spread whole, for its tracking and
- * its uppercase; its size is `micro`.
+ * no `label` entry: `label` is a role you spread whole; its size is `micro`.
  *
- * Off-ramp sizes (9, 10, 18, 22, 26, 28, 36, and the half-pixels) are NOT here
- * and are not getting an entry. Eight roles is the number; see
- * `textScale.test.ts`, which freezes the ones already written.
+ * 10px is here only as the three 10pt styles (footnote, caption1, caption2),
+ * each a metadata role with its own colour rule. Off-ramp sizes (18, 28, 36
+ * and the half-pixels) are NOT here; `textScale.test.ts` freezes them.
  */
 export const textSize = {
-  display: type.display.fontSize,
-  title: type.title.fontSize,
-  heading: type.heading.fontSize,
-  body: type.body.fontSize,
-  small: type.small.fontSize,
-  caption: type.caption.fontSize,
-  micro: type.micro.fontSize,
-} as const;
+  get display() { return type.display.fontSize; },
+  get title() { return type.title.fontSize; },
+  get title2() { return type.title2.fontSize; },
+  get heading() { return type.heading.fontSize; },
+  get headline() { return type.headline.fontSize; },
+  get body() { return type.body.fontSize; },
+  get small() { return type.small.fontSize; },
+  get caption() { return type.caption.fontSize; },
+  get micro() { return type.micro.fontSize; },
+  get footnote() { return type.footnote.fontSize; },
+  get caption1() { return type.caption1.fontSize; },
+  get caption2() { return type.caption2.fontSize; },
+};
 
 /** Tabular figures — aligned numerals for metrics/counts/timers (never prose),
  *  so digits don't reflow as values change. Spread onto any numeric display. */
@@ -185,7 +277,7 @@ export const ease = {
   spring: 'cubic-bezier(0.34, 1.56, 0.64, 1)',
   /** Exits (spec §4.2: menus close 150ms ease-in, sheets 200ms, toasts 180ms). */
   in: 'cubic-bezier(0.4, 0, 1, 1)',
-  /** The press-in of a button (spec §4.2: 60ms). */
+  /** The press-in of a button (C6: ~100ms, NN/g's figure for small feedback). */
   press: 'cubic-bezier(0.3, 0, 0.5, 1)',
   /** Spring, no overshoot. Pair with `duration.smooth` (400ms). */
   smooth: 'var(--pa-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1))',
@@ -201,15 +293,21 @@ export const ease = {
  *
  *   fast    120  hover and focus feedback (spec §4.2: hover 120ms ease-out;
  *                was 160). Row and menu hover should be instant — no motion.
- *   base    200  element state changes; the Reduce Motion fade ceiling.
+ *   base    200  element state changes.
  *   slow    320  view crossfades, the failure shake.
- *   press    60  the press-in, so going down is near-instant (spec §4.2).
- *   exit    150  menus/popovers/toasts leaving — faster than they arrive.
+ *   press   100  the press-in (C6, validation report T9: NN/g puts small
+ *                feedback at "roughly 100 ms"; was 60ms). The RELEASE stays
+ *                the owner's snappy spring (R8; M3 restored it).
+ *   enter   250  a menu, popover, sheet or toast arriving (T9: NN/g 200-300ms
+ *                for these; was the 462ms snappy / 400ms smooth settle).
+ *   exit    150  ... and leaving, faster than it arrived.
+ *   fade    150  what Reduce Motion puts in place of movement: a short fade
+ *                (HIG: "replacing transitions in x-, y-, and z-axes with fades").
  *   smooth / snappy / bouncy — the settle times of the springs above, and
  *   only correct with that spring.
  */
 export const duration = {
-  fast: 120, base: 200, slow: 320, press: 60, exit: 150,
+  fast: 120, base: 200, slow: 320, press: 100, enter: 250, exit: 150, fade: 150,
   smooth: 400, snappy: 462, bouncy: 785,
 } as const;
 
@@ -219,9 +317,9 @@ export type MotionKind = 'hover' | 'press' | 'release' | 'selection' | 'enter' |
 const MOTION: Record<MotionKind, readonly [ms: number, curve: string]> = {
   hover: [duration.fast, ease.out],          // background / colour on hover
   press: [duration.press, ease.press],       // the press-in
-  release: [duration.snappy, ease.snappy],   // the spring back after a press
+  release: [duration.snappy, ease.snappy],   // the spring back after a press (owner R8; kept by M3)
   selection: [duration.smooth, ease.smooth], // a selection indicator moving
-  enter: [duration.snappy, ease.snappy],     // a menu/popover/toast arriving
+  enter: [duration.enter, ease.out],         // a menu/popover/sheet/toast arriving (C6: 250ms)
   exit: [duration.exit, ease.in],            // ... and leaving
   bounce: [duration.bouncy, ease.bouncy],    // interactive-glass release only
 };
@@ -339,7 +437,7 @@ export const GLASS_INSET = 8;
  * so a role can be retuned without hunting for every `radius.md` that happened
  * to mean "a button". Values are (D) in the spec except `window` (M).
  *
- *   control       medium push / segmented controls, 24px tall   8
+ *   control       regular push / segmented controls, 24px tall  8
  *   controlSmall  small controls, 20px tall                       6
  *   capsule       large / xl controls, switches, toolbar groups  height/2
  *   field         text and search fields                          6
@@ -367,31 +465,64 @@ export const shape = {
 } as const;
 
 /**
- * Control sizes (Liquid Glass spec §2.2, measured on macOS 26.2 via
- * `intrinsicContentSize` per `controlSize`; step A8). Height, horizontal
- * padding per side, corner role and label size. Mini (16px, 9px labels) is
- * deliberately absent: its label is below the HIG's 10pt floor.
+ * Control sizes — AppKit's own scale, by AppKit's own names (C3; validation
+ * report T3/T8, measured on macOS 26.2 from `intrinsicContentSize` of push /
+ * segmented / pop-up controls and `NSFont.systemFontSize(for:)`):
  *
- *   small   20 / 10 / 6 / 11     medium  24 / 12 / 8 / 13
- *   large   28 / 14 / capsule / 13     xl  36 / 18 / capsule / 13
+ *   mini        16 px tall   label 9pt in AppKit — so NO label here (null):
+ *                            mini is for glyph-only controls, and 9px text
+ *                            is below the 10px floor (textFloor.test.ts)
+ *   small       20           label 11
+ *   regular     24           label 13   <- the default size of every primitive
+ *   large       28           label 13
+ *   extraLarge  36           label 13   (macOS 26+)
  *
- * Mini/small/medium are rounded rectangles "which preserves horizontal
- * density"; large and xl are capsules (spec §2.3, WWDC25/310).
+ * The earlier scale had these heights under shifted names (no mini; regular
+ * was "medium", extraLarge "xl"); C3 relabels them to what the research
+ * measured, so every call site kept its pixels. Each entry: height,
+ * horizontal padding per side, corner role and label size. Mini through
+ * regular are rounded rectangles "which preserves horizontal density"; large
+ * and extraLarge are capsules (WWDC25/310).
+ *
+ * Under 24px a pointer target needs WCAG 2.5.8's spacing or a larger hit
+ * area: `.pa-btn[data-size=small|mini]` extends its hit area to 24px
+ * (index.css), so the box can stay the measured size.
  */
+/** One control size; height, padding and label follow the text scale (C7). */
+function controlSize(height: number, padX: number, radius: number, label: 'micro' | 'small' | null) {
+  return {
+    get height(): number { return _box(height); },
+    get padX(): number { return _box(padX); },
+    radius,
+    get fontSize(): number | null { return label === null ? null : textSize[label]; },
+  };
+}
 export const control = {
-  small:  { height: 20, padX: 10, radius: shape.controlSmall, fontSize: textSize.micro },
-  medium: { height: 24, padX: 12, radius: shape.control, fontSize: textSize.small },
-  large:  { height: 28, padX: 14, radius: shape.capsule, fontSize: textSize.small },
-  xl:     { height: 36, padX: 18, radius: shape.capsule, fontSize: textSize.small },
-} as const;
+  mini:       controlSize(16, 6, shape.controlSmall, null),
+  small:      controlSize(20, 10, shape.controlSmall, 'micro'),
+  regular:    controlSize(24, 12, shape.control, 'small'),
+  large:      controlSize(28, 14, shape.capsule, 'small'),
+  extraLarge: controlSize(36, 18, shape.capsule, 'small'),
+};
 export type ControlSize = keyof typeof control;
+/** The sizes that carry a text label (all but mini). */
+export type LabelledControlSize = Exclude<ControlSize, 'mini'>;
+/** The size every primitive uses when none is given (T8: regular, 24px). */
+export const DEFAULT_CONTROL_SIZE = 'regular' satisfies ControlSize;
+/** WCAG 2.5.8 (AA): the smallest pointer target without the spacing exception. */
+export const MIN_TARGET = 24;
 
 /** Field, row and hit-target metrics (spec §2.2; (M) except where noted). */
 export const metrics = {
-  /** Text field heights: small 22, medium 24. Search field: 24. */
-  field: { small: 22, medium: 24 },
-  /** Sidebar (source list) rows by the user's icon-size setting; inset table rows. */
-  row: { sidebarSmall: 24, sidebar: 32, sidebarLarge: 40, table: 24 },
+  /** Text field heights: small 22, regular 24. Search field: 24. They hold
+   *  text, so they follow the text scale (C7). */
+  field: { get small() { return _box(22); }, get regular() { return _box(24); } },
+  /** Sidebar (source list) rows by the user's icon-size setting; inset table
+   *  rows. Text rows, so they follow the text scale too. */
+  row: {
+    get sidebarSmall() { return _box(24); }, get sidebar() { return _box(32); },
+    get sidebarLarge() { return _box(40); }, get table() { return _box(24); },
+  },
   /** Minimum hit target 20x20, default 28x28 (HIG Accessibility). */
   hit: { min: 20, default: 28 },
   /** Toolbar button: 32 x 28 (spec §6.4). */
@@ -655,12 +786,11 @@ export interface ThemeColors {
    */
   accentText: string;
   /**
-   * Secondary text ON GLASS (C, from the phase-2 open list). `textMuted` on
-   * the dark glass tiers reaches only ~3:1 when white content scrolls under
-   * them — the spec's own floor for secondary text on glass, but not AA. This
-   * is the step that holds 4.5:1 over pure black AND pure white on the bar,
-   * panel and large-panel tiers (semanticContrast.test.ts). Dark #B0B7C3;
-   * silver's textMuted already clears it, so silver is textMuted.
+   * Secondary text ON GLASS (C, from the phase-2 open list): the step that
+   * holds 4.5:1 over pure black AND pure white on the bar, panel and
+   * large-panel tiers (semanticContrast.test.ts). Since C5 every theme's
+   * `textMuted` clears that itself, so this equals textMuted everywhere
+   * except under Increase Contrast; it stays as the name glass surfaces use.
    */
   textMutedOnGlass: string;
   /**
@@ -785,8 +915,9 @@ export interface GlassSurface {
  * default Liquid Glass slider notch — and are checked against THIS app's
  * text, not Apple's: `semanticContrast.test.ts` composites each tier over
  * pure black and pure white and requires `text` at 4.5:1 on every tier and
- * `textMuted` at 3:1 worst case (4.5:1 over the theme's own content) on the
- * text tiers. That is the spec's own floor for secondary text on glass.
+ * `textMuted` at 4.5:1 worst case on the text tiers (C5: the old 3:1 floor
+ * for secondary text on glass is WCAG's LARGE-text ratio, and secondary
+ * text here is 11-13px).
  *
  * There is still no `clear` tier: Apple's Clear is for controls over rich
  * media, and the one candidate (HUD over the 3D world) is a surface pass's
@@ -837,7 +968,7 @@ const DARK_COLORS: ThemeColors = {
   textOnAccent: '#FFFFFF',
   textOnCyan: '#04141B',
   accentText: color.cyan,
-  textMutedOnGlass: '#B0B7C3',
+  textMutedOnGlass: color.textMuted,
   accentFill: '#007897',
   onAccentFill: '#FFFFFF',
   dangerFill: '#C53030',
@@ -905,7 +1036,9 @@ const SILVER_COLORS: ThemeColors = {
   elevationOverlay: '0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18)',
   elevationFloating: '0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28)',
   cardHighlight: 'inset 0 1px 0 rgba(255,255,255,0.9)',
-  // Brand ribbon — weighted so text sits over blue→violet (AA large text)
+  // Brand ribbon — DECORATIVE ONLY (C5). No text may sit on it: white is
+  // 2.17:1 on the #00BFEF stop, under even the large-text 3:1. Today it
+  // paints only the streaming dots and the forum brand rule.
   ribbonGradient: 'linear-gradient(135deg, #00BFEF 0%, #3A7BFF 30%, #8B5CFF 100%)',
   userBubble: '#DCCBFF',     // Soft Lavender
   userBubbleText: '#1E2530', // Graphite (BLACK text)
@@ -1239,6 +1372,27 @@ const THEME_COLORS_IC: Record<ThemeId, ThemeColors> = {
   silver: _increaseContrast(SILVER_COLORS, true),
 };
 
+/**
+ * The only inks 10px text may wear (C2.2, validation report T4).
+ *
+ * Apple defines three 10pt styles, but its own `secondaryLabelColor` reaches
+ * only 3.95:1 on white — under WCAG 1.4.3's 4.5:1 at every size below "large"
+ * — so a 10px caption needs a colour proven to clear 4.5:1 on every opaque
+ * surface it can sit on (bg, bgDeeper, surface, surfaceHi, inputBg), in every
+ * theme and under Increase Contrast — AND on every text-bearing glass tier
+ * (bar, panel, glassHi) over pure black and pure white content (M4, review:
+ * a 10px caption can sit on a popover or a HUD). Only these three hold that;
+ * `semanticContrast.test.ts` proves it, and fails any 10px style in the
+ * source that wears another colour, inherits one, or dims it with
+ * `opacity`. Out, with their worst case on glass: textDim 3.12 (dark bar over
+ * white), accentText 3.16, successText 3.41, codeText 3.69, warningText 4.41
+ * (silver bar over black); and danger, stale and the fill colours, which
+ * fail on opaque surfaces too.
+ */
+export const CAPTION_INKS = [
+  'text', 'textMuted', 'textMutedOnGlass',
+] as const satisfies readonly (keyof ThemeColors)[];
+
 export function getThemedColors(): ThemeColors {
   return (getIncreaseContrast() ? THEME_COLORS_IC : THEME_COLORS)[_activeTheme];
 }
@@ -1355,11 +1509,14 @@ export function cssScaleVars(): Record<string, string> {
   for (const [k, ms] of Object.entries(duration)) out[`--pa-dur-${_kebab(k)}`] = `${ms}ms`;
   for (const [k, n] of Object.entries(z)) out[`--pa-z-${_kebab(k)}`] = String(n);
   for (const [size, c] of Object.entries(control)) {
-    out[`--pa-control-${size}-height`] = `${c.height}px`;
-    out[`--pa-control-${size}-pad-x`] = `${c.padX}px`;
-    out[`--pa-control-${size}-radius`] = `${c.radius}px`;
-    out[`--pa-control-${size}-font`] = `${c.fontSize}px`;
+    const k = _kebab(size);
+    out[`--pa-control-${k}-height`] = `${c.height}px`;
+    out[`--pa-control-${k}-pad-x`] = `${c.padX}px`;
+    out[`--pa-control-${k}-radius`] = `${c.radius}px`;
+    // mini carries no label, so it has no label size to bridge.
+    if (c.fontSize !== null) out[`--pa-control-${k}-font`] = `${c.fontSize}px`;
   }
+  out['--pa-type-scale'] = String(_textScale);
   out['--pa-focus-width'] = `${focusRing.width}px`;
   out['--pa-focus-offset'] = `${focusRing.offset}px`;
   out['--pa-ease-out'] = ease.out;
@@ -1446,6 +1603,10 @@ if (typeof window !== 'undefined') {
       _activeTheme = _resolve(_themePref);
       _notify();
     }
+    if (e.key === 'permagent-text-scale') {
+      _textScale = clampTextScale(parseFloat(e.newValue ?? '1'));
+      _notify();
+    }
   });
 }
 
@@ -1462,6 +1623,29 @@ export function setIdleAnim(v: IdleAnim) { _set('permagent-idle-anim', v); }
 export type UIDensity = 'comfortable' | 'default' | 'compact';
 export function getDensity(): UIDensity { return _get('permagent-density', 'default') as UIDensity; }
 export function setDensity(v: UIDensity) { _set('permagent-density', v); }
+
+// Text size (C7). Persisted like every other appearance preference, applied
+// by the getters above, and followed across windows (the storage listener
+// below). 100% is the measured macOS size; up to 200%.
+export function clampTextScale(v: number): number {
+  if (!Number.isFinite(v)) return 1;
+  return Math.min(MAX_TEXT_SCALE, Math.max(1, Math.round(v * 100) / 100));
+}
+export function getTextScale(): number { return _textScale; }
+export function setTextScale(v: number) {
+  _textScale = clampTextScale(v);
+  _set('permagent-text-scale', String(_textScale));
+}
+/** One step along TEXT_SCALES (⌘+ / ⌘−), from wherever the scale is now. */
+export function stepTextScale(direction: 1 | -1): number {
+  const steps = TEXT_SCALES as readonly number[];
+  const next = direction > 0
+    ? steps.find(s => s > _textScale + 1e-9) ?? MAX_TEXT_SCALE
+    : [...steps].reverse().find(s => s < _textScale - 1e-9) ?? 1;
+  setTextScale(next);
+  return _textScale;
+}
+_textScale = clampTextScale(parseFloat(_get('permagent-text-scale', '1')));
 
 // Reduce motion
 // Three states, not two. An explicit choice in settings always wins — that is

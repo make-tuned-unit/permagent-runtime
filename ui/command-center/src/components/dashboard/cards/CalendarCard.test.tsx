@@ -326,7 +326,7 @@ describe('compact size', () => {
   it('lists the next three when nothing is left today', async () => {
     await render({ sizeMode: 'compact', nowMs: at(7, 20) });
     const list = q('calendar-compact-list')!;
-    expect(list.textContent).toContain('Coming up');
+    expect(list.textContent).toContain('Coming Up');
     expect(list.querySelectorAll('[data-testid="calendar-list-row"]').length).toBeLessThanOrEqual(3);
   });
 });

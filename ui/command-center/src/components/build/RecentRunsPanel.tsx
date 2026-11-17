@@ -170,11 +170,10 @@ export function RecentRunsPanel() {
             transform: 'none',
             background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left',
             fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono,
-            textTransform: 'uppercase', letterSpacing: '0.04em',
           }}
         >
           {collapsed ? <FiChevronRight size={12} aria-hidden="true" /> : <FiChevronDown size={12} aria-hidden="true" />}
-          <span>Recent runs{state.kind === 'ready' ? ` · ${state.runs.length}` : ''}</span>
+          <span>Recent Runs{state.kind === 'ready' ? ` · ${state.runs.length}` : ''}</span>
         </button>
         {!collapsed && state.kind === 'ready' && (
           <span style={{ fontSize: textSize.micro }}>
@@ -182,7 +181,7 @@ export function RecentRunsPanel() {
           </span>
         )}
         {!collapsed && state.kind === 'ready' && state.runs.length > PREVIEW_RUNS && (
-          <Button colors={colors} variant="bare" type="button" flashSuccess={false}
+          <Button size="legacy" colors={colors} variant="bare" type="button" flashSuccess={false}
             aria-expanded={showAll} aria-controls={listId} onClick={() => setShowAll(v => !v)}>
             {showAll ? 'Show fewer' : `View all ${state.runs.length}`}
           </Button>

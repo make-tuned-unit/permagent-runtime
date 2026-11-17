@@ -169,7 +169,6 @@ export function TooltipBubble({
         <span style={{
           fontSize: textSize.micro,
           fontWeight: 600,
-          letterSpacing: '0.04em',
           color: colors.textMutedOnGlass,
           border: `1px solid ${colors.border}`,
           borderRadius: INNER_R,

@@ -31,13 +31,13 @@ export function FleetKpisCard() {
       ) : (
         <div style={{ display: 'flex', width: '100%', gap: space.xxl }}>
           <Kpi label="Projects" value={kpis.projectCount} colors={colors} />
-          <Kpi label="Active goals" value={kpis.activeGoalCount} colors={colors} />
+          <Kpi label="Active Goals" value={kpis.activeGoalCount} colors={colors} />
           {/* Coloured by MEANING, not just "has a number": stalled/waiting
               are attention-worthy (danger/cyan), never the same neutral text
               as a plain count (coordinator, Phase-1 presentation pass). */}
           <Kpi label="Stalled" value={kpis.stalledGoalCount} tone={kpis.stalledGoalCount > 0 ? 'danger' : undefined} colors={colors} />
-          <Kpi label="Decisions waiting" value={kpis.pendingDecisionCount} tone={kpis.pendingDecisionCount > 0 ? 'cyan' : undefined} colors={colors} />
-          <Kpi label="Sessions today" value={kpis.sessionsToday} colors={colors} />
+          <Kpi label="Decisions Waiting" value={kpis.pendingDecisionCount} tone={kpis.pendingDecisionCount > 0 ? 'cyan' : undefined} colors={colors} />
+          <Kpi label="Sessions Today" value={kpis.sessionsToday} colors={colors} />
         </div>
       )}
     </div>
@@ -49,8 +49,8 @@ function Kpi({ label, value, tone, colors }: { label: string; value: number; ton
   return (
     <div style={{ flex: 1, minWidth: 0 }}>
       <div style={{
-        fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.08em',
-        textTransform: 'uppercase', color: colors.textDim, marginBottom: space.xxs,
+        fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
+        color: colors.textDim, marginBottom: space.xxs,
         whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
       }}>{label}</div>
       <div style={{

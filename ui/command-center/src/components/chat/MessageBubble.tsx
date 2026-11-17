@@ -5,7 +5,7 @@ import { MessageRenderer } from './MessageRenderer';
 import { CitationMarker } from '../awareness/CitationMarker';
 import { useCopyToClipboard } from '../../lib/clipboard';
 import { dispatchBody } from './dispatchBody';
-import { font, space, alpha } from '../../styles/tokens';
+import { font, space, alpha, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -141,15 +141,15 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
             {isUser ? 'You' : isSystem ? 'System' : agentName}
           </span>
           <span
-            className="text-[10px]"
-            style={{ fontFamily: font.mono, color: colors.textDim }}
+            className="text-pa-caption1"
+            style={{ fontFamily: font.mono, color: colors.textMuted }}
           >
             {new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </span>
 
           {canCopy && (
             <Tooltip content="Copy message">
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 variant="bare"
                 type="button"
@@ -167,7 +167,7 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
                   '--pa-btn-bg-hover': 'transparent',
                   '--pa-btn-pad': '0',
                   fontFamily: font.mono,
-                  fontSize: 10,
+                  fontSize: textSize.micro,
                   gap: space.xs,
                 } as CSSProperties}
               >

@@ -98,14 +98,9 @@ const CSS_BACKDROP = /(?:-webkit-)?backdrop-filter\s*:/g;
 const CSS_Z = /z-index:\s*\d+/g;
 
 const BUDGET = {
-  twTextPx: {
-    'components/browser': 5,
-    'components/chat': 5,
-    'components/settings': 10,
-    'components/skills': 22,
-    'components/tool-results': 12,
-    'components/trace': 2,
-  } as Record<string, number>,
+  // Zero: C2.2 moved the last 50 (all text-[10px]) onto text-pa-caption1 /
+  // text-pa-micro, the bridged role classes.
+  twTextPx: {} as Record<string, number>,
   twRoundedArb: {} as Record<string, number>,
   // Zero: C3 retired Lightbox's, the last (its scrim is a token colour now).
   twBackdrop: {} as Record<string, number>,
@@ -142,7 +137,6 @@ const BUDGET = {
     'components/projects': 2,
     'components/settings': 4,
     'components/terminal': 1,
-    'components/tool-results': 1,
     'components/world': 5,
   } as Record<string, number>,
   jsHover: {
@@ -171,7 +165,7 @@ const BUDGET = {
     'components/wizard': 4,
     'components/world': 14,
   } as Record<string, number>,
-  unsizedButton: {
+  legacyButton: {
     'ChatApp.tsx': 3,
     'components/automate': 8,
     'components/brain': 6,
@@ -190,7 +184,7 @@ const BUDGET = {
     'components/settings': 16,
     'components/sidebar': 3,
     'components/terminal': 7,
-    'components/tool-results': 2,
+    'components/tool-results': 1,
     'components/version': 1,
     'components/voice': 5,
     'components/wizard': 2,
@@ -216,7 +210,7 @@ const BUDGET = {
     'index.css': 1,
   } as Record<string, number>,
   cssFontPx: {
-    'components/world/forum/forum.css': 24,
+    'components/world/forum/forum.css': 3,
     'index.css': 3,
   } as Record<string, number>,
   cssBackdrop: {
@@ -228,14 +222,32 @@ const BUDGET = {
   } as Record<string, number>,
 };
 
-/** `<Button …>` opening tags with no \`size\` prop (R1-D3): new code passes
- *  size="medium" (the default voice: 24px, 13px label); the legacy unsized
- *  box only shrinks as surfaces are passed. Multi-line tags are parsed. */
-function unsizedButtons(paths: string[]): Record<string, number> {
+/** `<Button …>` opening tags marked `size="legacy"` — the pre-C3 unsized box.
+ *
+ * PREMISE CHANGED 2026-11-17 (C3): this channel used to count Buttons with NO
+ * `size` prop, because an unsized Button WAS the legacy 28px / 11px box and
+ * new code was told to pass size="medium". C3 made regular (24px, 13px — the
+ * old "medium") the default when no size is given (validation report T8), so
+ * "unsized" stopped meaning "legacy". To change no pixel, the same commit
+ * marked every one of the 287 unsized Buttons `size="legacy"`; this counts
+ * that marker instead, with the same per-directory numbers. A new unsized
+ * Button is now simply regular and is not counted. Comments are skipped. */
+function legacyButtons(paths: string[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const f of paths) {
-    if (f.endsWith('common/Button.tsx') || f.endsWith('common/IconButton.tsx')) continue;
-    const s = readFileSync(f, 'utf8');
+    if (f.endsWith('common/Button.tsx')) continue;
+    const s = readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    // M1 (review): the WHOLE opening tag is parsed, braces respected (as the
+    // old unsizedButton gate did), so size="legacy" counts wherever it sits
+    // among the props — not only as the first one.
+    const n = legacyInSource(s);
+    if (n > 0) out[bucket(f)] = (out[bucket(f)] ?? 0) + n;
+  }
+  return out;
+}
+
+/** size="legacy" Buttons in one source, the whole opening tag parsed. */
+function legacyInSource(s: string): number {
     let n = 0;
     for (const m of s.matchAll(/<Button\b/g)) {
       let j = m.index! + 7, depth = 0;
@@ -243,13 +255,11 @@ function unsizedButtons(paths: string[]): Record<string, number> {
         const ch = s[j];
         if (ch === '{') depth++;
         else if (ch === '}') depth--;
-        else if (ch === '>' && depth === 0) break;
+        else if (ch === '>' && depth === 0 && s[j - 1] !== '=') break;
       }
-      if (!/\bsize=/.test(s.slice(m.index!, j))) n++;
+      if (/\bsize=(?:"legacy"|\{\s*['"]legacy['"]\s*\})/.test(s.slice(m.index!, j))) n++;
     }
-    if (n > 0) out[bucket(f)] = (out[bucket(f)] ?? 0) + n;
-  }
-  return out;
+    return n;
 }
 
 const LIVE = {
@@ -264,12 +274,21 @@ const LIVE = {
   btnPadLiteral: count(TSX, BTN_PAD_LITERAL, bucket),
   jsHover: count(TSX, JS_HOVER, bucket),
   rawInput: count(TSX.filter(f => !f.endsWith('common/Field.tsx')), RAW_INPUT, bucket),
-  unsizedButton: unsizedButtons(TSX),
+  legacyButton: legacyButtons(TSX),
   cssRadiusPx: count(CSS, CSS_RADIUS_PX, rel, stripCss),
   cssFontPx: count(CSS, CSS_FONT_PX, rel, stripCss),
   cssBackdrop: count(CSS, CSS_BACKDROP, rel, stripCss),
   cssZ: count(CSS, CSS_Z, rel, stripCss),
 };
+
+describe('the legacy-Button count reads the whole tag (M1)', () => {
+  it('counts size="legacy" in any position, across lines and arrow props', () => {
+    expect(legacyInSource('<Button size="legacy" colors={c}>a</Button>')).toBe(1);
+    expect(legacyInSource('<Button\n  colors={c}\n  onClick={() => go()}\n  size="legacy"\n>a</Button>')).toBe(1);
+    expect(legacyInSource("<Button colors={c} size={'legacy'} />")).toBe(1);
+    expect(legacyInSource('<Button colors={c} size="small">a</Button>')).toBe(0);
+  });
+});
 
 describe('style bypass channels (frozen at their count)', () => {
   for (const channel of Object.keys(BUDGET) as (keyof typeof BUDGET)[]) {

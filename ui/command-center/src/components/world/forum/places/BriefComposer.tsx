@@ -151,7 +151,7 @@ export function BriefComposer(props: BriefComposerProps) {
       )}
       <div role="group" aria-label="What kind of request" style={styles.actions}>
         {intents.map((i) => (
-          <Button key={i} colors={colors} variant={intent === i ? 'ghostOn' : 'ghost'} flashSuccess={false} aria-pressed={intent === i} onClick={() => setIntent(i)}>{INTENT_LABEL[i]}</Button>
+          <Button size="legacy" key={i} colors={colors} variant={intent === i ? 'ghostOn' : 'ghost'} flashSuccess={false} aria-pressed={intent === i} onClick={() => setIntent(i)}>{INTENT_LABEL[i]}</Button>
         ))}
       </div>
       <div style={styles.field}>
@@ -184,7 +184,7 @@ export function BriefComposer(props: BriefComposerProps) {
               return (
                 <li key={ref} style={styles.actions}>
                   <span style={styles.note}>{link ? recordLinkLabel(link).replace(/^Open (in )?/, '') : 'Record'} · <code>{ref}</code></span>
-                  <Button colors={colors} variant="bare" flashSuccess={false} aria-label={`Remove evidence ${ref}`} onClick={() => edit({ evidenceRefs: draft.evidenceRefs.filter((r) => r !== ref) })}>Remove</Button>
+                  <Button size="legacy" colors={colors} variant="bare" flashSuccess={false} aria-label={`Remove evidence ${ref}`} onClick={() => edit({ evidenceRefs: draft.evidenceRefs.filter((r) => r !== ref) })}>Remove</Button>
                 </li>
               );
             })}
@@ -192,8 +192,8 @@ export function BriefComposer(props: BriefComposerProps) {
         </div>
       )}
       <div style={styles.actions}>
-        <Button ref={reviewRef} colors={colors} variant="ghostOn" flashSuccess={false} data-action="review_send" aria-expanded={confirming} aria-controls={ids.confirm} disabled={!hasText} onClick={() => { setSendError(null); setConfirming(true); }}>Review and send…</Button>
-        <Button colors={colors} variant="ghost" flashSuccess={false} onClick={onClose}>Keep as draft</Button>
+        <Button size="legacy" ref={reviewRef} colors={colors} variant="ghostOn" flashSuccess={false} data-action="review_send" aria-expanded={confirming} aria-controls={ids.confirm} disabled={!hasText} onClick={() => { setSendError(null); setConfirming(true); }}>Review and send…</Button>
+        <Button size="legacy" colors={colors} variant="ghost" flashSuccess={false} onClick={onClose}>Keep as draft</Button>
         {!hasText && <span style={styles.note}>Write the outcome first. Nothing is sent until you confirm.</span>}
       </div>
       {confirming && (
@@ -206,8 +206,8 @@ export function BriefComposer(props: BriefComposerProps) {
           <pre style={styles.preview} data-testid="send-preview">{composed.question}{composed.criteria ? `\n\nUseful answer criteria: ${composed.criteria}` : ''}</pre>
           {sendError && <p style={styles.warn} role="alert">Not sent: {sendError} Your draft is still here.</p>}
           <div style={styles.actions}>
-            <Button colors={colors} variant="primary" flashSuccess={false} minPendingMs={0} pending={sending} data-action="confirm_send" onClick={() => { void send(); }}>Send to orchestrator</Button>
-            <Button colors={colors} variant="ghost" flashSuccess={false} disabled={sending} onClick={() => setConfirming(false)}>Not yet</Button>
+            <Button size="legacy" colors={colors} variant="primary" flashSuccess={false} minPendingMs={0} pending={sending} data-action="confirm_send" onClick={() => { void send(); }}>Send to orchestrator</Button>
+            <Button size="legacy" colors={colors} variant="ghost" flashSuccess={false} disabled={sending} onClick={() => setConfirming(false)}>Not yet</Button>
           </div>
         </div>
       )}
@@ -215,9 +215,9 @@ export function BriefComposer(props: BriefComposerProps) {
         <div role="status" style={styles.slot} data-send-ack="true">
           <p style={styles.strong}>Sent. {ack.acknowledgement}</p>
           <div style={styles.actions}>
-            {ack.conversation && <Button colors={colors} flashSuccess={false} onClick={() => onOpenLink({ to: 'conversation', sessionId: ack.conversation!.sessionId })}>Open the conversation</Button>}
+            {ack.conversation && <Button size="legacy" colors={colors} flashSuccess={false} onClick={() => onOpenLink({ to: 'conversation', sessionId: ack.conversation!.sessionId })}>Open the conversation</Button>}
             {ack.goal
-              ? <Button colors={colors} flashSuccess={false} onClick={() => onOpenLink({ to: 'goal', projectId: ack.goal!.projectId, goalId: ack.goal!.goalId })}>Open the tracked goal</Button>
+              ? <Button size="legacy" colors={colors} flashSuccess={false} onClick={() => onOpenLink({ to: 'goal', projectId: ack.goal!.projectId, goalId: ack.goal!.goalId })}>Open the tracked goal</Button>
               : <span style={styles.note}>No tracked goal is linked yet. A reply without a tracked job stays a reply; if a goal is created it appears in goals in flight.</span>}
           </div>
         </div>

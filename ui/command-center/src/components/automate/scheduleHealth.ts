@@ -207,13 +207,13 @@ export type RunChip = { label: string; token: 'success' | 'danger' | 'warning' |
 export function runChip(job: ScheduleHealthFacts): RunChip | null {
   const failure = lastFailure(job);
   if (failure.kind === 'historical') {
-    return { label: 'WAITING', token: 'textDim', hint: 'Waiting for the next run — the last failure was before it was ' + (failure.since === 'resumed' ? 'resumed.' : 'edited.') };
+    return { label: 'Waiting', token: 'textDim', hint: 'Waiting for the next run — the last failure was before it was ' + (failure.since === 'resumed' ? 'resumed.' : 'edited.') };
   }
   switch (job.last_status) {
     case 'ok': return { label: 'OK', token: 'success' };
-    case 'error': return { label: 'ERROR', token: 'danger', hint: failure.kind === 'current' ? failure.cause : undefined };
-    case 'missed': return { label: 'MISSED', token: 'warning' };
-    case 'skipped': return { label: 'SKIPPED', token: 'textDim' };
+    case 'error': return { label: 'Error', token: 'danger', hint: failure.kind === 'current' ? failure.cause : undefined };
+    case 'missed': return { label: 'Missed', token: 'warning' };
+    case 'skipped': return { label: 'Skipped', token: 'textDim' };
     default: return null;
   }
 }

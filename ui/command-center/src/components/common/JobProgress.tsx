@@ -107,7 +107,7 @@ export function JobProgress({ job, label, onStop, onRetry, style }: JobProgressP
                 </span>
               )}
               {onStop && (
-                <Button
+                <Button size="legacy"
                   colors={colors}
                   variant="bare"
                   data-testid="job-progress-stop"
@@ -141,7 +141,7 @@ export function JobProgress({ job, label, onStop, onRetry, style }: JobProgressP
               : `Stopped — ${label.toLowerCase()} did not finish.`}
           </span>
           {retry && (
-            <Button
+            <Button size="legacy"
               colors={colors}
               variant="bare"
               data-testid="job-progress-retry"

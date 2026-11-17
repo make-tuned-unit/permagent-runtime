@@ -80,9 +80,9 @@ export function ActivityPanel({ project, previewLimit = 12 }: { project: Project
     : kind === 'note' ? <FiFileText size={13} /> : <FiCheckSquare size={13} />;
 
   return (
-    <Panel title="Recent activity" action={status === 'ready' ? (
+    <Panel title="Recent Activity" action={status === 'ready' ? (
       <Tooltip content="Refresh">
-        <Button
+        <Button size="legacy"
           colors={colors}
           variant="bare"
           onClick={load}
@@ -102,7 +102,7 @@ export function ActivityPanel({ project, previewLimit = 12 }: { project: Project
       {status === 'error' && (
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
           <span style={{ fontSize: textSize.micro, color: colors.danger }}>Couldn't load activity.</span>
-          <Button
+          <Button size="legacy"
             colors={colors}
             variant="bare"
             className="hover:underline"
@@ -133,14 +133,14 @@ export function ActivityPanel({ project, previewLimit = 12 }: { project: Project
               <div style={{ minWidth: 0, flex: 1 }}>
                 <div style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600 }}>{item.title}</div>
                 <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xxs, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.detail}</div>
-                <div style={{ fontSize: 10, color: colors.textDim, marginTop: space.xxs }}>{formatActivityTime(item.timestamp)}</div>
+                <div style={{ fontSize: textSize.caption1, color: colors.textMuted, marginTop: space.xxs }}>{formatActivityTime(item.timestamp)}</div>
               </div>
             </div>
           ))}
         </div>
       )}
       {items.length > previewLimit && (
-        <Button colors={colors} variant="bare" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+        <Button size="legacy" colors={colors} variant="bare" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
           {expanded ? 'Show less activity' : `Show ${items.length - previewLimit} more updates`}
         </Button>
       )}

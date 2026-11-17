@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { FiMessageSquare } from 'react-icons/fi';
-import { font, shape, space } from '../../../styles/tokens';
+import { font, shape, space, textSize } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { useCommandCenter } from '../../../lib/store';
 import { SectionTitle, StatusIcon, EmptyNote, CardScrollBody } from '../atoms';
@@ -128,7 +128,7 @@ function ActivityItem({ item, isLast, onOpen }: { item: RecentSession; isLast: b
           </div>
         </div>
         <span data-testid="recent-status" style={{
-          fontFamily: font.body, fontSize: 9.5, fontWeight: 600,
+          fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
           flex: '0 1 auto', minWidth: 0, maxWidth: '40%',
           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           color: statusColor[item.state] || colors.textMuted,

@@ -70,7 +70,7 @@ const EXEMPT: Record<string, { count: number; why: string }> = {
   },
   'components/voice/MeetingRecorder.tsx': {
     count: 1,
-    why: 'portalled, dismissed on mousedown rather than click, and drawn on '
+    why: 'portalled, dismissed by a click on its own scrim, and drawn on '
       + "the dropdown gradient rather than the panel surface. It already "
       + 'carries role/aria-modal/aria-label and Escape, so the shell would '
       + 'buy restyling, not a floor',

@@ -119,7 +119,7 @@ export function CodeIndexPanel({ project }: { project: Project }) {
             {/* A tab stop only while the button is disabled (R2-L): an
                 enabled button carries the tooltip itself. */}
             <span tabIndex={viewing ? 0 : -1} style={{ display: 'inline-flex' }}>
-              <Button
+              <Button size="legacy"
                 colors={colors}
                 variant="bare"
                 onClick={viewInBrain}
@@ -137,7 +137,7 @@ export function CodeIndexPanel({ project }: { project: Project }) {
                   maxWidth: '100%',
                   gap: space.xs,
                   fontFamily: font.mono,
-                  fontSize: 10,
+                  fontSize: textSize.micro,
                 } as CSSProperties}
               >
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>

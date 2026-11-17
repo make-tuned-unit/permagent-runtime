@@ -43,7 +43,7 @@ export function LayoutPreviewOverlay({ current, proposed, reason, comingSoon = [
       width="min(760px, 94vw)"
       footer={
         <div style={{ display: 'flex', gap: space.md, justifyContent: 'flex-end', width: '100%' }}>
-          <Button size="medium"
+          <Button size="regular"
             colors={colors}
             type="button"
             onClick={onKeepCurrent}
@@ -58,7 +58,7 @@ export function LayoutPreviewOverlay({ current, proposed, reason, comingSoon = [
             Keep current
           </Button>
           {onTryAnother && (
-            <Button size="medium"
+            <Button size="regular"
               colors={colors}
               type="button"
               onClick={onTryAnother}
@@ -73,7 +73,7 @@ export function LayoutPreviewOverlay({ current, proposed, reason, comingSoon = [
               Try another
             </Button>
           )}
-          <Button size="medium"
+          <Button size="regular"
             colors={colors}
             type="button"
             disabled={applying}
@@ -97,13 +97,13 @@ export function LayoutPreviewOverlay({ current, proposed, reason, comingSoon = [
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: space.lg }}>
         <div>
-          <div style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', color: colors.textDim, marginBottom: space.sm }}>
+          <div style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, color: colors.textDim, marginBottom: space.sm }}>
             Current
           </div>
           <MiniLayoutPreview layout={current} height={220} />
         </div>
         <div>
-          <div style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', color: colors.accentText, marginBottom: space.sm }}>
+          <div style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, color: colors.accentText, marginBottom: space.sm }}>
             Proposed
           </div>
           <MiniLayoutPreview layout={proposed} height={220} />

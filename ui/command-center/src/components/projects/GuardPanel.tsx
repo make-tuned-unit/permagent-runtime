@@ -19,6 +19,10 @@ import { guardFixDirective } from '../grow/guardFixDirective';
 import { CODING_AGENTS, codingAgentById, codingAgentSelectLabel } from '../grow/codingAgents';
 import { rememberedAgent } from '../grow/ActionCard';
 
+/** C4/H1: the severity enum's display labels. A value outside the table is
+ *  shown exactly as the server sent it — data is never re-cased. */
+const SEVERITY_LABEL: Record<string, string> = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', info: 'Info' };
+
 // The Guard's findings for one project, on GET /api/projects/{id}/guard.
 // The Guard never edits code: a finding goes to a coding agent, the Guard
 // checks the commit, and a rescan confirms. With no active findings the panel
@@ -286,17 +290,17 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
     return (
       <div key={f.id} data-testid="guard-finding" style={{ display: 'flex', gap: space.lg, alignItems: 'baseline' }}>
         <span style={{
-          fontSize: 9, fontWeight: 700, letterSpacing: 0.6, flexShrink: 0,
-          textTransform: 'uppercase', color: severityColor(f.severity),
-          lineHeight: '18px', width: 52,
+          fontSize: textSize.micro, fontWeight: 700, flexShrink: 0,
+          color: severityColor(f.severity),
+          lineHeight: '18px', width: 64,
         }}>
-          {f.severity}
+          {SEVERITY_LABEL[f.severity] ?? f.severity}
         </span>
         <div style={{ minWidth: 0, flex: 1 }}>
           <div style={{ fontSize: textSize.caption, color: colors.text, lineHeight: 1.5, ...clampLines(2) }}>
             {plainText(f.title)}
           </div>
-          <div style={{ fontSize: 10, color: colors.textDim, marginTop: space.xxs, display: 'flex', gap: space.md, flexWrap: 'wrap', alignItems: 'center' }}>
+          <div style={{ fontSize: textSize.caption1, color: colors.textMuted, marginTop: space.xxs, display: 'flex', gap: space.md, flexWrap: 'wrap', alignItems: 'center' }}>
             <span data-testid="guard-chip" style={{
               fontWeight: 600, color: chipColor(f), border: `1px solid ${colors.border}`,
               borderRadius: radius.xs, padding: `0 ${space.sm}px`,
@@ -481,7 +485,7 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
   const preview = [...active].sort((a, b) => severityRank(a) - severityRank(b)).slice(0, 2);
   return (
     <>
-      <Panel title="Security" action={<Button colors={colors} variant="bare" onClick={() => setExpanded(true)}>Review security</Button>}>
+      <Panel title="Security" action={<Button size="legacy" colors={colors} variant="bare" onClick={() => setExpanded(true)}>Review security</Button>}>
         <div style={{ fontSize: textSize.caption, color: urgent ? colors.danger : colors.textMuted }}>
           {counts.active} active findings{urgent > 0 ? ` · ${urgent} high or critical` : ''}
         </div>

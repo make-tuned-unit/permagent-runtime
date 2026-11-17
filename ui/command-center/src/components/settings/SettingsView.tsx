@@ -7,7 +7,7 @@ import {
 import { useCommandCenter, navigateToTool } from '../../lib/store';
 import { emitActivity } from '../../lib/emitActivity';
 import { api, apiFetch, getApiBaseUrl, type SovereigntyStatus, type EgressLogEntry, type DeviceInfo, type CrashExportResponse, type ResolvedModelRoute } from '../../lib/api';
-import { concentric, font, radius, shape, setDensity as setDensityFn, setIdleAnim, setMobiusGlow, setReduceMotion as setReduceMotionFn, setTheme as setThemeFn, space, type IdleAnim, type ThemePref, type UIDensity, textSize, type, alpha } from '../../styles/tokens';
+import { concentric, font, radius, shape, setDensity as setDensityFn, setTextScale as setTextScaleFn, TEXT_SCALES, setIdleAnim, setMobiusGlow, setReduceMotion as setReduceMotionFn, setTheme as setThemeFn, space, type IdleAnim, type ThemePref, type UIDensity, textSize, type, alpha } from '../../styles/tokens';
 import { useTheme as useThemeHook } from '../../styles/useTheme';
 import { Mobius } from '../mobius/Mobius';
 import {
@@ -83,7 +83,7 @@ const ghost = (colors: C): React.CSSProperties => ({
   '--pa-btn-border-hover': colors.borderHi,
   '--pa-btn-bg-active': colors.surface,
   '--pa-btn-weight': 500,
-  // C5: colours only — the box is the caller's size="medium" (was a 32px
+  // C5: colours only — the box is the caller's size="regular" (was a 32px
   // box, 14px side pad, 12px label, a hand-picked corner).
   fontFamily: font.body, gap: space.sm,
 } as React.CSSProperties);
@@ -393,7 +393,7 @@ export function OwnerSection() {
             detail={data.linked_person_name ? undefined : 'This linked record no longer exists — unlink and pick again.'}
             tone={data.linked_person_name ? 'default' : 'problem'}
             trailing={
-              <Button colors={colors} variant="ghost" onClick={unlink} style={ghostBtn()} data-testid="owner-unlink">
+              <Button size="legacy" colors={colors} variant="ghost" onClick={unlink} style={ghostBtn()} data-testid="owner-unlink">
                 Unlink
               </Button>
             }
@@ -401,12 +401,12 @@ export function OwnerSection() {
         ) : linking ? (
           <div>
             <PersonSearchPicker onPick={linkPerson} placeholder="Search for your own record…" />
-            <Button colors={colors} variant="ghost" onClick={() => setLinking(false)} style={ghostBtn()}>
+            <Button size="legacy" colors={colors} variant="ghost" onClick={() => setLinking(false)} style={ghostBtn()}>
               Cancel
             </Button>
           </div>
         ) : (
-          <Button colors={colors} variant="ghost" onClick={() => setLinking(true)} style={ghostBtn()} data-testid="owner-link-start">
+          <Button size="legacy" colors={colors} variant="ghost" onClick={() => setLinking(true)} style={ghostBtn()} data-testid="owner-link-start">
             Link a person
           </Button>
         )}
@@ -516,8 +516,8 @@ export function MemoryPanel({ goto: _goto }: { goto?: (key: string) => void }) {
       <H1 sub="What your agent remembers about you, your projects, and the people in your world.">Memory</H1>
       <Section title="Manage">
         <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap' }}>
-          <Button size="medium" colors={colors} style={ghost(colors)} onClick={() => navigateToTool('memory')}>Open Brain view</Button>
-          <Button size="medium" colors={colors} style={ghost(colors)} data-testid="memory-open-librarian" onClick={() => openAgentSettings('librarian')}>Nightly pruning (the Librarian's schedule) →</Button>
+          <Button size="regular" colors={colors} style={ghost(colors)} onClick={() => navigateToTool('memory')}>Open Brain view</Button>
+          <Button size="regular" colors={colors} style={ghost(colors)} data-testid="memory-open-librarian" onClick={() => openAgentSettings('librarian')}>Nightly pruning (the Librarian's schedule) →</Button>
           {/* Export/Forget removed (2026-07-10 audit): a destructive-styled
               button with no handler is worse than no button. They return
               with real endpoints behind them. */}
@@ -588,7 +588,7 @@ export function ApprovalsStrip() {
           )}
         </span>
         <div style={{ flex: 1 }} />
-        <Button size="medium"
+        <Button size="regular"
           colors={colors}
           style={ghost(colors)}
           onClick={() => { if (!openInbox()) setOpen(true); }}
@@ -731,7 +731,7 @@ export function AutonomyPanel({ goto }: { goto?: (key: string) => void }) {
           so there is exactly one writer of the budget. */}
       <Section title="Spend caps" sub="The session and per-task ceilings the cost router enforces live on History → Spend, alongside everything you have spent — one page, one writer of the budget.">
         <Row label="Session and per-task ceilings" hint="The soft, gate and hard limits the cost router enforces.">
-          <Button size="medium" colors={colors} style={ghost(colors)} onClick={() => goto?.('spend')}>Open Spend →</Button>
+          <Button size="regular" colors={colors} style={ghost(colors)} onClick={() => goto?.('spend')}>Open Spend →</Button>
         </Row>
       </Section>
     </div>
@@ -855,14 +855,14 @@ export function ToolsPanel({ goto }: PanelProps) {
           <span style={{ fontSize: textSize.caption, color: colors.textMuted }}>
             {needKeys.map(extensionLabel).join(' and ')} need API keys.
           </span>
-          <Button size="medium" colors={colors} style={ghost(colors)} onClick={() => goto('search')}>
+          <Button size="regular" colors={colors} style={ghost(colors)} onClick={() => goto('search')}>
             Manage service keys
           </Button>
         </div>
       )}
       <SearchField aria-label="Search tools" placeholder="Search tools…" value={query} onChange={e => setQuery(e.target.value)} style={{ width: '100%', marginBottom: space.lg }} />
       {loadError ? (
-        <div role="alert">Could not load tools. <Button colors={colors} size="medium" onClick={() => setRetry(n => n + 1)}>Retry</Button></div>
+        <div role="alert">Could not load tools. <Button colors={colors} size="regular" onClick={() => setRetry(n => n + 1)}>Retry</Button></div>
       ) : loading ? (
         <div style={{ color: colors.textDim, fontSize: textSize.small }}>Loading extensions...</div>
       ) : extensions.length === 0 ? (
@@ -1360,7 +1360,7 @@ export function ModelsPanel({ goto }: PanelProps) {
             ? 'Loading primary model…'
             : `${primary.model ?? '—'} · provider: ${primary.provider ?? 'default'}${primary.mode ? ` · mode: ${primary.mode}` : ''}`}
         </div>
-        <Button size="medium" colors={colors} style={ghost(colors)} onClick={() => goto('keys')}>Manage API keys</Button>
+        <Button size="regular" colors={colors} style={ghost(colors)} onClick={() => goto('keys')}>Manage API keys</Button>
       </Section>
       {/* The old Routing/Behavior selects were decorative — hardcoded options
           wired to nothing (2026-07-10 settings audit). The real model/default
@@ -1428,7 +1428,7 @@ export function ModelsPanel({ goto }: PanelProps) {
         {ollamaError && <Row label="Status" hint="The latest Ollama check failed.">
           <div style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
             <span role="alert" style={{ fontSize: textSize.caption, color: colors.danger, minWidth: 0, overflowWrap: 'anywhere' }}>{ollamaError}</span>
-            <Button size="medium" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={refreshOllama}>Check again</Button>
+            <Button size="regular" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={refreshOllama}>Check again</Button>
           </div>
         </Row>}
         {!ollama && !ollamaError && <Row label="Status" hint="Checking Ollama on this Mac…">
@@ -1438,11 +1438,11 @@ export function ModelsPanel({ goto }: PanelProps) {
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: space.md }}>
             <span style={{ fontSize: textSize.caption, color: colors.danger }}>Ollama not running</span>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.sm }}>
-              <Button size="medium" type="button" colors={colors} style={ghost(colors)} disabled={ollamaStarting} flashSuccess={false} onClick={startOllama}>
+              <Button size="regular" type="button" colors={colors} style={ghost(colors)} disabled={ollamaStarting} flashSuccess={false} onClick={startOllama}>
                 {ollamaStarting ? 'Starting…' : 'Start Ollama'}
               </Button>
-              <Button size="medium" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={openOllamaDownload}>Get Ollama ↗</Button>
-              <Button size="medium" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={refreshOllama}>Check again</Button>
+              <Button size="regular" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={openOllamaDownload}>Get Ollama ↗</Button>
+              <Button size="regular" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={refreshOllama}>Check again</Button>
             </div>
           </div>
         </Row>}
@@ -1450,7 +1450,7 @@ export function ModelsPanel({ goto }: PanelProps) {
           <Row label="Connection" hint="Local Ollama service">
             <div style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
               <span style={{ fontSize: textSize.caption, color: colors.accentText }}>Connected</span>
-              <Button size="medium" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={refreshOllama}>Check again</Button>
+              <Button size="regular" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={refreshOllama}>Check again</Button>
             </div>
           </Row>
           {ollama.installed.length === 0 && <Row label="Models" hint="Ollama is running but has no models installed.">
@@ -1464,7 +1464,7 @@ export function ModelsPanel({ goto }: PanelProps) {
                 {running?.expires_at && <span style={{ fontSize: textSize.micro, color: colors.textDim }}>
                   unloads {new Date(running.expires_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                 </span>}
-                <Button size="medium" type="button" colors={colors} style={ghost(colors)} disabled={checkingOllamaModel !== null} flashSuccess={false} onClick={() => useOllamaForChat(m.name)}>
+                <Button size="regular" type="button" colors={colors} style={ghost(colors)} disabled={checkingOllamaModel !== null} flashSuccess={false} onClick={() => useOllamaForChat(m.name)}>
                   {checkingOllamaModel === m.name ? 'Checking…' : 'Use for Chat'}
                 </Button>
               </div>
@@ -1474,12 +1474,12 @@ export function ModelsPanel({ goto }: PanelProps) {
             label="Suggested download"
             hint={`Sized for this Mac's memory; about ${suggestedOllama.downloadSizeGB} GB of disk.`}
           >
-            <Button size="medium" type="button" colors={colors} style={{ ...ghost(colors), maxWidth: '100%', overflowWrap: 'anywhere' }} flashSuccess={false} onClick={() => downloadOllama(suggestedOllama.model)}>
+            <Button size="regular" type="button" colors={colors} style={{ ...ghost(colors), maxWidth: '100%', overflowWrap: 'anywhere' }} flashSuccess={false} onClick={() => downloadOllama(suggestedOllama.model)}>
               Download {suggestedOllama.model}
             </Button>
           </Row>}
           {suggestedOllama === null && ollama.installed.length === 0 && <Row label="Next step" hint="No safe local-model recommendation is available for this Mac.">
-            <Button size="medium" type="button" colors={colors} style={ghost(colors)} onClick={() => goto('keys')}>Set up a hosted provider</Button>
+            <Button size="regular" type="button" colors={colors} style={ghost(colors)} onClick={() => goto('keys')}>Set up a hosted provider</Button>
           </Row>}
         </>}
         {ollamaPull && <Row label="Downloading model">
@@ -1491,7 +1491,7 @@ export function ModelsPanel({ goto }: PanelProps) {
                 <div style={{ width: `${ollamaPull.percent}%`, height: '100%', background: colors.cyan }} />
               </div>
               <span style={{ fontSize: textSize.caption, color: colors.textDim }}>{ollamaPull.percent}%</span>
-              {!ollamaPull.verifying && <Button size="medium" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={() => ollamaAbort.current?.()}>Stop waiting</Button>}
+              {!ollamaPull.verifying && <Button size="regular" type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={() => ollamaAbort.current?.()}>Stop waiting</Button>}
             </div>
           </div>
         </Row>}
@@ -1519,7 +1519,7 @@ export function ModelsPanel({ goto }: PanelProps) {
         sub="How the Guard sweeps, what the Watcher follows and when the Librarian runs are settings of those agents, not of the model table — and the roster of which model each role dispatches to, with live availability, grants and required secrets, is there too."
       >
         <Row label="The Guard, the Watcher, the Librarian" hint="Switches, cadences, schedules and the worker roster — one page per agent.">
-          <Button size="medium"
+          <Button size="regular"
             colors={colors}
             style={ghost(colors)}
             data-testid="models-open-agents"
@@ -1638,6 +1638,20 @@ function AppearancePanel() {
         </Row>
       </Section>
       </Details>
+      {/* C7: text enlargement to 200% through the app's own UI (HIG
+          Accessibility; WCAG 1.4.4) — macOS has no Dynamic Type for apps. */}
+      <Section title="Larger Text" sub="Makes the app's text larger, up to 150%, with the controls and rows that hold it. Some surfaces (the terminal, the World) keep their own size.">
+        <Row label="Text size" hint="⌘+ and ⌘− change it, ⌘0 sets it back to 100%. While you are working in the browser pane, those keys zoom the page instead.">
+          <Select
+            aria-label="Text size"
+            value={String(prefs.textScale)}
+            onChange={e => setTextScaleFn(Number(e.target.value))}
+            wrapperStyle={SELECT_LAYOUT}
+          >
+            {TEXT_SCALES.map(s => <option key={s} value={String(s)}>{`${Math.round(s * 100)}%${s === 1 ? ' (default)' : ''}`}</option>)}
+          </Select>
+        </Row>
+      </Section>
       <Section title="Density">
         <Row label="UI density"><div style={{ display: 'flex', flexWrap: 'wrap', gap: space.md }}>{densityOptions.map((d, i) => <Chip key={d} on={prefs.density === d} onClick={() => setDensityFn(d)}>{densityLabels[i]}</Chip>)}</div></Row>
         <Row label="Reduce motion" hint="Honors system preference by default."><Toggle on={prefs.reduceMotion} onChange={v => setReduceMotionFn(v)} /></Row>
@@ -1655,6 +1669,8 @@ export const SHORTCUT_GROUPS: Array<{ g: string; items: Array<[string, string[]]
     ['Open or close Settings', ['⌘', ',']],
     ['Close Settings', ['Esc']],
     ['Switch workspace 1–9', ['⌘', '1–9']],
+    ['Make text larger / smaller', ['⌘', '+ / −']],
+    ['Actual text size', ['⌘', '0']],
   ]},
   { g: 'Chat', items: [
     ['Send message', ['↵']],
@@ -1788,7 +1804,7 @@ export function DataPanel() {
       </Section>
       <Section title="Crash report" sub="Export a redacted crash report to attach to a support message. Written locally — home paths, keys, tokens, emails, and UUIDs are redacted first. Nothing is uploaded.">
         <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap', alignItems: 'center' }}>
-          <Button size="medium"
+          <Button size="regular"
             colors={colors}
             onClick={runExport}
             disabled={exporting}
@@ -1885,7 +1901,7 @@ export function SovereigntyBlock() {
   return (
     <>
       {error && (
-        <div role="alert" style={{ fontSize: textSize.caption, color: colors.danger, padding: '4px 0 8px' }}>{error} <Button colors={colors} size="medium" onClick={refreshStatus}>Retry status</Button></div>
+        <div role="alert" style={{ fontSize: textSize.caption, color: colors.danger, padding: '4px 0 8px' }}>{error} <Button colors={colors} size="regular" onClick={refreshStatus}>Retry status</Button></div>
       )}
 
       <Section title="Sovereign mode" sub="Live — writes the daemon's global sovereign flag, enforced at the model request boundary for every session.">
@@ -2139,7 +2155,7 @@ export function DevicesPanel() {
         {detail < 2 && (
           // Its whole job is to reveal the paragraph below it, and the reveal
           // is the confirmation — a tick on top would be noise.
-          <Button size="medium" colors={colors} flashSuccess={false} style={ghost(colors)} onClick={() => setDetail(d => d + 1)}>
+          <Button size="regular" colors={colors} flashSuccess={false} style={ghost(colors)} onClick={() => setDetail(d => d + 1)}>
             {detail === 0 ? 'Tell me more' : 'How does it work exactly?'}
           </Button>
         )}
@@ -2170,7 +2186,7 @@ export function DevicesPanel() {
           <div data-testid="devices-status" style={{ fontSize: textSize.caption, color: colors.textDim, padding: '6px 0' }}>
             {devicesFailed ? 'Device list unavailable — is the daemon reachable?' : 'Loading devices…'}
             {devicesFailed && (
-              <Button colors={colors} variant="ghost" onClick={loadDevices} style={{ marginLeft: space.md }} data-testid="devices-retry">Retry</Button>
+              <Button size="legacy" colors={colors} variant="ghost" onClick={loadDevices} style={{ marginLeft: space.md }} data-testid="devices-retry">Retry</Button>
             )}
           </div>
         )}
@@ -2190,7 +2206,7 @@ export function DevicesPanel() {
             // findable while it says plainly that nothing has happened yet.
             tone={d.revoked ? 'problem' : !d.last_seen ? 'dim' : 'default'}
             chip={d.revoked && (
-              <span style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.danger }}>REVOKED</span>
+              <span style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.danger }}>Revoked</span>
             )}
             detail={
               `Paired ${new Date(d.created).toLocaleDateString()}`
@@ -2202,7 +2218,7 @@ export function DevicesPanel() {
             trailing={editingId === d.id ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
                 <TextInput value={editName} onChange={setEditName} placeholder="Device name" />
-                <Button size="medium"
+                <Button size="regular"
                   colors={colors}
                   style={ghost(colors)}
                   // Handing the promise back is what buys the round trip a
@@ -2216,17 +2232,17 @@ export function DevicesPanel() {
                       .catch(() => { setEditingId(null); return false; });
                   }}
                 >Save</Button>
-                <Button size="medium" colors={colors} style={ghost(colors)} onClick={() => setEditingId(null)}>Cancel</Button>
+                <Button size="regular" colors={colors} style={ghost(colors)} onClick={() => setEditingId(null)}>Cancel</Button>
               </div>
             ) : !d.revoked && (
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
-                <Button size="medium"
+                <Button size="regular"
                   colors={colors}
                   style={ghost(colors)}
                   onClick={() => { setEditingId(d.id); setEditName(d.name); setConfirmRevokeId(null); }}
                 >Rename</Button>
                 <Tooltip content="This device stops authenticating immediately. Pair it again to restore access.">
-                <Button size="medium"
+                <Button size="regular"
                   colors={colors}
                   // The danger palette rides in as custom properties, not as
                   // an inline `color`/`borderColor`: those would beat the
@@ -2299,7 +2315,7 @@ export function DevicesPanel() {
             <span style={{ fontSize: textSize.caption, color: colors.accentText }}>● Connected{tailnet.magic_dns_name ? ` — ${tailnet.magic_dns_name}` : ''}</span>
           ) : (
             <Tooltip content={`Opens an editable request in Chat for ${agentName} to help with Tailscale setup.`}>
-            <Button size="medium"
+            <Button size="regular"
               colors={colors}
               type="button"
               style={ghost(colors)}
@@ -2340,7 +2356,7 @@ export function DevicesPanel() {
         <Row label="Device name" hint="Name the device you are pairing — this is how it appears in the registry above.">
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm }}>
             <div style={{ flex: '1 1 160px', minWidth: 0 }}><TextInput value={pairName} onChange={setPairName} placeholder="e.g. iPhone" /></div>
-            <Button size="medium"
+            <Button size="regular"
               colors={colors}
               style={ghost(colors)}
               onClick={() => {
@@ -2381,7 +2397,7 @@ export function DevicesPanel() {
                   background: colors.bgDeeper, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.sm,
                   overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 320,
                 }}>{pairingUrl}</code>
-                <Button size="medium"
+                <Button size="regular"
                   colors={colors}
                   // The label already flips to "Copied ✓" for 1.6s and owns the
                   // confirmation; the primitive's tick on top would say it twice.

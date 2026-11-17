@@ -30,7 +30,7 @@ export function CustomizeButton({
 }) {
   return (
     <Tooltip content={editing ? 'Finish arranging your cards' : 'Rearrange, resize, add or remove cards'}>
-      <Button size="medium"
+      <Button size="regular"
         colors={colors}
         type="button"
         data-testid="dashboard-customize"

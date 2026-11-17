@@ -59,7 +59,7 @@ export function LearnedList({ skills, proposals, onOpenSkill, onSaveProposal, on
     if (next.has(key)) next.delete(key); else next.add(key);
     return next;
   });
-  const count: CSSProperties = { fontSize: 10, color: colors.textDim, fontFamily: font.mono, flexShrink: 0, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' };
+  const count: CSSProperties = { fontSize: textSize.caption1, color: colors.textMuted, fontFamily: font.mono, flexShrink: 0, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.xl }}>
@@ -75,18 +75,18 @@ export function LearnedList({ skills, proposals, onOpenSkill, onSaveProposal, on
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: space.lg, marginBottom: space.sm }}>
                   <div style={{ width: 8, height: 8, borderRadius: '50%', background: colors.warning, flexShrink: 0, marginTop: space.sm }} />
                   <div style={{ fontSize: textSize.body, fontWeight: 600, fontFamily: font.display, flex: 1, minWidth: 0, lineHeight: 1.35, overflowWrap: 'anywhere' }}>{human.title}</div>
-                  <Chip kind="static" tone="warning" style={{ flexShrink: 0 }}>PROPOSED</Chip>
+                  <Chip kind="static" tone="warning" style={{ flexShrink: 0 }}>Proposed</Chip>
                 </div>
                 <div style={{ fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5, marginBottom: space.md }}>
                   Seen {proposal.occurrence_count} time{proposal.occurrence_count !== 1 ? 's' : ''}
-                  {human.raw && <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, overflowWrap: 'anywhere' }}>{human.raw}</div>}
+                  {human.raw && <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, overflowWrap: 'anywhere' }}>{human.raw}</div>}
                 </div>
                 <div style={{ display: 'flex', gap: space.sm, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <Button colors={colors} variant="primary" size="medium" onClick={() => onSaveProposal(proposal)} style={{ fontFamily: font.body }}>Save</Button>
+                  <Button colors={colors} variant="primary" size="regular" onClick={() => onSaveProposal(proposal)} style={{ fontFamily: font.body }}>Save</Button>
                   <Button
                     colors={colors}
                     onClick={() => onDismissProposal(proposal.argument_shape_hash)}
-                    size="medium"
+                    size="regular"
                     style={{
                       fontFamily: font.body,
                       '--pa-btn-bg': colors.border, '--pa-btn-fg': colors.textMuted, '--pa-btn-border': colors.border,
@@ -164,7 +164,7 @@ export function LearnedList({ skills, proposals, onOpenSkill, onSaveProposal, on
                                 {human.variant ?? `Pattern ${i + 1}`}
                               </span>
                               {human.raw && (
-                                <span style={{ fontSize: 10, fontFamily: font.mono, color: colors.textDim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{human.raw}</span>
+                                <span style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.textDim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{human.raw}</span>
                               )}
                             </span>
                             <span style={count}>{matchesLabel(skill.usageCount ?? 0)}</span>
@@ -183,7 +183,7 @@ export function LearnedList({ skills, proposals, onOpenSkill, onSaveProposal, on
               variant="bare"
               aria-expanded={showAll}
               onClick={() => setShowAll(v => !v)}
-              size="medium"
+              size="regular"
               style={{
                 '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.text, '--pa-btn-bg-hover': 'transparent',
                 fontFamily: font.body,
