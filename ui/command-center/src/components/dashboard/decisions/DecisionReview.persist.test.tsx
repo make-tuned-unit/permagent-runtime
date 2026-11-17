@@ -205,3 +205,24 @@ describe('quitting the app inside the Undo window', () => {
     firstContainer.remove();
   });
 });
+
+describe('a held goal approval is never sent late (Approve & Land)', () => {
+  it('an orphaned held approval is dropped, not sent, and the user is told', async () => {
+    localStorage.setItem(HELD_STORE_KEY, JSON.stringify([
+      leftBehind('goal', ORPHAN_AFTER_MS + 1000, { startsReview: true }),
+      leftBehind('other', ORPHAN_AFTER_MS + 1000),
+    ]));
+    const send = vi.fn(async (id: string) => ({ ok: true as const, decision: decision(id), effect: null, effect_error: null }));
+    const report = vi.fn();
+    await sendOrphanedHolds({ open: new Set(['goal', 'other']), complete: true }, send, report);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith('other', { answer: 'approve' });
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ kind: 'discarded' }));
+    expect(stored().map(h => h.id)).toEqual([]);
+  });
+
+  it('tells the user it was not sent', () => {
+    reportOrphan({ hold: leftBehind('goal', 0, { startsReview: true }), kind: 'discarded' });
+    expect(mocks.toast).toHaveBeenCalledWith('Approval not sent', expect.stringContaining('no review started'), undefined, { force: true });
+  });
+});
