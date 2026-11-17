@@ -355,7 +355,7 @@ export function WatcherInsightsPanel({ project }: { project: Project }) {
                   ))}
                 </div>
               )}
-              <div style={{ fontSize: textSize.caption1, color: colors.textDim, marginTop: space.xs }}>{formatDate(i.created_at)}</div>
+              <div style={{ fontSize: textSize.caption1, color: colors.textMuted, marginTop: space.xs }}>{formatDate(i.created_at)}</div>
             </div>
           </div>
         ))}
@@ -400,7 +400,7 @@ export function KeyFactsPanel({ project }: { project: Project }) {
               {project.tags.map((tag, ti) => (
                 <span key={`${tag}-${ti}`} style={{
                   fontSize: textSize.caption1, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.xs,
-                  background: chipVeil, color: colors.textDim,
+                  background: chipVeil, color: colors.textMuted,
                 }}>
                   {tag}
                 </span>
@@ -704,7 +704,7 @@ export function TasksPanel({ columns, cards, loading, error, onRetry, onOpenGoal
         error || loading
           ? undefined
           : onViewAll ? <Button size="legacy" colors={colors} variant="bare" onClick={onViewAll} style={panelActionVars(colors)}>View board ({total})</Button>
-          : <span style={{ fontSize: textSize.caption1, color: colors.textDim }}>{total} card{total !== 1 ? 's' : ''}</span>
+          : <span style={{ fontSize: textSize.caption1, color: colors.textMuted }}>{total} card{total !== 1 ? 's' : ''}</span>
       }
     >
       {error ? (
@@ -732,7 +732,7 @@ export function TasksPanel({ columns, cards, loading, error, onRetry, onOpenGoal
                   <span style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.textMuted }}>
                     {col.name}
                   </span>
-                  <span style={{ fontSize: textSize.caption1, color: colors.textDim, background: chipVeil, padding: '0 5px', borderRadius: radius.md }}>
+                  <span style={{ fontSize: textSize.caption1, color: colors.textMuted, background: chipVeil, padding: '0 5px', borderRadius: radius.md }}>
                     {previewLimit && cards.filter(c => c.columnId === col.id && !c.archivedAt).length > colCards.length ? `${colCards.length} of ${cards.filter(c => c.columnId === col.id && !c.archivedAt).length}` : colCards.length}
                   </span>
                 </div>

@@ -142,7 +142,7 @@ function MessageBubbleInner({ message }: { message: ChatMessage }) {
           </span>
           <span
             className="text-pa-caption1"
-            style={{ fontFamily: font.mono, color: colors.textDim }}
+            style={{ fontFamily: font.mono, color: colors.textMuted }}
           >
             {new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </span>

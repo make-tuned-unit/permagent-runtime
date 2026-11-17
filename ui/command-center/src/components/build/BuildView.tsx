@@ -200,7 +200,7 @@ export function BuildView() {
                 aria-valuenow={progressRailStep(activeTask?.progress)}
                 style={{ display: 'flex', alignItems: 'center', gap: space.md }}
               >
-                <span style={{ fontSize: textSize.caption1, color: colors.textDim, fontFamily: font.body, whiteSpace: 'nowrap' }}>
+                <span style={{ fontSize: textSize.caption1, color: colors.textMuted, fontFamily: font.body, whiteSpace: 'nowrap' }}>
                   Step {progressRailStep(activeTask?.progress)} of 5
                 </span>
                 <span style={{ display: 'flex', gap: space.sm }}>

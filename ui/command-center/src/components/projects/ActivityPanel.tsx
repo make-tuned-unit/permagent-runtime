@@ -133,7 +133,7 @@ export function ActivityPanel({ project, previewLimit = 12 }: { project: Project
               <div style={{ minWidth: 0, flex: 1 }}>
                 <div style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600 }}>{item.title}</div>
                 <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xxs, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.detail}</div>
-                <div style={{ fontSize: textSize.caption1, color: colors.textDim, marginTop: space.xxs }}>{formatActivityTime(item.timestamp)}</div>
+                <div style={{ fontSize: textSize.caption1, color: colors.textMuted, marginTop: space.xxs }}>{formatActivityTime(item.timestamp)}</div>
               </div>
             </div>
           ))}

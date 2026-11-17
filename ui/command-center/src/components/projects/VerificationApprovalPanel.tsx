@@ -397,7 +397,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
                   {row.command}
                 </span>
                 {row.at && (
-                  <span style={{ fontSize: textSize.caption1, color: colors.textDim, flexShrink: 0 }}>
+                  <span style={{ fontSize: textSize.caption1, color: colors.textMuted, flexShrink: 0 }}>
                     {formatAge(row.at)}
                   </span>
                 )}

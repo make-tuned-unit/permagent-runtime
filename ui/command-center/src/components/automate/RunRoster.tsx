@@ -248,7 +248,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
                       Paused
                     </span>
                   )}
-                  <span style={{ fontSize: textSize.caption1, color: colors.textDim, fontFamily: font.body, flexShrink: 0 }}>
+                  <span style={{ fontSize: textSize.caption1, color: colors.textMuted, fontFamily: font.body, flexShrink: 0 }}>
                     {KIND_LABEL[r.kind]}
                   </span>
                 </div>
@@ -291,7 +291,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
                 })()}
               </div>
               {r.last_activity && (
-                <span style={{ fontSize: textSize.caption1, color: colors.textDim, fontFamily: font.body, flexShrink: 0 }}>
+                <span style={{ fontSize: textSize.caption1, color: colors.textMuted, fontFamily: font.body, flexShrink: 0 }}>
                   {relativeTimeAgo(r.last_activity)}
                 </span>
               )}

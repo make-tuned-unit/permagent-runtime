@@ -606,7 +606,7 @@ export function BrainView() {
           ...glassMat,
           border: `1px solid ${colors.borderHi}`, borderRadius: shellRadius,
         }}>
-          <span style={{ fontFamily: font.body, fontSize: textSize.caption1, color: colors.textDim, marginRight: space.xs }}>show</span>
+          <span style={{ fontFamily: font.body, fontSize: textSize.caption1, color: colors.textMuted, marginRight: space.xs }}>show</span>
           {TOP_FILTERS.map(f => (
             <Button size="legacy"
               key={f.key}
@@ -1196,12 +1196,12 @@ export function BrainView() {
         ...glassMat,
         border: `1px solid ${colors.borderHi}`, borderRadius: shellRadius,
       }}>
-        <span style={{ fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textDim }}>today</span>
+        <span style={{ fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMuted }}>today</span>
         <input type="range" min={0} max={1} step={0.01} value={timeValue}
           onChange={e => setTimeValue(parseFloat(e.target.value))}
           style={{ flex: 1, accentColor: colors.cyan }}
         />
-        <span style={{ fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textDim }}>all time</span>
+        <span style={{ fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMuted }}>all time</span>
         <Tooltip content="Imported memories are dated by import time, not original event time">
           <span tabIndex={0}>
             <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, opacity: 0.6 }}>
@@ -1229,7 +1229,7 @@ function Stat({ label, value, tone, title }: {
           {/* The labels are single lowercase words ("recency", "strength"):
               capitalised, not shouted (R1-D1, R2-L) — the DOM text is
               unchanged. */}
-          <div style={{ fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textDim, marginBottom: space.xxs, textTransform: 'capitalize' }}>{label}</div>
+          <div style={{ fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMuted, marginBottom: space.xxs, textTransform: 'capitalize' }}>{label}</div>
           <div style={{
             fontFamily: font.body, fontSize: textSize.small, fontWeight: 600,
             color: tone === 'stale' ? colors.stale : colors.text,

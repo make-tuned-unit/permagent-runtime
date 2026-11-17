@@ -271,7 +271,7 @@ export function StackPanel({ project }: { project: Project }) {
             >
               {saving ? 'Saving…' : form.id ? 'Save changes' : 'Add to stack'}
             </Button>
-            <span style={{ fontSize: textSize.caption1, color: colors.textDim }}>
+            <span style={{ fontSize: textSize.caption1, color: colors.textMuted }}>
               No passwords or secrets — those stay in your password manager.
             </span>
           </div>

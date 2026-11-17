@@ -1371,14 +1371,18 @@ const THEME_COLORS_IC: Record<ThemeId, ThemeColors> = {
  * only 3.95:1 on white — under WCAG 1.4.3's 4.5:1 at every size below "large"
  * — so a 10px caption needs a colour proven to clear 4.5:1 on every opaque
  * surface it can sit on (bg, bgDeeper, surface, surfaceHi, inputBg), in every
- * theme and under Increase Contrast. These do; `semanticContrast.test.ts`
- * proves it, and fails any 10px style in the source that wears another
- * colour, inherits one, or dims it with `opacity`. Not here, and why:
- * `danger` (4.30 on silver's bgDeeper), `stale` (4.38), and the fill colours
- * `cyan` / `success` / `warning` (2–3.8 on silver).
+ * theme and under Increase Contrast — AND on every text-bearing glass tier
+ * (bar, panel, glassHi) over pure black and pure white content (M4, review:
+ * a 10px caption can sit on a popover or a HUD). Only these three hold that;
+ * `semanticContrast.test.ts` proves it, and fails any 10px style in the
+ * source that wears another colour, inherits one, or dims it with
+ * `opacity`. Out, with their worst case on glass: textDim 3.12 (dark bar over
+ * white), accentText 3.16, successText 3.41, codeText 3.69, warningText 4.41
+ * (silver bar over black); and danger, stale and the fill colours, which
+ * fail on opaque surfaces too.
  */
 export const CAPTION_INKS = [
-  'text', 'textMuted', 'textDim', 'accentText', 'successText', 'warningText', 'codeText', 'textMutedOnGlass',
+  'text', 'textMuted', 'textMutedOnGlass',
 ] as const satisfies readonly (keyof ThemeColors)[];
 
 export function getThemedColors(): ThemeColors {

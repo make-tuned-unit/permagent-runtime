@@ -196,7 +196,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 decisions
               </div>
@@ -237,7 +237,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 calendar
               </div>
@@ -272,7 +272,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 todos
               </div>
@@ -313,7 +313,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 in_flight
               </div>
@@ -348,7 +348,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 recent
               </div>
@@ -634,7 +634,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 decisions
               </div>
@@ -675,7 +675,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 calendar
               </div>
@@ -710,7 +710,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 todos
               </div>
@@ -751,7 +751,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 in_flight
               </div>
@@ -786,7 +786,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 recent
               </div>
@@ -1072,7 +1072,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 decisions
               </div>
@@ -1113,7 +1113,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 calendar
               </div>
@@ -1148,7 +1148,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 todos
               </div>
@@ -1189,7 +1189,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 in_flight
               </div>
@@ -1224,7 +1224,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 recent
               </div>
@@ -1510,7 +1510,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 decisions
               </div>
@@ -1551,7 +1551,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 calendar
               </div>
@@ -1586,7 +1586,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 todos
               </div>
@@ -1627,7 +1627,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 in_flight
               </div>
@@ -1662,7 +1662,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 recent
               </div>
@@ -1948,7 +1948,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 decisions
               </div>
@@ -1989,7 +1989,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 calendar
               </div>
@@ -2024,7 +2024,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 todos
               </div>
@@ -2065,7 +2065,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 in_flight
               </div>
@@ -2100,7 +2100,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 recent
               </div>
@@ -2386,7 +2386,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 decisions
               </div>
@@ -2427,7 +2427,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 calendar
               </div>
@@ -2462,7 +2462,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 todos
               </div>
@@ -2503,7 +2503,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 in_flight
               </div>
@@ -2538,7 +2538,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(140, 150, 168); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(176, 183, 195); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 recent
               </div>
@@ -2824,7 +2824,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 decisions
               </div>
@@ -2865,7 +2865,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 calendar
               </div>
@@ -2900,7 +2900,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 todos
               </div>
@@ -2941,7 +2941,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 in_flight
               </div>
@@ -2976,7 +2976,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 recent
               </div>
@@ -3262,7 +3262,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 decisions
               </div>
@@ -3303,7 +3303,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 calendar
               </div>
@@ -3338,7 +3338,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 todos
               </div>
@@ -3379,7 +3379,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 in_flight
               </div>
@@ -3414,7 +3414,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
                 Nothing provides this card type any more. Remove it in Customize.
               </div>
               <div
-                style="font-size: 10px; color: rgb(101, 111, 127); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
+                style="font-size: 10px; color: rgb(75, 85, 99); font-family: ui-monospace, "SF Mono", Menlo, monospace;"
               >
                 recent
               </div>

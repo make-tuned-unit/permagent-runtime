@@ -183,7 +183,7 @@ export function NotesPanel({ project }: { project: Project }) {
   return (
     <Panel
       title="Notes"
-      action={<span style={{ fontSize: textSize.caption1, color: colors.textDim }}>{notes.length} note{notes.length !== 1 ? 's' : ''}</span>}
+      action={<span style={{ fontSize: textSize.caption1, color: colors.textMuted }}>{notes.length} note{notes.length !== 1 ? 's' : ''}</span>}
     >
       {/* Composer */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm, marginBottom: notes.length ? 10 : 0 }}>
@@ -252,7 +252,7 @@ export function NotesPanel({ project }: { project: Project }) {
               </IconButton>
             </span>
           </Tooltip>
-          <span style={{ fontSize: textSize.caption1, color: colors.textDim }}>
+          <span style={{ fontSize: textSize.caption1, color: colors.textMuted }}>
             {dictation === 'recording' ? 'Recording — tap to stop'
               : dictation === 'transcribing' ? 'Transcribing…'
               : '⌘↵ to save'}

@@ -288,7 +288,7 @@ export function ProvidersSection() {
               )}
               {p.isDefault && (
                 <span
-                  className="flex items-center gap-1 text-pa-caption1 px-2 py-0.5 rounded"
+                  className="flex items-center gap-1 text-pa-micro px-2 py-0.5 rounded"
                   style={{ backgroundColor: colors.cyanSoft, color: colors.accentText }}
                 >
                   <FiStar size={10} /> Default

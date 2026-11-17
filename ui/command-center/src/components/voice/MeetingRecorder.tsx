@@ -792,7 +792,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
             )}
 
             <div style={{ display: 'flex', gap: space.md, justifyContent: 'flex-end', alignItems: 'center' }}>
-              <span style={{ fontSize: textSize.caption1, color: colors.textDim, marginRight: 'auto' }}>
+              <span style={{ fontSize: textSize.caption1, color: colors.textMuted, marginRight: 'auto' }}>
                 Esc to cancel · Enter to start
               </span>
               <Button
@@ -848,7 +848,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
               Recording draft recovered
             </div>
             {recoveredDrafts.length > 1 && (
-              <span style={{ fontSize: textSize.caption1, color: colors.textDim }}>
+              <span style={{ fontSize: textSize.caption1, color: colors.textMuted }}>
                 1 of {recoveredDrafts.length}
               </span>
             )}
@@ -1032,7 +1032,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
           </div>
 
           {(state === 'recording' || state === 'paused' || state === 'stop-unconfirmed' || state === 'pausing' || state === 'resuming') && (
-            <div style={{ fontSize: textSize.caption1, color: colors.textDim }}>
+            <div style={{ fontSize: textSize.caption1, color: colors.textMuted }}>
               {activeSources && captureLine(activeSources, nearChunksHeard, farChunksHeard)}
               {' · transcribed locally on this device'}
               {failedChunks > 0 && ` · ${failedChunks} segment${failedChunks > 1 ? 's' : ''} failed to transcribe`}
@@ -1044,7 +1044,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
               border: `1px solid ${colors.border}`, borderRadius: radius.md,
               padding: `${space.sm}px ${space.md}px`, maxHeight: 180, overflowY: 'auto',
             }}>
-              <div style={{ fontSize: textSize.caption1, color: colors.textDim, marginBottom: space.xs }}>
+              <div style={{ fontSize: textSize.caption1, color: colors.textMuted, marginBottom: space.xs }}>
                 Completed transcript chunks · updates in 45-second audio windows
               </div>
               {liveTranscript ? (
@@ -1057,7 +1057,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                 </div>
               )}
               {pendingTranscriptions > 0 && (
-                <div role="status" style={{ fontSize: textSize.caption1, color: colors.textDim, marginTop: space.xs }}>
+                <div role="status" style={{ fontSize: textSize.caption1, color: colors.textMuted, marginTop: space.xs }}>
                   Transcribing captured audio locally…
                 </div>
               )}

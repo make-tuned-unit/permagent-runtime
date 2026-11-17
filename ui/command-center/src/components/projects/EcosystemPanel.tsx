@@ -161,7 +161,7 @@ export function EcosystemPanel({ project }: { project: Project }) {
         <div style={{ color: colors.textDim, fontSize: textSize.micro }}>No researched intelligence yet.</div>
       )}
       {status === 'ready' && freshness && (
-        <div style={{ color: colors.textDim, fontSize: textSize.caption1 }}>Last researched {freshness}</div>
+        <div style={{ color: colors.textMuted, fontSize: textSize.caption1 }}>Last researched {freshness}</div>
       )}
       {status === 'ready' && groups.map(([label, items]) => items.length > 0 && (
         <section key={label} style={{ marginTop: space.lg }}>

@@ -444,7 +444,9 @@ export function Sidebar() {
             variant="bare"
             onClick={() => setOpen(false)}
             style={{
-              '--pa-btn-fg': colors.textDim,
+              // M4: textMuted, not textDim — the rail is translucent over the
+              // native sidebar material (semanticContrast pins it).
+              '--pa-btn-fg': colors.textMuted,
               '--pa-btn-fg-hover': colors.text,
               '--pa-btn-bg-hover': colors.surfaceHi,
               '--pa-btn-pad': '0',
@@ -467,7 +469,9 @@ export function Sidebar() {
             onClick={() => setOpen(true)}
             aria-label="Expand"
             style={{
-              '--pa-btn-fg': colors.textDim,
+              // M4: textMuted, not textDim — the rail is translucent over the
+              // native sidebar material (semanticContrast pins it).
+              '--pa-btn-fg': colors.textMuted,
               '--pa-btn-fg-hover': colors.text,
               '--pa-btn-bg-hover': colors.surfaceHi,
               '--pa-btn-pad': '0',

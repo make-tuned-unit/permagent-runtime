@@ -56,7 +56,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
     </button>
   </div>
   <div
-    style="font-size: 10px; color: rgb(140, 150, 168);"
+    style="font-size: 10px; color: rgb(176, 183, 195);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -66,7 +66,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
     style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(140, 150, 168); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(176, 183, 195); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
@@ -156,7 +156,7 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
     </span>
   </div>
   <div
-    style="font-size: 10px; color: rgb(140, 150, 168);"
+    style="font-size: 10px; color: rgb(176, 183, 195);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -166,7 +166,7 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
     style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(140, 150, 168); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(176, 183, 195); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
@@ -285,7 +285,7 @@ exports[`DOM recorder 1024x640 silver dock-closed 1`] = `
     </button>
   </div>
   <div
-    style="font-size: 10px; color: rgb(101, 111, 127);"
+    style="font-size: 10px; color: rgb(75, 85, 99);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -295,7 +295,7 @@ exports[`DOM recorder 1024x640 silver dock-closed 1`] = `
     style="border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(101, 111, 127); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(75, 85, 99); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
@@ -385,7 +385,7 @@ exports[`DOM recorder 1024x640 silver dock-open 1`] = `
     </span>
   </div>
   <div
-    style="font-size: 10px; color: rgb(101, 111, 127);"
+    style="font-size: 10px; color: rgb(75, 85, 99);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -395,7 +395,7 @@ exports[`DOM recorder 1024x640 silver dock-open 1`] = `
     style="border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(101, 111, 127); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(75, 85, 99); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
@@ -514,7 +514,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
     </button>
   </div>
   <div
-    style="font-size: 10px; color: rgb(140, 150, 168);"
+    style="font-size: 10px; color: rgb(176, 183, 195);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -524,7 +524,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
     style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(140, 150, 168); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(176, 183, 195); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
@@ -614,7 +614,7 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
     </span>
   </div>
   <div
-    style="font-size: 10px; color: rgb(140, 150, 168);"
+    style="font-size: 10px; color: rgb(176, 183, 195);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -624,7 +624,7 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
     style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(140, 150, 168); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(176, 183, 195); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
@@ -743,7 +743,7 @@ exports[`DOM recorder 1280x800 silver dock-closed 1`] = `
     </button>
   </div>
   <div
-    style="font-size: 10px; color: rgb(101, 111, 127);"
+    style="font-size: 10px; color: rgb(75, 85, 99);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -753,7 +753,7 @@ exports[`DOM recorder 1280x800 silver dock-closed 1`] = `
     style="border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(101, 111, 127); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(75, 85, 99); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
@@ -843,7 +843,7 @@ exports[`DOM recorder 1280x800 silver dock-open 1`] = `
     </span>
   </div>
   <div
-    style="font-size: 10px; color: rgb(101, 111, 127);"
+    style="font-size: 10px; color: rgb(75, 85, 99);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -853,7 +853,7 @@ exports[`DOM recorder 1280x800 silver dock-open 1`] = `
     style="border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(101, 111, 127); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(75, 85, 99); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>

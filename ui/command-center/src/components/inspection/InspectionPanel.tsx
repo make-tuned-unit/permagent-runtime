@@ -242,7 +242,7 @@ export function InspectionPanel({ onClose }: Props) {
             <span style={{ color: colors.textMuted }}>Project:</span>
             <span style={{ color: colors.text, fontWeight: 500 }}>{status.active_project.project_name}</span>
             <span style={{
-              padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.xs, fontSize: textSize.caption1, fontWeight: 600,
+              padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.xs, fontSize: textSize.micro, fontWeight: 600,
               background: colors.cyanSoft, color: colors.accentText,
             }}>
               {status.active_project.wing}
@@ -274,7 +274,7 @@ export function InspectionPanel({ onClose }: Props) {
             {key}
           </Button>
         ))}
-        <span style={{ marginLeft: 'auto', color: colors.textDim, fontSize: textSize.caption1 }}>
+        <span style={{ marginLeft: 'auto', color: colors.textMuted, fontSize: textSize.caption1 }}>
           {filteredEvents.length} events
         </span>
       </div>
@@ -299,7 +299,7 @@ export function InspectionPanel({ onClose }: Props) {
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
-                <span style={{ color: colors.textDim, fontFamily: font.mono, fontSize: textSize.caption1, width: 56, flexShrink: 0 }}>{ts}</span>
+                <span style={{ color: colors.textMuted, fontFamily: font.mono, fontSize: textSize.caption1, width: 56, flexShrink: 0 }}>{ts}</span>
                 <span style={{
                   padding: '0 4px', borderRadius: shape.mark, fontSize: textSize.micro, fontWeight: 600,
                   background: surfaceColor(surface, colors), color: colors.textOnAccent,
@@ -367,7 +367,7 @@ export function InspectionPanel({ onClose }: Props) {
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
                   {m.wing && (
-                    <span style={{ padding: '0 4px', borderRadius: shape.mark, fontSize: textSize.caption1, background: colors.cyanSoft, color: colors.accentText }}>
+                    <span style={{ padding: '0 4px', borderRadius: shape.mark, fontSize: textSize.micro, background: colors.cyanSoft, color: colors.accentText }}>
                       {m.wing}
                     </span>
                   )}
@@ -430,7 +430,7 @@ export function InspectionPanel({ onClose }: Props) {
                 <strong style={{ color: colors.textMuted }}>Probed Memories ({digest.probed_memories.length}):</strong>
                 {digest.probed_memories.map((m, i) => (
                   <div key={i} style={{ padding: '2px 0', borderBottom: `1px solid ${colors.border}` }}>
-                    <span style={{ color: colors.accentText, fontSize: textSize.caption1 }}>relevance: {m.relevance?.toFixed(2)}</span>{' '}
+                    <span style={{ color: colors.accentText, fontSize: textSize.micro }}>relevance: {m.relevance?.toFixed(2)}</span>{' '}
                     {m.content?.slice(0, 120)}
                   </div>
                 ))}

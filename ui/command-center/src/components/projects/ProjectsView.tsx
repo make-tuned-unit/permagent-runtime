@@ -531,7 +531,7 @@ function ProjectCard({
           )}
           {signal!.lastActivityAt && (
             <Tooltip content={new Date(signal!.lastActivityAt).toLocaleString()}>
-              <span style={{ fontSize: textSize.caption1, color: colors.textDim }}>
+              <span style={{ fontSize: textSize.caption1, color: colors.textMuted }}>
                 {relativeTimeAgo(signal!.lastActivityAt) || 'just now'}
               </span>
             </Tooltip>

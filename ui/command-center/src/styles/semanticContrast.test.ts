@@ -3,7 +3,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { CAPTION_INKS, type as typeRamp, getThemedColors, getThemePref, setNativeIncreaseContrast, setTheme, THEME_GLASS, THEME_GLASS_IC, type ThemeId } from './tokens';
+import { CAPTION_INKS, RAIL_FILL_OVER_VIBRANCY, type as typeRamp, getThemedColors, getThemePref, setNativeIncreaseContrast, setTheme, THEME_GLASS, THEME_GLASS_IC, type ThemeId } from './tokens';
 
 const THEMES: ThemeId[] = ['dark', 'aurora', 'silver'];
 const READABLE_SURFACES = ['bg', 'surface'] as const;
@@ -545,6 +545,22 @@ describe('10px metadata text (C2.2)', () => {
       }
       setNativeIncreaseContrast(false);
     });
+    // M4 (review): and on every text-bearing glass tier over pure black and
+    // pure white content — a 10px caption can sit on a popover or a HUD.
+    it.each(THEMES)(`keeps every caption ink at 4.5:1 on every text glass tier over black and white in %s${ic ? ' (Increase Contrast)' : ''}`, theme => {
+      setNativeIncreaseContrast(ic);
+      setTheme(theme);
+      const c = getThemedColors() as unknown as Record<string, string>;
+      const glass = ic ? THEME_GLASS_IC[theme] : THEME_GLASS[theme];
+      for (const ink of CAPTION_INKS) {
+        for (const tier of ['bar', 'panel', 'glass', 'glassHi'] as const) {
+          for (const backdrop of ['#000000', '#FFFFFF']) {
+            expect(contrastRatio(c[ink], over(glass[tier].background, backdrop)), `${theme}${ic ? ' IC' : ''}: ${ink} on ${tier} over ${backdrop}`).toBeGreaterThanOrEqual(4.5);
+          }
+        }
+      }
+      setNativeIncreaseContrast(false);
+    });
   }
 
   const SRC = fileURLToPath(new URL('..', import.meta.url));
@@ -661,16 +677,40 @@ describe('10px metadata text (C2.2)', () => {
   });
 
   it('finds the 10px sites (the scan is not silently empty)', () => {
-    expect(scan().sites).toBeGreaterThanOrEqual(60);
+    expect(scan().sites).toBeGreaterThanOrEqual(50);
   });
 
   it('rejects what it should', () => {
-    expect(problems('{ fontSize: textSize.caption1, color: colors.textDim }', 'span', null)).toEqual([]);
+    expect(problems('{ fontSize: textSize.caption1, color: colors.textMuted }', 'span', null)).toEqual([]);
+    expect(problems('{ fontSize: textSize.caption1, color: colors.textDim }', 'span', null)).toEqual(['ink textDim is not a CAPTION_INKS colour']);
     expect(problems('{ fontSize: textSize.caption1 }', 'span', null)).toEqual(['no colour of its own (an inherited colour cannot be checked)']);
     expect(problems('{ fontSize: textSize.caption1, color: colors.danger }', 'span', null)).toEqual(['ink danger is not a CAPTION_INKS colour']);
-    expect(problems('{ fontSize: textSize.caption1, color: colors.textDim, opacity: 0.7 }', 'span', null)).toEqual(['dimmed with opacity']);
+    expect(problems('{ fontSize: textSize.caption1, color: colors.textMuted, opacity: 0.7 }', 'span', null)).toEqual(['dimmed with opacity']);
     expect(problems('{ fontSize: textSize.caption1, color: colors.text }', 'Button', null)).toEqual(['on a <Button>']);
     expect(problems('{ fontSize: textSize.caption1, color: colors.text }', 'span', 'button')).toEqual(['inside a <button>']);
     expect(problems('{ fontSize: textSize.caption1, color: ok ? colors.text : colors.danger }', 'span', null)).toContain('a conditional colour');
+  });
+});
+
+/**
+ * M4 (review): the sidebar rail's own labels (Collapse / Expand) sit on the
+ * rail's translucent tint over macOS's `sidebar` material, which itself lets
+ * the wallpaper through dimmed. The material's colour cannot be read from
+ * the web view, so the check composites the rail fill over a deliberately
+ * unfavourable material (D): a light-ish #3C3C3C under the dark themes, a
+ * darkish #CFCFCF under silver. The rail's secondary ink must hold 4.5:1 on
+ * both (it is textMuted; textDim did not have the margin).
+ */
+describe('the sidebar rail labels on their real surface (M4)', () => {
+  const MATERIAL: Record<ThemeId, string> = { dark: '#3C3C3C', aurora: '#3C3C3C', silver: '#CFCFCF' };
+  it.each(THEMES)('keeps textMuted at AA on the rail fill over the sidebar material in %s', theme => {
+    setTheme(theme);
+    const c = getThemedColors();
+    const surface = over(RAIL_FILL_OVER_VIBRANCY[theme], MATERIAL[theme]);
+    expect(contrastRatio(c.textMuted, surface), `${theme}: textMuted on the rail`).toBeGreaterThanOrEqual(4.5);
+  });
+  it('labels the rail controls in textMuted, not textDim', () => {
+    const src = readFileSync(join(fileURLToPath(new URL('..', import.meta.url)), 'components/sidebar/Sidebar.tsx'), 'utf8');
+    expect(src).not.toMatch(/'--pa-btn-fg': colors\.textDim/);
   });
 });

@@ -273,7 +273,7 @@ export function BrainList({
       {/* Stats bar — pinned above the scrolling rows; see `listScrolled`. */}
       <div style={{
         padding: `${space.md}px ${space.xxl}px`, display: 'flex', justifyContent: 'space-between',
-        fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textDim,
+        fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMuted,
         borderBottom: `1px solid ${listScrolled ? colors.borderHi : 'transparent'}`,
         transition: reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.out}`,
       }}>
@@ -433,7 +433,7 @@ export function BrainList({
         )}
 
         {showMemories && !isSearch && state.hasMore && !state.loading && (
-          <div style={{ padding: space.xl, textAlign: 'center', fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textDim }}>
+          <div style={{ padding: space.xl, textAlign: 'center', fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMuted }}>
             Scroll for more...
           </div>
         )}

@@ -1358,7 +1358,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
       {approvalPending && <div data-testid="automation-approval-note" style={{ fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5, marginBottom: space.md }}>
         Paused for your review. It will follow its schedule only after you enable it.
       </div>}
-      <div style={{ fontSize: textSize.caption1, color: colors.textDim, fontFamily: font.mono, marginBottom: failure.kind === 'historical' ? space.xs : space.lg }}>
+      <div style={{ fontSize: textSize.caption1, color: colors.textMuted, fontFamily: font.mono, marginBottom: failure.kind === 'historical' ? space.xs : space.lg }}>
         {cronHint ? (
           <Tooltip content={cronHint}><span tabIndex={0}>{schedule}</span></Tooltip>
         ) : schedule}

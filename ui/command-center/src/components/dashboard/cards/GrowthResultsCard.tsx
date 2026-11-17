@@ -155,7 +155,7 @@ export const GrowthResultsCard = memo(function GrowthResultsCard() {
                         minWidth: 0, flex: 1,
                       }}>{row.projectName}</span>
                       <span style={{
-                        fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textDim, flexShrink: 0,
+                        fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMuted, flexShrink: 0,
                       }}>
                         {decisive ? (
                           <>

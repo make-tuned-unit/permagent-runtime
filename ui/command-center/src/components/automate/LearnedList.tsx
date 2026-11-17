@@ -59,7 +59,7 @@ export function LearnedList({ skills, proposals, onOpenSkill, onSaveProposal, on
     if (next.has(key)) next.delete(key); else next.add(key);
     return next;
   });
-  const count: CSSProperties = { fontSize: textSize.caption1, color: colors.textDim, fontFamily: font.mono, flexShrink: 0, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' };
+  const count: CSSProperties = { fontSize: textSize.caption1, color: colors.textMuted, fontFamily: font.mono, flexShrink: 0, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.xl }}>
