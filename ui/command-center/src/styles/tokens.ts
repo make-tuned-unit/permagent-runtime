@@ -1073,16 +1073,16 @@ export type GlassSeam = 'right' | 'bottom';
  * stays only when the bottom IS the seam. Same colours as `THEME_GLASS`, so it
  * is still the same material, just cut to fit where it is mounted.
  */
-export function glassSeamShadow(theme: ThemeId, _variant: 'glass' | 'glassHi', seam: GlassSeam): string {
+export function glassSeamShadow(theme: ThemeId, variant: 'glass' | 'glassHi' | 'bar', seam: GlassSeam): string {
   const { border } = THEME_COLORS[theme];
   const light = theme === 'silver';
   const [specular, shaded] = _rim(light);
   const hairline = seam === 'right' ? `inset -1px 0 0 0 ${border}` : `inset 0 -1px 0 0 ${border}`;
   const parts = seam === 'bottom' ? [specular, shaded, hairline] : [specular, hairline];
-  // Both variants are panel-depth since A5 (the parameter stays so callers
-  // keep saying which material they mean); a docked bar keeps its ambient so
-  // the rail and header still lift off the content column as they did.
-  return [...parts, ..._ambient(light, 'panel')].join(', ');
+  // `bar` (C1, the view header) is docked and casts nothing — the spec's
+  // toolbar band is a hairline, not a lift (§2.4, §6.4). glass/glassHi keep
+  // the panel ambient (the rail).
+  return [...parts, ..._ambient(light, variant === 'bar' ? 'bar' : 'panel')].join(', ');
 }
 
 /**

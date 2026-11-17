@@ -11,7 +11,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
   >
     <div
       data-testid="view-header"
-      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); min-height: 64px; box-sizing: border-box; background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 -1px 0 0 rgba(255,255,255,0.07), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); position: relative; z-index: 1;"
+      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); min-height: 64px; box-sizing: border-box; background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 -1px 0 0 rgba(255,255,255,0.07); position: relative; z-index: 1;"
     >
       <div
         data-testid="view-title-block"
@@ -443,7 +443,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
   >
     <div
       data-testid="view-header"
-      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); min-height: 64px; box-sizing: border-box; background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 -1px 0 0 rgba(255,255,255,0.07), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); position: relative; z-index: 1;"
+      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); min-height: 64px; box-sizing: border-box; background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 -1px 0 0 rgba(255,255,255,0.07); position: relative; z-index: 1;"
     >
       <div
         data-testid="view-title-block"
@@ -875,7 +875,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
   >
     <div
       data-testid="view-header"
-      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); min-height: 64px; box-sizing: border-box; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 -1px 0 0 rgba(167,176,190,0.35), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); position: relative; z-index: 1;"
+      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); min-height: 64px; box-sizing: border-box; background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 -1px 0 0 rgba(167,176,190,0.35); position: relative; z-index: 1;"
     >
       <div
         data-testid="view-title-block"
@@ -1307,7 +1307,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
   >
     <div
       data-testid="view-header"
-      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); min-height: 64px; box-sizing: border-box; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 -1px 0 0 rgba(167,176,190,0.35), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); position: relative; z-index: 1;"
+      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); min-height: 64px; box-sizing: border-box; background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 -1px 0 0 rgba(167,176,190,0.35); position: relative; z-index: 1;"
     >
       <div
         data-testid="view-title-block"
@@ -1739,7 +1739,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
   >
     <div
       data-testid="view-header"
-      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); min-height: 64px; box-sizing: border-box; background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 -1px 0 0 rgba(255,255,255,0.07), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); position: relative; z-index: 1;"
+      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); min-height: 64px; box-sizing: border-box; background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 -1px 0 0 rgba(255,255,255,0.07); position: relative; z-index: 1;"
     >
       <div
         data-testid="view-title-block"
@@ -2171,7 +2171,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
   >
     <div
       data-testid="view-header"
-      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); min-height: 64px; box-sizing: border-box; background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 -1px 0 0 rgba(255,255,255,0.07), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); position: relative; z-index: 1;"
+      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); min-height: 64px; box-sizing: border-box; background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 -1px 0 0 rgba(255,255,255,0.07); position: relative; z-index: 1;"
     >
       <div
         data-testid="view-title-block"
@@ -2603,7 +2603,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
   >
     <div
       data-testid="view-header"
-      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); min-height: 64px; box-sizing: border-box; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 -1px 0 0 rgba(167,176,190,0.35), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); position: relative; z-index: 1;"
+      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); min-height: 64px; box-sizing: border-box; background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 -1px 0 0 rgba(167,176,190,0.35); position: relative; z-index: 1;"
     >
       <div
         data-testid="view-title-block"
@@ -3035,7 +3035,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
   >
     <div
       data-testid="view-header"
-      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); min-height: 64px; box-sizing: border-box; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 -1px 0 0 rgba(167,176,190,0.35), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); position: relative; z-index: 1;"
+      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); min-height: 64px; box-sizing: border-box; background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 -1px 0 0 rgba(167,176,190,0.35); position: relative; z-index: 1;"
     >
       <div
         data-testid="view-title-block"
@@ -3467,7 +3467,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
   >
     <div
       data-testid="view-header"
-      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); min-height: 64px; box-sizing: border-box; background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 -1px 0 0 rgba(255,255,255,0.07), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); position: relative; z-index: 1;"
+      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); min-height: 64px; box-sizing: border-box; background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 -1px 0 0 rgba(255,255,255,0.07); position: relative; z-index: 1;"
     >
       <div
         data-testid="view-title-block"
@@ -3725,7 +3725,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
   >
     <div
       data-testid="view-header"
-      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); min-height: 64px; box-sizing: border-box; background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 -1px 0 0 rgba(255,255,255,0.07), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); position: relative; z-index: 1;"
+      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); min-height: 64px; box-sizing: border-box; background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 -1px 0 0 rgba(255,255,255,0.07); position: relative; z-index: 1;"
     >
       <div
         data-testid="view-title-block"
@@ -3983,7 +3983,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-closed 1`] 
   >
     <div
       data-testid="view-header"
-      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); min-height: 64px; box-sizing: border-box; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 -1px 0 0 rgba(167,176,190,0.35), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); position: relative; z-index: 1;"
+      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); min-height: 64px; box-sizing: border-box; background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 -1px 0 0 rgba(167,176,190,0.35); position: relative; z-index: 1;"
     >
       <div
         data-testid="view-title-block"
@@ -4241,7 +4241,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-open 1`] = 
   >
     <div
       data-testid="view-header"
-      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); min-height: 64px; box-sizing: border-box; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 -1px 0 0 rgba(167,176,190,0.35), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); position: relative; z-index: 1;"
+      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); min-height: 64px; box-sizing: border-box; background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 -1px 0 0 rgba(167,176,190,0.35); position: relative; z-index: 1;"
     >
       <div
         data-testid="view-title-block"
@@ -4499,7 +4499,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
   >
     <div
       data-testid="view-header"
-      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); min-height: 64px; box-sizing: border-box; background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 -1px 0 0 rgba(255,255,255,0.07), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); position: relative; z-index: 1;"
+      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); min-height: 64px; box-sizing: border-box; background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 -1px 0 0 rgba(255,255,255,0.07); position: relative; z-index: 1;"
     >
       <div
         data-testid="view-title-block"
@@ -4757,7 +4757,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
   >
     <div
       data-testid="view-header"
-      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); min-height: 64px; box-sizing: border-box; background: rgba(30, 36, 51, 0.86); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 -1px 0 0 rgba(255,255,255,0.07), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); position: relative; z-index: 1;"
+      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(255, 255, 255); min-height: 64px; box-sizing: border-box; background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 -1px 0 0 rgba(255,255,255,0.07); position: relative; z-index: 1;"
     >
       <div
         data-testid="view-title-block"
@@ -5015,7 +5015,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-closed 1`] 
   >
     <div
       data-testid="view-header"
-      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); min-height: 64px; box-sizing: border-box; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 -1px 0 0 rgba(167,176,190,0.35), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); position: relative; z-index: 1;"
+      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); min-height: 64px; box-sizing: border-box; background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 -1px 0 0 rgba(167,176,190,0.35); position: relative; z-index: 1;"
     >
       <div
         data-testid="view-title-block"
@@ -5273,7 +5273,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-open 1`] = 
   >
     <div
       data-testid="view-header"
-      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); min-height: 64px; box-sizing: border-box; background: rgba(255, 255, 255, 0.82); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 -1px 0 0 rgba(167,176,190,0.35), 0 0 0 0.5px rgba(30,37,48,0.12), 0 10px 30px rgba(30,37,48,0.18); position: relative; z-index: 1;"
+      style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 24px; flex-shrink: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(30, 37, 48); min-height: 64px; box-sizing: border-box; background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 -1px 0 0 rgba(167,176,190,0.35); position: relative; z-index: 1;"
     >
       <div
         data-testid="view-title-block"

@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, type CSSProperties } from 'react';
 import { useCommandCenter } from '../../lib/store';
 import type { LayoutNode } from '../../lib/store';
-import { RAIL_FILL_OVER_VIBRANCY, ease, font, glassSeamShadow, radius, space, shell, textSize, shape, z } from '../../styles/tokens';
+import { RAIL_FILL_OVER_VIBRANCY, font, glassSeamShadow, radius, space, shell, textSize, shape, z, metrics, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { FiBell, FiChevronLeft, FiChevronRight, FiClock, FiSettings } from 'react-icons/fi';
 import type { IconType } from 'react-icons';
@@ -154,12 +154,10 @@ function SidebarRow({
   // to `--pa-btn-bg-hover` / `--pa-btn-fg-hover`, where a stylesheet can
   // express them. The tooltip anchors on the event's own element, which is
   // the same node the ref used to hold.
-  const [hovered, setHovered] = useState(false);
-  const iconStyle: CSSProperties = {
-    flexShrink: 0,
-    transform: hovered && !reduceMotion ? 'scale(1.09)' : 'scale(1)',
-    transition: reduceMotion ? 'none' : `transform 160ms ${ease.out}`,
-  };
+  // C1: the icon's hover nudge is CSS now (.pa-rail-row / .pa-rail-glyph in
+  // index.css), so it also answers keyboard focus and Reduce Motion; the
+  // handlers below only drive the portalled tooltip.
+  const iconStyle: CSSProperties = { flexShrink: 0 };
 
   return (
     <Button
@@ -168,11 +166,12 @@ function SidebarRow({
       // Activating the row closes its tooltip. Focus survives the click
       // (keyboard, VoiceOver, a synthetic press), and a focus-opened tooltip
       // otherwise stayed on screen over the view it had just switched to.
-      onClick={() => { setHovered(false); onLeave?.(); onClick(); }}
-      onMouseEnter={e => { setHovered(true); onHover?.(e.currentTarget, label, shortcut); }}
-      onMouseLeave={() => { setHovered(false); onLeave?.(); }}
-      onFocus={e => { setHovered(true); onHover?.(e.currentTarget, label, shortcut); }}
-      onBlur={() => { setHovered(false); onLeave?.(); }}
+      className="pa-rail-row"
+      onClick={() => { onLeave?.(); onClick(); }}
+      onMouseEnter={e => { onHover?.(e.currentTarget, label, shortcut); }}
+      onMouseLeave={() => { onLeave?.(); }}
+      onFocus={e => { onHover?.(e.currentTarget, label, shortcut); }}
+      onBlur={() => { onLeave?.(); }}
       // The accessible name must survive the collapsed rail, where the text
       // label is not rendered at all. The visual tooltip is decoration; this
       // is what a screen reader announces.
@@ -185,16 +184,17 @@ function SidebarRow({
         '--pa-btn-bg': active ? colors.cyanSoft : 'transparent',
         '--pa-btn-fg': active ? colors.accentText : colors.textMuted,
         '--pa-btn-border': active ? colors.borderHi : 'transparent',
-        '--pa-btn-bg-hover': active ? colors.cyanSoft : colors.borderHi,
+        // C1: the neutral fill ladder, not a border token used as a fill.
+        '--pa-btn-bg-hover': active ? colors.cyanSoft : colors.fillHover,
         '--pa-btn-fg-hover': colors.accentText,
         '--pa-btn-border-hover': active ? colors.borderHi : 'transparent',
-        '--pa-btn-bg-active': active ? colors.cyanSoft : colors.borderHi,
+        '--pa-btn-bg-active': active ? colors.cyanSoft : colors.fillActive,
         '--pa-btn-pad': open ? '0 12px' : '0',
         '--pa-btn-radius': `${shape.selection}px`,
         '--pa-btn-weight': active ? 600 : 500,
         position: 'relative',
         width: open ? 'calc(100% - 16px)' : 40,
-        height: 40,
+        height: metrics.row.sidebarLarge,
         display: 'flex', gap: space.xl,
         justifyContent: open ? 'flex-start' : 'center',
         margin: open ? '0 8px' : '0 auto',
@@ -207,18 +207,20 @@ function SidebarRow({
       <span
         aria-hidden
         style={{
+          // C1: a fixed 18px bar that grows from its centre with scaleY —
+          // was height + margin-top animated (layout, every frame).
           position: 'absolute', left: -8, top: '50%',
-          width: 3, height: active ? 18 : 0,
-          marginTop: active ? -9 : 0,
+          width: 3, height: 18, marginTop: -9,
           borderRadius: shape.mark, background: colors.cyan,
           opacity: active ? 1 : 0,
-          transition: reduceMotion ? 'none' : `height 180ms ${ease.out}, opacity 180ms ${ease.out}, margin-top 180ms ${ease.out}`,
+          transform: active ? 'scaleY(1)' : 'scaleY(0)',
+          transition: reduceMotion ? 'none' : `${transition('selection', 'transform')}, ${transition('hover', 'opacity')}`,
         }}
       />
-      <RowGlyph icon={icon} style={iconStyle} />
-      {open && <span style={{
-        opacity: 1, transition: 'opacity 160ms', whiteSpace: 'nowrap',
-      }}>{label}</span>}
+      <span className="pa-rail-glyph" style={{ display: 'inline-flex', flexShrink: 0 }}>
+        <RowGlyph icon={icon} style={iconStyle} />
+      </span>
+      {open && <span className="pa-fade-in" style={{ whiteSpace: 'nowrap' }}>{label}</span>}
     </Button>
   );
 }
@@ -313,7 +315,9 @@ export function Sidebar() {
       position: 'relative', zIndex: z.rail,
       display: 'flex', flexDirection: 'column',
       padding: '0 0 14px', gap: space.xs,
-      transition: `width 220ms ${ease.out}`,
+      // C1: the rail's width SNAPS between open and collapsed — animating
+      // `width` relaid out the whole content column on every frame. The
+      // labels fade in instead (opacity, .pa-fade-in).
       overflow: 'hidden',
     }}>
       {/* The titlebar band, which belongs to the rail. The window runs

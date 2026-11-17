@@ -608,6 +608,22 @@ a[href]:active,
 }
 :root[data-reduce-motion='true'] .pa-toggle:active:not(:disabled) .pa-toggle__knob { scale: none; }
 
+/* ── Sidebar rail rows (C1) ────────────────────────────────────────────────
+   The icon's hover nudge, moved out of a JS hover flag so keyboard focus gets
+   it too. Transform only, on the hover timing; Reduce Motion: none. */
+.pa-rail-glyph { transition: transform var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)); }
+.pa-rail-row:hover .pa-rail-glyph,
+.pa-rail-row:focus-visible .pa-rail-glyph { transform: scale(1.09); }
+@media (prefers-reduced-motion: reduce) {
+  .pa-rail-row:hover .pa-rail-glyph,
+  .pa-rail-row:focus-visible .pa-rail-glyph { transform: none; }
+}
+:root[data-reduce-motion='true'] .pa-rail-row:hover .pa-rail-glyph,
+:root[data-reduce-motion='true'] .pa-rail-row:focus-visible .pa-rail-glyph { transform: none; }
+/* A label that appears with its container (the rail opening): opacity only. */
+@keyframes pa-fade-in { from { opacity: 0; } to { opacity: 1; } }
+.pa-fade-in { animation: pa-fade-in var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both; }
+
 /* ── Enter/exit (R8) ───────────────────────────────────────────────────────
    `.pa-enter` — fade + small rise for anything that just appeared: a card on
    first paint, a list row, a chat message. `--pa-enter-delay` staggers a list
