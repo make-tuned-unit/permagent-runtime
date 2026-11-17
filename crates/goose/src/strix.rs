@@ -231,7 +231,7 @@ fn any_case(literal: &str) -> String {
 /// excluded whole rather than just `.docker/config.json`, because a pattern
 /// with a `/` in it is matched differently by the two rsync implementations.
 /// `.permagent` is the app's own default state root. See also
-/// [`SECRET_ROOT_DIRS`].
+/// [`SECRET_DIRS`].
 ///
 /// Lost coverage, deliberately and with no opt-in: the Guard can no longer
 /// report a live secret sitting in any of these files (an `.env`, a key, a
@@ -318,18 +318,26 @@ pub const SECRET_NAMES: &[SecretName] = &[
     SecretName::Suffix(".sqlite"),
     SecretName::Suffix(".sqlite3"),
     SecretName::Suffix(".db"),
-    SecretName::Suffix("_history"),
+    SecretName::Exact(".bash_history"),
+    SecretName::Exact(".zsh_history"),
+    SecretName::Exact(".python_history"),
+    SecretName::Exact(".psql_history"),
+    SecretName::Exact(".mysql_history"),
+    SecretName::Exact(".node_repl_history"),
+    SecretName::Exact(".sqlite_history"),
     // The app's own state root.
     SecretName::Exact(".permagent"),
 ];
 
-/// Directories excluded only directly under the scanned root, ignoring case.
-/// A top-level `secrets/` is where projects keep secret material (Kubernetes,
-/// Docker, CI); a nested one such as `src/secrets/` is usually code about
-/// secrets and is scanned. Emitted as `/<name>/`: a leading `/` anchors to
-/// the transfer root and a trailing `/` matches only a directory, in GNU rsync
-/// and in macOS's openrsync alike (`man openrsync`, PATTERNS AND RULES).
-pub const SECRET_ROOT_DIRS: &[&str] = &["secrets"];
+/// Directory names excluded at ANY depth, ignoring case: `deploy/secrets/`,
+/// `k8s/secrets/` and `config/secrets/` hold plainly named secret files. Files
+/// of that name (`secrets.py`, `src/secrets.rs`) are still scanned, but a
+/// source DIRECTORY named `secrets` (`src/secrets/mod.rs`) is excluded too —
+/// accepted, since nothing tells the two kinds of directory apart. Emitted as
+/// `<name>/` with no leading `/`: GNU rsync and macOS's openrsync both match a
+/// pattern with only a trailing `/` against the basename at every depth, and
+/// only against directories (`man openrsync`, PATTERNS AND RULES).
+pub const SECRET_DIRS: &[&str] = &["secrets"];
 
 /// Directory names that only ever hold credentials. A scan target with one of
 /// them anywhere in its path is refused outright.
@@ -357,9 +365,9 @@ fn eq_any(name: &str, set: &[&str]) -> bool {
     set.iter().any(|s| name.eq_ignore_ascii_case(s))
 }
 
-/// Whether a directory directly under the scanned root is excluded.
-fn is_secret_root_dir(name: &str) -> bool {
-    eq_any(name, SECRET_ROOT_DIRS)
+/// Whether a directory of this name is excluded, at any depth.
+fn is_secret_dir(name: &str) -> bool {
+    eq_any(name, SECRET_DIRS)
 }
 
 fn canonical_or_raw(path: &Path) -> PathBuf {
@@ -460,9 +468,9 @@ pub fn rsync_filter_args(target: &Path, state_root: &Path) -> Vec<String> {
         .map(|rule| format!("--exclude={}", rule.rsync_pattern()))
         .collect();
     args.extend(
-        SECRET_ROOT_DIRS
+        SECRET_DIRS
             .iter()
-            .map(|dir| format!("--exclude=/{}/", any_case(dir))),
+            .map(|dir| format!("--exclude={}/", any_case(dir))),
     );
     if let Some(anchored) = state_root_exclude(&target, &state_root) {
         args.push(format!("--exclude={anchored}"));
@@ -523,7 +531,7 @@ pub fn classify_scanner_failure(status: std::process::ExitStatus, detail: &str) 
 /// Any regular file under `root` that rsync would copy. Empty after excludes
 /// means Strix will crash with empty model input — refuse before spawning it.
 pub fn has_scannable_files(root: &Path) -> bool {
-    fn walk(dir: &Path, top: bool) -> bool {
+    fn walk(dir: &Path) -> bool {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return false;
         };
@@ -535,10 +543,10 @@ pub fn has_scannable_files(root: &Path) -> bool {
             }
             let path = entry.path();
             if path.is_dir() {
-                if top && is_secret_root_dir(&name) {
+                if is_secret_dir(&name) {
                     continue;
                 }
-                if walk(&path, false) {
+                if walk(&path) {
                     return true;
                 }
             } else if path.is_file() {
@@ -547,7 +555,7 @@ pub fn has_scannable_files(root: &Path) -> bool {
         }
         false
     }
-    walk(root, true)
+    walk(root)
 }
 
 /// Self-knowledge descriptor. Rendered into `<permagent_self>` only while the
@@ -840,6 +848,8 @@ mod tests {
             "app.sqlite3",
             "data.db",
             ".zsh_history",
+            ".bash_history",
+            ".node_repl_history",
             ".permagent",
         ] {
             assert!(is_secret_name(name), "{name} must be secret-bearing");
@@ -858,6 +868,7 @@ mod tests {
             "keys.rs",
             "database.rs",
             "history.rs",
+            "command_history",
             "docker-compose.yml",
             "Dockerfile",
             "README.md",
@@ -914,13 +925,19 @@ mod tests {
         std::fs::write(other.join("prod.tfstate.backup"), "x").unwrap();
         std::fs::create_dir_all(tmp.path().join("Secrets")).unwrap();
         std::fs::write(tmp.path().join("Secrets").join("db.yaml"), "x").unwrap();
+        // A nested `secrets/` directory goes too, whatever it holds.
+        let k8s = tmp.path().join("deploy").join("k8s").join("SECRETS");
+        std::fs::create_dir_all(&k8s).unwrap();
+        std::fs::write(k8s.join("db-password.yaml"), "x").unwrap();
+        std::fs::create_dir_all(deep.join("secrets")).unwrap();
+        std::fs::write(deep.join("secrets").join("mod.rs"), "pub fn f() {}").unwrap();
         assert!(
             !has_scannable_files(tmp.path()),
             "secret-only trees must not count as scannable"
         );
-        // Code about secrets is scanned: a nested `secrets/` module counts.
-        std::fs::create_dir_all(deep.join("secrets")).unwrap();
-        std::fs::write(deep.join("secrets").join("mod.rs"), "pub fn f() {}").unwrap();
+        // A FILE named for secrets is code and is scanned.
+        std::fs::create_dir_all(deep.join("src")).unwrap();
+        std::fs::write(deep.join("src").join("secrets.rs"), "pub fn f() {}").unwrap();
         assert!(has_scannable_files(tmp.path()));
     }
 
@@ -935,7 +952,7 @@ mod tests {
         let args = rsync_filter_args(&target, &elsewhere);
         assert_eq!(
             args.len(),
-            SECRET_NAMES.len() + SECRET_ROOT_DIRS.len() + SCAN_EXCLUDES.len()
+            SECRET_NAMES.len() + SECRET_DIRS.len() + SCAN_EXCLUDES.len()
         );
         for (arg, rule) in args.iter().zip(SECRET_NAMES) {
             assert_eq!(arg, &format!("--exclude={}", rule.rsync_pattern()));
@@ -951,7 +968,7 @@ mod tests {
             "--exclude=.[sS][sS][hH]",
             "--exclude=*.[tT][fF][sS][tT][aA][tT][eE]*",
             "--exclude=.[pP][eE][rR][mM][aA][gG][eE][nN][tT]",
-            "--exclude=/[sS][eE][cC][rR][eE][tT][sS]/",
+            "--exclude=[sS][eE][cC][rR][eE][tT][sS]/",
             "--exclude=.git",
             "--exclude=.hg",
         ] {

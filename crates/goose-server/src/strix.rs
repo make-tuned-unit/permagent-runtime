@@ -2311,6 +2311,14 @@ impl StagedCopy {
     /// excludes as the push to a scanner host. No rsync, or a failed copy,
     /// means no scan: never a fallback to the raw tree.
     async fn create(target: &std::path::Path) -> Result<Self, String> {
+        let root = stage_root();
+        if stage_inside(target, &root) {
+            return Err(format!(
+                "refused: project {} contains the scan staging directory {}",
+                target.display(),
+                root.display()
+            ));
+        }
         let staged = StagedCopy {
             dir: stage_dir(target),
         };
@@ -2354,21 +2362,57 @@ impl Drop for StagedCopy {
     }
 }
 
-/// Where local scans stage their filtered copies: `<state root>/strix-stage`.
-/// Under the state directory rather than `$TMPDIR` because Colima, the Docker
-/// VM on the owner's machines, mounts only `$HOME`, and the scanner's sandbox
-/// bind-mounts its `--target`. The state root is excluded from every copy
-/// (by name and by an anchored rule), so a project that contains it never
-/// copies a staging dir into itself. The target-refusal check runs on the
-/// ORIGINAL project path in `scan_project`, before staging; the staging dir
-/// itself, being inside the state root, would be refused.
+/// Where local scans stage their filtered copies:
+/// `<user cache dir>/Permagent/strix-stage` (`~/Library/Caches/…` on macOS).
+/// Under `$HOME` because Colima, the Docker VM on the owner's machines, mounts
+/// only `$HOME` and the scanner's sandbox bind-mounts its `--target`; and not
+/// beside the daemon's secrets in the state directory. Test binaries stage
+/// under their own temp state root instead. The target-refusal check runs on
+/// the ORIGINAL project path in `scan_project`, never on this copy.
 fn stage_root() -> PathBuf {
-    permagent::config::paths::Paths::state_dir().join("strix-stage")
+    if permagent::config::base::real_side_effects_forbidden() {
+        return permagent::config::paths::Paths::state_dir().join("strix-stage");
+    }
+    stage_root_in(dirs::cache_dir().as_deref())
 }
 
-/// `<state root>/strix-stage/<slug>`: one local scan's staging copy.
+/// [`stage_root`] for a given user cache dir; the temp dir when there is none.
+fn stage_root_in(cache: Option<&std::path::Path>) -> PathBuf {
+    match cache {
+        Some(cache) => cache.join("Permagent").join("strix-stage"),
+        None => std::env::temp_dir().join("permagent-strix-stage"),
+    }
+}
+
+/// `<stage root>/<slug>`: one local scan's staging copy.
 fn stage_dir(target: &std::path::Path) -> PathBuf {
     stage_root().join(target_slug(target))
+}
+
+/// Whether the staging root sits inside `target`: copying a project into a
+/// directory inside itself would recurse, so such a project is refused.
+fn stage_inside(target: &std::path::Path, stage_root: &std::path::Path) -> bool {
+    canonical_existing(stage_root).starts_with(canonical_existing(target))
+}
+
+/// `path` with its longest existing prefix canonicalized, so a staging root
+/// that does not exist yet compares like one that does (`/var` vs
+/// `/private/var` on macOS).
+fn canonical_existing(path: &std::path::Path) -> PathBuf {
+    let mut existing = path.to_path_buf();
+    let mut missing = Vec::new();
+    while !existing.exists() {
+        let (Some(name), Some(parent)) = (existing.file_name(), existing.parent()) else {
+            return path.to_path_buf();
+        };
+        missing.push(name.to_os_string());
+        existing = parent.to_path_buf();
+    }
+    let mut out = existing.canonicalize().unwrap_or(existing);
+    for name in missing.iter().rev() {
+        out.push(name);
+    }
+    out
 }
 
 /// Create `dir` (and missing parents) readable by this user only.
@@ -2385,26 +2429,59 @@ fn create_private_dir(dir: &std::path::Path) -> Result<(), String> {
         .map_err(|e| format!("create the scan staging dir: {e}"))
 }
 
-/// Point the paths in a local scan's SARIF back at the real project. The
+/// Point a local scan's finding locations back at the real project. The
 /// scanner saw the staging copy, and finding ids embed the location, so an
-/// unmapped path would make every finding look new on every scan. The
-/// canonical form (`/private/var/…` on macOS) is replaced before the raw one,
-/// which it contains.
-fn reroot_sarif(raw: &str, stage: &std::path::Path, root: &std::path::Path) -> String {
-    let root = root.to_string_lossy();
-    let mut forms: Vec<String> = [stage.canonicalize().ok(), Some(stage.to_path_buf())]
+/// unmapped path would make every finding look new on every scan. Works on
+/// parsed locations, never on the SARIF text, so no project path (quotes,
+/// backslashes, spaces, non-ASCII) can break the parse.
+fn reroot_findings(
+    findings: Vec<Finding>,
+    stage: &std::path::Path,
+    root: &std::path::Path,
+) -> Vec<Finding> {
+    let stages: Vec<PathBuf> = [stage.canonicalize().ok(), Some(stage.to_path_buf())]
         .into_iter()
         .flatten()
-        .map(|p| p.to_string_lossy().into_owned())
-        .filter(|p| !p.is_empty())
         .collect();
-    forms.sort_by_key(|p| std::cmp::Reverse(p.len()));
-    forms.dedup();
-    let mut out = raw.to_string();
-    for form in forms {
-        out = out.replace(&form, &root);
+    findings
+        .into_iter()
+        .map(|mut finding| {
+            let Some(old) = finding.location.clone() else {
+                return finding;
+            };
+            if let Some(new) = reroot_location(&old, &stages, root) {
+                if let Some(rule) = finding.id.strip_suffix(old.as_str()) {
+                    finding.id = format!("{rule}{new}");
+                }
+                finding.location = Some(new);
+            }
+            finding
+        })
+        .collect()
+}
+
+/// One location moved from the staging copy to `root`, or `None` when it does
+/// not point into the copy. A `file://` URI is percent-decoded before the
+/// prefix is stripped and re-encoded for `root`; a plain path is compared as a
+/// path, component by component.
+fn reroot_location(location: &str, stages: &[PathBuf], root: &std::path::Path) -> Option<String> {
+    let in_stage = |path: &std::path::Path| {
+        stages
+            .iter()
+            .find_map(|stage| path.strip_prefix(stage).ok())
+            .map(|rel| root.join(rel))
+    };
+    match reqwest::Url::parse(location) {
+        Ok(url) if url.scheme() == "file" => {
+            let rerooted = in_stage(&url.to_file_path().ok()?)?;
+            reqwest::Url::from_file_path(rerooted)
+                .ok()
+                .map(|url| url.to_string())
+        }
+        Ok(_) => None,
+        Err(_) => in_stage(std::path::Path::new(location))
+            .map(|path| path.to_string_lossy().into_owned()),
     }
-    out
 }
 
 async fn scan_project_remote(
@@ -2546,7 +2623,7 @@ async fn scan_project_local(target: &std::path::Path) -> Result<Vec<Finding>, St
     let sarif =
         find_sarif(&local_runs).ok_or_else(|| "scan produced no findings.sarif".to_string())?;
     let raw = std::fs::read_to_string(&sarif).map_err(|e| e.to_string())?;
-    parse_sarif(&reroot_sarif(&raw, staged.path(), target))
+    Ok(reroot_findings(parse_sarif(&raw)?, staged.path(), target))
 }
 
 /// Locate the run's `findings.sarif` under `root`. The engine writes per-run
@@ -3373,39 +3450,49 @@ Some progress line
 
     #[test]
     fn local_scan_findings_point_at_the_real_project_not_the_staging_copy() {
-        let stage = tempfile::tempdir().unwrap();
-        let root = std::path::Path::new("/Users/someone/dev/app");
-        let canonical = stage.path().canonicalize().unwrap();
-        let sarif = format!(
-            r#"{{"runs":[{{"tool":{{"driver":{{"rules":[]}}}},"results":[
-                {{"ruleId":"CWE-89","message":{{"text":"SQL injection"}},
-                  "locations":[{{"physicalLocation":{{"artifactLocation":
-                    {{"uri":"file://{canon}/src/db.rs"}}}}}}]}},
-                {{"ruleId":"CWE-79","message":{{"text":"XSS"}},
-                  "locations":[{{"physicalLocation":{{"artifactLocation":
-                    {{"uri":"{raw}/web/page.ts"}}}}}}]}}
-            ]}}]}}"#,
-            canon = canonical.display(),
-            raw = stage.path().display(),
-        );
-        let findings = parse_sarif(&reroot_sarif(&sarif, stage.path(), root)).unwrap();
+        fn result(rule: &str, uri: &str) -> serde_json::Value {
+            serde_json::json!({
+                "ruleId": rule,
+                "message": { "text": "finding" },
+                "locations": [{ "physicalLocation": { "artifactLocation": { "uri": uri } } }],
+            })
+        }
+        // Spaces, a dash, non-ASCII and quotes, in the copy and the project.
+        let tmp = tempfile::tempdir().unwrap();
+        let stage = tmp.path().join("stage dir – ü");
+        std::fs::create_dir_all(&stage).unwrap();
+        let canonical = stage.canonicalize().unwrap();
+        let root = std::path::Path::new("/Users/someone/dev/My \"App\" – Ünï");
+        let encoded = reqwest::Url::from_file_path(canonical.join("src/db.rs")).unwrap();
+        let plain = format!("{}/web/page.ts", stage.display());
+        let sarif = serde_json::json!({ "runs": [{
+            "tool": { "driver": { "rules": [] } },
+            "results": [
+                result("CWE-89", encoded.as_str()),
+                result("CWE-79", &plain),
+                result("CWE-22", "lib/relative.rs"),
+            ],
+        }]});
+
+        let parsed = parse_sarif(&sarif.to_string()).unwrap();
+        let findings = reroot_findings(parsed, &stage, root);
         let locations: Vec<&str> = findings
             .iter()
             .filter_map(|f| f.location.as_deref())
             .collect();
+        let db = reqwest::Url::from_file_path(root.join("src/db.rs")).unwrap();
+        let page = root.join("web/page.ts");
         assert_eq!(
             locations,
-            vec![
-                "file:///Users/someone/dev/app/src/db.rs",
-                "/Users/someone/dev/app/web/page.ts"
-            ]
+            vec![db.as_str(), page.to_str().unwrap(), "lib/relative.rs"]
         );
-        assert_eq!(
-            findings[0].id,
-            "CWE-89:file:///Users/someone/dev/app/src/db.rs"
-        );
-        let stage_path = stage.path().to_string_lossy().into_owned();
-        assert!(findings.iter().all(|f| !f.id.contains(&stage_path)));
+        let decoded = reqwest::Url::parse(locations[0])
+            .unwrap()
+            .to_file_path()
+            .unwrap();
+        assert_eq!(decoded, root.join("src/db.rs"));
+        assert_eq!(findings[0].id, format!("CWE-89:{db}"));
+        assert!(findings.iter().all(|f| !f.id.contains("stage dir")));
     }
 
     #[test]
@@ -3425,26 +3512,32 @@ Some progress line
     }
 
     #[test]
-    fn staging_lives_under_the_state_root_and_refusal_applies_to_the_project_only() {
+    fn staging_lives_in_the_user_cache_and_refusal_applies_to_the_project_only() {
+        // Shipped builds stage under the user's cache dir, inside $HOME.
+        let cache = std::path::Path::new("/Users/someone/Library/Caches");
+        assert_eq!(
+            stage_root_in(Some(cache)),
+            cache.join("Permagent").join("strix-stage")
+        );
+        assert!(stage_root_in(None).ends_with("permagent-strix-stage"));
+
         // Hold the root steady: other tests repoint PERMAGENT_PATH_ROOT.
         let root = crate::test_support::test_root();
         let _env = env_lock::lock_env([("PERMAGENT_PATH_ROOT", Some(root.to_str().unwrap()))]);
         let state_root = permagent::config::paths::Paths::state_dir();
         let staged = stage_dir(std::path::Path::new("/x/y"));
         assert!(staged.ends_with("strix-stage/x_y"));
-        assert!(staged.starts_with(&state_root), "staging lives under the state root");
+        assert!(staged.starts_with(&state_root), "test builds stage in the temp root");
 
+        // The refusal is asked about the project, which is scanned; a project
+        // that contains the staging root is refused instead of copied into
+        // itself.
         let project = tempfile::tempdir().unwrap();
-        // The project is scanned; its staging dir sits inside the state root,
-        // which is exactly what the refusal rejects — so it must only ever be
-        // asked about the original path.
         assert!(strix::secret_target_refusal(project.path(), &state_root, None).is_none());
-        let staged = stage_dir(project.path());
-        std::fs::create_dir_all(&staged).unwrap();
-        assert!(strix::secret_target_refusal(&staged, &state_root, None).is_some());
-        std::fs::remove_dir_all(stage_root()).unwrap();
-        // A project that contains the state root (and so the staging dirs)
-        // still copies none of it: the anchored exclude names its path.
+        assert!(!stage_inside(project.path(), &stage_root()));
+        assert!(stage_inside(&state_root, &stage_root()));
+        // A project that contains the state root still copies none of it: the
+        // anchored exclude names its path.
         let state = state_root.canonicalize().unwrap();
         let outer = state.parent().and_then(|p| p.parent()).unwrap();
         let rel = state.strip_prefix(outer).unwrap().to_string_lossy().into_owned();
