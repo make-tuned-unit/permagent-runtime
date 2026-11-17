@@ -59868,19 +59868,15 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let decision = decisions::create_decision(
-            &pool,
-            decisions::NewDecision {
-                kind: "approve_review".into(),
-                goal_id: Some(card.id.clone()),
-                project_id: Some(project.into()),
-                headline: Some("Review".into()),
-                detail: Some("owner review".into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
+        // The approval exactly as production files it when a goal reaches
+        // Review. A hand-built `NewDecision` with no payload fails
+        // `ApproveReviewPayload` and is filed as a Tier-2 `malformed`.
+        let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
+        let (decision, _) = mint_approve_review_decision(&pool, &card.id, project, &card, None)
+            .await
+            .unwrap();
+        assert_eq!(decision.kind, "approve_review");
+        assert_eq!(decision.goal_id.as_deref(), Some(card.id.as_str()));
         OwnerReviewFixture {
             repo,
             head,
@@ -60224,9 +60220,11 @@ mod tests {
         .is_err());
         assert_eq!(f.decision_status().await, "open");
         assert_eq!(f.job_count().await, 0, "no unattended path starts a review");
-        // A henry-answered approval (a replay) cannot land, even holding a
+        // A henry answer is refused by the tier guard where the approval's
+        // tier requires the owner. Where henry may answer it (Tier 1), the
+        // answered approval (a replay) still cannot land, even holding a
         // real binding, and the effect arm refuses it too.
-        let (decision, proof) = decisions::answer_decision(
+        let henry = decisions::answer_decision(
             &f.pool,
             &f.decision,
             &decisions::DecisionAnswer {
@@ -60235,23 +60233,33 @@ mod tests {
             },
             decisions::ACTOR_HENRY,
         )
-        .await
-        .unwrap();
-        let binding = owner_review_binding(&f.pool, &f.goal).await;
-        let replayed = decisions::DecisionProof::from_answered_row(&decision).unwrap();
-        assert!(crate::decisions_effects::apply_native_review_approval(
-            &f.pool, &decision, replayed, &binding, true, None
-        )
-        .await
-        .is_err());
-        assert!(crate::decisions_effects::apply_decision_effect(
-            &f.pool,
-            &decision,
-            proof,
-            "approve_review"
-        )
-        .await
-        .is_err());
+        .await;
+        match henry {
+            Err(refused) => {
+                assert!(
+                    matches!(refused, decisions::AnswerError::Forbidden(_)),
+                    "{refused:?}"
+                );
+                assert_eq!(f.decision_status().await, "open");
+            }
+            Ok((decision, proof)) => {
+                let binding = owner_review_binding(&f.pool, &f.goal).await;
+                let replayed = decisions::DecisionProof::from_answered_row(&decision).unwrap();
+                assert!(crate::decisions_effects::apply_native_review_approval(
+                    &f.pool, &decision, replayed, &binding, true, None
+                )
+                .await
+                .is_err());
+                assert!(crate::decisions_effects::apply_decision_effect(
+                    &f.pool,
+                    &decision,
+                    proof,
+                    "approve_review"
+                )
+                .await
+                .is_err());
+            }
+        }
         assert_eq!(f.trunk(), f.base);
         assert_eq!(f.job_count().await, 0);
         // The table itself admits only the owner.
