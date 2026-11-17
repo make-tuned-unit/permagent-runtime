@@ -24,7 +24,7 @@ import type { CSSProperties } from 'react';
 import { apiFetch, type CouncilLatest } from '../../../lib/api';
 import { useCommandCenter } from '../../../lib/store';
 import { retireToastAction, toast } from '../../../lib/notifications';
-import { concentric, duration, ease, font, radius, space, tabularNums, textSize, type } from '../../../styles/tokens';
+import { concentric, duration, ease, font, radius, readingLeading, space, tabularNums, textSize, type } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { AnimatedNumber } from '../../common/AnimatedNumber';
 import { Button } from '../../common/Button';
@@ -535,7 +535,7 @@ function CouncilReport({ state }: { state: DecisionReviewState }) {
       ) : report.data.report ? (
         <>
           <h3 style={{ margin: 0, ...type.heading, fontFamily: font.display }}>{report.data.report.headline}</h3>
-          <p style={{ margin: 0, ...type.body, color: colors.textMuted, whiteSpace: 'pre-wrap' }}>{report.data.report.markdown}</p>
+          <p style={{ margin: 0, ...type.body, lineHeight: readingLeading, color: colors.textMuted, whiteSpace: 'pre-wrap' }}>{report.data.report.markdown}</p>
         </>
       ) : (
         <p style={{ margin: 0, ...type.small, color: colors.textMuted }}>No report exists for this Council session.</p>
@@ -610,7 +610,7 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
           )}
         </div>
         {clamped ? <Tooltip content={title}>{titleEl}</Tooltip> : titleEl}
-        <p data-testid="decision-cause" style={{ margin: 0, ...type.body, color: colors.textMuted, maxWidth: '64ch' }}>
+        <p data-testid="decision-cause" style={{ margin: 0, ...type.body, lineHeight: readingLeading, color: colors.textMuted, maxWidth: '64ch' }}>
           {plainCause(d, agentName)}
         </p>
       </header>

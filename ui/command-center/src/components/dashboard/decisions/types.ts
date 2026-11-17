@@ -468,10 +468,28 @@ export function conflictReasonFrom(body: string | null | undefined): string | nu
     } catch { /* not JSON: keep the text */ }
   }
   if (/^<(?:!doctype|html|head|body|[a-z][\w-]*[\s>/])/i.test(text)) return null;
+  return plainReason(text);
+}
+
+/** Bidirectional embedding/override/isolate controls and marks: a server
+ *  string must not be able to reorder the text around it (LOW, review). */
+// eslint-disable-next-line no-misleading-character-class
+const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * A server sentence made safe to show as plain text: control characters and
+ * bidi controls dropped, whitespace collapsed, and cut to `max` user-visible
+ * characters on a grapheme boundary (Intl.Segmenter where the engine has it,
+ * code points otherwise), so an emoji or an accented letter is never split.
+ * Null when nothing is left.
+ */
+export function plainReason(raw: string | null | undefined, max = CONFLICT_REASON_MAX): string | null {
   // eslint-disable-next-line no-control-regex
-  text = text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const text = (raw ?? '').replace(BIDI_CONTROLS, '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!text) return null;
-  return text.length > CONFLICT_REASON_MAX ? `${text.slice(0, CONFLICT_REASON_MAX - 1).trimEnd()}…` : text;
+  const Segmenter = (Intl as unknown as { Segmenter?: new (l?: string, o?: { granularity: 'grapheme' }) => { segment(s: string): Iterable<{ segment: string }> } }).Segmenter;
+  const graphemes = Segmenter ? Array.from(new Segmenter(undefined, { granularity: 'grapheme' }).segment(text), g => g.segment) : Array.from(text);
+  return graphemes.length > max ? `${graphemes.slice(0, max - 1).join('').trimEnd()}…` : text;
 }
 
 /**

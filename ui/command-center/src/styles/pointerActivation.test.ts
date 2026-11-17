@@ -23,27 +23,45 @@ import { fileURLToPath } from 'node:url';
 
 const SRC = fileURLToPath(new URL('..', import.meta.url));
 
-type Why = 'drag' | 'feedback' | 'tracking' | 'hold' | 'interrupt' | 'helper';
-/** file -> [count, why, note] */
-const ALLOWED: Record<string, [number, Why, string]> = {
-  'lib/outsideClick.ts': [2, 'helper', 'records where a press began; the close happens on the click'],
-  'components/projects/ProjectsView.tsx': [6, 'drag', 'a kanban card drag starts on the press; the other five stop that drag reaching the board from controls inside a card'],
-  'components/dashboard/Dashboard.tsx': [3, 'drag', 'edit-mode card drag and the resize handle'],
-  'components/chat/ChatDock.tsx': [2, 'drag', 'the dock resize handle; and input-modality tracking (keyboard vs pointer) for the resize affordance'],
-  'components/notifications/Toast.tsx': [1, 'drag', 'swipe-to-dismiss: the press starts the drag, the release decides'],
-  'components/brain/BrainScene.ts': [1, 'drag', 'orbiting the 3D graph'],
-  'components/world/forum/ForumWalk.tsx': [1, 'drag', 'look-around drag in the 3D scene'],
-  'components/brain/BrainView.tsx': [1, 'feedback', 'paints the pressed fill on the down-event; the click acts'],
-  'components/wizard/atoms.tsx': [1, 'tracking', 'marks the input as pointer, so a choice does not draw the keyboard ring'],
-  'components/world/forum/HabitatScene.tsx': [1, 'tracking', 'input-modality tracking for camera follow'],
-  'components/build/paneTabCycling.ts': [1, 'tracking', 'records which pane was last pressed, for keyboard tab cycling; nothing executes'],
-  'components/world/forum/ForumView.tsx': [2, 'tracking', 'wakes the auto-hiding HUD (pointer and touch); reveals, executes nothing'],
-  'components/world/camera/TourMode.tsx': [2, 'interrupt', 'any input stops the automatic camera tour (HIG: "let people cancel motion")'],
-  'components/automate/SectionNav.tsx': [2, 'interrupt', 'a press hands scrolling back to the user mid smooth-jump'],
-  'components/voice/VoiceButton.tsx': [1, 'hold', 'push-to-talk: recording starts on the press and the release stops it (WCAG 2.5.2 up-reversal)'],
+type Why = 'drag' | 'feedback' | 'tracking' | 'hold' | 'interrupt' | 'helper' | 'stop';
+/**
+ * LOW (review): keyed by HANDLER IDENTITY per element — `file|<Tag onX=handler…`
+ * or `file|addEventListener('type', handler)` — not a per-file count, so a new
+ * handler cannot hide behind a removed one. `on*DownCapture` props count too.
+ * The handler text is the first 50 characters, whitespace collapsed.
+ */
+const ALLOWED: Record<string, [Why, string]> = {
+  "lib/outsideClick.ts|addEventListener('pointerdown', down)": ['helper', 'records where a press began; the close happens on the click'],
+  "lib/outsideClick.ts|addEventListener('mousedown', down)": ['helper', 'the same, for mouse events'],
+  'components/projects/ProjectsView.tsx|<CardItem onPointerDown=(e) => handleCardPointerDown(e, card.id, card.titl': ['drag', 'a kanban card drag starts on the press'],
+  'components/projects/ProjectsView.tsx|<div onPointerDown=e => { const el = e.currentTarget as HTMLElement;': ['drag', 'the card body forwards the press to the drag'],
+  'components/projects/ProjectsView.tsx|<button onPointerDown=e => e.stopPropagation()': ['stop', 'keeps a control inside a card from starting the card drag'],
+  'components/projects/ProjectsView.tsx|<TextField onPointerDown=e => e.stopPropagation()': ['stop', 'the same, for the inline field'],
+  'components/projects/ProjectsView.tsx|<Button onPointerDown=e => e.stopPropagation()': ['stop', 'the same, for a card button'],
+  'components/projects/ProjectsView.tsx|<span onPointerDown=e => e.stopPropagation()': ['stop', 'the same, for the card menu'],
+  'components/dashboard/Dashboard.tsx|<div onPointerDown=isEditMode && !resizeId ? (e) => handlePointerDown': ['drag', 'edit-mode card drag'],
+  'components/dashboard/Dashboard.tsx|<ResizeHandle onPointerDown=(e) => handleResizeDown(card.id, e)': ['drag', 'the card resize handle'],
+  'components/dashboard/Dashboard.tsx|<span onPointerDown=onPointerDown': ['drag', 'the resize handle element itself'],
+  'components/chat/ChatDock.tsx|<div onPointerDown=onPointerDown': ['drag', 'the dock resize handle'],
+  "components/chat/ChatDock.tsx|addEventListener('pointerdown', pointer)": ['tracking', 'input modality (keyboard vs pointer) for the resize affordance'],
+  'components/notifications/Toast.tsx|<div onPointerDown=onPointerDown': ['drag', 'swipe-to-dismiss: the press starts the drag, the release decides'],
+  "components/brain/BrainScene.ts|addEventListener('mousedown', this.onMouseDown)": ['drag', 'orbiting the 3D graph'],
+  "components/world/forum/ForumWalk.tsx|addEventListener('mousedown', startDrag)": ['drag', 'look-around drag in the 3D scene'],
+  'components/brain/BrainView.tsx|<button onPointerDown=e => { if (interactive) { (e.currentTarget as HTML': ['feedback', 'paints the pressed fill; the click acts'],
+  'components/wizard/atoms.tsx|<label onPointerDown=() => setKeyboard(false)': ['tracking', 'marks the input as pointer, so a choice does not draw the keyboard ring'],
+  "components/world/forum/HabitatScene.tsx|addEventListener('pointerdown', pointer)": ['tracking', 'input modality for camera follow'],
+  "components/build/paneTabCycling.ts|addEventListener('pointerdown', onPointerDown)": ['tracking', 'records which pane was last pressed, for keyboard tab cycling'],
+  'components/world/forum/ForumView.tsx|<section onPointerDown=hud.wake': ['tracking', 'wakes the auto-hiding HUD; reveals, executes nothing'],
+  'components/world/forum/ForumView.tsx|<section onTouchStart=hud.wake': ['tracking', 'the same, for touch'],
+  "components/world/camera/TourMode.tsx|addEventListener('pointerdown', cancel)": ['interrupt', 'any input stops the automatic camera tour (HIG: "let people cancel motion")'],
+  "components/world/camera/TourMode.tsx|addEventListener('touchstart', cancel)": ['interrupt', 'the same, for touch'],
+  "components/automate/SectionNav.tsx|addEventListener('pointerdown', releaseJump)": ['interrupt', 'a press hands scrolling back to the user mid smooth-jump'],
+  "components/automate/SectionNav.tsx|addEventListener('touchstart', releaseJump)": ['interrupt', 'the same, for touch'],
+  "components/voice/VoiceButton.tsx|<Button onPointerDown=state === 'ready' ? handlePointerDown : undefined": ['hold', 'push-to-talk: recording starts on the press and the release stops it (WCAG 2.5.2 up-reversal)'],
 };
 
-const HANDLER = /\bon(?:PointerDown|MouseDown|TouchStart)=|addEventListener\(\s*['"](?:pointerdown|mousedown|touchstart)['"]/g;
+const PROP = /\bon(PointerDown|MouseDown|TouchStart)(Capture)?=\{/g;
+const ADD = /addEventListener\(\s*['"](pointerdown|mousedown|touchstart)['"]\s*,\s*([^,)]+)/g;
 
 function files(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
@@ -57,21 +75,39 @@ function files(dir: string, out: string[] = []): string[] {
 const rel = (f: string) => relative(SRC, f).split(sep).join('/');
 const strip = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[\s;{}(,])\/\/[^\n]*/g, '$1');
 
-function live(): Record<string, number> {
-  const out: Record<string, number> = {};
+/** Every pointer-down handler in the renderer, by identity. */
+export function handlersIn(file: string, source: string): string[] {
+  const s = strip(source);
+  const out: string[] = [];
+  for (const m of s.matchAll(PROP)) {
+    let j = m.index! + m[0].length, depth = 1;
+    for (; j < s.length && depth > 0; j++) { if (s[j] === '{') depth++; else if (s[j] === '}') depth--; }
+    const handler = s.slice(m.index! + m[0].length, j - 1).replace(/\s+/g, ' ').trim().slice(0, 50);
+    const tag = s.slice(s.lastIndexOf('<', m.index!)).split(/\s/)[0];
+    out.push(`${file}|${tag} on${m[1]}${m[2] ?? ''}=${handler}`.trim());
+  }
+  for (const m of s.matchAll(ADD)) out.push(`${file}|addEventListener('${m[1]}', ${m[2].trim()})`);
+  return out;
+}
+
+function live(): string[] {
+  const out: string[] = [];
   for (const f of files(SRC)) {
     const r = rel(f);
     // in-scene 3D props register their own pointer handlers through R3F, not these
     if (r.startsWith('components/world/props/') || r.startsWith('components/world/areas/')) continue;
-    const n = (strip(readFileSync(f, 'utf8')).match(HANDLER) ?? []).length;
-    if (n > 0) out[r] = n;
+    out.push(...handlersIn(r, readFileSync(f, 'utf8')));
   }
-  return out;
+  return out.sort();
 }
 
 describe('no action on the pointer-down (C6, WCAG 2.5.2)', () => {
-  it('has only the listed, justified pointer-down handlers', () => {
-    const expected = Object.fromEntries(Object.entries(ALLOWED).map(([f, [n]]) => [f, n]));
-    expect(live(), 'move the action to the click (lib/outsideClick.ts for dismissal), or list the site with why it is not an activation').toEqual(expected);
+  it('has only the listed, justified pointer-down handlers (by identity)', () => {
+    expect(live(), 'move the action to the click (lib/outsideClick.ts for dismissal), or list the handler with why it is not an activation').toEqual(Object.keys(ALLOWED).sort());
+  });
+
+  it('sees capture props and new handlers on an element', () => {
+    expect(handlersIn('x.tsx', '<div onPointerDownCapture={go} />')).toEqual(['x.tsx|<div onPointerDownCapture=go']);
+    expect(handlersIn('x.tsx', "el.addEventListener('mousedown', fire);")).toEqual(["x.tsx|addEventListener('mousedown', fire)"]);
   });
 });

@@ -413,4 +413,13 @@ describe('conflictReasonFrom (C8)', () => {
     expect(out.length).toBe(CONFLICT_REASON_MAX);
     expect(out.endsWith('…')).toBe(true);
   });
+  it('drops bidi override/isolate controls', () => {
+    expect(conflictReasonFrom('Needs \u202Eweiver\u202C review \u2066x\u2069.')).toBe('Needs weiver review x.');
+  });
+  it('cuts on a grapheme boundary, never inside an emoji', () => {
+    const family = '👨‍👩‍👧';
+    const out = conflictReasonFrom(family.repeat(400))!;
+    expect(out.endsWith('…')).toBe(true);
+    expect(out.slice(0, -1)).toBe(family.repeat(CONFLICT_REASON_MAX - 1));
+  });
 });

@@ -191,6 +191,14 @@ export const type = {
 } as const;
 
 /**
+ * The leading for long-form prose people READ — a decision's explanation, a
+ * report, a transcript (LOW, review). Apple's Body is 13/16 (1.23), a UI
+ * leading for labels and rows; a paragraph needs more air. Unitless, so it
+ * follows the text size.
+ */
+export const readingLeading = 1.45;
+
+/**
  * The ramp's sizes on their own — the same roles, nothing added.
  *
  * `type` bundles size with line-height and weight, and spreading it is the

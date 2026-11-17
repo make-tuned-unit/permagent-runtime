@@ -80,19 +80,23 @@ function LoadingShimmer() {
       }}
     >
       <div style={{ textAlign: 'center' }}>
+        {/* LOW (review): the shared .pa-spin, so the loading spinner keeps
+            turning under Reduce Motion (C6: progress keeps moving) — its
+            inline `animation` was collapsed to one frame by the global guard. */}
         <div
+          role="progressbar"
+          aria-label="Loading the World"
+          className="pa-spin"
           style={{
             width: 40,
             height: 40,
             border: `2px solid ${alpha(COLORS.neonCyan, 0.188)}`,
             borderTop: `2px solid ${COLORS.neonCyan}`,
             borderRadius: '50%',
-            animation: 'spin 1s linear infinite',
             margin: '0 auto 12px',
           }}
         />
         Initializing Lab...
-        <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
       </div>
     </div>
   );
