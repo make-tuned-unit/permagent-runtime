@@ -597,6 +597,7 @@ pub async fn reply(
                     user_text,
                     assistant_text,
                     tool_text,
+                    true,
                 )
                 .await
                 {

@@ -1,5 +1,5 @@
 use crate::routes::reply::MessageEvent;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{broadcast, Mutex};
 use tokio_util::sync::CancellationToken;
@@ -34,6 +34,8 @@ pub struct SessionEventBus {
     /// or `None` when no tool is executing (model still generating, or idle).
     /// Read by `/api/henry/status` (#84) so the HUD can show "working: <tool>".
     current_tool: Mutex<Option<String>>,
+    /// Requests cancelled because their session is being deleted.
+    deleted_requests: Mutex<HashSet<String>>,
 }
 
 impl SessionEventBus {
@@ -45,6 +47,7 @@ impl SessionEventBus {
             next_seq: AtomicU64::new(1),
             active_requests: Mutex::new(HashMap::new()),
             current_tool: Mutex::new(None),
+            deleted_requests: Mutex::new(HashSet::new()),
         }
     }
 
@@ -177,6 +180,44 @@ impl SessionEventBus {
         self.set_current_tool(None).await;
     }
 
+    /// Cancel every active request because the session is being deleted,
+    /// remembering which, so their reply tasks skip what only makes sense for
+    /// a session that stays (the Brain capture of the turn).
+    pub async fn cancel_all_requests_for_delete(&self) {
+        {
+            let requests = self.active_requests.lock().await;
+            self.deleted_requests
+                .lock()
+                .await
+                .extend(requests.keys().cloned());
+        }
+        self.cancel_all_requests().await;
+    }
+
+    /// Whether `request_id` was cancelled by a delete of its session.
+    pub async fn is_cancelled_for_delete(&self, request_id: &str) -> bool {
+        self.deleted_requests.lock().await.contains(request_id)
+    }
+
+    /// Wait, at most `limit`, until no cancelled request is still winding
+    /// down, so a new turn never drives the agent while a cancelled one is
+    /// still settling its provider call.
+    pub async fn wait_for_cancelled_requests(&self, limit: std::time::Duration) {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            let winding_down = self
+                .active_requests
+                .lock()
+                .await
+                .values()
+                .any(|token| token.is_cancelled());
+            if !winding_down || tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
     /// Remove the cancellation token for a completed request.
     pub async fn cleanup_request(&self, request_id: &str) {
         let mut requests = self.active_requests.lock().await;
@@ -255,6 +296,37 @@ impl Drop for RequestGuard {
 mod tests {
     use super::*;
     use permagent::conversation::message::TokenState;
+
+    #[tokio::test]
+    async fn a_delete_cancel_is_remembered_per_request() {
+        let bus = SessionEventBus::new();
+        let token = bus.register_request("r1".to_string()).await;
+        bus.cancel_all_requests_for_delete().await;
+        assert!(token.is_cancelled());
+        assert!(bus.is_cancelled_for_delete("r1").await);
+        assert!(!bus.is_cancelled_for_delete("r2").await);
+    }
+
+    /// A new turn waits for a cancelled one to finish winding down.
+    #[tokio::test]
+    async fn waiting_for_cancelled_requests_returns_once_they_end() {
+        let bus = std::sync::Arc::new(SessionEventBus::new());
+        bus.wait_for_cancelled_requests(std::time::Duration::from_secs(5))
+            .await;
+        let token = bus.register_request("r1".to_string()).await;
+        token.cancel();
+        let ender = {
+            let bus = std::sync::Arc::clone(&bus);
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                bus.cleanup_request("r1").await;
+            })
+        };
+        bus.wait_for_cancelled_requests(std::time::Duration::from_secs(5))
+            .await;
+        assert!(bus.active_request_ids().await.is_empty());
+        ender.await.unwrap();
+    }
 
     #[tokio::test]
     async fn test_publish_and_subscribe() {

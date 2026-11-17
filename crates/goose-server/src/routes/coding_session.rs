@@ -333,6 +333,7 @@ async fn remember_coding_turn(
         bounded_text(req.user_text),
         bounded_text(req.assistant_text),
         bounded_text(cwd_evidence),
+        false,
     )
     .await
     {

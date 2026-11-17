@@ -28,6 +28,13 @@ use tokio_stream::wrappers::ReceiverStream;
 
 // ── Request / Response types ────────────────────────────────────────────
 
+/// How long a cancelled reply keeps polling the agent, publishing nothing,
+/// so a provider call that had already finished is settled from its usage.
+const CANCEL_DRAIN_GRACE: Duration = Duration::from_secs(8);
+
+/// How long a new reply waits for a cancelled one to finish winding down.
+const CANCELLED_TURN_WAIT: Duration = Duration::from_secs(10);
+
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct SessionReplyRequest {
     /// Client-generated UUIDv7 identifying this request.
@@ -446,6 +453,11 @@ pub async fn session_reply(
 
     let bus = state.get_or_create_event_bus(&session_id).await;
 
+    // A cancelled turn may still be settling its provider call (see the drain
+    // after the reply loop). Never drive the agent with a second turn until
+    // it has ended; bounded, after which the old behaviour applies.
+    bus.wait_for_cancelled_requests(CANCELLED_TURN_WAIT).await;
+
     let cancel_token = bus
         .try_register_request(request_id.clone())
         .await
@@ -847,10 +859,12 @@ pub async fn session_reply(
             }
         };
 
+        let mut cancelled = false;
         loop {
             tokio::select! {
                 _ = task_cancel.cancelled() => {
                     tracing::info!("Agent task cancelled for request {}", task_request_id);
+                    cancelled = true;
                     break;
                 }
                 response = timeout(Duration::from_millis(500), stream.next()) => {
@@ -933,6 +947,39 @@ pub async fn session_reply(
             }
         }
 
+        // A cancel is acknowledged at once: the terminal frame goes out now.
+        // The turn's provider call may already have finished, its usage frame
+        // buffered behind the frame the agent stopped on. So the agent is
+        // polled a little longer, publishing nothing: it stops at the first
+        // frame after the cancel (keeping that frame's usage), its tools hold
+        // the same token, and its own accounting settles the call. Bounded;
+        // the agent's stream reservation guard concludes whatever is left.
+        let mut finish_published = false;
+        if cancelled {
+            let token_state = get_token_state(task_state.session_manager(), &task_session_id).await;
+            publish(
+                Some(task_request_id.clone()),
+                MessageEvent::Finish {
+                    reason: "stop".to_string(),
+                    token_state,
+                },
+            )
+            .await;
+            finish_published = true;
+            let grace = tokio::time::sleep(CANCEL_DRAIN_GRACE);
+            tokio::pin!(grace);
+            loop {
+                tokio::select! {
+                    _ = &mut grace => break,
+                    next = stream.next() => {
+                        if next.is_none() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
         let traced_assistant_reply = all_messages
             .messages()
             .iter()
@@ -948,7 +995,9 @@ pub async fn session_reply(
         recall_trace.finish(traced_assistant_reply);
 
         // ── Phase 4: Remember turn after response completes ──
-        if let Some(brain) = task_state.brain.as_ref() {
+        // Not for a turn stopped because its session is being deleted.
+        let session_deleted = task_bus.is_cancelled_for_delete(&task_request_id).await;
+        if let Some(brain) = task_state.brain.as_ref().filter(|_| !session_deleted) {
             let user_text = user_message.as_concat_text();
             let assistant_text = all_messages
                 .messages()
@@ -973,6 +1022,7 @@ pub async fn session_reply(
                     user_text,
                     assistant_text,
                     tool_text,
+                    true,
                 )
                 .await
                 {
@@ -1049,14 +1099,16 @@ pub async fn session_reply(
             ),
         );
 
-        publish(
-            Some(task_request_id.clone()),
-            MessageEvent::Finish {
-                reason: "stop".to_string(),
-                token_state: final_token_state,
-            },
-        )
-        .await;
+        if !finish_published {
+            publish(
+                Some(task_request_id.clone()),
+                MessageEvent::Finish {
+                    reason: "stop".to_string(),
+                    token_state: final_token_state,
+                },
+            )
+            .await;
+        }
 
         _guard.disarm();
         task_bus.cleanup_request(&task_request_id).await;
