@@ -100,7 +100,7 @@ export function RoleRoutingPrompt({ variant = 'banner' }: { variant?: RoleRoutin
             from the models you already have.
           </div>
           {lines.length > 0 && (
-            <div className="text-[10px] mb-2" style={{ fontFamily: font.mono, color: colors.textDim }}>
+            <div className="text-pa-caption1 mb-2" style={{ fontFamily: font.mono, color: colors.textDim }}>
               {lines.join(' · ')}
             </div>
           )}

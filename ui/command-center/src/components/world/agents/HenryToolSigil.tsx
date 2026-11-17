@@ -19,7 +19,7 @@ import { ENV } from '../shared/palette';
 import { useAgentRuntimeStates } from '../shared/agentStatus';
 import { useHenryWork } from './henryWork';
 import { getAgentPosition } from './motion';
-import { radius, space, font, alpha } from '../../../styles/tokens';
+import { radius, space, font, alpha, textSize } from '../../../styles/tokens';
 
 export function HenryToolSigil() {
   const groupRef = useRef<THREE.Group>(null);
@@ -49,7 +49,7 @@ export function HenryToolSigil() {
             boxShadow: `0 0 10px ${alpha(ENV.neonAmber, 0.2)}`,
             color: ENV.neonAmber,
             fontFamily: font.mono,
-            fontSize: 10,
+            fontSize: textSize.micro,
             letterSpacing: '0.1em',
             whiteSpace: 'nowrap',
           }}

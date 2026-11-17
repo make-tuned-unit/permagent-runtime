@@ -58,7 +58,7 @@ function TypedResultBody({ name, data }: { name: string; data: unknown }) {
 
   return (
     <pre
-      className="rounded p-2 text-[10px] overflow-x-auto max-h-[150px] overflow-y-auto whitespace-pre-wrap"
+      className="rounded p-2 text-pa-micro overflow-x-auto max-h-[150px] overflow-y-auto whitespace-pre-wrap"
       style={{ fontFamily: font.mono, backgroundColor: colors.codeBg, color: colors.text }}
     >
       {String(data)}
@@ -122,7 +122,7 @@ export function ToolResult({ call }: { call: ToolCall }) {
             below for anyone who needs to quote it. */}
         <Tooltip content={call.name}>
           <span
-            className="rounded px-1.5 py-0.5 text-[10px] shrink-0"
+            className="rounded px-1.5 py-0.5 text-pa-micro shrink-0"
             style={{ backgroundColor: alpha(colors.cyan, 0.102), color: colors.accentText }}
           >
             {toolLabel(call.name)}
@@ -169,7 +169,7 @@ export function ToolResult({ call }: { call: ToolCall }) {
           {hasResult ? (
             <TypedResultBody name={call.name} data={parsedResult} />
           ) : (
-            <div className="text-[10px] italic" style={{ fontFamily: font.mono, color: colors.textMuted }}>Pending...</div>
+            <div className="text-pa-caption1 italic" style={{ fontFamily: font.mono, color: colors.textMuted }}>Pending...</div>
           )}
         </div>
       )}

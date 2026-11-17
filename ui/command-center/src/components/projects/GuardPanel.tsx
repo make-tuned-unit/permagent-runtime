@@ -296,7 +296,7 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
           <div style={{ fontSize: textSize.caption, color: colors.text, lineHeight: 1.5, ...clampLines(2) }}>
             {plainText(f.title)}
           </div>
-          <div style={{ fontSize: 10, color: colors.textDim, marginTop: space.xxs, display: 'flex', gap: space.md, flexWrap: 'wrap', alignItems: 'center' }}>
+          <div style={{ fontSize: textSize.caption1, color: colors.textDim, marginTop: space.xxs, display: 'flex', gap: space.md, flexWrap: 'wrap', alignItems: 'center' }}>
             <span data-testid="guard-chip" style={{
               fontWeight: 600, color: chipColor(f), border: `1px solid ${colors.border}`,
               borderRadius: radius.xs, padding: `0 ${space.sm}px`,

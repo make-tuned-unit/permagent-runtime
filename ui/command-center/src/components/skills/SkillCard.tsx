@@ -46,7 +46,7 @@ export function SkillCard({ skill, isSelected, onSelect }: SkillCardProps) {
           {skill.description && (
             <p className="text-xs mb-2 line-clamp-2 pl-3.5" style={{ fontFamily: font.body, color: colors.textMuted }}>{skill.description}</p>
           )}
-          <div className="flex items-center gap-3 text-[10px] pl-3.5" style={{ fontFamily: font.mono, color: colors.textMuted }}>
+          <div className="flex items-center gap-3 text-pa-micro pl-3.5" style={{ fontFamily: font.mono, color: colors.textMuted }}>
             {skill.trigger_type && (
               <span className="flex items-center gap-1">
                 <FiZap size={9} />

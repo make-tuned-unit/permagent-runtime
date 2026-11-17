@@ -376,7 +376,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(150, 160, 177); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(150, 160, 177); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -386,7 +386,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -468,13 +468,13 @@ exports[`DOM Browser and Chat 1024x640 dark dock-closed 1`] = `
         style="background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(255, 255, 255, 0.07);"
       >
         <span
-          class="text-[10px] flex-1 truncate"
+          class="text-pa-micro flex-1 truncate"
           style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(150, 160, 177);"
         >
           Ready
         </span>
         <span
-          class="text-[10px]"
+          class="text-pa-micro"
           style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(150, 160, 177);"
         >
           1
@@ -893,7 +893,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(150, 160, 177); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(150, 160, 177); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -903,7 +903,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -985,13 +985,13 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
         style="background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(255, 255, 255, 0.07);"
       >
         <span
-          class="text-[10px] flex-1 truncate"
+          class="text-pa-micro flex-1 truncate"
           style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(150, 160, 177);"
         >
           Ready
         </span>
         <span
-          class="text-[10px]"
+          class="text-pa-micro"
           style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(150, 160, 177);"
         >
           1
@@ -1012,7 +1012,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
         style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px 12px; min-height: 64px; box-sizing: border-box; border-bottom: 1px solid rgba(255, 255, 255, 0.07); flex-shrink: 0; background: rgb(30, 36, 51); position: relative; z-index: 1;"
       >
         <span
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; color: rgb(140, 150, 168); letter-spacing: 0.08em; text-transform: uppercase;"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(140, 150, 168); letter-spacing: 0.08em; text-transform: uppercase;"
         >
           Chat
         </span>
@@ -1799,7 +1799,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -1809,7 +1809,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -1891,13 +1891,13 @@ exports[`DOM Browser and Chat 1024x640 silver dock-closed 1`] = `
         style="background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(167, 176, 190, 0.35);"
       >
         <span
-          class="text-[10px] flex-1 truncate"
+          class="text-pa-micro flex-1 truncate"
           style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(75, 85, 99);"
         >
           Ready
         </span>
         <span
-          class="text-[10px]"
+          class="text-pa-micro"
           style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(75, 85, 99);"
         >
           1
@@ -2316,7 +2316,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -2326,7 +2326,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -2408,13 +2408,13 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
         style="background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(167, 176, 190, 0.35);"
       >
         <span
-          class="text-[10px] flex-1 truncate"
+          class="text-pa-micro flex-1 truncate"
           style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(75, 85, 99);"
         >
           Ready
         </span>
         <span
-          class="text-[10px]"
+          class="text-pa-micro"
           style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(75, 85, 99);"
         >
           1
@@ -2435,7 +2435,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
         style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px 12px; min-height: 64px; box-sizing: border-box; border-bottom: 1px solid rgba(167, 176, 190, 0.35); flex-shrink: 0; background: rgb(255, 255, 255); position: relative; z-index: 1;"
       >
         <span
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; color: rgb(101, 111, 127); letter-spacing: 0.08em; text-transform: uppercase;"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(101, 111, 127); letter-spacing: 0.08em; text-transform: uppercase;"
         >
           Chat
         </span>
@@ -3222,7 +3222,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(150, 160, 177); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(150, 160, 177); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -3232,7 +3232,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -3314,13 +3314,13 @@ exports[`DOM Browser and Chat 1280x800 dark dock-closed 1`] = `
         style="background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(255, 255, 255, 0.07);"
       >
         <span
-          class="text-[10px] flex-1 truncate"
+          class="text-pa-micro flex-1 truncate"
           style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(150, 160, 177);"
         >
           Ready
         </span>
         <span
-          class="text-[10px]"
+          class="text-pa-micro"
           style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(150, 160, 177);"
         >
           1
@@ -3739,7 +3739,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(150, 160, 177); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(150, 160, 177); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -3749,7 +3749,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(255,255,255,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(255,255,255,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #FFFFFF; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -3831,13 +3831,13 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
         style="background: rgba(30, 36, 51, 0.84); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(255, 255, 255, 0.07);"
       >
         <span
-          class="text-[10px] flex-1 truncate"
+          class="text-pa-micro flex-1 truncate"
           style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(150, 160, 177);"
         >
           Ready
         </span>
         <span
-          class="text-[10px]"
+          class="text-pa-micro"
           style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(150, 160, 177);"
         >
           1
@@ -3879,7 +3879,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
         style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px 12px; min-height: 64px; box-sizing: border-box; border-bottom: 1px solid rgba(255, 255, 255, 0.07); flex-shrink: 0; background: rgb(30, 36, 51); position: relative; z-index: 1;"
       >
         <span
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; color: rgb(140, 150, 168); letter-spacing: 0.08em; text-transform: uppercase;"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(140, 150, 168); letter-spacing: 0.08em; text-transform: uppercase;"
         >
           Chat
         </span>
@@ -4666,7 +4666,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -4676,7 +4676,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -4758,13 +4758,13 @@ exports[`DOM Browser and Chat 1280x800 silver dock-closed 1`] = `
         style="background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(167, 176, 190, 0.35);"
       >
         <span
-          class="text-[10px] flex-1 truncate"
+          class="text-pa-micro flex-1 truncate"
           style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(75, 85, 99);"
         >
           Ready
         </span>
         <span
-          class="text-[10px]"
+          class="text-pa-micro"
           style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(75, 85, 99);"
         >
           1
@@ -5183,7 +5183,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
           >
             <span
               class="select-none"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; padding: 0px 4px; color: rgb(75, 85, 99); opacity: 0.6;"
             >
               No bookmarks yet
             </span>
@@ -5193,7 +5193,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
           >
             <button
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 10px; gap: 4px;"
+              style="--pa-btn-radius: 4px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #4B5563; --pa-btn-border: transparent; --pa-btn-bg-hover: rgba(30,37,48,0.07); --pa-btn-border-hover: transparent; --pa-btn-bg-active: rgba(30,37,48,0.11); --pa-btn-pad: 2px 8px; --pa-btn-fg-hover: #1E2530; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px; gap: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -5275,13 +5275,13 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
         style="background: rgba(255, 255, 255, 0.8); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.80), inset 0 -0.5px 0 rgba(30,37,48,0.07), inset 0 0 0 0.5px rgba(255,255,255,0.50); border-radius: 0; gap: 12px; padding: 4px 12px; border-top: 1px solid rgba(167, 176, 190, 0.35);"
       >
         <span
-          class="text-[10px] flex-1 truncate"
+          class="text-pa-micro flex-1 truncate"
           style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(75, 85, 99);"
         >
           Ready
         </span>
         <span
-          class="text-[10px]"
+          class="text-pa-micro"
           style="font-family: ui-monospace, "SF Mono", Menlo, monospace; color: rgb(75, 85, 99);"
         >
           1
@@ -5323,7 +5323,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
         style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px 12px; min-height: 64px; box-sizing: border-box; border-bottom: 1px solid rgba(167, 176, 190, 0.35); flex-shrink: 0; background: rgb(255, 255, 255); position: relative; z-index: 1;"
       >
         <span
-          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; color: rgb(101, 111, 127); letter-spacing: 0.08em; text-transform: uppercase;"
+          style="font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; color: rgb(101, 111, 127); letter-spacing: 0.08em; text-transform: uppercase;"
         >
           Chat
         </span>

@@ -34,7 +34,7 @@ export function BashOutputResult({ stdout, stderr, exitCode }: BashOutputResultP
         </div>
       )}
       {exitCode !== undefined && (
-        <div className="text-[10px]" style={{ fontFamily: font.mono, color: colors.textMuted }}>
+        <div className="text-pa-micro" style={{ fontFamily: font.mono, color: colors.textMuted }}>
           exit code: <span style={{ color: exitCode === 0 ? colors.success : colors.danger }}>{exitCode}</span>
         </div>
       )}

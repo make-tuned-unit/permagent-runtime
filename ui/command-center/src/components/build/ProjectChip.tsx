@@ -277,7 +277,7 @@ function ProjectAgents({ project, onLaunch, onVisit }: {
             data-testid="subscription-first-hint"
             style={{
               width: '100%',
-              fontSize: 10,
+              fontSize: textSize.micro,
               fontFamily: font.body,
               color: colors.textDim,
               lineHeight: 1.35,
@@ -328,7 +328,7 @@ function ProjectAgents({ project, onLaunch, onVisit }: {
               data-testid="permagent-launch-route"
               style={{
                 width: '100%',
-                fontSize: 10,
+                fontSize: textSize.micro,
                 fontFamily: font.mono,
                 color: harnessRoute.differsFromChosen ? (colors.warning ?? colors.textMuted) : colors.textDim,
                 lineHeight: 1.35,

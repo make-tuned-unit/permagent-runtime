@@ -417,21 +417,21 @@ projects, onOpenProject, onStatusChange }: {
                 } as CSSProperties}
               >
                 <span style={{
-                  fontSize: 10, transform: isOpen ? 'rotate(90deg)' : 'none',
+                  fontSize: textSize.micro, transform: isOpen ? 'rotate(90deg)' : 'none',
                   transition: transition('hover', 'transform'), display: 'inline-block',
                 }}>▶</span>
                 <span style={{ fontSize: textSize.micro, fontWeight: 600 }}>
                   {col.label}
                 </span>
-                <span style={{ fontSize: 10, color: colors.textDim, background: chipVeil, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.md }}>
+                <span style={{ fontSize: textSize.micro, color: colors.textDim, background: chipVeil, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.md }}>
                   {colProjects.length}
                 </span>
                 {!isOpen && colProjects.length > 0 && (
-                  <span style={{ fontSize: 10, color: colors.textDim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <span style={{ fontSize: textSize.micro, color: colors.textDim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {colProjects.slice(0, 4).map(p => p.name).join(' · ')}{colProjects.length > 4 ? ' · …' : ''}
                   </span>
                 )}
-                {isOver && <span style={{ fontSize: 10, color: colors.accentText, marginLeft: 'auto' }}>drop to {col.label.toLowerCase()}</span>}
+                {isOver && <span style={{ fontSize: textSize.micro, color: colors.accentText, marginLeft: 'auto' }}>drop to {col.label.toLowerCase()}</span>}
               </button>
               {isOpen && colProjects.length > 0 && (
                 <div id={shelfId} className="project-card-grid project-shelf-grid">
@@ -531,7 +531,7 @@ function ProjectCard({
           )}
           {signal!.lastActivityAt && (
             <Tooltip content={new Date(signal!.lastActivityAt).toLocaleString()}>
-              <span style={{ fontSize: 10, color: colors.textDim }}>
+              <span style={{ fontSize: textSize.caption1, color: colors.textDim }}>
                 {relativeTimeAgo(signal!.lastActivityAt) || 'just now'}
               </span>
             </Tooltip>

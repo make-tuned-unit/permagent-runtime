@@ -59,7 +59,7 @@ export function LearnedList({ skills, proposals, onOpenSkill, onSaveProposal, on
     if (next.has(key)) next.delete(key); else next.add(key);
     return next;
   });
-  const count: CSSProperties = { fontSize: 10, color: colors.textDim, fontFamily: font.mono, flexShrink: 0, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' };
+  const count: CSSProperties = { fontSize: textSize.caption1, color: colors.textDim, fontFamily: font.mono, flexShrink: 0, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.xl }}>
@@ -79,7 +79,7 @@ export function LearnedList({ skills, proposals, onOpenSkill, onSaveProposal, on
                 </div>
                 <div style={{ fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5, marginBottom: space.md }}>
                   Seen {proposal.occurrence_count} time{proposal.occurrence_count !== 1 ? 's' : ''}
-                  {human.raw && <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, overflowWrap: 'anywhere' }}>{human.raw}</div>}
+                  {human.raw && <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, overflowWrap: 'anywhere' }}>{human.raw}</div>}
                 </div>
                 <div style={{ display: 'flex', gap: space.sm, alignItems: 'center', flexWrap: 'wrap' }}>
                   <Button colors={colors} variant="primary" size="medium" onClick={() => onSaveProposal(proposal)} style={{ fontFamily: font.body }}>Save</Button>
@@ -164,7 +164,7 @@ export function LearnedList({ skills, proposals, onOpenSkill, onSaveProposal, on
                                 {human.variant ?? `Pattern ${i + 1}`}
                               </span>
                               {human.raw && (
-                                <span style={{ fontSize: 10, fontFamily: font.mono, color: colors.textDim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{human.raw}</span>
+                                <span style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.textDim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{human.raw}</span>
                               )}
                             </span>
                             <span style={count}>{matchesLabel(skill.usageCount ?? 0)}</span>

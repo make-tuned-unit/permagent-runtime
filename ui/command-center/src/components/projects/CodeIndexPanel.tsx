@@ -137,7 +137,7 @@ export function CodeIndexPanel({ project }: { project: Project }) {
                   maxWidth: '100%',
                   gap: space.xs,
                   fontFamily: font.mono,
-                  fontSize: 10,
+                  fontSize: textSize.micro,
                 } as CSSProperties}
               >
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>

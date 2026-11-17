@@ -271,7 +271,7 @@ export function StackPanel({ project }: { project: Project }) {
             >
               {saving ? 'Saving…' : form.id ? 'Save changes' : 'Add to stack'}
             </Button>
-            <span style={{ fontSize: 10, color: colors.textDim }}>
+            <span style={{ fontSize: textSize.caption1, color: colors.textDim }}>
               No passwords or secrets — those stay in your password manager.
             </span>
           </div>
@@ -319,7 +319,7 @@ export function StackPanel({ project }: { project: Project }) {
           {groups.map(group => (
             <div key={group.category}>
               <div style={{
-                fontSize: 10, fontWeight: 600, color: colors.textDim,
+                fontSize: textSize.micro, fontWeight: 600, color: colors.textDim,
                 textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: space.xs,
               }}>
                 {STACK_CATEGORY_LABELS[group.category]}
@@ -385,7 +385,7 @@ export function StackPanel({ project }: { project: Project }) {
                               marginTop: space.xs,
                               gap: space.xs,
                               fontFamily: font.body,
-                              fontSize: 10,
+                              fontSize: textSize.micro,
                             } as CSSProperties}
                           >
                             Dashboard <FiExternalLink size={9} />

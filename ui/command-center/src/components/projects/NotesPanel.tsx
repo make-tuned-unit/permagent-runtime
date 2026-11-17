@@ -183,7 +183,7 @@ export function NotesPanel({ project }: { project: Project }) {
   return (
     <Panel
       title="Notes"
-      action={<span style={{ fontSize: 10, color: colors.textDim }}>{notes.length} note{notes.length !== 1 ? 's' : ''}</span>}
+      action={<span style={{ fontSize: textSize.caption1, color: colors.textDim }}>{notes.length} note{notes.length !== 1 ? 's' : ''}</span>}
     >
       {/* Composer */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm, marginBottom: notes.length ? 10 : 0 }}>
@@ -252,7 +252,7 @@ export function NotesPanel({ project }: { project: Project }) {
               </IconButton>
             </span>
           </Tooltip>
-          <span style={{ fontSize: 10, color: colors.textDim }}>
+          <span style={{ fontSize: textSize.caption1, color: colors.textDim }}>
             {dictation === 'recording' ? 'Recording — tap to stop'
               : dictation === 'transcribing' ? 'Transcribing…'
               : '⌘↵ to save'}
@@ -344,7 +344,7 @@ export function NotesPanel({ project }: { project: Project }) {
                     }}>
                       {note.title || firstLine(note.body)}
                     </span>
-                    <span style={{ fontSize: 10, color: colors.textDim, flexShrink: 0 }}>{relativeTime(note.created_at)}</span>
+                    <span style={{ fontSize: textSize.micro, color: colors.textDim, flexShrink: 0 }}>{relativeTime(note.created_at)}</span>
                   </button>
                   <Tooltip content="Copy note">
                     <IconButton
@@ -401,7 +401,7 @@ export function NotesPanel({ project }: { project: Project }) {
                               '--pa-btn-weight': 600,
                               gap: space.xs,
                               fontFamily: font.body,
-                              fontSize: 10,
+                              fontSize: textSize.micro,
                             } as CSSProperties}
                           >
                             View in Brain <FiExternalLink size={9} />

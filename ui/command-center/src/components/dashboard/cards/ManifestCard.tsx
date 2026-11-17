@@ -186,7 +186,7 @@ export function ManifestCard({ manifest }: Props) {
           data-testid="manifest-card-as-of"
           style={{
             marginTop: 'auto', paddingTop: space.md,
-            fontFamily: font.body, fontSize: 10,
+            fontFamily: font.body, fontSize: textSize.micro,
           }}
         >
           <AsOf
@@ -378,7 +378,7 @@ export function ManifestCard({ manifest }: Props) {
         <div style={{ display: 'flex', alignItems: 'center', gap: space.md, minHeight: 0 }}>
           <CardIcon name={hero.icon} size={14} />
           <span style={{
-            fontFamily: font.body, fontSize: 10, fontWeight: 600, letterSpacing: '0.08em',
+            fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.08em',
             textTransform: 'uppercase', color: colors.textDim, flexShrink: 0,
             whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           }}>
@@ -400,7 +400,7 @@ export function ManifestCard({ manifest }: Props) {
         <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, color: colors.textDim }}>
           <CardIcon name={hero.icon} size={13} />
           <span style={{
-            fontFamily: font.body, fontSize: 10, fontWeight: 600, letterSpacing: '0.08em',
+            fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.08em',
             textTransform: 'uppercase',
             whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           }}>

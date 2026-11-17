@@ -108,7 +108,7 @@ function Group({ group, today, todos }: { group: DueGroup; today: string; todos:
   return (
     <div style={{ marginBottom: 14 }}>
       <div style={{
-        fontSize: 10, textTransform: 'uppercase', letterSpacing: 0.6,
+        fontSize: textSize.micro, textTransform: 'uppercase', letterSpacing: 0.6,
         color: overdue ? colors.danger : colors.textDim,
         fontWeight: 600, marginBottom: space.sm, position: 'sticky', top: 0,
         background: colors.surface, paddingBottom: space.xs,

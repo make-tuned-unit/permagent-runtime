@@ -24,7 +24,7 @@ import { useTheme } from '../../styles/useTheme';
 import type { ThemeColors } from '../../styles/useTheme';
 import { VoiceVisualizer } from './VoiceVisualizer';
 import { handsFreeStatusLabel } from './voiceStatus';
-import { radius, space, alpha } from '../../styles/tokens';
+import { radius, space, alpha, textSize } from '../../styles/tokens';
 import { Button } from '../common/Button';
 import { Tooltip } from '../common/Tooltip';
 
@@ -271,7 +271,7 @@ export function VoiceButton() {
             {state === 'playing' ? (
               <VoiceVisualizer getAnalyser={getAnalyser} active />
             ) : (
-              <span style={{ fontSize: 10, color: colors.accentText, whiteSpace: 'nowrap' }}>
+              <span style={{ fontSize: textSize.micro, color: colors.accentText, whiteSpace: 'nowrap' }}>
                 {handsFreeStatusLabel(state, gatedWakePhrase)}
               </span>
             )}
@@ -301,7 +301,7 @@ export function VoiceButton() {
         </Tooltip>
       ) : showLabel ? (
         <span style={{
-          fontSize: 10,
+          fontSize: textSize.micro,
           color: error ? colors.danger : stateColor,
           whiteSpace: 'nowrap',
           maxWidth: 80,

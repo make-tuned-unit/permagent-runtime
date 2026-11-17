@@ -40,7 +40,7 @@ export function SkillPromptBanner() {
           <div className="text-pa-micro mb-2 line-clamp-2" style={{ fontFamily: font.body, color: colors.textMuted }}>
             {proposal.description}
           </div>
-          <div className="text-[10px] mb-2" style={{ fontFamily: font.mono, color: colors.textDim }}>
+          <div className="text-pa-caption1 mb-2" style={{ fontFamily: font.mono, color: colors.textDim }}>
             Seen {proposal.occurrence_count} time{proposal.occurrence_count !== 1 ? 's' : ''}
             {proposal.tool_used && <> using <span style={{ color: colors.accentText }}>{proposal.tool_used}</span></>}
           </div>

@@ -50,12 +50,12 @@ export function SkillExecutionHistory({ skillId }: SkillExecutionHistoryProps) {
     return (
       <div>
         <label
-          className="block text-[10px] uppercase mb-2"
+          className="block text-pa-micro uppercase mb-2"
           style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
         >
           Execution History
         </label>
-        <div className="text-[10px]" style={{ fontFamily: font.mono, color: colors.textMuted, opacity: 0.8 }}>Loading...</div>
+        <div className="text-pa-micro" style={{ fontFamily: font.mono, color: colors.textMuted, opacity: 0.8 }}>Loading...</div>
       </div>
     );
   }
@@ -63,17 +63,17 @@ export function SkillExecutionHistory({ skillId }: SkillExecutionHistoryProps) {
   return (
     <div>
       <label
-        className="block text-[10px] uppercase mb-2"
+        className="block text-pa-micro uppercase mb-2"
         style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
       >
         Execution History {executions.length > 0 && `(${executions.length})`}
       </label>
       {error ? (
-        <div className="text-[10px]" style={{ fontFamily: font.mono, color: colors.danger }}>
+        <div className="text-pa-micro" style={{ fontFamily: font.mono, color: colors.danger }}>
           Couldn't load execution history — {error}
         </div>
       ) : executions.length === 0 ? (
-        <div className="text-[10px]" style={{ fontFamily: font.mono, color: colors.textMuted, opacity: 0.8 }}>No executions yet.</div>
+        <div className="text-pa-micro" style={{ fontFamily: font.mono, color: colors.textMuted, opacity: 0.8 }}>No executions yet.</div>
       ) : (
         <div className="space-y-1.5">
           {executions.map(exec => {
@@ -91,7 +91,7 @@ export function SkillExecutionHistory({ skillId }: SkillExecutionHistoryProps) {
                   <FiClock size={12} className="text-amber-400 shrink-0 mt-0.5" />
                 )}
                 <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 text-[10px]" style={{ fontFamily: font.mono }}>
+                  <div className="flex items-center gap-2 text-pa-micro" style={{ fontFamily: font.mono }}>
                     <span style={{ color: colors.text, opacity: 0.8 }}>
                       {new Date(exec.started_at).toLocaleString()}
                     </span>
@@ -106,7 +106,7 @@ export function SkillExecutionHistory({ skillId }: SkillExecutionHistoryProps) {
                     </span>
                   </div>
                   {exec.error_message && (
-                    <p className="text-[10px] text-red-400/80 mt-0.5 truncate">{exec.error_message}</p>
+                    <p className="text-pa-micro text-red-400/80 mt-0.5 truncate">{exec.error_message}</p>
                   )}
                 </div>
               </div>

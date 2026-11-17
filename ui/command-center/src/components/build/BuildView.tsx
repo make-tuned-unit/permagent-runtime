@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, type CSSProperties } from 'react';
 import { Panel, Group, Separator } from 'react-resizable-panels';
 import { FiGlobe, FiTerminal } from 'react-icons/fi';
-import { font, radius, space, alpha, shape } from '../../styles/tokens';
+import { font, radius, space, alpha, shape, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import type { ThemeColors } from '../../styles/tokens';
 import { useDashboard } from '../dashboard/useDashboard';
@@ -200,7 +200,7 @@ export function BuildView() {
                 aria-valuenow={progressRailStep(activeTask?.progress)}
                 style={{ display: 'flex', alignItems: 'center', gap: space.md }}
               >
-                <span style={{ fontSize: 10, color: colors.textDim, fontFamily: font.body, whiteSpace: 'nowrap' }}>
+                <span style={{ fontSize: textSize.caption1, color: colors.textDim, fontFamily: font.body, whiteSpace: 'nowrap' }}>
                   Step {progressRailStep(activeTask?.progress)} of 5
                 </span>
                 <span style={{ display: 'flex', gap: space.sm }}>

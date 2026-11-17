@@ -2,7 +2,7 @@ import { useState, useCallback, useRef, useEffect, useImperativeHandle, forwardR
 import { useCommandCenter } from '../../lib/store';
 import { QuickStartHint } from './QuickStartHint';
 import { SEARCH_TEMPLATE_KEY, DUCKDUCKGO_SEARCH, GOOGLE_SEARCH, getSearchTemplate, resolveAddress } from './addressInput';
-import { concentric, duration, ease, font, radius, space } from '../../styles/tokens';
+import { concentric, duration, ease, font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { useGlass } from '../common/Glass';
@@ -1397,7 +1397,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
     }),
     '--pa-btn-bg-hover': 'transparent',
     '--pa-btn-bg-active': 'transparent',
-    fontSize: 10,
+    fontSize: textSize.micro,
   } as CSSProperties;
 
   const addressTransition = reduceMotion
@@ -1630,7 +1630,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               <h3 className="text-sm" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>Ready to Browse</h3>
               <p className="text-xs" style={{ fontFamily: font.body, color: colors.textMuted, maxWidth: '100%', overflowWrap: 'anywhere' }}>
                 Search or enter a URL above, or press{' '}
-                <kbd className="px-1.5 py-0.5 rounded text-[10px]" style={{ fontFamily: font.mono, backgroundColor: colors.fillSubtle }}>Cmd+L</kbd> to
+                <kbd className="px-1.5 py-0.5 rounded text-pa-micro" style={{ fontFamily: font.mono, backgroundColor: colors.fillSubtle }}>Cmd+L</kbd> to
                 focus the address bar
               </p>
               <QuickStartHint
@@ -1655,7 +1655,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
           borderTop: `1px solid ${colors.border}`,
         }}
       >
-        <span className="text-[10px] flex-1 truncate" style={{ fontFamily: font.mono, color: colors.textMuted }}>
+        <span className="text-pa-micro flex-1 truncate" style={{ fontFamily: font.mono, color: colors.textMuted }}>
           {activeTab?.loading
             ? 'Loading...'
             : activeTab?.webviewId
@@ -1663,7 +1663,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
               : 'Ready'}
         </span>
         {activeTab?.webviewId && (
-          <span className="flex items-center gap-1 text-[10px]" style={{ fontFamily: font.mono, color: colors.textMuted }}>
+          <span className="flex items-center gap-1 text-pa-micro" style={{ fontFamily: font.mono, color: colors.textMuted }}>
             <Button
               colors={colors}
               variant="bare"
@@ -1681,7 +1681,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
             >+</Button>
           </span>
         )}
-        <span className="text-[10px]" style={{ fontFamily: font.mono, color: colors.textMuted }}>
+        <span className="text-pa-micro" style={{ fontFamily: font.mono, color: colors.textMuted }}>
           {tabs.length} tab{tabs.length !== 1 ? 's' : ''}
         </span>
       </div>

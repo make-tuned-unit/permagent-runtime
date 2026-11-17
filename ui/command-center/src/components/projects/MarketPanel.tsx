@@ -164,7 +164,7 @@ export function MarketPanel({ project }: { project: Project }) {
               <div key={row.seriesId} style={{ borderLeft: `2px solid ${forecastable ? colors.cyan : colors.border}`, paddingLeft: space.md }}>
                 <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: space.md }}>
                   <div style={{ color: colors.text, fontSize: textSize.caption, fontWeight: 600 }}>{row.subject}</div>
-                  <div style={{ color: colors.textMuted, fontSize: 10 }}>{row.sourceLabel}</div>
+                  <div style={{ color: colors.textMuted, fontSize: textSize.caption1 }}>{row.sourceLabel}</div>
                 </div>
 
                 {poly && (

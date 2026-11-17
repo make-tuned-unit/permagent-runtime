@@ -98,14 +98,9 @@ const CSS_BACKDROP = /(?:-webkit-)?backdrop-filter\s*:/g;
 const CSS_Z = /z-index:\s*\d+/g;
 
 const BUDGET = {
-  twTextPx: {
-    'components/browser': 5,
-    'components/chat': 5,
-    'components/settings': 10,
-    'components/skills': 21,
-    'components/tool-results': 7,
-    'components/trace': 2,
-  } as Record<string, number>,
+  // Zero: C2.2 moved the last 50 (all text-[10px]) onto text-pa-caption1 /
+  // text-pa-micro, the bridged role classes.
+  twTextPx: {} as Record<string, number>,
   twRoundedArb: {} as Record<string, number>,
   // Zero: C3 retired Lightbox's, the last (its scrim is a token colour now).
   twBackdrop: {} as Record<string, number>,
@@ -216,7 +211,7 @@ const BUDGET = {
     'index.css': 1,
   } as Record<string, number>,
   cssFontPx: {
-    'components/world/forum/forum.css': 17,
+    'components/world/forum/forum.css': 3,
     'index.css': 3,
   } as Record<string, number>,
   cssBackdrop: {

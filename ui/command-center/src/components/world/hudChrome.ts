@@ -68,7 +68,7 @@ export function hudBareVars(
   } as CSSProperties;
 }
 
-/** Mono caption used across HUD bodies (was scattered `fontSize: 10` / micro). */
+/** Mono caption used across HUD bodies (was a scattered mix of 10px and micro). */
 export const hudCaption = {
   fontFamily: font.mono,
   fontSize: textSize.micro,

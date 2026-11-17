@@ -1,7 +1,7 @@
 import { useEffect, useState, useMemo, type CSSProperties } from 'react';
 import { FiLoader, FiZap, FiSearch, FiGrid, FiList, FiX } from 'react-icons/fi';
 import { useCommandCenter } from '../../lib/store';
-import { font, radius, space, alpha } from '../../styles/tokens';
+import { font, radius, space, alpha, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { TextField } from '../common/Field';
@@ -79,7 +79,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
           </span>
           <div className="flex items-center gap-2">
             <span
-              className="rounded px-1.5 py-0.5 text-[10px]"
+              className="rounded px-1.5 py-0.5 text-pa-caption1"
               style={{ fontFamily: font.mono, backgroundColor: colors.surface, color: colors.textMuted }}
             >
               {filtered.length}
@@ -146,7 +146,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
               style={{ fontFamily: font.mono, color: colors.textMuted }}
             >
               <div style={{ color: colors.danger, fontWeight: 600 }}>Couldn't load your skills</div>
-              <div className="text-[10px]">{skillsError}</div>
+              <div className="text-pa-micro">{skillsError}</div>
               <Button size="medium"
                 colors={colors}
                 variant="ghostOn"
@@ -169,7 +169,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
                   '--pa-btn-weight': 600,
                   marginTop: space.xs,
                   fontFamily: font.body,
-                  fontSize: 10,
+                  fontSize: textSize.micro,
                   lineHeight: '15px',
                 } as CSSProperties}
               >
@@ -188,7 +188,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
               ) : (
                 <>
                   <div>No skills saved yet.</div>
-                  <div className="text-[10px]">Skills are created when your agent detects repeated patterns.</div>
+                  <div className="text-pa-micro">Skills are created when your agent detects repeated patterns.</div>
                 </>
               )}
             </div>

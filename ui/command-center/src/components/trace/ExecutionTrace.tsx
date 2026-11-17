@@ -80,7 +80,7 @@ export function ExecutionTrace({ onClose, activity = false }: { onClose?: () => 
                 className="flex items-start gap-2 py-1"
                 style={{ borderBottom: `1px solid ${colors.border}` }}
               >
-                <span className="text-[10px] shrink-0" style={{ fontFamily: font.mono, color: colors.textMuted }}>
+                <span className="text-pa-caption1 shrink-0" style={{ fontFamily: font.mono, color: colors.textMuted }}>
                   {new Date(ev.timestamp).toLocaleString()}
                 </span>
                 <Tooltip content={ev.event_type}>
@@ -90,7 +90,7 @@ export function ExecutionTrace({ onClose, activity = false }: { onClose?: () => 
                 {summary && (
                   <Tooltip content={summary}>
                     <span tabIndex={0}>
-                      <span className="text-[10px] truncate min-w-0" style={{ fontFamily: font.mono, color: colors.textMuted }}>
+                      <span className="text-pa-caption1 truncate min-w-0" style={{ fontFamily: font.mono, color: colors.textMuted }}>
                         {summary}
                       </span>
                     </span>

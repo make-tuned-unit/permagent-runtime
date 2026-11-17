@@ -2,7 +2,7 @@ import { useState, useCallback, type CSSProperties } from 'react';
 import { JsonView, darkStyles, defaultStyles } from 'react-json-view-lite';
 import 'react-json-view-lite/dist/index.css';
 import { FiCopy, FiCheck } from 'react-icons/fi';
-import { font, space } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -38,7 +38,7 @@ export function JsonResult({ data }: JsonResultProps) {
           '--pa-btn-bg-hover': 'transparent',
           '--pa-btn-pad': '0',
           fontFamily: font.mono,
-          fontSize: 10,
+          fontSize: textSize.micro,
           gap: space.xs,
         } as CSSProperties}
       >

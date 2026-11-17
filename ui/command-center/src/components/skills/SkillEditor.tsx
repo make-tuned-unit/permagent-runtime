@@ -46,7 +46,7 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
     <div className="space-y-3">
       <div>
         <label
-          className="block text-[10px] uppercase mb-1"
+          className="block text-pa-micro uppercase mb-1"
           style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
         >
           Name
@@ -61,7 +61,7 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
       </div>
       <div>
         <label
-          className="block text-[10px] uppercase mb-1"
+          className="block text-pa-micro uppercase mb-1"
           style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
         >
           Description
@@ -120,7 +120,7 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
         </Button>
       </div>
       {error && (
-        <p className="text-[10px] text-red-400" style={{ fontFamily: font.mono }}>{error}</p>
+        <p className="text-pa-micro text-red-400" style={{ fontFamily: font.mono }}>{error}</p>
       )}
     </div>
   );

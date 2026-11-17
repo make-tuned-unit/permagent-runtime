@@ -64,7 +64,7 @@ export function StatCompact({ label, value, cyan, delta }: {
           letterSpacing: '-0.015em', ...tabularNums,
           color: cyan ? colors.accentText : colors.text,
         }}>{value}</span>
-        {delta && <span style={{ fontSize: 10, fontWeight: 600, color: colors.success }}>{delta}</span>}
+        {delta && <span style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.success }}>{delta}</span>}
       </div>
     </div>
   );

@@ -74,6 +74,10 @@ export default {
         'pa-small': ['var(--pa-text-small, 13px)', { lineHeight: 'var(--pa-leading-small, 16px)' }],
         'pa-caption': ['var(--pa-text-caption, 12px)', { lineHeight: 'var(--pa-leading-caption, 15px)' }],
         'pa-micro': ['var(--pa-text-micro, 11px)', { lineHeight: 'var(--pa-leading-micro, 14px)' }],
+        // The 10pt metadata roles (C2.2): only with a CAPTION_INKS colour.
+        'pa-footnote': ['var(--pa-text-footnote, 10px)', { lineHeight: 'var(--pa-leading-footnote, 13px)' }],
+        'pa-caption1': ['var(--pa-text-caption1, 10px)', { lineHeight: 'var(--pa-leading-caption1, 13px)' }],
+        'pa-caption2': ['var(--pa-text-caption2, 10px)', { lineHeight: 'var(--pa-leading-caption2, 13px)' }],
       },
       transitionDuration: {
         DEFAULT: 'var(--pa-dur-fast, 120ms)',

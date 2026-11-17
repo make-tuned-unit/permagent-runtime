@@ -229,7 +229,7 @@ export function PublishSequencePanel({ project, onProjectUpdated }: {
               </span>
               {s.timeoutSecs !== undefined && (
                 <span style={{
-                  fontSize: 10, color: colors.textDim, flexShrink: 0,
+                  fontSize: textSize.caption1, color: colors.textDim, flexShrink: 0,
                   padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.xs, background: colors.fillHover,
                 }}>
                   {s.timeoutSecs}s

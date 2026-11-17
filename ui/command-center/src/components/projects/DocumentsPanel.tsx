@@ -245,7 +245,7 @@ export function DocumentsPanel({ project }: { project: Project }) {
                     <span style={{ fontSize: textSize.caption, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {doc.filename}
                     </span>
-                    <span style={{ fontSize: 10, color: colors.textDim, flexShrink: 0 }}>{formatSize(doc.size_bytes)}</span>
+                    <span style={{ fontSize: textSize.micro, color: colors.textDim, flexShrink: 0 }}>{formatSize(doc.size_bytes)}</span>
                   </Button>
                 </Tooltip>
                 <Tooltip content="Delete">

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { FiStar, FiX, FiLayers, FiTrash2, FiCornerUpLeft } from 'react-icons/fi';
-import { font, radius } from '../../styles/tokens';
+import { font, radius, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { api, type BrowserBookmark, type BrowserTabSet } from '../../lib/api';
@@ -22,10 +22,11 @@ import {
 } from './browserChrome';
 
 import { Tooltip } from '../common/Tooltip';
-/** Dense chrome caption — was literal `10` / `text-[10px]` across this bar.
- *  Not on the type ramp (micro=11); changing it would thicken the row and
- *  shrink the webview. Request a ramp step from A1c if one is wanted. */
-const CHROME_CAPTION = 10;
+/** The bar's one label size — was 10px. Every use is a bookmark button, the
+ *  add field or its prompt, i.e. a control's label, and 10pt is a metadata
+ *  size only (C2.2): it is `micro`, 11px. The row grows by about a pixel and
+ *  the webview below it gives that pixel up. */
+const CHROME_CAPTION = textSize.micro;
 
 interface BookmarksBarProps {
   /** URL/title of the active tab — what the star bookmarks. */

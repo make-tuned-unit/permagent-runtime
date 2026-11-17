@@ -304,7 +304,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
       </div>
 
       {/* Allowlist — add/remove */}
-      <div style={{ fontSize: 10, fontWeight: 600, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: space.sm }}>
+      <div style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: space.sm }}>
         Allowlist
       </div>
       <div style={{ display: 'flex', gap: space.sm, marginBottom: space.md }}>
@@ -375,7 +375,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
       )}
 
       {/* Recent audit */}
-      <div style={{ fontSize: 10, fontWeight: 600, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: space.sm }}>
+      <div style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: space.sm }}>
         Recent activity
       </div>
       {visibleAudit.length === 0 ? (
@@ -398,12 +398,12 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
                   {row.command}
                 </span>
                 {row.at && (
-                  <span style={{ fontSize: 10, color: colors.textDim, flexShrink: 0 }}>
+                  <span style={{ fontSize: textSize.caption1, color: colors.textDim, flexShrink: 0 }}>
                     {formatAge(row.at)}
                   </span>
                 )}
               </div>
-              <div style={{ fontSize: 10, color: colors.textMuted, marginTop: space.xxs }}>
+              <div style={{ fontSize: textSize.caption1, color: colors.textMuted, marginTop: space.xxs }}>
                 {row.decision.replace(/_/g, ' ')}
                 {row.reason ? ` — ${row.reason}` : ''}
               </div>

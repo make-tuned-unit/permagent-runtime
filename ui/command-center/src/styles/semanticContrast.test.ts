@@ -3,7 +3,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { getThemedColors, getThemePref, setNativeIncreaseContrast, setTheme, THEME_GLASS, THEME_GLASS_IC, type ThemeId } from './tokens';
+import { CAPTION_INKS, getThemedColors, getThemePref, setNativeIncreaseContrast, setTheme, THEME_GLASS, THEME_GLASS_IC, type ThemeId } from './tokens';
 
 const THEMES: ThemeId[] = ['dark', 'aurora', 'silver'];
 const READABLE_SURFACES = ['bg', 'surface'] as const;
@@ -449,5 +449,168 @@ describe('the inset two-tone ring on World glass (R3)', () => {
     expect(read('index.css')).toMatch(/\.pa-ring-inset:focus-visible\s*\{[^}]*outline-offset:\s*calc\(-1 \* var\(--pa-focus-width[^}]*box-shadow:\s*inset[^}]*--pa-focus-halo/);
     expect(read('components/world/forum/ForumPlaceRail.tsx')).toMatch(/className="pa-btn pa-ring-inset forum-rail-handle"/);
     expect(read('components/world/WorldView.tsx')).toMatch(/className="pa-ring-inset"/);
+  });
+});
+
+/**
+ * C2.2 (validation report T4): 10px text.
+ *
+ * Apple defines three 10pt styles (Footnote, Caption 1, Caption 2), and the
+ * ramp now has them — for glanceable METADATA only. The blocker the report
+ * names is colour, not size: macOS's own `secondaryLabelColor` composites to
+ * 3.95:1 on white, under WCAG 1.4.3's 4.5:1. So 10px text may wear only a
+ * `CAPTION_INKS` colour, and each of those must clear 4.5:1 on every opaque
+ * surface it can sit on, in every theme and under Increase Contrast.
+ *
+ * The source half: every style that sets a 10pt role (`textSize.footnote /
+ * caption1 / caption2`, a `...type.*` spread of one, or the Tailwind
+ * `text-pa-*` class) must name its colour from that list in the SAME style
+ * (an inherited colour cannot be checked), must not dim it with `opacity`,
+ * and must not be a control's label: not on, or inside, a button, field,
+ * summary, chip, label or kbd. Stylesheets cannot use the 10pt variables at
+ * all — a CSS rule has no ink this gate can see.
+ */
+describe('10px metadata text (C2.2)', () => {
+  const SURFACES = ['bg', 'bgDeeper', 'surface', 'surfaceHi', 'inputBg'] as const;
+
+  for (const ic of [false, true]) {
+    it.each(THEMES)(`keeps every caption ink at 4.5:1 on every opaque surface in %s${ic ? ' (Increase Contrast)' : ''}`, theme => {
+      setNativeIncreaseContrast(ic);
+      setTheme(theme);
+      const c = getThemedColors() as unknown as Record<string, string>;
+      for (const ink of CAPTION_INKS) {
+        for (const surface of SURFACES) {
+          expect(contrastRatio(c[ink], c[surface]), `${theme}${ic ? ' IC' : ''}: ${ink} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+      setNativeIncreaseContrast(false);
+    });
+  }
+
+  const SRC = fileURLToPath(new URL('..', import.meta.url));
+  const CONTROL_TAGS = ['Button', 'button', 'input', 'select', 'textarea', 'summary', 'Chip', 'label', 'kbd', 'a'];
+  const TEN_TS = /\btextSize\.(?:footnote|caption1|caption2)\b|\.\.\.type\.(?:footnote|caption1|caption2)\b/g;
+  const TEN_TW = /\btext-pa-(?:footnote|caption1|caption2)\b/g;
+  const INK = new Set<string>(CAPTION_INKS);
+
+  function walk(dir: string, ext: RegExp, out: string[] = []): string[] {
+    for (const entry of readdirSync(dir)) {
+      if (entry === 'node_modules' || entry === '__snapshots__') continue;
+      const p = join(dir, entry);
+      if (statSync(p).isDirectory()) walk(p, ext, out);
+      else if (ext.test(entry) && !/\.(test|spec)\.tsx?$/.test(entry)) out.push(p);
+    }
+    return out;
+  }
+  /** End of a JSX opening tag that starts at `i` (`<Tag …>`), braces respected. */
+  function tagEnd(s: string, i: number): number {
+    let depth = 0;
+    for (let j = i + 1; j < s.length; j++) {
+      const ch = s[j];
+      if (ch === '{') depth++;
+      else if (ch === '}') depth--;
+      else if (ch === '>' && depth === 0 && s[j - 1] !== '=') return j;
+    }
+    return s.length;
+  }
+  /** The `{ … }` object literal around index `i`. */
+  function objectAround(s: string, i: number): [number, number] {
+    let depth = 0, a = i, b = i;
+    for (; a >= 0; a--) { if (s[a] === '}') depth++; else if (s[a] === '{') { if (depth === 0) break; depth--; } }
+    depth = 0;
+    for (; b < s.length; b++) { if (s[b] === '{') depth++; else if (s[b] === '}') { if (depth === 0) break; depth--; } }
+    return [a, b];
+  }
+  /** The JSX tag whose opening tag contains index `i`, if any. */
+  function ownerTag(s: string, i: number): string | null {
+    const before = s.slice(0, i);
+    for (const m of Array.from(before.matchAll(/<([A-Za-z][\w.]*)\b/g)).reverse().slice(0, 12)) {
+      if (tagEnd(s, m.index!) > i) return m[1];
+    }
+    return null;
+  }
+  /** Is index `i` inside an open control element (`<button …> … here … </button>`)? */
+  function insideControl(s: string, i: number): string | null {
+    const before = s.slice(0, i);
+    for (const tag of CONTROL_TAGS) {
+      let open = 0;
+      for (const m of before.matchAll(new RegExp(`<${tag}\\b`, 'g'))) {
+        const end = tagEnd(s, m.index!);
+        if (end < i && s[end - 1] !== '/') open++;
+      }
+      open -= (before.match(new RegExp(`</${tag}>`, 'g')) ?? []).length;
+      if (open > 0) return tag;
+    }
+    return null;
+  }
+  function problems(style: string, owner: string | null, around: string | null): string[] {
+    const out: string[] = [];
+    const ink = /\bcolor:\s*(?:colors|c)\.(\w+)\b(?!\s*[?(.])/.exec(style)?.[1];
+    if (!ink) out.push('no colour of its own (an inherited colour cannot be checked)');
+    else if (!INK.has(ink)) out.push(`ink ${ink} is not a CAPTION_INKS colour`);
+    if (/\bcolor:\s*[^,}\n]*\?/.test(style)) out.push('a conditional colour');
+    if (/\bopacity:\s*0?\.\d/.test(style)) out.push('dimmed with opacity');
+    if (/--pa-btn-|cursor:\s*'pointer'/.test(style)) out.push('a control (button vars / pointer cursor)');
+    if (owner && CONTROL_TAGS.includes(owner)) out.push(`on a <${owner}>`);
+    if (around) out.push(`inside a <${around}>`);
+    return out;
+  }
+
+  function scan(): { sites: number; bad: string[] } {
+    let sites = 0;
+    const bad: string[] = [];
+    for (const file of walk(SRC, /\.tsx?$/)) {
+      const rel = relative(SRC, file).split('\\').join('/');
+      if (rel === 'styles/tokens.ts') continue;
+      // Comments blanked in place (positions kept): a `<select>` in prose is
+      // not an open element.
+      const s = readFileSync(file, 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '))
+        .replace(/(^|[\s;{}(,])\/\/[^\n]*/g, (m, lead: string) => lead + ' '.repeat(m.length - lead.length));
+      const line = (i: number) => s.slice(0, i).split('\n').length;
+      for (const m of s.matchAll(TEN_TS)) {
+        sites++;
+        const [a, b] = objectAround(s, m.index!);
+        const why = problems(s.slice(a, b + 1), ownerTag(s, a), insideControl(s, a));
+        if (why.length) bad.push(`${rel}:${line(m.index!)}  ${why.join('; ')}`);
+      }
+      for (const m of s.matchAll(TEN_TW)) {
+        sites++;
+        const start = s.lastIndexOf('<', m.index!);
+        const tag = /^<([A-Za-z][\w.]*)/.exec(s.slice(start))?.[1] ?? null;
+        const end = tagEnd(s, start);
+        const styleAt = s.slice(start, end).indexOf('style={{');
+        const style = styleAt < 0 ? '' : s.slice(start + styleAt, end);
+        const why = problems(style, tag, insideControl(s, start));
+        if (why.length) bad.push(`${rel}:${line(m.index!)}  ${why.join('; ')}`);
+      }
+    }
+    for (const file of walk(SRC, /\.css$/)) {
+      const rel = relative(SRC, file).split('\\').join('/');
+      const s = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+      for (const m of s.matchAll(/var\(--pa-(?:text|leading)-(?:footnote|caption1|caption2)\b/g)) {
+        bad.push(`${rel}:${s.slice(0, m.index!).split('\n').length}  a stylesheet cannot prove its ink — 10pt roles are inline-only`);
+      }
+    }
+    return { sites, bad };
+  }
+
+  it('wears a caption ink, at full opacity, on no control — at every 10px site in the source', () => {
+    const { bad } = scan();
+    expect(bad, '10px is metadata only, in a CAPTION_INKS colour (tokens.ts). A label, body text or any other ink takes textSize.micro (11px).').toEqual([]);
+  });
+
+  it('finds the 10px sites (the scan is not silently empty)', () => {
+    expect(scan().sites).toBeGreaterThanOrEqual(60);
+  });
+
+  it('rejects what it should', () => {
+    expect(problems('{ fontSize: textSize.caption1, color: colors.textDim }', 'span', null)).toEqual([]);
+    expect(problems('{ fontSize: textSize.caption1 }', 'span', null)).toEqual(['no colour of its own (an inherited colour cannot be checked)']);
+    expect(problems('{ fontSize: textSize.caption1, color: colors.danger }', 'span', null)).toEqual(['ink danger is not a CAPTION_INKS colour']);
+    expect(problems('{ fontSize: textSize.caption1, color: colors.textDim, opacity: 0.7 }', 'span', null)).toEqual(['dimmed with opacity']);
+    expect(problems('{ fontSize: textSize.caption1, color: colors.text }', 'Button', null)).toEqual(['on a <Button>']);
+    expect(problems('{ fontSize: textSize.caption1, color: colors.text }', 'span', 'button')).toEqual(['inside a <button>']);
+    expect(problems('{ fontSize: textSize.caption1, color: ok ? colors.text : colors.danger }', 'span', null)).toContain('a conditional colour');
   });
 });

@@ -155,7 +155,7 @@ export function SearchToolsSection() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-sm" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>{p.displayName}</div>
-                <div className="text-[10px]" style={{ fontFamily: font.body, color: colors.textMuted }}>{p.description}</div>
+                <div className="text-pa-micro" style={{ fontFamily: font.body, color: colors.textMuted }}>{p.description}</div>
               </div>
               <div className="flex items-center gap-2">
                 {r.configured ? (
@@ -163,7 +163,7 @@ export function SearchToolsSection() {
                   // chip still renders when there is no masked value to show.
                   <Tooltip content={r.masked ? `Stored in your keychain as ${r.masked}` : null}>
                   <span
-                    className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded"
+                    className="flex items-center gap-1 text-pa-micro px-2 py-0.5 rounded"
                     style={{ backgroundColor: alpha(colors.success, 0.149), color: colors.success }}
                     tabIndex={0}
                   >
@@ -175,7 +175,7 @@ export function SearchToolsSection() {
                   </Tooltip>
                 ) : (
                   <span
-                    className="text-[10px] px-2 py-0.5 rounded"
+                    className="text-pa-caption1 px-2 py-0.5 rounded"
                     style={{ backgroundColor: alpha(colors.textDim, 0.149), color: colors.textMuted }}
                   >No key</span>
                 )}

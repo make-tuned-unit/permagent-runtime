@@ -226,7 +226,7 @@ export function ProvidersSection() {
               </div>
               <div>
                 <div className="text-sm" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>{p.displayName}</div>
-                <div className="text-[10px]" style={{ fontFamily: font.body, color: colors.textMuted }}>{p.description}</div>
+                <div className="text-pa-micro" style={{ fontFamily: font.body, color: colors.textMuted }}>{p.description}</div>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -236,7 +236,7 @@ export function ProvidersSection() {
                 keyless ? (
                   <span
                     data-testid={`provider-status-${p.name}`}
-                    className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded"
+                    className="flex items-center gap-1 text-pa-caption1 px-2 py-0.5 rounded"
                     style={{ backgroundColor: alpha(colors.textMuted, 0.149), color: colors.textMuted }}
                   >
                     No key needed
@@ -244,7 +244,7 @@ export function ProvidersSection() {
                 ) : credentialUnknown ? (
                   <span
                     data-testid={`provider-status-${p.name}`}
-                    className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded"
+                    className="flex items-center gap-1 text-pa-caption1 px-2 py-0.5 rounded"
                     style={{ backgroundColor: alpha(colors.textMuted, 0.149), color: colors.textMuted }}
                   >
                     Key saved?
@@ -252,7 +252,7 @@ export function ProvidersSection() {
                 ) : (
                   <span
                     data-testid={`provider-status-${p.name}`}
-                    className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded"
+                    className="flex items-center gap-1 text-pa-micro px-2 py-0.5 rounded"
                     style={{ backgroundColor: alpha(colors.success, 0.149), color: colors.success }}
                   >
                     <FiCheck size={10} /> Connected
@@ -261,7 +261,7 @@ export function ProvidersSection() {
               ) : (
                 <span
                   data-testid={`provider-status-${p.name}`}
-                  className="text-[10px] px-2 py-0.5 rounded"
+                  className="text-pa-caption1 px-2 py-0.5 rounded"
                   style={{ backgroundColor: alpha(colors.textMuted, 0.149), color: colors.textMuted }}
                 >
                   Not configured
@@ -274,7 +274,7 @@ export function ProvidersSection() {
                 // mouse-only.
                 <Tooltip content={sourceProblem ?? `${keyName} is read from ${sourceEntry.label} (${sourceEntry.reference})`}>
                   <span
-                    className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded"
+                    className="flex items-center gap-1 text-pa-micro px-2 py-0.5 rounded"
                     tabIndex={0}
                     style={
                       sourceProblem
@@ -288,7 +288,7 @@ export function ProvidersSection() {
               )}
               {p.isDefault && (
                 <span
-                  className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded"
+                  className="flex items-center gap-1 text-pa-caption1 px-2 py-0.5 rounded"
                   style={{ backgroundColor: colors.cyanSoft, color: colors.accentText }}
                 >
                   <FiStar size={10} /> Default

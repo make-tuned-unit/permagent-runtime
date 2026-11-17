@@ -393,7 +393,7 @@ function PreviewStep({
               fontSize: textSize.micro, color: colors.textMuted, borderRadius: radius.md,
               border: `1px solid ${colors.border}`, padding: `${space.md}px ${space.lg}px`,
             }}>
-              <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '.04em', marginBottom: space.xs }}>
+              <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, textTransform: 'uppercase', letterSpacing: '.04em', marginBottom: space.xs }}>
                 What stays put
               </div>
               {preview.retained.map((line, i) => <div key={i}>{line}</div>)}

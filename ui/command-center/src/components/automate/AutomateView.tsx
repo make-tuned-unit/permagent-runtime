@@ -1005,8 +1005,8 @@ export function AutomateView() {
                       <Tooltip content={run.jobId} disabled={displayName === run.jobId}>
                         <span style={{ fontSize: textSize.caption, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{displayName}</span>
                       </Tooltip>
-                      <span style={{ fontSize: 10, color: colors.textDim, fontFamily: font.mono, flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{run.messageCount} msgs</span>
-                      <span style={{ fontSize: 10, color: colors.textDim, flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{timeAgo(run.createdAt)}</span>
+                      <span style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{run.messageCount} msgs</span>
+                      <span style={{ fontSize: textSize.micro, color: colors.textDim, flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{timeAgo(run.createdAt)}</span>
                     </button>
                   );
                 })}
@@ -1168,7 +1168,7 @@ export function AutomateView() {
                       } as CSSProperties}
                     >
                       <div style={{ fontWeight: 600, marginBottom: space.xxs }}>{ext.display_name}</div>
-                      <div style={{ fontSize: 10, color: colors.textDim, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ext.description}</div>
+                      <div style={{ fontSize: textSize.micro, color: colors.textDim, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ext.description}</div>
                     </Button>
                   );
                 })}
@@ -1216,7 +1216,7 @@ function Section({ id, title, count, accentColor, collapsed, children }: {
       style={{ marginBottom: 28, scrollMarginTop: id ? SECTION_NAV_OFFSET : undefined }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: space.md, marginBottom: space.xl }}>
-        <div style={{ fontSize: 10, fontWeight: 700, fontFamily: font.mono, letterSpacing: '0.08em', textTransform: 'uppercase', color: accentColor || colors.textDim }}>
+        <div style={{ fontSize: textSize.micro, fontWeight: 700, fontFamily: font.mono, letterSpacing: '0.08em', textTransform: 'uppercase', color: accentColor || colors.textDim }}>
           {title}
         </div>
         {/* R6: the one count-chip style, via the shared primitive. */}
@@ -1358,7 +1358,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
       {approvalPending && <div data-testid="automation-approval-note" style={{ fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.5, marginBottom: space.md }}>
         Paused for your review. It will follow its schedule only after you enable it.
       </div>}
-      <div style={{ fontSize: 10, color: colors.textDim, fontFamily: font.mono, marginBottom: failure.kind === 'historical' ? space.xs : space.lg }}>
+      <div style={{ fontSize: textSize.caption1, color: colors.textDim, fontFamily: font.mono, marginBottom: failure.kind === 'historical' ? space.xs : space.lg }}>
         {cronHint ? (
           <Tooltip content={cronHint}><span tabIndex={0}>{schedule}</span></Tooltip>
         ) : schedule}
@@ -1371,7 +1371,7 @@ job, onRunNow, onPause, onUnpause, onDelete, onKill, onResetToDefault, actionSta
         {hasUpdate && <> &middot; <span style={{ color: colors.warning }}>Update available</span></>}
       </div>
       {failure.kind === 'historical' && (
-        <div data-testid="automation-failure-history" style={{ fontSize: 10, color: colors.textMuted, fontFamily: font.body, lineHeight: 1.4, marginBottom: space.lg }}>
+        <div data-testid="automation-failure-history" style={{ fontSize: textSize.micro, color: colors.textMuted, fontFamily: font.body, lineHeight: 1.4, marginBottom: space.lg }}>
           {historicalFailureNote(failure, job, schedule)}
         </div>
       )}
@@ -1623,7 +1623,7 @@ function ExtensionDetail({ ext }: { ext: ExtensionInfo }) {
       <div style={{ fontSize: textSize.small, color: colors.textMuted, lineHeight: 1.6, marginBottom: space.xxl }}>{ext.description}</div>
       <MetaField label="Type" value={ext.type} />
       <div style={{ marginTop: space.xxl }}>
-        <div style={{ fontSize: 10, fontFamily: font.mono, textTransform: 'uppercase', color: colors.textDim, marginBottom: space.sm, letterSpacing: '0.05em' }}>
+        <div style={{ fontSize: textSize.micro, fontFamily: font.mono, textTransform: 'uppercase', color: colors.textDim, marginBottom: space.sm, letterSpacing: '0.05em' }}>
           Tools provided
         </div>
         {ext.available_tools.length > 0 ? (
@@ -2015,7 +2015,7 @@ function ReferenceIdField({ id }: { id: string }) {
   const { state, copy } = useCopyToClipboard();
   return (
     <div>
-      <div style={{ fontSize: 10, fontFamily: font.mono, textTransform: 'uppercase', color: colors.textDim, marginBottom: space.xxs, letterSpacing: '0.05em' }}>
+      <div style={{ fontSize: textSize.micro, fontFamily: font.mono, textTransform: 'uppercase', color: colors.textDim, marginBottom: space.xxs, letterSpacing: '0.05em' }}>
         Reference ID
       </div>
       {/* Same reason as the Recent Activity row: the UUID truncates because it
@@ -2044,7 +2044,7 @@ function ReferenceIdField({ id }: { id: string }) {
         >
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{id}</span>
           <span style={{
-            flexShrink: 0, fontSize: 10, fontFamily: font.body,
+            flexShrink: 0, fontSize: textSize.micro, fontFamily: font.body,
             color: state === 'failed' ? colors.danger : state === 'copied' ? colors.success : colors.textDim,
           }}>
             {state === 'copied' ? 'copied' : state === 'failed' ? "couldn't copy" : 'copy'}
@@ -2060,7 +2060,7 @@ function MetaField({ label, value, mono, hint }: { label: string; value: string;
   const body = <div style={{ fontSize: textSize.caption, color: colors.textMuted, fontFamily: mono ? font.mono : font.body }}>{value}</div>;
   return (
     <div>
-      <div style={{ fontSize: 10, fontFamily: font.mono, textTransform: 'uppercase', color: colors.textDim, marginBottom: space.xxs, letterSpacing: '0.05em' }}>{label}</div>
+      <div style={{ fontSize: textSize.micro, fontFamily: font.mono, textTransform: 'uppercase', color: colors.textDim, marginBottom: space.xxs, letterSpacing: '0.05em' }}>{label}</div>
       {/* A2: the human summary is what's shown; the raw cron (when there is
           one) is one hover/focus away, never printed alongside it. */}
       {hint ? <Tooltip content={hint}><span tabIndex={0} style={{ display: 'block' }}>{body}</span></Tooltip> : body}

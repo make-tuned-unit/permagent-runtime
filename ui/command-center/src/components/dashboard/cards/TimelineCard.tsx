@@ -399,7 +399,7 @@ function TimelineRow({ item, isLast, onOpenDecisions }: {
           )}
         </div>
         <span style={{
-          fontFamily: font.mono, fontSize: 10, color: colors.textDim,
+          fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textDim,
           flexShrink: 0,
         }}>{item.actor}</span>
         <span style={{

@@ -145,6 +145,12 @@ export const type = {
   caption:  role('callout', textStyle.callout.weight),
   micro:    role('subheadline', 500),
   label:    role('subheadline', textStyle.subheadline.emphasized),
+  // The three 10pt styles (C2.2). Glanceable METADATA only — a timestamp, a
+  // count, a byline — never a control's label and never body content, and
+  // only in a `CAPTION_INKS` colour (semanticContrast.test.ts checks both).
+  footnote: role('footnote', textStyle.footnote.weight),
+  caption1: role('caption1', textStyle.caption1.weight),
+  caption2: role('caption2', textStyle.caption2.weight),
 } as const;
 
 /**
@@ -161,8 +167,9 @@ export const type = {
  * name the role. It is derived from `type` and cannot drift from it. There is
  * no `label` entry: `label` is a role you spread whole; its size is `micro`.
  *
- * Off-ramp sizes (10, 18, 28, 36, and the half-pixels) are NOT here; see
- * `textScale.test.ts`, which freezes the ones already written.
+ * 10px is here only as the three 10pt styles (footnote, caption1, caption2),
+ * each a metadata role with its own colour rule. Off-ramp sizes (18, 28, 36
+ * and the half-pixels) are NOT here; `textScale.test.ts` freezes them.
  */
 export const textSize = {
   display: type.display.fontSize,
@@ -174,6 +181,9 @@ export const textSize = {
   small: type.small.fontSize,
   caption: type.caption.fontSize,
   micro: type.micro.fontSize,
+  footnote: type.footnote.fontSize,
+  caption1: type.caption1.fontSize,
+  caption2: type.caption2.fontSize,
 } as const;
 
 /** Tabular figures — aligned numerals for metrics/counts/timers (never prose),
@@ -1275,6 +1285,23 @@ const THEME_COLORS_IC: Record<ThemeId, ThemeColors> = {
   aurora: _increaseContrast(AURORA_COLORS, false),
   silver: _increaseContrast(SILVER_COLORS, true),
 };
+
+/**
+ * The only inks 10px text may wear (C2.2, validation report T4).
+ *
+ * Apple defines three 10pt styles, but its own `secondaryLabelColor` reaches
+ * only 3.95:1 on white — under WCAG 1.4.3's 4.5:1 at every size below "large"
+ * — so a 10px caption needs a colour proven to clear 4.5:1 on every opaque
+ * surface it can sit on (bg, bgDeeper, surface, surfaceHi, inputBg), in every
+ * theme and under Increase Contrast. These do; `semanticContrast.test.ts`
+ * proves it, and fails any 10px style in the source that wears another
+ * colour, inherits one, or dims it with `opacity`. Not here, and why:
+ * `danger` (4.30 on silver's bgDeeper), `stale` (4.38), and the fill colours
+ * `cyan` / `success` / `warning` (2–3.8 on silver).
+ */
+export const CAPTION_INKS = [
+  'text', 'textMuted', 'textDim', 'accentText', 'successText', 'warningText', 'codeText', 'textMutedOnGlass',
+] as const satisfies readonly (keyof ThemeColors)[];
 
 export function getThemedColors(): ThemeColors {
   return (getIncreaseContrast() ? THEME_COLORS_IC : THEME_COLORS)[_activeTheme];

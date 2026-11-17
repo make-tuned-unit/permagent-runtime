@@ -94,7 +94,7 @@ export function CitationMarker({ probed, recalled }: Props) {
           maxHeight: 280, overflow: 'auto',
         }}>
           {probed.length > 0 && (
-            <div style={{ padding: `${space.xs}px ${space.xl}px ${space.xxs}px`, fontSize: 10, fontWeight: 600, fontFamily: font.display, color: colors.textMutedOnGlass }}>
+            <div style={{ padding: `${space.xs}px ${space.xl}px ${space.xxs}px`, fontSize: textSize.micro, fontWeight: 600, fontFamily: font.display, color: colors.textMutedOnGlass }}>
               Probed memories
             </div>
           )}
@@ -108,11 +108,11 @@ export function CitationMarker({ probed, recalled }: Props) {
                 style={memoryRowStyle(colors)}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: space.xxs }}>
-                  <span style={{ fontSize: 10, fontFamily: font.mono, color: colors.accentText }}>
+                  <span style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.accentText }}>
                     {m.relevance.toFixed(2)}
                   </span>
                   {m.wing && (
-                    <span style={{ padding: '0 4px', borderRadius: radius.xs, fontSize: 10, background: colors.cyanSoft, color: colors.accentText }}>
+                    <span style={{ padding: '0 4px', borderRadius: radius.xs, fontSize: textSize.micro, background: colors.cyanSoft, color: colors.accentText }}>
                       {m.wing}
                     </span>
                   )}
@@ -126,7 +126,7 @@ export function CitationMarker({ probed, recalled }: Props) {
             </Tooltip>
           ))}
           {recalled.length > 0 && (
-            <div style={{ padding: `${space.xs}px ${space.xl}px ${space.xxs}px`, fontSize: 10, fontWeight: 600, fontFamily: font.display, color: colors.textMutedOnGlass }}>
+            <div style={{ padding: `${space.xs}px ${space.xl}px ${space.xxs}px`, fontSize: textSize.micro, fontWeight: 600, fontFamily: font.display, color: colors.textMutedOnGlass }}>
               Recalled memories
             </div>
           )}
@@ -140,7 +140,7 @@ export function CitationMarker({ probed, recalled }: Props) {
                 style={memoryRowStyle(colors)}
               >
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: space.xxs }}>
-                <span style={{ fontSize: 10, fontFamily: font.mono, color: colors.purple }}>
+                <span style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.purple }}>
                   score: {m.signal_score.toFixed(2)}
                 </span>
                 <span style={{ flex: 1 }} />

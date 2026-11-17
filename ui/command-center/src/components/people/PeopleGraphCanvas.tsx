@@ -258,7 +258,7 @@ export function PeopleGraph() {
                   World's place labels already wear the same chip. */}
               <div style={{
                 fontFamily: font.mono,
-                fontSize: 10,
+                fontSize: textSize.micro,
                 letterSpacing: '0.06em',
                 textTransform: 'uppercase',
                 color: colors.textMuted,

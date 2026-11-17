@@ -355,7 +355,7 @@ export function WatcherInsightsPanel({ project }: { project: Project }) {
                   ))}
                 </div>
               )}
-              <div style={{ fontSize: 10, color: colors.textDim, marginTop: space.xs }}>{formatDate(i.created_at)}</div>
+              <div style={{ fontSize: textSize.caption1, color: colors.textDim, marginTop: space.xs }}>{formatDate(i.created_at)}</div>
             </div>
           </div>
         ))}
@@ -399,7 +399,7 @@ export function KeyFactsPanel({ project }: { project: Project }) {
             <div style={{ display: 'flex', gap: space.xs, flexWrap: 'wrap' }}>
               {project.tags.map((tag, ti) => (
                 <span key={`${tag}-${ti}`} style={{
-                  fontSize: 10, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.xs,
+                  fontSize: textSize.caption1, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.xs,
                   background: chipVeil, color: colors.textDim,
                 }}>
                   {tag}
@@ -704,7 +704,7 @@ export function TasksPanel({ columns, cards, loading, error, onRetry, onOpenGoal
         error || loading
           ? undefined
           : onViewAll ? <Button colors={colors} variant="bare" onClick={onViewAll} style={panelActionVars(colors)}>View board ({total})</Button>
-          : <span style={{ fontSize: 10, color: colors.textDim }}>{total} card{total !== 1 ? 's' : ''}</span>
+          : <span style={{ fontSize: textSize.caption1, color: colors.textDim }}>{total} card{total !== 1 ? 's' : ''}</span>
       }
     >
       {error ? (
@@ -729,10 +729,10 @@ export function TasksPanel({ columns, cards, loading, error, onRetry, onOpenGoal
             return (
               <div key={col.id}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: space.xs }}>
-                  <span style={{ fontSize: 10, fontWeight: 600, color: colors.textMuted, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  <span style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.textMuted, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                     {col.name}
                   </span>
-                  <span style={{ fontSize: 10, color: colors.textDim, background: chipVeil, padding: '0 5px', borderRadius: radius.md }}>
+                  <span style={{ fontSize: textSize.caption1, color: colors.textDim, background: chipVeil, padding: '0 5px', borderRadius: radius.md }}>
                     {previewLimit && cards.filter(c => c.columnId === col.id && !c.archivedAt).length > colCards.length ? `${colCards.length} of ${cards.filter(c => c.columnId === col.id && !c.archivedAt).length}` : colCards.length}
                   </span>
                 </div>
@@ -834,7 +834,7 @@ function fieldLabel(colors: ThemeColors): React.CSSProperties {
   return {
     display: 'flex', flexDirection: 'column', gap: space.xs,
     // Written case, no tracking (R1-D1; R2-L): "Description", "Website".
-    fontSize: 10, fontWeight: 600, color: colors.textDim,
+    fontSize: textSize.micro, fontWeight: 600, color: colors.textDim,
   };
 }
 
@@ -911,7 +911,7 @@ function StatusPill({ status }: { status: string }) {
   const color = map[status] ?? colors.textMuted;
   return (
     <span style={{
-      fontSize: 10, fontWeight: 600, textTransform: 'capitalize',
+      fontSize: textSize.micro, fontWeight: 600, textTransform: 'capitalize',
       padding: `${space.xxs}px ${space.md}px`, borderRadius: radius.xs, color,
       background: colors.fillHover, border: `1px solid ${alpha(color, 0.2)}`,
     }}>

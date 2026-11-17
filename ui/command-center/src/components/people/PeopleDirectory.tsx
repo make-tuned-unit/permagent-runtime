@@ -454,12 +454,12 @@ export function PeopleDirectory() {
                     interaction — repeating "never" on every one of N rows
                     added nothing, so it is only drawn once something has one. */}
                 {!noInteractions && (
-                  <span style={{ fontSize: 10, color: isQuiet(p.last_contact_at) ? colors.textDim : colors.textMuted, fontFamily: font.mono }}>
+                  <span style={{ fontSize: textSize.micro, color: isQuiet(p.last_contact_at) ? colors.textDim : colors.textMuted, fontFamily: font.mono }}>
                     {contactLabel(p.last_contact_at)}
                   </span>
                 )}
                 {p.projects.length === 0 ? (
-                  <span style={{ fontSize: 10, color: colors.textDim, fontFamily: font.mono }}>
+                  <span style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>
                     no project
                   </span>
                 ) : (

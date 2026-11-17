@@ -208,7 +208,7 @@ export function SessionPicker() {
                     {sessionDisplayLabel(labelSource(session))}
                   </span>
                   {session.updated_at && (
-                    <span style={{ fontSize: 10, color: isCurrent ? `var(--pa-row-selected-fg, ${colors.onAccentFill})` : colors.textMutedOnGlass, fontFamily: font.mono }}>
+                    <span style={{ fontSize: textSize.micro, color: isCurrent ? `var(--pa-row-selected-fg, ${colors.onAccentFill})` : colors.textMutedOnGlass, fontFamily: font.mono }}>
                       {session.message_count} msgs · {timeAgo(session.updated_at)}
                     </span>
                   )}

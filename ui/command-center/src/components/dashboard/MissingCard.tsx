@@ -57,7 +57,7 @@ export function MissingCard({ type, status }: { type: string; status: ManifestSt
       <div style={{ fontSize: textSize.micro, color: colors.textDim, maxWidth: 280, lineHeight: 1.5 }}>
         {detail}
       </div>
-      <div style={{ fontSize: 10, color: colors.textDim, fontFamily: font.mono }}>{type}</div>
+      <div style={{ fontSize: textSize.caption1, color: colors.textDim, fontFamily: font.mono }}>{type}</div>
     </div>
   );
 }

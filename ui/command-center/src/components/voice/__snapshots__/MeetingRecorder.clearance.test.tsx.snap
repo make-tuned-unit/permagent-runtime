@@ -84,7 +84,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(140, 150, 168);"
+    style="font-size: 11px; color: rgb(140, 150, 168);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>
@@ -184,7 +184,7 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(140, 150, 168);"
+    style="font-size: 11px; color: rgb(140, 150, 168);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>
@@ -312,7 +312,7 @@ exports[`DOM recorder 1024x640 silver dock-closed 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(101, 111, 127);"
+    style="font-size: 11px; color: rgb(101, 111, 127);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>
@@ -412,7 +412,7 @@ exports[`DOM recorder 1024x640 silver dock-open 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(101, 111, 127);"
+    style="font-size: 11px; color: rgb(101, 111, 127);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>
@@ -540,7 +540,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(140, 150, 168);"
+    style="font-size: 11px; color: rgb(140, 150, 168);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>
@@ -640,7 +640,7 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(140, 150, 168);"
+    style="font-size: 11px; color: rgb(140, 150, 168);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>
@@ -768,7 +768,7 @@ exports[`DOM recorder 1280x800 silver dock-closed 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(101, 111, 127);"
+    style="font-size: 11px; color: rgb(101, 111, 127);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>
@@ -868,7 +868,7 @@ exports[`DOM recorder 1280x800 silver dock-open 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(101, 111, 127);"
+    style="font-size: 11px; color: rgb(101, 111, 127);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>

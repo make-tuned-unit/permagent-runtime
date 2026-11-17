@@ -534,7 +534,7 @@ export function AgentCharacterV2({
           <div
             style={{
               color: alpha(ENV.marble, 0.702),
-              fontSize: '10px',
+              fontSize: textSize.micro,
               fontFamily: font.mono,
               letterSpacing: '0.08em',
               textShadow: `0 0 6px ${ENV.deepVoid}`,

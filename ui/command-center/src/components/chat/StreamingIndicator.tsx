@@ -52,7 +52,7 @@ export function StreamingIndicator() {
           </span>
           <div className="flex gap-1 ml-1">
             {reduceMotion ? (
-              <span className="text-[10px]" style={{ fontFamily: font.mono, color: colors.textDim }}>...</span>
+              <span className="text-pa-caption1" style={{ fontFamily: font.mono, color: colors.textDim }}>...</span>
             ) : (
               <>
                 <span className="h-1.5 w-1.5 rounded-full animate-bounce" style={{ backgroundColor: colors.cyan, animationDelay: '0ms' }} />

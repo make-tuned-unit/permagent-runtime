@@ -12,7 +12,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, RefObject } from 'react';
-import { font, getReduceMotion, radius, space } from '../../styles/tokens';
+import { font, getReduceMotion, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useGlass } from '../common/Glass';
 import { Button } from '../common/Button';
@@ -192,7 +192,7 @@ export function SectionNav({ items, scrollRoot }: { items: SectionNavItem[]; scr
           >
             {item.label}
             {!!item.count && (
-              <span style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, fontVariantNumeric: 'tabular-nums' }}>{item.count}</span>
+              <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, fontVariantNumeric: 'tabular-nums' }}>{item.count}</span>
             )}
           </Button>
         );

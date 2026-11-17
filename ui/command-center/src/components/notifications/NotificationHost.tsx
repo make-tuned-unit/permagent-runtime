@@ -189,7 +189,7 @@ export function NotificationHost() {
               {n.body && (
                 <div style={{ fontSize: textSize.micro, color: colors.textMutedOnGlass, marginTop: space.xxs, lineHeight: 1.4 }}>{n.body}</div>
               )}
-              <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textMutedOnGlass, marginTop: space.xxs }}>
+              <div style={{ fontFamily: font.mono, fontSize: textSize.caption1, color: colors.textMutedOnGlass, marginTop: space.xxs }}>
                 {new Date(n.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
               </div>
             </ListRow>
