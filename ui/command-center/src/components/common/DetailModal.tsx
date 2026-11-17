@@ -287,6 +287,11 @@ export function DetailModal({
     return () => {
       const scrim = scrimRef.current;
       if (!scrim || reduceMotionRef.current || typeof scrim.animate !== 'function') return;
+      // H3: read scroll positions now, while the real nodes are attached —
+      // a clone starts every scroller at the top, so the body jumped.
+      const scrolled = [scrim, ...Array.from(scrim.querySelectorAll<HTMLElement>('*'))]
+        .map((el, i) => ({ i, top: el.scrollTop, left: el.scrollLeft }))
+        .filter(p => p.top > 0 || p.left > 0);
       const ghost = scrim.cloneNode(true) as HTMLElement;
       for (const el of [ghost, ...Array.from(ghost.querySelectorAll<HTMLElement>('*'))]) {
         for (const attr of Array.from(el.attributes)) {
@@ -301,7 +306,12 @@ export function DetailModal({
       }
       ghost.setAttribute('aria-hidden', 'true');
       ghost.setAttribute('inert', '');
+      // H3: no replayed entrance animations inside the clone (index.css
+      // [data-pa-ghost]), and BELOW the modal layer, so a dialog opened in the
+      // same moment sits on top of the ghost, not under it.
+      ghost.setAttribute('data-pa-ghost', '');
       ghost.style.pointerEvents = 'none';
+      ghost.style.zIndex = String(z.modal - 1);
       ghost.classList.remove('pa-scrim-in');
       const ghostPanel = ghost.firstElementChild as HTMLElement | null;
       ghostPanel?.classList.remove('pa-modal-in');
@@ -311,6 +321,8 @@ export function DetailModal({
       queueMicrotask(() => {
         if (scrim.isConnected) return;
         document.body.appendChild(ghost);
+        const nodes = [ghost, ...Array.from(ghost.querySelectorAll<HTMLElement>('*'))];
+        for (const p of scrolled) { const n = nodes[p.i]; if (n) { n.scrollTop = p.top; n.scrollLeft = p.left; } }
         const timing = { duration: duration.base, easing: ease.in, fill: 'forwards' as const };
         const runs = [ghost.animate([{ opacity: 1 }, { opacity: 0 }], timing)];
         if (ghostPanel) runs.push(ghostPanel.animate([{ transform: 'scale(1)' }, { transform: 'scale(0.98)' }], timing));
@@ -347,7 +359,8 @@ export function DetailModal({
               marginTop: align === 'top' ? TOP_ANCHOR_OFFSET : undefined,
               // B8: the sheet corner (spec §2.3, 24) — was radius.lg 12.
               borderRadius: shape.sheet,
-              border: `1px solid ${colors.border}`,
+              // L5: no border — the sheet shadow's own 0.5px ring is the edge
+              // (a border beside it drew a doubled outline).
             }
             // A dock fills the box the caller gave it and meets the window
             // edge, so it has no corner of its own to round and only the one
@@ -368,7 +381,9 @@ export function DetailModal({
           // B8: token padding (was the off-scale '14px 18px'). 16 at the
           // sides is what makes a medium control in the corner concentric:
           // 24 − 16 = 8 = shape.control (spec §2.3 example 2).
-          padding: `${space.xl}px ${space.xxl}px`, flexShrink: 0,
+          // M5: 16 all round with a MEDIUM close button (24px, radius 8):
+          // in the sheet's corner that is concentric — 24 − 16 = 8.
+          padding: `${space.xxl}px`, flexShrink: 0,
           borderBottom: '1px solid', ...edge(edges.top),
         }}>
           {headerLeft}
@@ -395,7 +410,7 @@ export function DetailModal({
             {/* B8: the shared IconButton — hover, press, focus ring and a
                 required name, at the 28px hit target (spec §2.2), instead of
                 a raw .pa-btn with a 4px pad. */}
-            <IconButton colors={colors} label="Close" onClick={onClose} size="large">
+            <IconButton colors={colors} label="Close" onClick={onClose} size="medium">
               <FiX size={icon.md} />
             </IconButton>
           </Tooltip>

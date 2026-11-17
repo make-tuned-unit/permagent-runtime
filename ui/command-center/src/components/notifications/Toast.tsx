@@ -219,7 +219,9 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
         style={{
           ...glass,
           border: `1px solid ${tone === 'neutral' ? 'transparent' : toneColor}`, borderRadius: OUTER_R,
-          boxShadow: `${glass.boxShadow}, ${colors.elevationFloating}`,
+          // L5: the glass tier's own rim + panel shadow — not a second,
+          // floating shadow stacked under it.
+          boxShadow: glass.boxShadow,
           overflow: 'hidden',
         }}
       >

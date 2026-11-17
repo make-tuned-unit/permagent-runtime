@@ -9,7 +9,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
 import { DetailModal } from './DetailModal';
-import { duration, getThemedColors, shape } from '../../styles/tokens';
+import { duration, getThemedColors, shape, z } from '../../styles/tokens';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let container: HTMLDivElement;
@@ -37,7 +37,8 @@ it('is a sheet: the sheet corner and the floating elevation', () => {
   expect(dialog.style.boxShadow).toContain(getThemedColors().elevationFloating.split(', ')[0]);
   // The close control is the shared IconButton: named, 28px.
   const close = dialog.querySelector<HTMLButtonElement>('[aria-label="Close"]')!;
-  expect(close.dataset.iconSize).toBe('large');
+  // M5: medium (24px, radius 8) — concentric in the sheet corner at 16px.
+  expect(close.dataset.iconSize).toBe('medium');
 });
 
 it('plays its exit on an inert snapshot after the owner removes it, then cleans up', async () => {
@@ -55,6 +56,9 @@ it('plays its exit on an inert snapshot after the owner removes it, then cleans 
   const ghost = document.querySelector<HTMLElement>('[inert]')!;
   expect(ghost).not.toBeNull();
   expect(ghost.getAttribute('aria-hidden')).toBe('true');
+  // R1-H3: no replayed entrance animations, and below the modal layer.
+  expect(ghost.hasAttribute('data-pa-ghost')).toBe(true);
+  expect(ghost.style.zIndex).toBe(String(z.modal - 1));
   expect(ghost.querySelector('[id], [role], [data-testid]')).toBeNull();
   expect(runs.length).toBe(2); // scrim opacity + panel scale
   act(() => { vi.advanceTimersByTime(duration.base + 100); });

@@ -624,6 +624,14 @@ a[href]:active,
 @keyframes pa-fade-in { from { opacity: 0; } to { opacity: 1; } }
 .pa-fade-in { animation: pa-fade-in var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both; }
 
+/* The modal exit snapshot (DetailModal, H3): nothing inside it may replay an
+   entrance animation or a transition while it fades out. */
+[data-pa-ghost],
+[data-pa-ghost] * {
+  animation: none !important;
+  transition: none !important;
+}
+
 /* ── Enter/exit (R8) ───────────────────────────────────────────────────────
    `.pa-enter` — fade + small rise for anything that just appeared: a card on
    first paint, a list row, a chat message. `--pa-enter-delay` staggers a list

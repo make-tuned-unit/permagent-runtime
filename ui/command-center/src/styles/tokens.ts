@@ -1111,16 +1111,16 @@ export type GlassSeam = 'right' | 'bottom';
  * stays only when the bottom IS the seam. Same colours as `THEME_GLASS`, so it
  * is still the same material, just cut to fit where it is mounted.
  */
-export function glassSeamShadow(theme: ThemeId, variant: 'glass' | 'glassHi' | 'bar', seam: GlassSeam): string {
+export function glassSeamShadow(theme: ThemeId, _variant: 'glass' | 'glassHi' | 'bar', seam: GlassSeam): string {
   const { border } = THEME_COLORS[theme];
   const light = theme === 'silver';
   const [specular, shaded] = _rim(light);
   const hairline = seam === 'right' ? `inset -1px 0 0 0 ${border}` : `inset 0 -1px 0 0 ${border}`;
   const parts = seam === 'bottom' ? [specular, shaded, hairline] : [specular, hairline];
-  // `bar` (C1, the view header) is docked and casts nothing — the spec's
-  // toolbar band is a hairline, not a lift (§2.4, §6.4). glass/glassHi keep
-  // the panel ambient (the rail).
-  return [...parts, ..._ambient(light, variant === 'bar' ? 'bar' : 'panel')].join(', ');
+  // L5: a DOCKED surface (the rail, the view header) casts nothing — the
+  // spec's toolbar band and edge-to-edge sidebar are hairlines, not lifts
+  // (§2.1, §2.4, §6.4). The parameter stays so callers name their material.
+  return parts.join(', ');
 }
 
 /**
