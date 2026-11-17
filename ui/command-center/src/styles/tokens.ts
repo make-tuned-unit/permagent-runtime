@@ -584,9 +584,10 @@ export function contrastRatio(a: string, b: string): number {
  *   rail 2          the sidebar rail's own stacking context
  *   overlay 10      Settings / Skills / History panels over the workspace
  *   dock 80         the narrow chat dock and docked detail panes
- *   tray 90         the notification tray
- *   toast 95        toasts, the save-error chip
  *   modal 120       DetailModal's scrim and panel (portalled to <body>)
+ *   tray 124        the notification tray   } above the modal (R1-M2): a
+ *   toast 125       toasts, save-error chip } failure raised by a button IN a
+ *                   dialog must be visible and clickable over that dialog
  *   popover 130     body-portalled popovers and menus — ABOVE the modal, so
  *                   a menu opened inside a dialog is not hidden by it
  *   recorder 999    the floating meeting recorder; its picker at 1000
@@ -600,8 +601,8 @@ export function contrastRatio(a: string, b: string): number {
  * browser) paint above all of it regardless.
  */
 export const z = {
-  base: 0, raised: 1, rail: 2, overlay: 10, dock: 80, tray: 90, toast: 95,
-  modal: 120, popover: 130, recorder: 999, recorderPicker: 1000,
+  base: 0, raised: 1, rail: 2, overlay: 10, dock: 80,
+  modal: 120, tray: 124, toast: 125, popover: 130, recorder: 999, recorderPicker: 1000,
   voiceConfirm: 9000, launcher: 9999, tooltip: 9999, inspector: 10000, highlight: 99999,
 } as const;
 

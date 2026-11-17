@@ -86,7 +86,7 @@ export default {
       zIndex: {
         'pa-overlay': 'var(--pa-z-overlay, 10)',
         'pa-dock': 'var(--pa-z-dock, 80)',
-        'pa-toast': 'var(--pa-z-toast, 95)',
+        'pa-toast': 'var(--pa-z-toast, 125)',
         'pa-modal': 'var(--pa-z-modal, 120)',
         'pa-popover': 'var(--pa-z-popover, 130)',
       },
