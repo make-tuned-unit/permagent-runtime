@@ -75,6 +75,20 @@ fn disclose_code_mode_tools(
         .collect()
 }
 
+/// A tool's registry meta as a tool request carries it: without the
+/// formatter-only `TOOLS_CACHE_BREAKPOINT_META_KEY` flag, so the flag is never
+/// persisted with a call. `None` when the flag was all there was.
+fn request_tool_meta(meta: &rmcp::model::Meta) -> Option<Value> {
+    let mut value = serde_json::to_value(meta).ok()?;
+    if let Some(map) = value.as_object_mut() {
+        let key = crate::cost_router::cache::TOOLS_CACHE_BREAKPOINT_META_KEY;
+        if map.remove(key).is_some() && map.is_empty() {
+            return None;
+        }
+    }
+    Some(value)
+}
+
 fn finish_model_tool_visibility(tools: &mut Vec<Tool>, headless_coding_coordinator: bool) {
     tools.retain(is_tool_visible_to_model);
     if headless_coding_coordinator {
@@ -1177,9 +1191,9 @@ impl Agent {
             .as_ref()
             .ok()
             .and_then(|session| goal_id(&session.extension_data));
-        // Tools visible only because this session enabled them (see the sort
-        // below). Empty unless the list is tiered.
-        let mut enabled_after_core = std::collections::BTreeSet::<String>::new();
+        // Tools visible only because this session enabled them, in the order
+        // they were enabled (see the sort below). Empty unless tiered.
+        let mut enabled_after_core: Vec<String> = Vec::new();
         match session {
             Ok(session) => {
                 let has_recipe =
@@ -1207,10 +1221,13 @@ impl Agent {
                         tier_cfg,
                     )
                     .await;
-                    enabled_after_core = tools
-                        .iter()
-                        .filter(|tool| !plan.is_core(tool) && plan.is_visible(tool))
-                        .map(|tool| tool.name.to_string())
+                    enabled_after_core = crate::agents::tool_tiering::enabled_in_order(session_id)
+                        .into_iter()
+                        .filter(|name| {
+                            tools
+                                .iter()
+                                .any(|tool| tool.name == name.as_str() && !plan.is_core(tool))
+                        })
                         .collect();
                     tools = plan.filter(tools);
                     self.prompt_manager.lock().await.add_system_prompt_extra(
@@ -1264,17 +1281,38 @@ impl Agent {
         finish_model_tool_visibility(&mut tools, self.config.headless_coding_coordinator);
 
         // Stable tool ordering is important for multi session prompt caching.
-        // Tools a tiered chat enabled this session (`enable_tools`) sort AFTER
-        // the core set instead of among it, so enabling one appends to the
-        // array: every core schema before it stays byte-identical, where a
-        // name sort spliced the new schema in mid-array (2026-11-17 app E2E:
-        // the call after `enable_tools` read 0 cached tokens). A session that
-        // enabled nothing is ordered exactly as before.
+        // Tools a tiered chat enabled this session (`enable_tools`) go AFTER
+        // the name-sorted core set, in the order they were enabled, so every
+        // enable appends to the array and all schemas before it stay
+        // byte-identical; a name sort spliced the new schema in mid-array
+        // (2026-11-17 app E2E: the call after `enable_tools` read 0 cached
+        // tokens). A session that enabled nothing is ordered exactly as before.
+        let enabled_rank = |name: &str| enabled_after_core.iter().position(|n| n == name);
         tools.sort_by(|a, b| {
-            let a_late = enabled_after_core.contains(a.name.as_ref());
-            let b_late = enabled_after_core.contains(b.name.as_ref());
-            a_late.cmp(&b_late).then_with(|| a.name.cmp(&b.name))
+            enabled_rank(a.name.as_ref())
+                .cmp(&enabled_rank(b.name.as_ref()))
+                .then_with(|| a.name.cmp(&b.name))
         });
+        // The tools cache breakpoint then belongs on the last CORE tool: it is
+        // the breakpoint the request before the first enable wrote, so the
+        // core schemas are still read after it (`formats::anthropic::
+        // format_tools`; the system breakpoint caches the enabled ones). Only
+        // flagged while an enabled tool follows; never sent on any wire.
+        let has_enabled = tools
+            .iter()
+            .any(|tool| enabled_rank(tool.name.as_ref()).is_some());
+        let last_core = tools
+            .iter()
+            .rposition(|tool| enabled_rank(tool.name.as_ref()).is_none());
+        if let (true, Some(index)) = (has_enabled, last_core) {
+            let tool = &mut tools[index];
+            let mut meta = tool.meta.take().unwrap_or_else(rmcp::model::Meta::new);
+            meta.0.insert(
+                crate::cost_router::cache::TOOLS_CACHE_BREAKPOINT_META_KEY.to_string(),
+                serde_json::Value::Bool(true),
+            );
+            tool.meta = Some(meta);
+        }
 
         // Inject saved skills into system prompt (Hermes feedback loop)
         if let Ok(pool) = self.config.session_manager.pool_clone().await {
@@ -1724,7 +1762,7 @@ impl Agent {
                                 // Merge registry meta into existing tool_meta;
                                 // existing keys win so provider markers (e.g.
                                 // goose.external_dispatch) survive coercion.
-                                let new_meta = serde_json::to_value(meta).ok();
+                                let new_meta = request_tool_meta(meta);
                                 coerced_req.tool_meta =
                                     match (coerced_req.tool_meta.take(), new_meta) {
                                         (
@@ -7511,13 +7549,35 @@ mod tests {
 
     /// Defect B (2026-11-17 app E2E): enabling a deferred tool spliced its
     /// schema into the name-sorted tools array, so every byte after that
-    /// position changed. Enabled tools now sort after the core set: the tools
-    /// array sent before enabling is a byte-identical prefix of the one sent
-    /// after, in our serialization and on Anthropic's wire (markers aside).
+    /// position changed. Now:
+    /// - a session that enabled nothing sends exactly today's request
+    ///   (name-sorted, nothing flagged);
+    /// - enabled tools follow the core set in enable order, so every enable
+    ///   appends and each request's tool list is a byte-identical prefix of
+    ///   the next one's on the wire;
+    /// - Anthropic's one tools breakpoint stays on the last core tool.
     #[tokio::test]
     async fn enabling_a_tool_appends_after_the_core_tools_20261117() -> anyhow::Result<()> {
         use crate::agents::tool_tiering::{self, TierPlan};
         use crate::agents::{AgentRunnerConfig, ExtensionConfig, GoosePlatform};
+
+        fn names(tools: &[Tool]) -> Vec<String> {
+            tools.iter().map(|tool| tool.name.to_string()).collect()
+        }
+        fn carries_breakpoint_flag(tool: &Tool) -> bool {
+            let key = crate::cost_router::cache::TOOLS_CACHE_BREAKPOINT_META_KEY;
+            tool.meta
+                .as_ref()
+                .is_some_and(|meta| meta.0.contains_key(key))
+        }
+        fn anthropic_markers(tools: &[Tool]) -> Vec<usize> {
+            crate::providers::formats::anthropic::format_tools(tools)
+                .iter()
+                .enumerate()
+                .filter(|(_, spec)| spec.get("cache_control").is_some())
+                .map(|(index, _)| index)
+                .collect()
+        }
 
         let agent = crate::agents::Agent::with_config(AgentRunnerConfig::new(
             std::sync::Arc::new(crate::session::SessionManager::instance()),
@@ -7566,47 +7626,66 @@ mod tests {
             .prepare_tools_and_prompt_with(&chat.id, working_dir, &tier_cfg)
             .await?;
 
-        // The alphabetically first deferred tool the model may see: a name
-        // sort would have put it in the middle of the core set.
+        // Exactly today's request: name-sorted, nothing flagged, repeatable.
+        assert!(before.windows(2).all(|pair| pair[0].name <= pair[1].name));
+        assert!(before.iter().all(|tool| !carries_breakpoint_flag(tool)));
+        let (again, _, _) = agent
+            .prepare_tools_and_prompt_with(&chat.id, working_dir, &tier_cfg)
+            .await?;
+        assert_eq!(
+            serde_json::to_string(&again)?,
+            serde_json::to_string(&before)?
+        );
+
+        // Two deferred tools the model may see, enabled in DESCENDING name
+        // order: a name sort would splice the first into the core set and
+        // put the second in front of it.
         let plan = TierPlan {
             allowlist: tier_cfg.allowlist.clone(),
             ..Default::default()
         };
         let full = agent.list_tools(&chat.id, None).await;
-        let deferred = full
+        let mut deferred: Vec<String> = full
             .iter()
             .filter(|tool| !plan.is_visible(tool) && is_tool_visible_to_model(tool))
             .map(|tool| tool.name.to_string())
-            .min()
-            .expect("a deferred tool");
+            .collect();
+        deferred.sort();
+        let (first, last) = match deferred.as_slice() {
+            [first, .., last] => (first.clone(), last.clone()),
+            _ => panic!("two deferred tools needed: {deferred:?}"),
+        };
         let last_core = before.last().expect("core tools").name.to_string();
-        assert!(deferred < last_core, "{deferred} vs {last_core}");
+        assert!(first < last_core, "{first} vs {last_core}");
 
-        tool_tiering::enable_for_session(&chat.id, [deferred.clone()]);
-        let after = agent
+        tool_tiering::enable_for_session(&chat.id, [last.clone()]);
+        let one = agent
+            .prepare_tools_and_prompt_with(&chat.id, working_dir, &tier_cfg)
+            .await;
+        tool_tiering::enable_for_session(&chat.id, [first.clone()]);
+        let two = agent
             .prepare_tools_and_prompt_with(&chat.id, working_dir, &tier_cfg)
             .await;
         tool_tiering::clear_session(&chat.id);
-        let (after, _, _) = after?;
+        let ((one, _, _), (two, _, _)) = (one?, two?);
 
-        assert_eq!(after.len(), before.len() + 1);
-        let appended = after.last().map(|tool| tool.name.to_string());
-        assert_eq!(appended, Some(deferred));
-        assert_eq!(
-            serde_json::to_string(&after[..before.len()])?,
-            serde_json::to_string(&before)?
-        );
-        fn unmarked(tools: &[Tool]) -> Vec<serde_json::Value> {
-            let mut specs = crate::providers::formats::anthropic::format_tools(tools);
-            for spec in &mut specs {
-                if let Some(spec) = spec.as_object_mut() {
-                    spec.remove("cache_control");
-                }
-            }
-            specs
-        }
-        let (wire_before, wire_after) = (unmarked(&before), unmarked(&after));
-        assert_eq!(&wire_after[..wire_before.len()], &wire_before[..]);
+        // Each enable appends, in enable order.
+        assert_eq!(names(&one), [names(&before), vec![last.clone()]].concat());
+        assert_eq!(names(&two), [names(&before), vec![last, first]].concat());
+
+        // On the wire (OpenAI's list carries neither meta nor cache markers),
+        // each request's tool list is a byte-identical prefix of the next.
+        let wire0 = crate::providers::formats::openai::format_tools(&before)?;
+        let wire1 = crate::providers::formats::openai::format_tools(&one)?;
+        let wire2 = crate::providers::formats::openai::format_tools(&two)?;
+        assert_eq!(&wire1[..wire0.len()], &wire0[..]);
+        assert_eq!(&wire2[..wire1.len()], &wire1[..]);
+
+        // Anthropic: the one tools breakpoint stays on the last core tool.
+        let last_core_index = before.len() - 1;
+        assert_eq!(anthropic_markers(&before), vec![last_core_index]);
+        assert_eq!(anthropic_markers(&one), vec![last_core_index]);
+        assert_eq!(anthropic_markers(&two), vec![last_core_index]);
         Ok(())
     }
 

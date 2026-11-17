@@ -405,6 +405,7 @@ pub fn format_tools(tools: &[Tool]) -> Vec<Value> {
     let mut unique_tools = HashSet::new();
     let mut tool_specs = Vec::new();
 
+    let mut flagged = None;
     for tool in tools {
         if unique_tools.insert(tool.name.clone()) {
             tool_specs.push(json!({
@@ -412,19 +413,37 @@ pub fn format_tools(tools: &[Tool]) -> Vec<Value> {
                 "description": tool.description,
                 "input_schema": anthropic_flavored_input_schema(tool.input_schema.clone())
             }));
+            if is_core_tools_breakpoint(tool) {
+                flagged = Some(tool_specs.len() - 1);
+            }
         }
     }
 
     // Add "cache_control" to the last tool spec, if any. This means that all tool definitions,
-    // will be cached as a single prefix.
-    if let Some(last_tool) = tool_specs.last_mut() {
-        last_tool.as_object_mut().unwrap().insert(
+    // will be cached as a single prefix. When a tiered chat has enabled tools after its core
+    // set, the last CORE tool is flagged and carries it instead: the same breakpoint, over the
+    // same bytes, as before the first enable, so the core schemas are still read; the enabled
+    // ones are cached by the system block's breakpoint. Still one tools breakpoint.
+    let breakpoint = flagged.or(tool_specs.len().checked_sub(1));
+    if let Some(spec) = breakpoint.and_then(|index| tool_specs.get_mut(index)) {
+        spec.as_object_mut().unwrap().insert(
             CACHE_CONTROL_FIELD.to_string(),
             json!({ TYPE_FIELD: "ephemeral" }),
         );
     }
 
     tool_specs
+}
+
+/// Whether `tool` is flagged as the last of a tiered chat's core set
+/// (`cost_router::cache::TOOLS_CACHE_BREAKPOINT_META_KEY`).
+fn is_core_tools_breakpoint(tool: &Tool) -> bool {
+    let key = crate::cost_router::cache::TOOLS_CACHE_BREAKPOINT_META_KEY;
+    tool.meta
+        .as_ref()
+        .and_then(|meta| meta.0.get(key))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 const EPHEMERAL: &str = "ephemeral";
@@ -2367,6 +2386,32 @@ mod tests {
             Tool::new("alpha_read", "Read a file", object!({ "type": "object" })),
             Tool::new("bravo_edit", "Edit a file", object!({ "type": "object" })),
         ]
+    }
+
+    /// Defect B (2026-11-17): with session-enabled tools after the core set,
+    /// the one tools breakpoint sits on the flagged last core tool; without
+    /// the flag it stays on the last tool. The flag is not on the wire.
+    #[test]
+    fn tools_breakpoint_follows_the_core_tools_flag_20261117() {
+        let key = crate::cost_router::cache::TOOLS_CACHE_BREAKPOINT_META_KEY;
+        let mut core = cache_guard_tools();
+        let mut meta = rmcp::model::Meta::new();
+        meta.0.insert(key.to_string(), json!(true));
+        core[1].meta = Some(meta);
+        let enabled = Tool::new("a_enabled", "Later", object!({ "type": "object" }));
+        let flagged = format_tools(&[core[0].clone(), core[1].clone(), enabled]);
+        let marked: Vec<usize> = flagged
+            .iter()
+            .enumerate()
+            .filter(|(_, spec)| spec.get("cache_control").is_some())
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(marked, vec![1], "{flagged:#?}");
+        assert!(!serde_json::to_string(&flagged).unwrap().contains(key));
+
+        let plain = format_tools(&cache_guard_tools());
+        assert!(plain[0].get("cache_control").is_none());
+        assert!(plain[1].get("cache_control").is_some());
     }
 
     // The system prompt with the repo-map (#720) appended as a system extra,

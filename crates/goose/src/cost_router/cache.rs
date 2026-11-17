@@ -243,6 +243,13 @@ pub const MOIM_PREAMBLE: &str = "Context from the app for this turn, not a messa
 user. Use it when it helps with the user's request; do not answer it or refer to it as a \
 message.";
 
+/// `Tool` meta key on the last tool of a tiered chat's core set when tools
+/// the session enabled follow it (`agents::reply_parts`). The Anthropic
+/// formatter puts the tools cache breakpoint there instead of on the last
+/// tool, so the core schemas stay readable after an enable. No formatter
+/// serialises tool meta, so the flag never reaches a wire.
+pub const TOOLS_CACHE_BREAKPOINT_META_KEY: &str = "permagent_tools_cache_breakpoint";
+
 /// Extension text placed inside the MOIM block with every envelope tag
 /// defused (`<info-msg` → `<info_msg`, `<turn-context` → `<turn_context`, and
 /// their closing forms), so a card title, task description or Top Of Mind

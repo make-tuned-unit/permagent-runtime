@@ -119,6 +119,9 @@ pub const DEFAULT_TEXT_CHAT_TOOLS: &[&str] = &[
     // 2026-11-17 (app E2E, S11): deferred, it was never loaded; asked to
     // delegate, the agent counted the files itself with `shell` instead.
     "delegate",
+    // An async `delegate` tells the model to call `load` for the result;
+    // deferred, that call first needed `enable_tools` and a cache rewrite.
+    "load",
     "send_message",
     "list_workers",
     "routing_roster",
@@ -157,8 +160,9 @@ pub const DEFAULT_TEXT_CHAT_TOOLS: &[&str] = &[
     "generate_image",
 ];
 
-fn enabled_by_session() -> &'static Mutex<HashMap<String, BTreeSet<String>>> {
-    static MAP: OnceLock<Mutex<HashMap<String, BTreeSet<String>>>> = OnceLock::new();
+/// Each session's enabled tools, in the order they were first enabled.
+fn enabled_by_session() -> &'static Mutex<HashMap<String, Vec<String>>> {
+    static MAP: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -251,6 +255,13 @@ pub fn is_active(session_id: &str) -> bool {
 
 /// Tools enabled for `session_id` so far.
 pub fn enabled_for_session(session_id: &str) -> BTreeSet<String> {
+    enabled_in_order(session_id).into_iter().collect()
+}
+
+/// Tools enabled for `session_id`, in the order they were first enabled. A
+/// request sends them in this order after the core set, so every enable
+/// appends to the tools array (`reply_parts::prepare_tools_and_prompt_with`).
+pub fn enabled_in_order(session_id: &str) -> Vec<String> {
     enabled_by_session()
         .lock()
         .ok()
@@ -258,10 +269,16 @@ pub fn enabled_for_session(session_id: &str) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// Adds exact tool names to the session's enabled set.
+/// Adds exact tool names to the session's enabled tools, after any already
+/// enabled.
 pub fn enable_for_session(session_id: &str, names: impl IntoIterator<Item = String>) {
     if let Ok(mut map) = enabled_by_session().lock() {
-        map.entry(session_id.to_string()).or_default().extend(names);
+        let enabled = map.entry(session_id.to_string()).or_default();
+        for name in names {
+            if !enabled.contains(&name) {
+                enabled.push(name);
+            }
+        }
     }
 }
 
@@ -1097,14 +1114,29 @@ mod tests {
         }
     }
 
-    /// 2026-11-17 (app E2E, S11): `delegate` is reachable without
-    /// `find_tools`/`enable_tools`, so using it never changes the tool list.
+    /// 2026-11-17 (app E2E, S11): `delegate`, and `load` (which an async
+    /// delegate tells the model to call for its result), are sent without
+    /// `find_tools`/`enable_tools`, so delegating needs no enable and no
+    /// tools-array change. `delegate_many` stays deferred.
     #[test]
-    fn delegate_is_core_by_default_20261117() {
+    fn delegate_and_load_are_core_by_default_20261117() {
         let delegate = tool("delegate", "Delegate a task to a sub-agent.", 0);
         assert!(plan().is_core(&delegate));
+        let load = tool("load", "Load a source or a background result.", 0);
+        assert!(plan().is_core(&load));
         let many = tool("delegate_many", "Fan out to sub-agents.", 0);
-        assert!(!plan().is_core(&many), "only `delegate` was promoted");
+        assert!(!plan().is_core(&many), "delegate_many stays deferred");
+    }
+
+    /// Enabled tools keep their enable order, without duplicates.
+    #[test]
+    fn enabled_tools_keep_their_enable_order_20261117() {
+        let session = "sess-enable-order";
+        enable_for_session(session, ["zeta".to_string()]);
+        enable_for_session(session, ["alpha".to_string(), "zeta".to_string()]);
+        assert_eq!(enabled_in_order(session), ["zeta", "alpha"]);
+        assert_eq!(enabled_for_session(session).len(), 2);
+        clear_session(session);
     }
 
     #[test]
