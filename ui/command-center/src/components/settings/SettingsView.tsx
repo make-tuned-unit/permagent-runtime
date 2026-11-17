@@ -28,8 +28,9 @@ import { resolveSettingsSection, panelForSection } from './sections';
 import { trustEnvOverrideNotice } from './autonomy';
 import { VoicePicker } from '../voice/VoicePicker';
 import { PronunciationSection } from '../voice/PronunciationSection';
-import { Details, Section, Row, Block, TextInput, Chip, Slider, Kbd, SaveButton, ModelStateBadge, ListRow, selectStyle } from './atoms';
+import { Details, Section, Row, Block, TextInput, Chip, Slider, Kbd, SaveButton, ModelStateBadge, ListRow, SELECT_LAYOUT } from './atoms';
 import { Button } from '../common/Button';
+import { Select } from '../common/Field';
 import { StateBlock } from '../common/StateBlock';
 import { H1 } from '../common/H1';
 import { Tooltip } from '../common/Tooltip';
@@ -423,7 +424,6 @@ export function OwnerSection() {
 }
 
 export function PreferencesPanel() {
-  const { colors } = useThemeHook();
   // "Open on launch" is LIVE: persisted locally and consumed once by App.tsx
   // after workspaces load. The old preview list ("agent should…" toggles) was
   // removed — two duplicated GOOSE_MODE semantics, two had no backing key.
@@ -434,8 +434,8 @@ export function PreferencesPanel() {
       <OwnerSection />
       <Section title="Defaults">
         <Row label="Open on launch" hint="Where Permagent lands when you open the app. Applied on the next launch.">
-          <select
-            style={selectStyle(colors)}
+          <Select
+            wrapperStyle={SELECT_LAYOUT}
             value={launch}
             onChange={e => {
               const v = e.target.value as OpenOnLaunch;
@@ -446,7 +446,7 @@ export function PreferencesPanel() {
             {OPEN_ON_LAUNCH_OPTIONS.map(o => (
               <option key={o.value} value={o.value}>{o.label}</option>
             ))}
-          </select>
+          </Select>
         </Row>
       </Section>
       <Section title="Your code" sub="Where you keep your repositories on this machine. Asked during setup; changeable here at any time.">

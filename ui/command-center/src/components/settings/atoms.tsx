@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react';
 import { font, radius, space, textSize, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { TextArea, TextField } from '../common/Field';
 import { ToggleLabelContext } from '../common/Toggle';
 
 /**
@@ -98,16 +99,15 @@ ensureSettingsStyles();
  * Watcher and Librarian panes moved out to Agents and needed the same
  * controls — one definition, so a relocated setting cannot look relocated.
  */
-export function selectStyle(colors: ReturnType<typeof useTheme>['colors']): CSSProperties {
-  return {
-    height: 30, padding: `0 ${space.lg}px`, borderRadius: radius.sm,
-    background: colors.inputBg, border: `1px solid ${colors.border}`,
-    color: colors.text, fontFamily: font.body, fontSize: textSize.small,
-    // `min(…, 100%)`: a select never asks for more room than its row has. A
-    // bare 240 pushed "Open on launch" past the card edge in a narrow column.
-    minWidth: 'min(240px, 100%)', maxWidth: '100%', cursor: 'pointer',
-  };
-}
+/**
+ * Layout for a Settings `<Select>` (its `wrapperStyle`). C5: the look — 30px
+ * box, 1px border, 6px corner, fill, type — is the Field primitive's now
+ * (24px field, rim, hover rim, the global focus ring); this was
+ * `selectStyle(colors)`, which carried all of it on a raw <select>.
+ * `min(…, 100%)`: a select never asks for more room than its row has. A bare
+ * 240 pushed "Open on launch" past the card edge in a narrow column.
+ */
+export const SELECT_LAYOUT: CSSProperties = { minWidth: 'min(240px, 100%)', maxWidth: '100%' };
 
 /** Whether an Ollama model is loaded, on disk, or absent. Shared by the Models
  *  pane's model table and the Librarian's schedule, wherever it lives. */
@@ -239,25 +239,23 @@ export function Block({ children }: { children: React.ReactNode }) {
   return <div style={{ padding: `${space.xl}px ${space.xxl}px` }}>{children}</div>;
 }
 
+/**
+ * The Settings text field, on the Field primitive (C5): the 24px field (a
+ * textarea grows from 80px and resizes vertically), rim, hover rim,
+ * disabled, and the global focus ring — it suppressed its ring inline and
+ * drew a 1px border on a hand-set box. `mono` keeps the monospaced face for
+ * keys and references; size and colour are the field's.
+ */
 export function TextInput({ value, onChange, placeholder, mono, multi, disabled = false }: {
   value: string; onChange?: (v: string) => void; placeholder?: string; mono?: boolean; multi?: boolean; disabled?: boolean;
 }) {
-  const { colors } = useTheme();
-  const Tag = multi ? 'textarea' : 'input';
-  return (
-    <Tag
-      value={value} placeholder={placeholder} disabled={disabled}
-      onChange={e => onChange?.(e.target.value)}
-      style={{
-        width: '100%', padding: multi ? space.lg : `${space.md}px ${space.lg}px`,
-        background: colors.inputBg, border: `1px solid ${colors.border}`,
-        borderRadius: radius.sm, color: colors.text,
-        fontFamily: mono ? font.mono : font.body,
-        fontSize: mono ? textSize.caption : textSize.small, outline: 'none',
-        minHeight: multi ? 80 : 'auto', resize: multi ? 'vertical' : 'none',
-        cursor: disabled ? 'not-allowed' : 'text', opacity: disabled ? 0.55 : 1,
-      } as React.CSSProperties}
-    />
+  const layout: CSSProperties = { width: '100%', fontFamily: mono ? font.mono : font.body };
+  return multi ? (
+    <TextArea value={value} placeholder={placeholder} disabled={disabled}
+      onChange={e => onChange?.(e.target.value)} style={{ ...layout, minHeight: 80 }} />
+  ) : (
+    <TextField value={value} placeholder={placeholder} disabled={disabled}
+      onChange={e => onChange?.(e.target.value)} style={layout} />
   );
 }
 

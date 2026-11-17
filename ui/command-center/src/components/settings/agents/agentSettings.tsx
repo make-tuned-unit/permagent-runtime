@@ -18,7 +18,8 @@ import { LibrarianAwaiting } from './LibrarianAwaiting';
  */
 
 import { useEffect, useState, type CSSProperties } from 'react';
-import { Details, Row, Section, Block, ModelStateBadge, selectStyle } from '../atoms';
+import { Details, Row, Section, Block, ModelStateBadge } from '../atoms';
+import { Select, TextField } from '../../common/Field';
 import { Button } from '../../common/Button';
 import { Toggle } from '../../common/Toggle';
 import { font, radius, space, textSize } from '../../../styles/tokens';
@@ -100,17 +101,17 @@ export function GuardSweepSettings() {
         not enough. Changes apply within about 15 minutes; no restart needed.
       </Details>
       <Row label="Sweep every" hint="How often the Guard scans the next project in the rotation. Daily is the cost-effective default.">
-        <select
+        <Select
           value={hours}
           data-testid="guard-sweep-hours"
           onChange={e => save(Number(e.target.value))}
-          style={{ ...selectStyle(colors), minWidth: 180, width: 'auto' }}
+          wrapperStyle={{ minWidth: 180 }}
         >
           <option value={12}>12 hours</option>
           <option value={24}>24 hours (recommended)</option>
           <option value={72}>3 days</option>
           <option value={168}>Weekly</option>
-        </select>
+        </Select>
       </Row>
       <Row
         label="Scanner host"
@@ -319,28 +320,30 @@ export function LibrarianScheduleSettings() {
       {schedule.enabled && (
         <>
           <Row label="Start time" hint="Daily start time (24h). The Librarian model will warm-load at this time.">
-            <input
+            <TextField
               type="time"
+              aria-label="Start time"
               value={schedule.start_time}
               onChange={e => change({ start_time: e.target.value })}
-              style={{ ...selectStyle(colors), minWidth: 120, width: 'auto' }}
+              style={{ minWidth: 120 }}
             />
           </Row>
           <Row label="Duration" hint="How long to keep the model loaded (minutes).">
-            <input
+            <TextField
               type="number"
+              aria-label="Duration"
               min={15}
               max={720}
               value={schedule.duration_minutes}
               onChange={e => change({ duration_minutes: Math.max(15, Math.min(720, parseInt(e.target.value) || 15)) })}
-              style={{ ...selectStyle(colors), minWidth: 100, width: 'auto' }}
+              style={{ minWidth: 100 }}
             />
             <span style={{ fontSize: textSize.micro, color: colors.textDim, marginLeft: space.sm }}>min</span>
           </Row>
           <Row label="Model" hint="Ollama model used by the Librarian. Installed models only.">
             <span style={{ fontSize: textSize.small, color: colors.text, display: 'flex', alignItems: 'center', gap: space.md }}>
-              <select
-                style={{ ...selectStyle(colors), width: 'auto', minWidth: 160 }}
+              <Select
+                wrapperStyle={{ minWidth: 160 }}
                 value={schedule.model}
                 onChange={e => change({ model: e.target.value })}
               >
@@ -348,7 +351,7 @@ export function LibrarianScheduleSettings() {
                   <option value={schedule.model}>{schedule.model} (not installed)</option>
                 )}
                 {installed.map(name => <option key={name} value={name}>{name}</option>)}
-              </select>
+              </Select>
               <ModelStateBadge state={modelState(schedule.model)} />
             </span>
           </Row>
