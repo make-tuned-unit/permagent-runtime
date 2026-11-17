@@ -377,7 +377,7 @@ pub enum PermagentEventType {
     VoiceConfirmRequested,
     /// A pending voice confirm was approved, denied or lapsed.
     VoiceConfirmResolved,
-    /// The suite-wide CURRENT chat session changed (Jesse 2026-10-14: a new
+    /// The suite-wide CURRENT chat session changed (the owner 2026-10-14: a new
     /// or selected chat applies to every chat surface: desktop dock, Orb,
     /// World voice, phone, watch). Payload: `{session_id, name, origin_client}`.
     CurrentChatSessionChanged,

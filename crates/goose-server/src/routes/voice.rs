@@ -4269,7 +4269,7 @@ async fn handle_voice_socket(
     );
 }
 
-/// Spoken budget per reply (D3, Jesse 2026-10-14): at most this many
+/// Spoken budget per reply (D3, the owner 2026-10-14): at most this many
 /// sentences are spoken; the rest of the reply reaches the client only as
 /// text (`reply_text`) and is never read aloud. The 2026-10-14 World session
 /// answered a one-word utterance with 38.7 s of speech (audit V-23).
@@ -4285,7 +4285,7 @@ const DEFAULT_MAX_SPOKEN_SECONDS: u32 = 20;
 /// Config key overriding the seconds budget. Clamped to [5, 600].
 const MAX_SPOKEN_SECONDS_KEY: &str = "voice_max_spoken_seconds";
 /// Ceiling for a reply the model marked `[long]`: one the user asked to LISTEN
-/// to (a story, a reading, a walk-through). Jesse 2026-10-15: "Sometimes I want
+/// to (a story, a reading, a walk-through). The owner 2026-10-15: "Sometimes I want
 /// to just listen to him speak to me, I dont want to read after 20 seconds of a
 /// reply."
 const MAX_LONG_SPOKEN_SECONDS_KEY: &str = "voice_max_long_spoken_seconds";
