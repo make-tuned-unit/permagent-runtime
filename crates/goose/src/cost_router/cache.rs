@@ -233,10 +233,13 @@ pub const MOIM_CLOSE: &str = "</info-msg>";
 /// First line inside every MOIM block, right after [`MOIM_OPEN`]. After a
 /// tool result the block is the newest user-role content, and unlabelled it
 /// was answered as if the user had written it (2026-11-17 app E2E: "I can't
-/// tell what you're asking…", "The info block is just context…"). It says
-/// who wrote the block and what to do instead, and asks for no tool call.
-pub const MOIM_PREAMBLE: &str = "Background from the app, not written by the user and not a \
-request. Do not reply to it or mention it; respond to the user's latest message or continue \
+/// tell what you're asking…", "The info block is just context…"). It says the
+/// block is not a new message and what to do instead, and asks for no tool
+/// call. It deliberately does not say the content carries no weight: the
+/// block also holds standing context someone chose to send every turn (Top
+/// Of Mind's `PERMAGENT_MOIM_MESSAGE_*`, Code Mode's operating notes).
+pub const MOIM_PREAMBLE: &str = "Background from the app for this turn, not a new message from \
+the user. Do not reply to it or mention it; respond to the user's latest message or continue \
 its task.";
 
 /// Opening/closing tags wrapping the system prompt's volatile suffix when a

@@ -193,7 +193,9 @@ fn is_expected_moim_issue(issue: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cost_router::cache::{is_turn_context_only_text, MOIM_CLOSE, MOIM_OPEN, MOIM_PREAMBLE};
+    use crate::cost_router::cache::{
+        is_turn_context_only_text, MOIM_CLOSE, MOIM_OPEN, MOIM_PREAMBLE,
+    };
     use rmcp::model::CallToolRequestParams;
     use std::path::PathBuf;
 
