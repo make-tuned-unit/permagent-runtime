@@ -140,16 +140,16 @@ function TodoRow({
   };
 
   return (
-    // C2: a hover group (index.css `.pa-hover-row`) — the row lights and
+    // C2: a hover group (index.css `.pa-hover-group`) — the row lights and
     // shows its dismiss on hover AND while keyboard focus is inside it,
     // instantly (spec §4.2). It was a JS hover flag: the dismiss was
     // `visibility: hidden` and could not be reached by Tab at all. Neutral
     // fillHover (D10/D8: no second accent tint beside the Decisions card's).
     <div
       data-card-row=""
-      className="pa-hover-row"
+      className="pa-hover-group"
       style={{
-        '--pa-row-hover': colors.fillHover,
+        '--pa-hover-fill': colors.fillHover,
         display: 'flex', alignItems: 'flex-start', gap: space.lg,
         padding: `${space.md}px`, marginBottom: space.xxs,
         borderRadius: radius.sm,

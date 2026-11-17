@@ -17,10 +17,12 @@ import {
 } from 'react';
 import { flushSync } from 'react-dom';
 import { FiMaximize2, FiMinimize2 } from 'react-icons/fi';
-import { font, getReduceMotion, radius, space, textSize } from '../../styles/tokens';
+import { font, getReduceMotion, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { IconButton } from '../common/IconButton';
 import { Tooltip } from '../common/Tooltip';
+import { isPopoverOpen } from '../common/Popover';
 import './homeFocus.css';
 
 /** How a Home card is being drawn right now. */
@@ -155,6 +157,9 @@ export function useHomeFocus({ ids, disabled, rootRef, getCell }: {
     if (!focusedId) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
+      // A popover on Home (the calendar's event popover) owns this Escape:
+      // one keypress closes one layer (Popover's stack, R1-H1).
+      if (isPopoverOpen()) return;
       const target = e.target as Element | null;
       const root = rootRef.current;
       const fromHome = target === document.body || (!!root && !!target && root.contains(target));
@@ -177,13 +182,13 @@ export function ExpandCardButton({ name, cellId, onExpand }: {
   const { colors } = useTheme();
   return (
     <Tooltip content={`Expand ${name}`}>
-      <Button
+      <IconButton
         colors={colors}
-        variant="bare"
+        size="medium"
         type="button"
         flashSuccess={false}
         className="pa-home-expand"
-        aria-label={`Expand ${name}`}
+        label={`Expand ${name}`}
         aria-expanded={false}
         aria-controls={cellId}
         {...{ [FOCUS_TRIGGER_ATTR]: '' }}
@@ -195,15 +200,12 @@ export function ExpandCardButton({ name, cellId, onExpand }: {
           '--pa-btn-bg-hover': colors.surfaceHi,
           '--pa-btn-fg-hover': colors.text,
           '--pa-btn-border-hover': colors.borderHi,
-          '--pa-btn-pad': '0',
-          '--pa-btn-radius': `${radius.sm}px`,
           position: 'absolute', top: space.md, right: space.md, zIndex: 4,
-          width: 26, height: 26,
           boxShadow: colors.elevationRaised,
         } as CSSProperties}
       >
         <FiMaximize2 size={13} />
-      </Button>
+      </IconButton>
     </Tooltip>
   );
 }
@@ -233,6 +235,7 @@ export function FocusBar({ name, cellId, onCollapse }: {
         aria-controls={cellId}
         {...{ [FOCUS_COLLAPSE_ATTR]: '' }}
         onClick={onCollapse}
+        size="medium"
         style={{
           '--pa-btn-bg': colors.surface,
           '--pa-btn-fg': colors.textMuted,
@@ -240,9 +243,7 @@ export function FocusBar({ name, cellId, onCollapse }: {
           '--pa-btn-bg-hover': colors.surfaceHi,
           '--pa-btn-fg-hover': colors.text,
           '--pa-btn-border-hover': colors.borderHi,
-          '--pa-btn-pad': `${space.xs}px ${space.lg}px`,
-          '--pa-btn-radius': `${radius.md}px`,
-          fontSize: textSize.caption, flexShrink: 0,
+          flexShrink: 0,
         } as CSSProperties}
       >
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.sm }}>

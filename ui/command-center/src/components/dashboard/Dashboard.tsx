@@ -1,7 +1,7 @@
 import { useAppNavigationRequests, consumeNavigationRequest } from '../../lib/appNavigationRequests';
 import { FiEdit2, FiX, FiPlus, FiRotateCcw, FiCornerRightDown } from 'react-icons/fi';
 
-import { concentric, duration, ease, font, radius, space, textSize, alpha } from '../../styles/tokens';
+import { concentric, duration, ease, font, shape, space, textSize, alpha, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Mobius } from '../mobius/Mobius';
 import { useDashboard } from './useDashboard';
@@ -35,7 +35,7 @@ import { useDashboardLayoutPreviewEvent, clearDashboardLayoutPreview } from './d
 
 import './homeOverview.css';
 import { Tooltip } from '../common/Tooltip';
-import { pressable } from '../common/pressable';
+import { IconButton } from '../common/IconButton';
 import {
   CardPresentationProvider, ExpandCardButton, FocusBar, supportsFocusMorph, useHomeFocus,
   type CardPresentation,
@@ -301,6 +301,7 @@ export function Dashboard() {
               colors={colors}
               type="button"
               onClick={retry}
+              size="medium"
               style={{
                 '--pa-btn-bg': colors.cyanSoft,
                 '--pa-btn-fg': colors.accentText,
@@ -309,10 +310,8 @@ export function Dashboard() {
                 '--pa-btn-fg-hover': colors.accentText,
                 '--pa-btn-border-hover': colors.cyan,
                 '--pa-btn-bg-active': colors.cyanGlow,
-                '--pa-btn-pad': '5px 14px',
-                '--pa-btn-radius': `${radius.sm}px`,
                 '--pa-btn-weight': 600,
-                marginTop: space.sm, fontSize: textSize.micro, fontFamily: font.body,
+                marginTop: space.sm, fontFamily: font.body,
               } as CSSProperties}
             >
               Try again
@@ -397,6 +396,7 @@ export function Dashboard() {
           <Button
             colors={colors}
             type="button"
+            size="medium"
             flashSuccess={false}
             onClick={() => refresh()}
           >
@@ -423,6 +423,7 @@ export function Dashboard() {
           colors={colors}
           type="button"
           onClick={() => setShowLayouts(true)}
+          size="medium"
           style={{
             '--pa-btn-bg': colors.surface,
             '--pa-btn-fg': colors.textMuted,
@@ -430,9 +431,7 @@ export function Dashboard() {
             '--pa-btn-bg-hover': colors.surfaceHi,
             '--pa-btn-fg-hover': colors.text,
             '--pa-btn-border-hover': colors.borderHi,
-            '--pa-btn-pad': '5px 14px',
-            '--pa-btn-radius': `${radius.md}px`,
-            fontFamily: font.body, fontSize: textSize.caption,
+            fontFamily: font.body,
           } as CSSProperties}
         >
           <span style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
@@ -478,7 +477,7 @@ export function Dashboard() {
           two — `bannerSlot` now hands the slot to whichever has something to
           say, Learn next first. Both are hidden while arranging cards. */}
       {firstAction && <section aria-label="Get started" style={{
-        padding: space.huge, marginBottom: space.xxxl, borderRadius: radius.lg,
+        padding: space.huge, marginBottom: space.xxxl, borderRadius: shape.card,
         border: `1px solid ${colors.border}`, background: colors.surface, fontFamily: font.body,
       }}>
         <h2 style={{ margin: 0, fontFamily: font.display, fontSize: textSize.title, color: colors.text }}>Start with a model</h2>
@@ -486,8 +485,8 @@ export function Dashboard() {
           Choose a hosted model or one on this Mac to start working with your agent.
         </p>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.md }}>
-          <Button colors={colors} variant="primary" flashSuccess={false} onClick={() => { void openChatModelSetup(); }}>Choose a model</Button>
-          <Button colors={colors} variant="ghost" flashSuccess={false} onClick={() => { navigateToTool('world'); }}>Explore World</Button>
+          <Button colors={colors} variant="primary" size="large" flashSuccess={false} onClick={() => { void openChatModelSetup(); }}>Choose a model</Button>
+          <Button colors={colors} variant="ghost" size="large" flashSuccess={false} onClick={() => { navigateToTool('world'); }}>Explore World</Button>
         </div>
         <p style={{ margin: `${space.xxl}px 0 0`, fontSize: textSize.small, color: colors.textMuted }}>
           No runs or memories yet. Your activity will appear here as you work.
@@ -565,7 +564,10 @@ export function Dashboard() {
                 height: dailyOverview ? h * ROW_HEIGHT + (h - 1) * GAP : undefined,
                 alignSelf: 'stretch',
                 cursor: isEditMode ? (isDragging ? 'grabbing' : 'grab') : 'default',
-                borderRadius: radius.lg,
+                // The cell clips the card it holds at zero inset, so its
+                // corner IS the card's (concentric: r − 0) — shape.card, not
+                // a second radius chosen beside it.
+                borderRadius: shape.card,
                 outline: isDragTarget
                   ? `2px solid ${colors.cyan}`
                   : isResizing ? `2px solid ${colors.cyan}`
@@ -577,19 +579,23 @@ export function Dashboard() {
                 // spring. `reduceMotion` drops the scale outright rather than
                 // just shortening it — a card that visibly grows and shrinks
                 // is exactly the motion that setting asks to lose.
-                boxShadow: isDragging
-                  ? colors.elevationFloating
-                  : isEditMode ? `0 0 ${space.xl}px ${colors.cyanGlow}` : 'none',
+                // C2: edit mode no longer wears a cyanGlow halo (neon glow,
+                // A7/D13) — the 1px accent outline above already says it.
+                boxShadow: isDragging ? colors.elevationFloating : 'none',
                 // 'none' at rest, never 'scale(1)': any transform makes the card
                 // the containing block for fixed descendants, so a modal opened
                 // inside it would be trapped in the card (DetailModal also portals).
                 transform: !reduceMotion && isDragging ? 'scale(1.02)' : 'none',
                 opacity: isDragging ? 0.5 : 1,
+                // Composited properties only (spec §4.3): the outline width
+                // change is applied, not tweened. Pick-up on the snappy
+                // spring, the settle on the smooth one, each at its own
+                // settle time via transition().
                 transition: reduceMotion || isResizing
                   ? 'none'
                   : isDragging
-                    ? `outline ${duration.fast}ms ${ease.out}, box-shadow ${duration.snappy}ms ${ease.snappy}, transform ${duration.snappy}ms ${ease.snappy}, opacity ${duration.fast}ms ${ease.out}`
-                    : `outline ${duration.fast}ms ${ease.out}, box-shadow ${duration.smooth}ms ${ease.smooth}, transform ${duration.smooth}ms ${ease.smooth}, opacity ${duration.fast}ms ${ease.out}`,
+                    ? `${transition('release', 'box-shadow', 'transform')}, ${transition('hover', 'opacity')}`
+                    : `${transition('selection', 'box-shadow', 'transform')}, ${transition('hover', 'opacity')}`,
                 position: 'relative',
                 minWidth: 0, minHeight: 0,
                 overflow: 'hidden',
@@ -653,7 +659,7 @@ export function Dashboard() {
             height: Math.min(gh.h, 80),
             background: colors.surface,
             border: `1px solid ${colors.cyan}`,
-            borderRadius: radius.lg,
+            borderRadius: shape.card,
             opacity: 0.85,
             pointerEvents: 'none',
             zIndex: 100,
@@ -668,32 +674,33 @@ export function Dashboard() {
       })()}
 
       {/* Add card placeholder — edit mode only */}
+      {/* C2: the add-card slot is a ghost Button — the accent border on
+          hover is the primitive's --pa-btn-border-hover (it was two
+          currentTarget.style handlers), with its press and focus ring.
+          Card-shaped: the slot stands where a card will go. */}
       {isEditMode && (
-        <div
-          {...pressable(() => setShowPicker(true))}
+        <Button
+          colors={colors}
+          type="button"
+          size="large"
+          onClick={() => setShowPicker(true)}
           style={{
-            marginTop: space.xxl,
-            height: 80, borderRadius: radius.lg,
-            border: `1px dashed ${colors.border}`,
-            background: colors.cyanSoft,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            gap: space.md, cursor: 'pointer',
-            transition: reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.out}, background ${duration.fast}ms ${ease.out}`,
-          }}
-          onMouseEnter={e => {
-            e.currentTarget.style.borderColor = colors.cyan;
-            e.currentTarget.style.background = colors.cyanSoft;
-          }}
-          onMouseLeave={e => {
-            e.currentTarget.style.borderColor = colors.border;
-            e.currentTarget.style.background = colors.cyanSoft;
-          }}
+            '--pa-btn-bg': colors.cyanSoft,
+            '--pa-btn-bg-hover': colors.cyanSoft,
+            '--pa-btn-bg-active': colors.cyanGlow,
+            '--pa-btn-fg': colors.textMuted,
+            '--pa-btn-border': colors.border,
+            '--pa-btn-border-hover': colors.cyan,
+            '--pa-btn-radius': `${shape.card}px`,
+            '--pa-btn-weight': 400,
+            borderStyle: 'dashed',
+            width: '100%', height: 80, marginTop: space.xxl,
+            gap: space.md, fontFamily: font.body,
+          } as CSSProperties}
         >
-          <FiPlus size={16} style={{ color: colors.textMuted }} />
-          <span style={{ fontFamily: font.body, fontSize: textSize.small, color: colors.textMuted }}>
-            Add card
-          </span>
-        </div>
+          <FiPlus size={16} />
+          Add card
+        </Button>
       )}
 
       </div>
@@ -757,61 +764,60 @@ function RemoveButton({ disabled, onClick }: { disabled: boolean; onClick: () =>
     // primitive's `--pa-btn-*-hover` pair, held at the resting values when the
     // last card can't be removed.
     <Tooltip content={disabled ? 'Dashboard needs at least one card' : 'Remove this card'}>
-      <Button
+      <IconButton
         colors={colors}
-        variant="bare"
+        size="medium"
         type="button"
         onClick={e => { e.stopPropagation(); if (!disabled) onClick(); }}
-        aria-label="Remove this card"
+        label="Remove this card"
         style={{
           '--pa-btn-bg': disabled ? colors.cyanSoft : colors.surface,
           '--pa-btn-fg': disabled ? colors.textDim : colors.textMuted,
-          '--pa-btn-border': 'transparent',
           '--pa-btn-bg-hover': disabled ? colors.cyanSoft : alpha(colors.danger, 0.149),
           '--pa-btn-fg-hover': disabled ? colors.textDim : colors.danger,
           '--pa-btn-bg-active': disabled ? colors.cyanSoft : alpha(colors.danger, 0.149),
-          '--pa-btn-pad': '0',
-          '--pa-btn-radius': '50%',
+          // Round over the card's corner: the capsule role on a square box.
+          '--pa-btn-radius': `${shape.capsule}px`,
           position: 'absolute', top: space.md, right: space.md, zIndex: 5,
-          width: 24, height: 24,
           cursor: disabled ? 'not-allowed' : 'pointer',
         } as CSSProperties}
       >
         <FiX size={14} />
-      </Button>
+      </IconButton>
     </Tooltip>
   );
 }
 
 function ResizeHandle({ onPointerDown }: { onPointerDown: (e: React.PointerEvent) => void }) {
-  const { colors, reduceMotion } = useTheme();
-  const [hover, setHover] = useState(false);
+  const { colors } = useTheme();
+  // C2: one element. The tab stop (for the tip, on keyboard focus) IS the
+  // handle, so it shows the global focus ring (the wrapper's inline
+  // outline:none is gone), and the hover wash is a CSS hover group — on
+  // :hover and on keyboard focus alike, instant — not a JS flag.
   return (
     <Tooltip content="Drag to resize — wider for a row, taller for a column">
-      <span tabIndex={0} style={{ outline: 'none' }}>
-        <div
-          onPointerDown={onPointerDown}
-          onMouseEnter={() => setHover(true)}
-          onMouseLeave={() => setHover(false)}
-          style={{
-            position: 'absolute', bottom: space.xs, right: space.xs, width: 22, height: 22,
-            cursor: 'nwse-resize', zIndex: 5,
-            // Concentric to the card's own radius.lg corner, 4px in — the one
-            // clean corner-offset relationship in this file (D4).
-            borderRadius: concentric(radius.lg, 4),
-            background: hover ? colors.cyanGlow : colors.cyanSoft,
-            border: `1px solid ${colors.cyan}`,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            transition: reduceMotion ? 'none' : `background ${duration.fast}ms ${ease.out}`,
-          }}
-        >
-          {/* Was a hand-drawn <svg> (two diagonal strokes). Feather has no
-              resize-handle glyph, but a corner arrow is the conventional
-              substitute and IS a glyph Feather has a name for — the
-              one-icon-system gate's own test: "ask whether Feather would have
-              a word for it; if it would, use Feather's." */}
-          <FiCornerRightDown size={12} color={colors.cyan} />
-        </div>
+      <span
+        tabIndex={0}
+        className="pa-hover-group"
+        onPointerDown={onPointerDown}
+        style={{
+          '--pa-hover-bg': colors.cyanSoft,
+          '--pa-hover-fill': colors.cyanGlow,
+          position: 'absolute', bottom: space.xs, right: space.xs, width: 22, height: 22,
+          boxSizing: 'border-box',
+          cursor: 'nwse-resize', zIndex: 5,
+          // Concentric to the card's own corner, 4px in (D4).
+          borderRadius: concentric(shape.card, space.xs),
+          border: `1px solid ${colors.cyan}`,
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+        } as CSSProperties}
+      >
+        {/* Was a hand-drawn <svg> (two diagonal strokes). Feather has no
+            resize-handle glyph, but a corner arrow is the conventional
+            substitute and IS a glyph Feather has a name for — the
+            one-icon-system gate's own test: "ask whether Feather would have
+            a word for it; if it would, use Feather's." */}
+        <FiCornerRightDown size={12} color={colors.cyan} />
       </span>
     </Tooltip>
   );

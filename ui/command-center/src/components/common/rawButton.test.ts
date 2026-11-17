@@ -109,16 +109,6 @@ const STANDING_EXCEPTIONS: Record<string, { count: number; why: string }> = {
     count: 2,
     why: 'a Vite-only manual audio check page (never in the production build) with two bare fixture buttons',
   },
-  'components/dashboard/AddCardPicker.tsx': {
-    count: 1,
-    why: 'the whole add-a-card row is the control: an icon tile beside a two-line '
-      + 'name and description',
-  },
-  'components/dashboard/cards/GrowthResultsCard.tsx': {
-    count: 1,
-    why: 'the whole project row is the control: truncating name, stats line and a '
-      + 'fixed-width sparkline',
-  },
   'components/dashboard/cards/ProjectHealthGridCard.tsx': {
     count: 1,
     why: 'the whole project row is the control: truncating name, a stats line and '
@@ -134,11 +124,6 @@ const STANDING_EXCEPTIONS: Record<string, { count: number; why: string }> = {
     count: 1,
     why: 'the goal row is the control: a truncating title beside a fixed-width '
       + 'project name, laid out by the button itself',
-  },
-  'components/dashboard/cards/TodayFocusCard.tsx': {
-    count: 1,
-    why: "the whole focus block is the control: a clamped title, the agent's "
-      + 'reason sentence and a trailing action link, stacked by the button',
   },
   'components/dashboard/cards/TodosCard.tsx': {
     count: 1,

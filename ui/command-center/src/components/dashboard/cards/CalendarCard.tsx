@@ -22,7 +22,7 @@ import {
   useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent,
 } from 'react';
 import { FiChevronLeft, FiChevronRight } from 'react-icons/fi';
-import { font, radius, space, tabularNums, textSize } from '../../../styles/tokens';
+import { font, radius, space, tabularNums, textSize, focusRing } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { Button } from '../../common/Button';
 import { Tooltip } from '../../common/Tooltip';
@@ -233,7 +233,9 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
       data-source={(compact ? ahead : main).source}
       onKeyDown={onKeyDown}
       style={{
-        height: '100%', boxSizing: 'border-box', outline: 'none',
+        // A tab stop (arrow keys page the calendar): it shows the ring, drawn
+        // INSIDE its edge because the Home cell clips at the card's bounds.
+        height: '100%', boxSizing: 'border-box', outlineOffset: -focusRing.width,
         padding: compact ? space.xxl : space.xxxl,
         ...cardSurface(colors),
         display: 'flex', flexDirection: 'column', gap: space.lg, overflow: 'hidden', minWidth: 0,

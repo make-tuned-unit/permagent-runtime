@@ -109,10 +109,10 @@ it('takes a custom body as a pressable row and forwards trigger props (C2)', () 
   expect(onOpen).toHaveBeenCalledTimes(1);
 });
 
-it('lights a hover-group row while hovered or holding focus, and reveals by opacity (C2)', () => {
+it('lights a hover group while hovered or holding focus, and reveals by opacity (C2)', () => {
   const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
-  expect(css).toMatch(/\.pa-hover-row:focus-within\s*{[^}]*--pa-row-hover/);
-  expect(css).toMatch(/\.pa-hover-row:focus-within \.pa-reveal\s*{[^}]*opacity:\s*1/);
+  expect(css).toMatch(/\.pa-hover-group:focus-within\s*{[^}]*--pa-hover-fill/);
+  expect(css).toMatch(/\.pa-hover-group:focus-within \.pa-reveal\s*{[^}]*opacity:\s*1/);
   // Hidden by opacity, never visibility/display: a revealed control must stay
   // reachable by Tab, and focusing it is what reveals it.
   const reveal = css.slice(css.indexOf('.pa-reveal {'), css.indexOf('}', css.indexOf('.pa-reveal {')));

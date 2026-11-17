@@ -11,6 +11,7 @@ import { useShellCalendar } from './useShellCalendar';
 import { CalendarAccessPanel } from './CalendarAccessPanel';
 import { AsOf } from '../../common/AsOf';
 import { Button } from '../../common/Button';
+import { TextField } from '../../common/Field';
 
 import { Tooltip } from '../../common/Tooltip';
 import { cardSurface } from '../../common/Card';
@@ -235,30 +236,23 @@ export function ManifestCard({ manifest }: Props) {
           )}
           {configOpen ? (
             <div style={{ display: 'flex', gap: space.sm }}>
-              <input
+              <TextField
                 autoFocus
                 value={configValue}
                 onChange={e => setConfigValue(e.target.value)}
                 onKeyDown={e => { if (e.key === 'Enter') submitConfig(); }}
                 placeholder={manifest.configure!.placeholder}
                 disabled={configBusy}
-                style={{
-                  flex: 1, padding: `${space.sm}px ${space.lg}px`, borderRadius: radius.sm,
-                  border: `1px solid ${colors.border}`, background: colors.bg,
-                  color: colors.text, fontFamily: font.body, fontSize: textSize.caption, outline: 'none',
-                }}
+                style={{ flex: 1 }}
               />
               <Button
                 colors={colors}
                 variant="primary"
                 type="button"
+                size="medium"
                 onClick={submitConfig}
                 disabled={configBusy || !configValue.trim()}
-                style={{
-                  '--pa-btn-pad': '6px 12px',
-                  '--pa-btn-radius': `${radius.sm}px`,
-                  fontFamily: font.body, fontSize: textSize.caption,
-                } as CSSProperties}
+                style={{ fontFamily: font.body } as CSSProperties}
               >
                 {configBusy ? '…' : 'Set'}
               </Button>
@@ -430,7 +424,7 @@ export function ManifestCard({ manifest }: Props) {
           }}>
             {inline.map((c, i) => (
               <Tooltip key={i} content={`${c.label}: ${c.value}`}>
-                <span tabIndex={0} style={{ outline: 'none' }}>
+                <span tabIndex={0}>
                   <span
                     key={i}
                     style={{ display: 'inline-flex', alignItems: 'center', gap: space.xs, color: colors.textDim }}
@@ -458,7 +452,7 @@ export function ManifestCard({ manifest }: Props) {
           >
             {forecast.map((c, i) => (
               <Tooltip key={i} content={c.sub ? `${c.label}: ${c.value} · ${c.sub}` : `${c.label}: ${c.value}`}>
-                <span tabIndex={0} style={{ outline: 'none' }}>
+                <span tabIndex={0}>
                   <div
                     key={i}
                     role="listitem"
