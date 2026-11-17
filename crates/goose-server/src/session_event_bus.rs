@@ -1,11 +1,14 @@
 use crate::routes::reply::MessageEvent;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::{broadcast, Mutex};
 use tokio_util::sync::CancellationToken;
 
 const BROADCAST_CAPACITY: usize = 256;
 const REPLAY_BUFFER_CAPACITY: usize = 512;
+
+/// Why a reply cannot register while its session is being deleted.
+pub const SESSION_CLOSING: &str = "This session is being deleted";
 
 /// Error returned by [`SessionEventBus::subscribe`].
 #[derive(Debug)]
@@ -36,6 +39,9 @@ pub struct SessionEventBus {
     current_tool: Mutex<Option<String>>,
     /// Requests cancelled because their session is being deleted.
     deleted_requests: Mutex<HashSet<String>>,
+    /// Set by a delete that has started stopping this session's turns: no
+    /// new request may register until the delete fails and reopens it.
+    closing: AtomicBool,
 }
 
 impl SessionEventBus {
@@ -48,6 +54,7 @@ impl SessionEventBus {
             active_requests: Mutex::new(HashMap::new()),
             current_tool: Mutex::new(None),
             deleted_requests: Mutex::new(HashSet::new()),
+            closing: AtomicBool::new(false),
         }
     }
 
@@ -118,10 +125,22 @@ impl SessionEventBus {
         Ok((replay, replay_max_seq, rx))
     }
 
-    /// Return the IDs of all currently active (in-flight) requests.
+    /// Return the IDs of all currently active (in-flight) requests. A
+    /// cancelled request is not listed: its Finish frame goes out as soon as
+    /// the cancel is seen, and a reconnecting client or the HUD must not show
+    /// a stopped turn as live while its task finishes its tail.
     pub async fn active_request_ids(&self) -> Vec<String> {
         let requests = self.active_requests.lock().await;
-        requests.keys().cloned().collect()
+        requests
+            .iter()
+            .filter(|(_, token)| !token.is_cancelled())
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// Whether any request's reply task, cancelled or not, has not ended yet.
+    pub async fn has_unfinished_requests(&self) -> bool {
+        !self.active_requests.lock().await.is_empty()
     }
 
     /// Record the name of the tool now executing for this session (#84). Set
@@ -150,6 +169,9 @@ impl SessionEventBus {
         request_id: String,
     ) -> Result<CancellationToken, String> {
         let mut requests = self.active_requests.lock().await;
+        if self.closing.load(Ordering::SeqCst) {
+            return Err(SESSION_CLOSING.into());
+        }
         requests.retain(|_id, token| !token.is_cancelled());
         if !requests.is_empty() {
             return Err("Session already has an active request".into());
@@ -182,10 +204,13 @@ impl SessionEventBus {
 
     /// Cancel every active request because the session is being deleted,
     /// remembering which, so their reply tasks skip what only makes sense for
-    /// a session that stays (the Brain capture of the turn).
+    /// a session that stays (the Brain capture of the turn). Also closes the
+    /// bus: under the same lock, so a reply either registered before (and is
+    /// cancelled here) or is refused.
     pub async fn cancel_all_requests_for_delete(&self) {
         {
             let requests = self.active_requests.lock().await;
+            self.closing.store(true, Ordering::SeqCst);
             self.deleted_requests
                 .lock()
                 .await
@@ -194,28 +219,14 @@ impl SessionEventBus {
         self.cancel_all_requests().await;
     }
 
+    /// Accept requests again after a delete that did not happen.
+    pub fn reopen(&self) {
+        self.closing.store(false, Ordering::SeqCst);
+    }
+
     /// Whether `request_id` was cancelled by a delete of its session.
     pub async fn is_cancelled_for_delete(&self, request_id: &str) -> bool {
         self.deleted_requests.lock().await.contains(request_id)
-    }
-
-    /// Wait, at most `limit`, until no cancelled request is still winding
-    /// down, so a new turn never drives the agent while a cancelled one is
-    /// still settling its provider call.
-    pub async fn wait_for_cancelled_requests(&self, limit: std::time::Duration) {
-        let deadline = tokio::time::Instant::now() + limit;
-        loop {
-            let winding_down = self
-                .active_requests
-                .lock()
-                .await
-                .values()
-                .any(|token| token.is_cancelled());
-            if !winding_down || tokio::time::Instant::now() >= deadline {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
     }
 
     /// Remove the cancellation token for a completed request.
@@ -307,25 +318,30 @@ mod tests {
         assert!(!bus.is_cancelled_for_delete("r2").await);
     }
 
-    /// A new turn waits for a cancelled one to finish winding down.
+    /// A cancelled request stops being listed as active at once, but stays
+    /// unfinished until its reply task cleans up.
     #[tokio::test]
-    async fn waiting_for_cancelled_requests_returns_once_they_end() {
-        let bus = std::sync::Arc::new(SessionEventBus::new());
-        bus.wait_for_cancelled_requests(std::time::Duration::from_secs(5))
-            .await;
+    async fn a_cancelled_request_is_not_active_but_unfinished_until_cleanup() {
+        let bus = SessionEventBus::new();
         let token = bus.register_request("r1".to_string()).await;
+        assert_eq!(bus.active_request_ids().await, vec!["r1".to_string()]);
         token.cancel();
-        let ender = {
-            let bus = std::sync::Arc::clone(&bus);
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-                bus.cleanup_request("r1").await;
-            })
-        };
-        bus.wait_for_cancelled_requests(std::time::Duration::from_secs(5))
-            .await;
         assert!(bus.active_request_ids().await.is_empty());
-        ender.await.unwrap();
+        assert!(bus.has_unfinished_requests().await);
+        bus.cleanup_request("r1").await;
+        assert!(!bus.has_unfinished_requests().await);
+    }
+
+    /// A delete closes the bus: no reply can register against a session
+    /// being deleted, until a failed delete reopens it.
+    #[tokio::test]
+    async fn a_delete_closes_the_bus_until_reopened() {
+        let bus = SessionEventBus::new();
+        bus.cancel_all_requests_for_delete().await;
+        let refused = bus.try_register_request("r1".to_string()).await;
+        assert_eq!(refused.unwrap_err(), SESSION_CLOSING);
+        bus.reopen();
+        assert!(bus.try_register_request("r1".to_string()).await.is_ok());
     }
 
     #[tokio::test]

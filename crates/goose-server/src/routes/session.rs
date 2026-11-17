@@ -419,17 +419,16 @@ async fn delete_session(
         return Err(ErrorResponse::conflict(reason));
     }
 
-    // Stop the session's turns first and wait for them to end, so none of
-    // them writes rows for a session that is gone, and an in-flight provider
-    // call settles while its session still exists.
-    stop_session_turns(&state, &session_id, DELETE_STOP_WAIT).await?;
-    let live = live_descendants(&state, &session_id).await?;
-
-    let deleted = state
-        .session_manager()
-        .delete_session_tree(&session_id, &live)
-        .await
-        .map_err(|e| delete_session_error(&session_id, &e))?;
+    let deleted = match stop_and_delete(&state, &session_id).await {
+        Ok(deleted) => deleted,
+        Err(error) => {
+            // The session stays: let it take replies again.
+            if let Some(bus) = state.get_event_bus(&session_id).await {
+                bus.reopen();
+            }
+            return Err(error);
+        }
+    };
 
     for id in &deleted {
         state.remove_event_bus(id).await;
@@ -442,13 +441,27 @@ async fn delete_session(
     Ok(StatusCode::OK)
 }
 
-/// How long a delete waits for the session's running turns to end.
+/// Stop the session's turns first and wait for their tasks to end, so none
+/// of them writes rows for a session that is gone and a dropped stream's
+/// paid hold is concluded while its session still exists; then delete.
+async fn stop_and_delete(state: &AppState, session_id: &str) -> Result<Vec<String>, ErrorResponse> {
+    stop_session_turns(state, session_id, DELETE_STOP_WAIT).await?;
+    let live = live_descendants(state, session_id).await?;
+    state
+        .session_manager()
+        .delete_session_tree(session_id, &live)
+        .await
+        .map_err(|e| delete_session_error(session_id, &e))
+}
+
+/// How long a delete waits for the session's reply tasks to end. A
+/// cancelled task only runs its short tail now, so this is a safety net.
 const DELETE_STOP_WAIT: Duration = Duration::from_secs(10);
 
-/// Cancel the session's running turns and wait, at most `limit`, until they
-/// have ended. The event-bus cancel is the primary stop. The agent manager's
-/// cancel covers a turn driven outside the bus and may refuse; the wait
-/// below, not that call, decides.
+/// Cancel the session's running turns and wait, at most `limit`, until their
+/// tasks have ended. The event-bus cancel is the primary stop and closes the
+/// bus to new replies. The agent manager's cancel covers a turn driven
+/// outside the bus and may refuse; the wait below, not that call, decides.
 async fn stop_session_turns(
     state: &AppState,
     session_id: &str,
@@ -462,7 +475,7 @@ async fn stop_session_turns(
     let deadline = tokio::time::Instant::now() + limit;
     loop {
         let bus_idle = match bus.as_ref() {
-            Some(bus) => bus.active_request_ids().await.is_empty(),
+            Some(bus) => !bus.has_unfinished_requests().await,
             None => true,
         };
         if bus_idle && !state.agent_manager.is_session_busy(session_id).await {
@@ -490,7 +503,7 @@ async fn live_descendants(
     let mut live = HashSet::new();
     for id in descendants {
         let bus_busy = match state.get_event_bus(&id).await {
-            Some(bus) => !bus.active_request_ids().await.is_empty(),
+            Some(bus) => bus.has_unfinished_requests().await,
             None => false,
         };
         if bus_busy || state.agent_manager.is_session_busy(&id).await {

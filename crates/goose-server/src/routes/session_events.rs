@@ -1,6 +1,6 @@
 use crate::routes::errors::ErrorResponse;
 use crate::routes::reply::{get_token_state, track_tool_telemetry, MessageEvent};
-use crate::session_event_bus::RequestGuard;
+use crate::session_event_bus::{RequestGuard, SessionEventBus, SESSION_CLOSING};
 use crate::state::AppState;
 use axum::{
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -12,7 +12,7 @@ use axum::{
 use bytes::Bytes;
 use futures::{stream::StreamExt, Stream};
 use permagent::agents::{AgentEvent, SessionConfig};
-use permagent::conversation::message::Message;
+use permagent::conversation::message::{Message, TokenState};
 use permagent::conversation::Conversation;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -27,13 +27,6 @@ use tokio::time::timeout;
 use tokio_stream::wrappers::ReceiverStream;
 
 // ── Request / Response types ────────────────────────────────────────────
-
-/// How long a cancelled reply keeps polling the agent, publishing nothing,
-/// so a provider call that had already finished is settled from its usage.
-const CANCEL_DRAIN_GRACE: Duration = Duration::from_secs(8);
-
-/// How long a new reply waits for a cancelled one to finish winding down.
-const CANCELLED_TURN_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct SessionReplyRequest {
@@ -453,16 +446,17 @@ pub async fn session_reply(
 
     let bus = state.get_or_create_event_bus(&session_id).await;
 
-    // A cancelled turn may still be settling its provider call (see the drain
-    // after the reply loop). Never drive the agent with a second turn until
-    // it has ended; bounded, after which the old behaviour applies.
-    bus.wait_for_cancelled_requests(CANCELLED_TURN_WAIT).await;
-
     let cancel_token = bus
         .try_register_request(request_id.clone())
         .await
-        .map_err(|_| {
-            ErrorResponse::bad_request("Session already has an active request. Cancel it first.")
+        .map_err(|reason| {
+            if reason == SESSION_CLOSING {
+                ErrorResponse::conflict(reason)
+            } else {
+                ErrorResponse::bad_request(
+                    "Session already has an active request. Cancel it first.",
+                )
+            }
         })?;
 
     if !request.attachment_ids.is_empty() {
@@ -947,38 +941,15 @@ pub async fn session_reply(
             }
         }
 
-        // A cancel is acknowledged at once: the terminal frame goes out now.
-        // The turn's provider call may already have finished, its usage frame
-        // buffered behind the frame the agent stopped on. So the agent is
-        // polled a little longer, publishing nothing: it stops at the first
-        // frame after the cancel (keeping that frame's usage), its tools hold
-        // the same token, and its own accounting settles the call. Bounded;
-        // the agent's stream reservation guard concludes whatever is left.
-        let mut finish_published = false;
-        if cancelled {
-            let token_state = get_token_state(task_state.session_manager(), &task_session_id).await;
-            publish(
-                Some(task_request_id.clone()),
-                MessageEvent::Finish {
-                    reason: "stop".to_string(),
-                    token_state,
-                },
-            )
-            .await;
-            finish_published = true;
-            let grace = tokio::time::sleep(CANCEL_DRAIN_GRACE);
-            tokio::pin!(grace);
-            loop {
-                tokio::select! {
-                    _ = &mut grace => break,
-                    next = stream.next() => {
-                        if next.is_none() {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
+        let reply_end = end_reply_stream(
+            &task_bus,
+            &task_request_id,
+            cancelled,
+            stream,
+            get_token_state(task_state.session_manager(), &task_session_id),
+            |event| publish(Some(task_request_id.clone()), event),
+        )
+        .await;
 
         let traced_assistant_reply = all_messages
             .messages()
@@ -996,8 +967,8 @@ pub async fn session_reply(
 
         // ── Phase 4: Remember turn after response completes ──
         // Not for a turn stopped because its session is being deleted.
-        let session_deleted = task_bus.is_cancelled_for_delete(&task_request_id).await;
-        if let Some(brain) = task_state.brain.as_ref().filter(|_| !session_deleted) {
+        let skip_capture = reply_end.skip_brain_capture;
+        if let Some(brain) = task_state.brain.as_ref().filter(|_| !skip_capture) {
             let user_text = user_message.as_concat_text();
             let assistant_text = all_messages
                 .messages()
@@ -1099,7 +1070,7 @@ pub async fn session_reply(
             ),
         );
 
-        if !finish_published {
+        if !reply_end.finish_published {
             publish(
                 Some(task_request_id.clone()),
                 MessageEvent::Finish {
@@ -1115,6 +1086,49 @@ pub async fn session_reply(
     }));
 
     Ok(Json(SessionReplyResponse { request_id }))
+}
+
+/// What the end of a reply's stream decided for the rest of its task.
+struct ReplyEnd {
+    /// The Finish frame is already out; the task must not publish another.
+    finish_published: bool,
+    /// The turn was cancelled by a delete of its session: skip its Brain
+    /// capture.
+    skip_brain_capture: bool,
+}
+
+/// End a reply's agent stream once its loop has stopped. The stream is
+/// dropped here, never polled again, so nothing from it is published after
+/// this point; a paid call it still held is concluded by its reservation
+/// guard. A cancelled turn is acknowledged at once: its Finish frame is
+/// published now, before the rest of the task, and `token_state` is only
+/// awaited for it.
+async fn end_reply_stream<S, T, P, F>(
+    bus: &SessionEventBus,
+    request_id: &str,
+    cancelled: bool,
+    stream: S,
+    token_state: T,
+    publish: P,
+) -> ReplyEnd
+where
+    T: std::future::Future<Output = TokenState>,
+    P: FnOnce(MessageEvent) -> F,
+    F: std::future::Future<Output = ()>,
+{
+    drop(stream);
+    if cancelled {
+        let token_state = token_state.await;
+        publish(MessageEvent::Finish {
+            reason: "stop".to_string(),
+            token_state,
+        })
+        .await;
+    }
+    ReplyEnd {
+        finish_published: cancelled,
+        skip_brain_capture: bus.is_cancelled_for_delete(request_id).await,
+    }
 }
 
 // ── POST /sessions/{id}/cancel ──────────────────────────────────────────
@@ -1164,6 +1178,85 @@ pub fn control_routes(state: Arc<AppState>) -> Router {
         )
         .route("/sessions/{id}/cancel", post(session_cancel))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod reply_end_tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+
+    /// An agent stream that must never be polled again once its reply ends.
+    fn unpollable() -> impl Stream<Item = ()> {
+        futures::stream::poll_fn(|_| -> std::task::Poll<Option<()>> {
+            panic!("a reply's stream must not be polled after its loop has ended")
+        })
+    }
+
+    fn recorder() -> (
+        Arc<StdMutex<Vec<MessageEvent>>>,
+        impl FnOnce(MessageEvent) -> std::future::Ready<()>,
+    ) {
+        let published = Arc::new(StdMutex::new(Vec::new()));
+        let sink = Arc::clone(&published);
+        let publish = move |event| {
+            sink.lock().unwrap().push(event);
+            std::future::ready(())
+        };
+        (published, publish)
+    }
+
+    /// A cancelled reply publishes its Finish at once and exactly once, never
+    /// polls the stream again, and leaves the active request list at once.
+    #[tokio::test]
+    async fn a_cancelled_reply_finishes_at_once() {
+        let bus = SessionEventBus::new();
+        let token = bus.register_request("r1".to_string()).await;
+        bus.cancel_request("r1").await;
+        assert!(token.is_cancelled());
+        assert!(bus.active_request_ids().await.is_empty());
+        let (published, publish) = recorder();
+
+        let token_state = std::future::ready(TokenState::default());
+        let end = end_reply_stream(&bus, "r1", true, unpollable(), token_state, publish).await;
+
+        let published = published.lock().unwrap();
+        assert_eq!(published.len(), 1, "exactly one frame");
+        assert!(matches!(published[0], MessageEvent::Finish { .. }));
+        assert!(end.finish_published, "the task must not publish a second Finish");
+        assert!(!end.skip_brain_capture, "a plain cancel keeps the Brain capture");
+        assert!(bus.active_request_ids().await.is_empty());
+    }
+
+    /// A turn cancelled by its session's delete also skips its Brain capture.
+    #[tokio::test]
+    async fn a_reply_cancelled_by_a_delete_skips_its_brain_capture() {
+        let bus = SessionEventBus::new();
+        bus.register_request("r1".to_string()).await;
+        bus.cancel_all_requests_for_delete().await;
+        let (published, publish) = recorder();
+
+        let token_state = std::future::ready(TokenState::default());
+        let end = end_reply_stream(&bus, "r1", true, unpollable(), token_state, publish).await;
+
+        assert_eq!(published.lock().unwrap().len(), 1);
+        assert!(end.skip_brain_capture);
+    }
+
+    /// A reply that was not cancelled publishes nothing here; its task
+    /// publishes the Finish after the Brain capture.
+    #[tokio::test]
+    async fn an_uncancelled_reply_leaves_its_finish_to_the_task() {
+        let bus = SessionEventBus::new();
+        bus.register_request("r1".to_string()).await;
+        let (published, publish) = recorder();
+
+        let token_state = std::future::ready(TokenState::default());
+        let end = end_reply_stream(&bus, "r1", false, unpollable(), token_state, publish).await;
+
+        assert!(published.lock().unwrap().is_empty());
+        assert!(!end.finish_published);
+        assert!(!end.skip_brain_capture);
+    }
 }
 
 #[cfg(test)]

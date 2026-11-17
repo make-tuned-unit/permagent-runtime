@@ -4860,8 +4860,8 @@ mod tests {
     }
 
     /// Live E2E 2026-11-17 (S4), through the real loop: the reply is dropped
-    /// while the provider call is in flight (a daemon cancel whose drain ran
-    /// out). The paid hold becomes `unknown` at once, explicitly marked,
+    /// while the provider call is in flight, as the daemon does on cancel.
+    /// The paid hold becomes `unknown` at once, explicitly marked,
     /// instead of staying `pending` until its two-hour lease; it is never
     /// released, and no spend is invented.
     #[tokio::test]
@@ -4936,12 +4936,12 @@ mod tests {
         assert!(session_ledger_calls(&manager, &session).await.is_empty());
     }
 
-    /// The daemon's cancel drain, through the real loop: the reply is
-    /// cancelled after its first text frame but polled on, so the loop stops
-    /// at the next frame, which carries the call's usage, and settles it
-    /// exactly: one ledger row, a settled hold.
+    /// A consumer that keeps polling a cancelled reply to its end (the
+    /// scheduler's job runner does): the loop stops at the first frame after
+    /// the cancel and keeps that frame's usage, so the call settles exactly
+    /// (one ledger row, a settled hold) instead of being left unknown.
     #[tokio::test]
-    async fn a_cancelled_reply_polled_on_settles_from_its_usage_frame() {
+    async fn a_reply_cancelled_but_polled_on_settles_from_the_frame_in_hand() {
         use crate::cost_router::spend_governor;
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let directory = tempfile::tempdir().unwrap();
