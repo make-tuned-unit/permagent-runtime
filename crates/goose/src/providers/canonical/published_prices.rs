@@ -59,6 +59,16 @@ const DEEPSEEK_FLASH_PEAK: Pricing = Pricing {
     cache_write: None,
 };
 
+/// OpenAI GPT Image 2.6 (Flare and Sunburst share one rate card), USD per 1M
+/// tokens; see the rows in [`PUBLISHED`] for the source. `output` is the IMAGE
+/// output rate: text output is not billed separately for these models.
+pub const GPT_IMAGE_26: Pricing = Pricing {
+    input: Some(5.00),
+    output: Some(30.00),
+    cache_read: Some(1.25),
+    cache_write: None,
+};
+
 /// One hand-kept model: price AND limits.
 ///
 /// The limits matter as much as the price. Everything that reads a model's
@@ -217,6 +227,39 @@ pub const PUBLISHED: &[Published] = &[
     // carried the identical $2/$12/$0.20, so the bare name is priced the same
     // rather than left to the worst case. Short-context tier only. Limits are the
     // current `google/gemini-3.1-pro-preview` registry row (1,048,576 / 65,536).
+    // OpenAI GPT Image 2.6 (Flare and Sunburst), the image models the `media`
+    // extension's `generate_image` calls. https://developers.openai.com/api/docs/pricing
+    // (Images table) and the model pages, read 2026-11-17: text input $5.00,
+    // cached text input $1.25, image output $30.00 per 1M tokens (image input
+    // $8.00 is not representable here and is never sent: the tool takes a text
+    // prompt only). The registry has no `openai/gpt-image-2.6-*` row. Billing
+    // is token-reported (`usage.input_tokens` / `output_tokens`), so these
+    // rates price the call through `cost_breakdown` like any other.
+    //
+    // The limits are PLACEHOLDERS, not vendor numbers: an image model has no
+    // chat context window. `context` is the documented 32,000-character prompt
+    // cap (at least one token per character is the safe direction) and
+    // `output` covers the vendor calculator's largest image, 13,342 output
+    // tokens (3840x2160 at `max` quality). They exist only so a synthesized row
+    // passes `every_published_row_has_usable_limits`.
+    Published {
+        provider: "openai",
+        model: "gpt-image-2.6-flare",
+        read_on: "2026-11-17",
+        pricing: GPT_IMAGE_26,
+        context: 32_000,
+        output: 16_384,
+        reasoning: false,
+    },
+    Published {
+        provider: "openai",
+        model: "gpt-image-2.6-sunburst",
+        read_on: "2026-11-17",
+        pricing: GPT_IMAGE_26,
+        context: 32_000,
+        output: 16_384,
+        reasoning: false,
+    },
     Published {
         provider: "google",
         model: "gemini-3-pro",
@@ -1006,6 +1049,23 @@ mod tests {
                 .unwrap_or_else(|| panic!("{provider}/{model} must resolve"));
             assert!(m.limit.context > 0 && m.limit.output.is_some(), "{model}");
         }
+    }
+
+    /// The image models `generate_image` calls price through the same entry
+    /// point the ledger uses, at the vendor's token rates, with no cache-write
+    /// premium (the GPT-5.6 rule must not match `gpt-image-*`).
+    #[test]
+    fn gpt_image_26_prices_through_the_public_entry_point() {
+        for model in ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"] {
+            let p = super::super::maybe_get_pricing("openai", model)
+                .unwrap_or_else(|| panic!("openai/{model} must price"));
+            assert_eq!(
+                (p.input, p.output, p.cache_read, p.cache_write),
+                (Some(5.0), Some(30.0), Some(1.25), None),
+                "{model}"
+            );
+        }
+        assert!(openai_cache_write_rate("openai", "gpt-image-2.6-flare", 5.0).is_none());
     }
 
     /// A name upstream has no row for still yields a whole canonical model, so

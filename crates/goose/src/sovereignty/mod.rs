@@ -311,6 +311,10 @@ pub enum EgressKind {
     /// but it is still an outbound connection: audited and suppressed in
     /// sovereign mode.
     ModelDiscovery,
+    /// A cloud media-generation request (text-to-image today): the user's
+    /// prompt text goes to a third-party image model. Not inference through
+    /// the provider choke point, so it calls [`guard_session_egress`] itself.
+    MediaGeneration,
 }
 
 impl EgressKind {
@@ -324,6 +328,7 @@ impl EgressKind {
             EgressKind::CrashReport => "crash_report",
             EgressKind::PricingRefresh => "pricing_refresh",
             EgressKind::ModelDiscovery => "model_discovery",
+            EgressKind::MediaGeneration => "media_generation",
         }
     }
 }
@@ -552,6 +557,60 @@ pub async fn guard_outbound_egress(kind: EgressKind, destination: &str, label: &
     allowed && audited
 }
 
+/// Pure policy for an outbound request made ON BEHALF OF A SESSION that is not
+/// provider inference (cloud media generation). Unlike
+/// [`plan_outbound_egress`] it honours per-session sovereignty as well as the
+/// global mode (`sovereign` is [`is_context_sovereign`] for the session), and
+/// the record carries the session id and a hash of the user content sent —
+/// plus the content itself only when prompt capture is on, exactly like the
+/// inference guard.
+pub fn plan_session_egress(
+    kind: EgressKind,
+    session_id: &str,
+    destination: &str,
+    label: &str,
+    content: &str,
+    sovereign: bool,
+    capture_prompt: bool,
+) -> (bool, EgressRecord) {
+    let rec = EgressRecord {
+        provider: destination.to_string(),
+        model: label.to_string(),
+        session_id: session_id.to_string(),
+        project_id: None,
+        kind,
+        blocked: sovereign,
+        content_hash: hash_str(content),
+        prompt: capture_prompt.then(|| content.to_string()),
+    };
+    (!sovereign, rec)
+}
+
+/// Guard a session's non-inference cloud request (media generation) and record
+/// it to the append-only egress audit log, blocked or allowed. Returns `true`
+/// only when the session is not sovereign AND the audit row was written —
+/// fail-closed, like [`guard_outbound_egress`]. Call it as the LAST step before
+/// the request leaves, so an "allowed" row means the request was sent.
+pub async fn guard_session_egress(
+    kind: EgressKind,
+    session_id: &str,
+    destination: &str,
+    label: &str,
+    content: &str,
+) -> bool {
+    let (allowed, rec) = plan_session_egress(
+        kind,
+        session_id,
+        destination,
+        label,
+        content,
+        is_context_sovereign(session_id),
+        capture_prompts_enabled(),
+    );
+    let audited = record_egress(rec).await.is_ok();
+    allowed && audited
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -713,6 +772,64 @@ mod tests {
         assert!(upd.is_err(), "egress_audit must reject UPDATE");
         let del = sqlx::query("DELETE FROM egress_audit").execute(&pool).await;
         assert!(del.is_err(), "egress_audit must reject DELETE");
+    }
+
+    /// Media generation sends the user's prompt to a cloud image model. In a
+    /// sovereign context it must be refused AND recorded as blocked, with the
+    /// session id and only a hash of the prompt (no capture by default).
+    #[tokio::test]
+    async fn media_generation_is_refused_and_audited_in_a_sovereign_session() {
+        let pool = mem_pool().await;
+        assert_eq!(EgressKind::MediaGeneration.as_str(), "media_generation");
+
+        let prompt = "a lighthouse at dusk";
+        let (allowed, rec) = plan_session_egress(
+            EgressKind::MediaGeneration,
+            "sess-media",
+            "https://api.openai.com/v1/images/generations",
+            "openai/gpt-image-2.6-flare",
+            prompt,
+            /* sovereign */ true,
+            /* capture */ false,
+        );
+        assert!(!allowed, "a sovereign session must refuse cloud media generation");
+        assert!(rec.blocked);
+        assert_eq!(rec.session_id, "sess-media");
+        assert_eq!(rec.content_hash, hash_str(prompt));
+        assert!(rec.prompt.is_none(), "the prompt is hashed, not stored, by default");
+        record_egress_row(&pool, &rec).await.unwrap();
+
+        let (allowed, rec) = plan_session_egress(
+            EgressKind::MediaGeneration,
+            "sess-open",
+            "https://api.openai.com/v1/images/generations",
+            "openai/gpt-image-2.6-flare",
+            prompt,
+            /* sovereign */ false,
+            /* capture */ true,
+        );
+        assert!(allowed);
+        assert!(!rec.blocked);
+        assert_eq!(rec.prompt.as_deref(), Some(prompt), "capture on stores the prompt");
+        record_egress_row(&pool, &rec).await.unwrap();
+
+        let rows = recent_egress_rows(&pool, 10).await.unwrap();
+        let blocked = rows
+            .iter()
+            .find(|r| r.session_id.as_deref() == Some("sess-media"))
+            .unwrap();
+        assert_eq!(blocked.kind, "media_generation");
+        assert!(blocked.blocked);
+    }
+
+    /// Per-session sovereignty reaches the session guard (the global-only
+    /// [`guard_outbound_egress`] cannot see it).
+    #[test]
+    fn a_session_marked_sovereign_is_sovereign_for_the_session_guard() {
+        let sid = "sess-media-registry-unit-test";
+        mark_session_sovereign(sid);
+        assert!(is_context_sovereign(sid));
+        unmark_session_sovereign(sid);
     }
 
     #[test]
