@@ -103,9 +103,14 @@ function actionsPayload(
  * without a test catching it: every existing test here only ever needed one
  * GET's worth of board.
  */
-function routeTo(actions: unknown, verify?: unknown, reopen?: unknown, handoff?: unknown) {
+function routeTo(
+  actions: unknown, verify?: unknown, reopen?: unknown, handoff?: unknown, send?: unknown,
+) {
   const queue = Array.isArray(actions) ? [...actions] : null;
   apiFetch.mockImplementation((url: string) => {
+    if (url.endsWith('/send')) {
+      return send instanceof Error ? Promise.reject(send) : Promise.resolve(send ?? {});
+    }
     if (url.includes('/handoff-check')) {
       return handoff instanceof Error ? Promise.reject(handoff) : Promise.resolve(handoff ?? {});
     }
@@ -159,9 +164,42 @@ it('revalidates source-bound CTA copy and uses the current verified repository r
   expect(writeText.mock.calls[0][0]).toContain('"preserveEvent": "download_click"');
   expect(writeText.mock.calls[0][0]).toContain('expected HEAD base: abc');
   expect(writeText.mock.calls[0][0]).toContain('contract file SHA256 is exactly contract-sha');
-  await act(async () => { button('Send').click(); });
+  await act(async () => { button('Open in terminal instead').click(); });
   expect(useCommandCenter.getState().pendingTerminalLaunch?.rootPath).toBe('/repo-current');
   expect(apiFetch.mock.calls.filter(([url]: [string]) => url.includes('/handoff-check'))).toHaveLength(2);
+});
+
+it('Send creates a goal through the server and says how it can land', async () => {
+  routeTo({ ...actionsPayload({}), actions: [sourceCopyAction()] }, undefined, undefined,
+    sourceCopyHandoff(),
+    { goal: { goalId: 'goal-1', goalState: 'ready', landedCommit: null, created: true }, started: 1 });
+  await render(<GrowActions project={{ ...project, rootPath: '/repo-current' }} colors={colors} />);
+  await act(async () => { button('Send').click(); });
+  const send = apiFetch.mock.calls.find(([url]: [string]) => url.endsWith('/send'));
+  expect(send).toBeTruthy();
+  // The server builds the brief: the request carries no body at all.
+  expect(send?.[0]).toBe('/api/projects/p1/growth-actions/copy-1/send');
+  expect(send?.[1]).toEqual({ method: 'POST' });
+  const line = container.querySelector('[data-testid="action-sent-goal"]');
+  expect(line?.textContent).toContain('Goal created (queued)');
+  expect(line?.textContent).toContain('approve it in the Inbox');
+  expect(line?.textContent).toContain('independent review');
+  // Nothing was queued for a terminal, and a second click cannot resend.
+  expect(useCommandCenter.getState().pendingTerminalLaunch).toBeNull();
+  expect((button('Sent') as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('a refused Send shows the server reason and creates nothing', async () => {
+  routeTo({ ...actionsPayload({}), actions: [sourceCopyAction()] }, undefined, undefined,
+    sourceCopyHandoff(),
+    new Error('worker model family unknown; cannot pick an independent reviewer'));
+  await render(<GrowActions project={{ ...project, rootPath: '/repo-current' }} colors={colors} />);
+  await act(async () => { button('Send').click(); });
+  expect(container.textContent).toContain('worker model family unknown');
+  expect(container.querySelector('[data-testid="action-sent-goal"]')).toBeNull();
+  expect(useCommandCenter.getState().pendingTerminalLaunch).toBeNull();
+  // The action can be sent again once the cause is fixed.
+  expect((button('Send') as HTMLButtonElement).disabled).toBe(false);
 });
 
 it('blocks copy and terminal launch when fresh source evidence refuses handoff', async () => {
@@ -172,7 +210,7 @@ it('blocks copy and terminal launch when fresh source evidence refuses handoff',
   await render(<GrowActions project={{ ...project, rootPath: '/repo-stale' }} colors={colors} />);
   await act(async () => { button('Copy').click(); });
   expect(writeText).not.toHaveBeenCalled();
-  await act(async () => { button('Send').click(); });
+  await act(async () => { button('Open in terminal instead').click(); });
   expect(useCommandCenter.getState().pendingTerminalLaunch).toBeNull();
   expect(apiFetch.mock.calls.filter(([url]: [string]) => url.includes('/handoff-check'))).toHaveLength(2);
 });

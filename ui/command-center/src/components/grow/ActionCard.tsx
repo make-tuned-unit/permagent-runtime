@@ -38,6 +38,34 @@ import { TrackingRail } from './TrackingRail';
  */
 const agentKey = (projectId: string) => `grow.sendAgent.${projectId}`;
 
+/** A goal created from an action's Send, as the daemon reports it. */
+export interface SentGoal {
+  goalId: string;
+  goalState?: string | null;
+  landedCommit?: string | null;
+  /** False when an earlier Send had already created this goal. */
+  created: boolean;
+}
+
+const GOAL_STATE_LABEL: Record<string, string> = {
+  triage: 'waiting to start',
+  ready: 'queued',
+  in_progress: 'in progress',
+  review: 'waiting for your approval in the Inbox',
+  complete: 'landed',
+  failed: 'stopped and needs attention',
+};
+
+/** What the card says once an action has a goal. */
+export function sentGoalLine(goal: SentGoal): string {
+  if (goal.landedCommit) {
+    return `Landed as ${goal.landedCommit.slice(0, 12)} after an independent review. Use Verify to start measuring it.`;
+  }
+  const state = goal.goalState ? (GOAL_STATE_LABEL[goal.goalState] ?? goal.goalState) : 'created';
+  const lead = goal.created ? 'Goal created' : 'This action already has a goal';
+  return `${lead} (${state}). It lands only after you approve it in the Inbox and an independent review passes.`;
+}
+
 /** The agent last chosen for this project, or the first agent when none is stored. */
 export function rememberedAgent(projectId: string): string {
   try {
@@ -103,6 +131,8 @@ export function ActionCard({
     try { localStorage.setItem(agentKey(project.id), id); } catch { /* storage can be unavailable */ }
   }, [project.id]);
   const [sending, setSending] = useState(false);
+  /** The goal a Send created (or the one an earlier Send already had). */
+  const [sentGoal, setSentGoal] = useState<SentGoal | null>(null);
   const setPendingTerminalLaunch = useCommandCenter((s) => s.setPendingTerminalLaunch);
   const identity = action.identity ?? null;
   const actionId = identity?.id ?? null;
@@ -206,6 +236,32 @@ export function ActionCard({
       .finally(() => setMoving(null));
   }, [project.id, actionId, onChanged]);
 
+  /** Send a verified action to the harness as a goal.
+   *
+   *  The server re-checks the evidence, builds the brief itself and creates
+   *  ONE goal at the verified commit; nothing this card holds is sent. The
+   *  goal can only land after the owner approves it in the Inbox and the
+   *  independent review passes, so this creates work and nothing else. A
+   *  refusal says why, in the server's words. */
+  const sendAsGoal = useCallback(async () => {
+    if (!actionId) return;
+    setSending(true);
+    setMoveError(null);
+    try {
+      const sent = await apiFetch<{ goal: SentGoal }>(
+        `/api/projects/${encodeURIComponent(project.id)}/growth-actions/`
+        + `${encodeURIComponent(actionId)}/send`,
+        { method: 'POST' },
+      );
+      setSentGoal(sent.goal);
+      onChanged();
+    } catch (e) {
+      setMoveError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSending(false);
+    }
+  }, [actionId, project.id, onChanged]);
+
   const sendToAgent = useCallback(async () => {
     const agent = codingAgentById(agentId);
     if (!agent || (!project.rootPath && action.artifactKind !== 'source_text_change')) return;
@@ -265,6 +321,9 @@ export function ActionCard({
    *  review. That is exactly what happened here: the 2026-08-19 review restated
    *  the 2026-08-14 funnel action. */
   const canDismiss = lane === 'actions' && !!actionId;
+  /** Only an admitted, source-bound change can become a goal: it is the one
+   *  kind the server can verify against the repository before creating work. */
+  const canSendAsGoal = action.artifactKind === 'source_text_change' && !!actionId;
 
   // The buttons take the custom properties so `.pa-btn`'s hover, press and
   // disabled rules apply; their box is size="regular" (C6). The coding-agent
@@ -421,6 +480,18 @@ export function ActionCard({
                 </option>
               ))}
             </Select>
+            {canSendAsGoal && (
+              <Tooltip content="Create a goal for this change. It lands only after you approve it in the Inbox and an independent review passes.">
+                <Button
+                  colors={colors}
+                  onClick={() => void sendAsGoal()}
+                  disabled={sending || !!sentGoal}
+                  size="regular"
+                  style={smallBtn}
+                  data-testid="action-send-goal"
+                >{sending ? 'Sending…' : sentGoal ? 'Sent' : 'Send'}</Button>
+              </Tooltip>
+            )}
             <Tooltip content={!project.rootPath
               ? 'Add a root path to this project to launch a coding agent here.'
               : `Open ${codingAgentById(agentId)?.label ?? 'the agent'} in Build with this prompt`}>
@@ -430,9 +501,19 @@ export function ActionCard({
                 disabled={sending || !project.rootPath}
                 size="regular"
                 style={smallBtn}
-              >{sending ? 'Sending…' : 'Send'}</Button>
+                data-testid="action-send-terminal"
+              >{canSendAsGoal ? 'Open in terminal instead' : sending ? 'Sending…' : 'Send'}</Button>
             </Tooltip>
           </div>
+          {sentGoal && (
+            <div
+              role="status"
+              data-testid="action-sent-goal"
+              style={{ marginBottom: space.sm, fontSize: textSize.micro, color: colors.textMuted }}
+            >
+              {sentGoalLine(sentGoal)}
+            </div>
+          )}
           <pre style={{
             margin: 0, background: colors.bgDeeper, border: `1px solid ${colors.border}`,
             borderRadius: CARD_INNER_R, padding: space.lg, fontSize: textSize.micro, fontFamily: font.mono,
