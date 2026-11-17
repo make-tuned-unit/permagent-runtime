@@ -21,7 +21,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
       Recording 0:12
     </span>
     <span
-      style="font-size: 11px; color: rgb(130, 140, 158); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
+      style="font-size: 11px; color: rgb(140, 150, 168); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
     >
       → 
       Synthetic review
@@ -29,7 +29,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
     <button
       aria-label="Expand the notepad"
       class="pa-btn pa-btn--bare"
-      style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px; --pa-btn-fg-hover: #FFFFFF; margin-left: auto;"
+      style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px; --pa-btn-fg-hover: #FFFFFF; margin-left: auto;"
     >
       <span
         class="pa-btn__label"
@@ -54,7 +54,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
     </button>
   </div>
   <div
-    style="font-size: 10px; color: rgb(130, 140, 158);"
+    style="font-size: 10px; color: rgb(140, 150, 168);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -64,12 +64,12 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
     style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(130, 140, 158); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(140, 150, 168); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
     <div
-      style="font-size: 11px; color: rgb(130, 140, 158);"
+      style="font-size: 11px; color: rgb(140, 150, 168);"
     >
       Transcript appears after the first audio window is transcribed.
     </div>
@@ -82,7 +82,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(130, 140, 158);"
+    style="font-size: 10px; color: rgb(140, 150, 168);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>
@@ -91,7 +91,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
   >
     <button
       class="pa-btn pa-btn--ghost"
-      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px;"
+      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px;"
     >
       <span
         class="pa-btn__label"
@@ -111,7 +111,7 @@ exports[`DOM recorder 1024x640 dark dock-closed 1`] = `
     </button>
     <button
       class="pa-btn pa-btn--ghost"
-      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px;"
+      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px;"
     >
       <span
         class="pa-btn__label"
@@ -143,14 +143,14 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
       Recording 0:12
     </span>
     <span
-      style="font-size: 11px; color: rgb(130, 140, 158); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
+      style="font-size: 11px; color: rgb(140, 150, 168); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
     >
       → 
       Synthetic review
     </span>
   </div>
   <div
-    style="font-size: 10px; color: rgb(130, 140, 158);"
+    style="font-size: 10px; color: rgb(140, 150, 168);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -160,12 +160,12 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
     style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(130, 140, 158); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(140, 150, 168); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
     <div
-      style="font-size: 11px; color: rgb(130, 140, 158);"
+      style="font-size: 11px; color: rgb(140, 150, 168);"
     >
       Transcript appears after the first audio window is transcribed.
     </div>
@@ -178,7 +178,7 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(130, 140, 158);"
+    style="font-size: 10px; color: rgb(140, 150, 168);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>
@@ -187,7 +187,7 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
   >
     <button
       class="pa-btn pa-btn--ghost"
-      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px;"
+      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px;"
     >
       <span
         class="pa-btn__label"
@@ -207,7 +207,7 @@ exports[`DOM recorder 1024x640 dark dock-open 1`] = `
     </button>
     <button
       class="pa-btn pa-btn--ghost"
-      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px;"
+      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px;"
     >
       <span
         class="pa-btn__label"
@@ -459,7 +459,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
       Recording 0:12
     </span>
     <span
-      style="font-size: 11px; color: rgb(130, 140, 158); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
+      style="font-size: 11px; color: rgb(140, 150, 168); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
     >
       → 
       Synthetic review
@@ -467,7 +467,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
     <button
       aria-label="Expand the notepad"
       class="pa-btn pa-btn--bare"
-      style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px; --pa-btn-fg-hover: #FFFFFF; margin-left: auto;"
+      style="--pa-btn-radius: 4px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px; --pa-btn-fg-hover: #FFFFFF; margin-left: auto;"
     >
       <span
         class="pa-btn__label"
@@ -492,7 +492,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
     </button>
   </div>
   <div
-    style="font-size: 10px; color: rgb(130, 140, 158);"
+    style="font-size: 10px; color: rgb(140, 150, 168);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -502,12 +502,12 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
     style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(130, 140, 158); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(140, 150, 168); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
     <div
-      style="font-size: 11px; color: rgb(130, 140, 158);"
+      style="font-size: 11px; color: rgb(140, 150, 168);"
     >
       Transcript appears after the first audio window is transcribed.
     </div>
@@ -520,7 +520,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(130, 140, 158);"
+    style="font-size: 10px; color: rgb(140, 150, 168);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>
@@ -529,7 +529,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
   >
     <button
       class="pa-btn pa-btn--ghost"
-      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px;"
+      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px;"
     >
       <span
         class="pa-btn__label"
@@ -549,7 +549,7 @@ exports[`DOM recorder 1280x800 dark dock-closed 1`] = `
     </button>
     <button
       class="pa-btn pa-btn--ghost"
-      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px;"
+      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px;"
     >
       <span
         class="pa-btn__label"
@@ -581,14 +581,14 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
       Recording 0:12
     </span>
     <span
-      style="font-size: 11px; color: rgb(130, 140, 158); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
+      style="font-size: 11px; color: rgb(140, 150, 168); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"
     >
       → 
       Synthetic review
     </span>
   </div>
   <div
-    style="font-size: 10px; color: rgb(130, 140, 158);"
+    style="font-size: 10px; color: rgb(140, 150, 168);"
   >
     Your microphone — hearing you ✓
      · transcribed locally on this device
@@ -598,12 +598,12 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
     style="border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 6px 8px; max-height: 180px; overflow-y: auto;"
   >
     <div
-      style="font-size: 10px; color: rgb(130, 140, 158); margin-bottom: 4px;"
+      style="font-size: 10px; color: rgb(140, 150, 168); margin-bottom: 4px;"
     >
       Completed transcript chunks · updates in 45-second audio windows
     </div>
     <div
-      style="font-size: 11px; color: rgb(130, 140, 158);"
+      style="font-size: 11px; color: rgb(140, 150, 168);"
     >
       Transcript appears after the first audio window is transcribed.
     </div>
@@ -616,7 +616,7 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
     Synthetic notes
   </textarea>
   <div
-    style="font-size: 10px; color: rgb(130, 140, 158);"
+    style="font-size: 10px; color: rgb(140, 150, 168);"
   >
     Your notes stay verbatim and steer the write-up · saved as you type
   </div>
@@ -625,7 +625,7 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
   >
     <button
       class="pa-btn pa-btn--ghost"
-      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px;"
+      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px;"
     >
       <span
         class="pa-btn__label"
@@ -645,7 +645,7 @@ exports[`DOM recorder 1280x800 dark dock-open 1`] = `
     </button>
     <button
       class="pa-btn pa-btn--ghost"
-      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px;"
+      style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: rgba(255,255,255,0.07); --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: rgba(0,213,255,0.18); --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 12px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 400; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 11px;"
     >
       <span
         class="pa-btn__label"

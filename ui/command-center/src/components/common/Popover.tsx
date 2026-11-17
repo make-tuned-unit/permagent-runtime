@@ -284,9 +284,12 @@ export function MenuItem({ children, onSelect, icon, shortcut, destructive, disa
       onClick={run}
       onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); run(); } }}
       style={{
-        '--pa-menu-fg': destructive ? colors.danger : colors.text,
-        '--pa-menu-hl': destructive ? colors.danger : colors.cyan,
-        '--pa-menu-hl-fg': destructive ? colors.surface : colors.textOnCyan,
+        // R1-H2: the macOS highlight — solid fill, white text (AA on every
+        // theme). Destructive rows read in dangerOnGlass at rest (the menu is
+        // panel glass) and highlight on dangerFill.
+        '--pa-menu-fg': destructive ? colors.dangerOnGlass : colors.text,
+        '--pa-menu-hl': destructive ? colors.dangerFill : colors.accentFill,
+        '--pa-menu-hl-fg': colors.onAccentFill,
         display: 'flex', alignItems: 'center', gap: space.md,
         minHeight: metrics.row.table,
         padding: `0 ${space.md}px`,

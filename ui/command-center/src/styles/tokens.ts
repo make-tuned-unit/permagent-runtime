@@ -32,10 +32,12 @@ export const color = {
   purpleSoft: 'rgba(141,68,174,0.18)',
   purpleGlow: 'rgba(141,68,174,0.45)',
   text: '#FFFFFF',
-  textMuted: '#8A94A6',
-  // A8: was #5A6478 — 2.60:1 on `surface`, at 471 text sites. Now 4.57:1 on
-  // surface / 5.52:1 on bg, and still a step below textMuted (5.07 / 6.12).
-  textDim: '#828C9E',
+  // R1-H2/M7: was #8A94A6 — 4.49:1 on surfaceHi (modals, popovers). Now
+  // 7.10 / 5.87 / 5.20 on bg / surface / surfaceHi.
+  textMuted: '#96A0B1',
+  // A8 + R1-H2/M7: was #5A6478 (2.60:1 on `surface`, 471 text sites). Now
+  // AA on bg / surface / surfaceHi (6.28 / 5.20 / 4.60), a step below textMuted.
+  textDim: '#8C96A8',
   danger: '#FFB4A2',
   /** Strong red for ANSI output and high-emphasis destructive states. */
   dangerStrong: '#EF4444',
@@ -658,6 +660,28 @@ export interface ThemeColors {
    * silver's textMuted already clears it, so silver is textMuted.
    */
   textMutedOnGlass: string;
+  /**
+   * The macOS selection model (R1-H2). A highlighted menu item and a selected
+   * list row are a SOLID accent fill with white text — Apple's
+   * selectedContentBackground — not accent-coloured text on a faint wash
+   * (accentText on cyanSoft over bgDeeper was 4.19:1; a cyan menu highlight
+   * on silver 2.17:1). #007897 carries white at 5.08:1 on every theme.
+   */
+  accentFill: string;
+  /** Text and glyphs on `accentFill` / `dangerFill`. */
+  onAccentFill: string;
+  /** Destructive highlight (a destructive menu item under the pointer). */
+  dangerFill: string;
+  /** Success / warning as TEXT: AA on bg, surface, surfaceHi and bgDeeper
+   *  (silver's success #059669 is 3.77:1 on white, warning #D97706 3.2:1). */
+  successText: string;
+  warningText: string;
+  /** Danger as text on glass (spec §6.1 --red-on-glass): AA over black and
+   *  white content on the text-bearing tiers. */
+  dangerOnGlass: string;
+  /** The raised segment in a segmented control (spec §6.6 thumb): the
+   *  selected label sits on it in `text`, not in accent on a wash. */
+  selectionThumb: string;
   /** Keyboard focus ring colour (A8; spec §2.6 keyboardFocusIndicator is the
    *  accent at 50%). Composited over bg/surface it clears 3:1 (WCAG 1.4.11). */
   focusRing: string;
@@ -800,6 +824,13 @@ const DARK_COLORS: ThemeColors = {
   textOnCyan: '#04141B',
   accentText: color.cyan,
   textMutedOnGlass: '#B0B7C3',
+  accentFill: '#007897',
+  onAccentFill: '#FFFFFF',
+  dangerFill: '#C53030',
+  successText: '#34D399',
+  warningText: '#FBBF24',
+  dangerOnGlass: color.danger,
+  selectionThumb: '#2A3245',
   focusRing: 'rgba(0,213,255,0.5)',
   success: '#34D399',
   warning: '#FBBF24',
@@ -867,6 +898,13 @@ const SILVER_COLORS: ThemeColors = {
   textOnCyan: '#04141B',    // Deep ink — ~12:1 on #00BFEF (white would be ~1.9:1)
   accentText: '#007897',    // A8: cyan as text, 4.86:1 on white (#00BFEF is 2.17)
   textMutedOnGlass: '#4B5563', // = textMuted: 4.7:1 on the bar tier over black
+  accentFill: '#007897',
+  onAccentFill: '#FFFFFF',
+  dangerFill: '#DC2626',       // white 4.83:1
+  successText: '#047857',      // 4.88:1 on bgDeeper (success #059669 is 3.77 on white)
+  warningText: '#92400E',      // warning #D97706 is 3.2:1 on white
+  dangerOnGlass: '#991B1B',    // 5.17:1 on the bar tier over black
+  selectionThumb: '#FFFFFF',
   focusRing: 'rgba(0,120,151,0.8)', // accentText at 80%: 3.4:1 on bg (50% is 2.1)
   success: '#059669',
   warning: '#D97706',
@@ -1171,6 +1209,7 @@ function _increaseContrast(c: ThemeColors, light: boolean): ThemeColors {
     border: light ? 'rgba(30,37,48,0.45)' : 'rgba(255,255,255,0.40)',
     borderHi: light ? 'rgba(0,100,128,0.75)' : 'rgba(0,213,255,0.60)',
     accentText: light ? '#006480' : c.accentText,
+    accentFill: '#006480',
     focusRing: light ? '#006480' : c.cyan,
   };
 }

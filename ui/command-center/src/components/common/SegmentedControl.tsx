@@ -24,7 +24,7 @@
 import { useCallback, useRef } from 'react';
 import type { CSSProperties, KeyboardEvent, ReactNode } from 'react';
 
-import { concentric, control, font, shape, space, transition } from '../../styles/tokens';
+import { concentric, control, font, space, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 
 export interface SegmentedItem<K extends string> {
@@ -60,8 +60,12 @@ export function Segmented<K extends string>({
   const n = items.length;
   const sel = Math.max(0, items.findIndex(i => i.key === value));
   const itemRole = kind === 'tabs' ? 'tab' : 'radio';
-  const segR = concentric(shape.control, SEGMENT_INSET);
   const c = control[size];
+  // M1: the strip IS the control height (24 / 20); the segments sit inside the
+  // inset and the 1px border, and their corner is concentric with both:
+  // 8 − (2 + 1) = 5.
+  const segR = concentric(c.radius, SEGMENT_INSET + 1);
+  const segH = c.height - 2 * SEGMENT_INSET - 2;
 
   const move = useCallback((from: number, step: number | 'home' | 'end') => {
     const enabled = items.map((it, i) => (it.disabled ? -1 : i)).filter(i => i >= 0);
@@ -95,10 +99,9 @@ export function Segmented<K extends string>({
         position: 'relative',
         display: 'grid',
         gridTemplateColumns: `repeat(${n}, 1fr)`,
-        // border-box: the 1px border on each side is inside this height.
-        height: c.height + 2 * SEGMENT_INSET + 2,
+        height: c.height,
         padding: SEGMENT_INSET,
-        borderRadius: shape.control,
+        borderRadius: c.radius,
         background: colors.bgDeeper,
         border: `1px solid ${colors.border}`,
         isolation: 'isolate',
@@ -115,7 +118,10 @@ export function Segmented<K extends string>({
           top: SEGMENT_INSET, bottom: SEGMENT_INSET, left: SEGMENT_INSET,
           width: `calc((100% - ${2 * SEGMENT_INSET}px) / ${n})`,
           borderRadius: segR,
-          background: colors.cyanSoft,
+          // R1-H2: a raised neutral thumb (spec §6.6), not an accent wash —
+          // the selected label sits on it in `text`.
+          background: colors.selectionThumb,
+          boxShadow: colors.cardShadow,
           transform: `translateX(${sel * 100}%)`,
           transition: transition('selection', 'transform'),
         }}
@@ -142,14 +148,14 @@ export function Segmented<K extends string>({
               '--pa-btn-bg': 'transparent',
               '--pa-btn-bg-hover': on ? 'transparent' : colors.fillHover,
               '--pa-btn-bg-active': on ? 'transparent' : colors.fillActive,
-              '--pa-btn-fg': on ? colors.accentText : colors.textMuted,
-              '--pa-btn-fg-hover': on ? colors.accentText : colors.text,
+              '--pa-btn-fg': on ? colors.text : colors.textMuted,
+              '--pa-btn-fg-hover': colors.text,
               '--pa-btn-border': 'transparent',
               '--pa-btn-border-hover': 'transparent',
               '--pa-btn-pad': `0 ${space.xl}px`,
               '--pa-btn-radius': `${segR}px`,
               '--pa-btn-weight': on ? 600 : 500,
-              height: c.height,
+              height: segH,
               fontSize: c.fontSize,
               fontFamily: font.body,
               minWidth: 0,

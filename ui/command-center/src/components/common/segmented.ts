@@ -40,14 +40,16 @@ export const SEGMENT_STRIP_PAD = space.xs / 2;
  *  was here by hand. Derived now rather than coincidental, so retuning the
  *  strip carries the tab with it instead of pinching the corners apart. */
 export const segmentedTab = (colors: ThemeColors, selected: boolean): CSSProperties => ({
-  '--pa-btn-bg': selected ? colors.cyanSoft : 'transparent',
-  // B5: the label is text, so `accentText` (cyan is 2.17:1 on silver).
-  '--pa-btn-fg': selected ? colors.accentText : colors.textMuted,
+  // R1-H2: the selected tab is the raised neutral thumb with its label in
+  // `text` (accentText on cyanSoft over the strip was 4.19:1 on silver).
+  '--pa-btn-bg': selected ? colors.selectionThumb : 'transparent',
+  '--pa-btn-fg': selected ? colors.text : colors.textMuted,
   '--pa-btn-border': 'transparent',
-  '--pa-btn-bg-hover': selected ? colors.cyanSoft : colors.surfaceHi,
-  '--pa-btn-fg-hover': selected ? colors.accentText : colors.text,
+  '--pa-btn-bg-hover': selected ? colors.selectionThumb : colors.fillHover,
+  '--pa-btn-fg-hover': colors.text,
   '--pa-btn-border-hover': 'transparent',
-  '--pa-btn-bg-active': selected ? colors.cyanGlow : colors.surface,
+  '--pa-btn-bg-active': selected ? colors.selectionThumb : colors.fillActive,
+  boxShadow: selected ? colors.cardShadow : 'none',
   '--pa-btn-pad': `${space.sm}px ${space.xl}px`,
   '--pa-btn-radius': `${concentric(SEGMENT_STRIP_RADIUS, SEGMENT_STRIP_PAD)}px`,
   '--pa-btn-weight': selected ? 600 : 500,

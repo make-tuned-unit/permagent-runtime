@@ -22,7 +22,7 @@ exports[`DOM Wizard model failed 1024x640 dark 1`] = `
           Choose a model
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(138, 148, 166); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(150, 160, 177); margin: 8px auto 0px; text-align: center; max-width: 460px;"
         >
           Permagent needs a language model to think with. Use a hosted provider with an API key, or run one on this Mac.
         </p>
@@ -55,12 +55,12 @@ exports[`DOM Wizard model failed 1024x640 dark 1`] = `
                   Hosted provider
                 </span>
                 <span
-                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166); line-height: 1.45;"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177); line-height: 1.45;"
                 >
                   Runs on the provider's servers. Needs an API key; provider usage charges may apply.
                 </span>
                 <span
-                  style="font-size: 12px; color: rgb(138, 148, 166); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
+                  style="font-size: 12px; color: rgb(150, 160, 177); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
                 >
                   Internet connection required
                 </span>
@@ -87,12 +87,12 @@ exports[`DOM Wizard model failed 1024x640 dark 1`] = `
                   On this Mac
                 </span>
                 <span
-                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166); line-height: 1.45;"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177); line-height: 1.45;"
                 >
                   Runs locally through Ollama. Uses this Mac's memory and disk space.
                 </span>
                 <span
-                  style="font-size: 12px; color: rgb(138, 148, 166); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
+                  style="font-size: 12px; color: rgb(150, 160, 177); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
                 >
                   Availability could not be checked
                 </span>
@@ -118,12 +118,12 @@ exports[`DOM Wizard model failed 1024x640 dark 1`] = `
                   Decide later
                 </span>
                 <span
-                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166); line-height: 1.45;"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177); line-height: 1.45;"
                 >
                   Look around first. Your agent can't reply until a model is connected.
                 </span>
                 <span
-                  style="font-size: 12px; color: rgb(138, 148, 166); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
+                  style="font-size: 12px; color: rgb(150, 160, 177); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
                 >
                   Setup is optional
                 </span>
@@ -145,7 +145,7 @@ exports[`DOM Wizard model failed 1024x640 dark 1`] = `
                  
                 <button
                   class="pa-btn pa-btn--bare"
-                  style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                  style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                   type="button"
                 >
                   <span
@@ -173,7 +173,7 @@ exports[`DOM Wizard model failed 1024x640 dark 1`] = `
         <button
           class="pa-btn pa-btn--primary"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #828C9E; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -398,7 +398,7 @@ exports[`DOM Wizard model failed 1280x800 dark 1`] = `
           Choose a model
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(138, 148, 166); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(150, 160, 177); margin: 8px auto 0px; text-align: center; max-width: 460px;"
         >
           Permagent needs a language model to think with. Use a hosted provider with an API key, or run one on this Mac.
         </p>
@@ -431,12 +431,12 @@ exports[`DOM Wizard model failed 1280x800 dark 1`] = `
                   Hosted provider
                 </span>
                 <span
-                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166); line-height: 1.45;"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177); line-height: 1.45;"
                 >
                   Runs on the provider's servers. Needs an API key; provider usage charges may apply.
                 </span>
                 <span
-                  style="font-size: 12px; color: rgb(138, 148, 166); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
+                  style="font-size: 12px; color: rgb(150, 160, 177); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
                 >
                   Internet connection required
                 </span>
@@ -463,12 +463,12 @@ exports[`DOM Wizard model failed 1280x800 dark 1`] = `
                   On this Mac
                 </span>
                 <span
-                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166); line-height: 1.45;"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177); line-height: 1.45;"
                 >
                   Runs locally through Ollama. Uses this Mac's memory and disk space.
                 </span>
                 <span
-                  style="font-size: 12px; color: rgb(138, 148, 166); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
+                  style="font-size: 12px; color: rgb(150, 160, 177); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
                 >
                   Availability could not be checked
                 </span>
@@ -494,12 +494,12 @@ exports[`DOM Wizard model failed 1280x800 dark 1`] = `
                   Decide later
                 </span>
                 <span
-                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166); line-height: 1.45;"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177); line-height: 1.45;"
                 >
                   Look around first. Your agent can't reply until a model is connected.
                 </span>
                 <span
-                  style="font-size: 12px; color: rgb(138, 148, 166); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
+                  style="font-size: 12px; color: rgb(150, 160, 177); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
                 >
                   Setup is optional
                 </span>
@@ -521,7 +521,7 @@ exports[`DOM Wizard model failed 1280x800 dark 1`] = `
                  
                 <button
                   class="pa-btn pa-btn--bare"
-                  style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                  style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                   type="button"
                 >
                   <span
@@ -549,7 +549,7 @@ exports[`DOM Wizard model failed 1280x800 dark 1`] = `
         <button
           class="pa-btn pa-btn--primary"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #828C9E; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -774,7 +774,7 @@ exports[`DOM Wizard model loading 1024x640 dark 1`] = `
           Choose a model
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(138, 148, 166); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(150, 160, 177); margin: 8px auto 0px; text-align: center; max-width: 460px;"
         >
           Permagent needs a language model to think with. Use a hosted provider with an API key, or run one on this Mac.
         </p>
@@ -807,12 +807,12 @@ exports[`DOM Wizard model loading 1024x640 dark 1`] = `
                   Hosted provider
                 </span>
                 <span
-                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166); line-height: 1.45;"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177); line-height: 1.45;"
                 >
                   Runs on the provider's servers. Needs an API key; provider usage charges may apply.
                 </span>
                 <span
-                  style="font-size: 12px; color: rgb(138, 148, 166); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
+                  style="font-size: 12px; color: rgb(150, 160, 177); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
                 >
                   Internet connection required
                 </span>
@@ -839,12 +839,12 @@ exports[`DOM Wizard model loading 1024x640 dark 1`] = `
                   On this Mac
                 </span>
                 <span
-                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166); line-height: 1.45;"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177); line-height: 1.45;"
                 >
                   Runs locally through Ollama. Uses this Mac's memory and disk space.
                 </span>
                 <span
-                  style="font-size: 12px; color: rgb(138, 148, 166); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
+                  style="font-size: 12px; color: rgb(150, 160, 177); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
                 >
                   Checking availability…
                 </span>
@@ -870,12 +870,12 @@ exports[`DOM Wizard model loading 1024x640 dark 1`] = `
                   Decide later
                 </span>
                 <span
-                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166); line-height: 1.45;"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177); line-height: 1.45;"
                 >
                   Look around first. Your agent can't reply until a model is connected.
                 </span>
                 <span
-                  style="font-size: 12px; color: rgb(138, 148, 166); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
+                  style="font-size: 12px; color: rgb(150, 160, 177); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
                 >
                   Setup is optional
                 </span>
@@ -888,7 +888,7 @@ exports[`DOM Wizard model loading 1024x640 dark 1`] = `
           >
             <div
               role="status"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5; color: rgb(138, 148, 166); display: flex; gap: 6px; align-items: flex-start;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5; color: rgb(150, 160, 177); display: flex; gap: 6px; align-items: flex-start;"
             >
               <span>
                 Loading available providers…
@@ -911,7 +911,7 @@ exports[`DOM Wizard model loading 1024x640 dark 1`] = `
         <button
           class="pa-btn pa-btn--primary"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #828C9E; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -1122,7 +1122,7 @@ exports[`DOM Wizard model loading 1280x800 dark 1`] = `
           Choose a model
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(138, 148, 166); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(150, 160, 177); margin: 8px auto 0px; text-align: center; max-width: 460px;"
         >
           Permagent needs a language model to think with. Use a hosted provider with an API key, or run one on this Mac.
         </p>
@@ -1155,12 +1155,12 @@ exports[`DOM Wizard model loading 1280x800 dark 1`] = `
                   Hosted provider
                 </span>
                 <span
-                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166); line-height: 1.45;"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177); line-height: 1.45;"
                 >
                   Runs on the provider's servers. Needs an API key; provider usage charges may apply.
                 </span>
                 <span
-                  style="font-size: 12px; color: rgb(138, 148, 166); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
+                  style="font-size: 12px; color: rgb(150, 160, 177); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
                 >
                   Internet connection required
                 </span>
@@ -1187,12 +1187,12 @@ exports[`DOM Wizard model loading 1280x800 dark 1`] = `
                   On this Mac
                 </span>
                 <span
-                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166); line-height: 1.45;"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177); line-height: 1.45;"
                 >
                   Runs locally through Ollama. Uses this Mac's memory and disk space.
                 </span>
                 <span
-                  style="font-size: 12px; color: rgb(138, 148, 166); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
+                  style="font-size: 12px; color: rgb(150, 160, 177); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
                 >
                   Checking availability…
                 </span>
@@ -1218,12 +1218,12 @@ exports[`DOM Wizard model loading 1280x800 dark 1`] = `
                   Decide later
                 </span>
                 <span
-                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166); line-height: 1.45;"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177); line-height: 1.45;"
                 >
                   Look around first. Your agent can't reply until a model is connected.
                 </span>
                 <span
-                  style="font-size: 12px; color: rgb(138, 148, 166); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
+                  style="font-size: 12px; color: rgb(150, 160, 177); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
                 >
                   Setup is optional
                 </span>
@@ -1236,7 +1236,7 @@ exports[`DOM Wizard model loading 1280x800 dark 1`] = `
           >
             <div
               role="status"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5; color: rgb(138, 148, 166); display: flex; gap: 6px; align-items: flex-start;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5; color: rgb(150, 160, 177); display: flex; gap: 6px; align-items: flex-start;"
             >
               <span>
                 Loading available providers…
@@ -1259,7 +1259,7 @@ exports[`DOM Wizard model loading 1280x800 dark 1`] = `
         <button
           class="pa-btn pa-btn--primary"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #828C9E; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -1470,7 +1470,7 @@ exports[`DOM Wizard model ready 1024x640 dark 1`] = `
           Choose a model
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(138, 148, 166); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(150, 160, 177); margin: 8px auto 0px; text-align: center; max-width: 460px;"
         >
           Permagent needs a language model to think with. Use a hosted provider with an API key, or run one on this Mac.
         </p>
@@ -1503,12 +1503,12 @@ exports[`DOM Wizard model ready 1024x640 dark 1`] = `
                   Hosted provider
                 </span>
                 <span
-                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166); line-height: 1.45;"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177); line-height: 1.45;"
                 >
                   Runs on the provider's servers. Needs an API key; provider usage charges may apply.
                 </span>
                 <span
-                  style="font-size: 12px; color: rgb(138, 148, 166); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
+                  style="font-size: 12px; color: rgb(150, 160, 177); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
                 >
                   Internet connection required
                 </span>
@@ -1534,12 +1534,12 @@ exports[`DOM Wizard model ready 1024x640 dark 1`] = `
                   On this Mac
                 </span>
                 <span
-                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166); line-height: 1.45;"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177); line-height: 1.45;"
                 >
                   Runs locally through Ollama. Uses this Mac's memory and disk space.
                 </span>
                 <span
-                  style="font-size: 12px; color: rgb(138, 148, 166); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
+                  style="font-size: 12px; color: rgb(150, 160, 177); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
                 >
                   Ollama ready · models installed
                 </span>
@@ -1565,12 +1565,12 @@ exports[`DOM Wizard model ready 1024x640 dark 1`] = `
                   Decide later
                 </span>
                 <span
-                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166); line-height: 1.45;"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177); line-height: 1.45;"
                 >
                   Look around first. Your agent can't reply until a model is connected.
                 </span>
                 <span
-                  style="font-size: 12px; color: rgb(138, 148, 166); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
+                  style="font-size: 12px; color: rgb(150, 160, 177); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
                 >
                   Setup is optional
                 </span>
@@ -1597,7 +1597,7 @@ exports[`DOM Wizard model ready 1024x640 dark 1`] = `
         <button
           class="pa-btn pa-btn--primary"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #828C9E; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -1798,7 +1798,7 @@ exports[`DOM Wizard model ready 1280x800 dark 1`] = `
           Choose a model
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(138, 148, 166); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(150, 160, 177); margin: 8px auto 0px; text-align: center; max-width: 460px;"
         >
           Permagent needs a language model to think with. Use a hosted provider with an API key, or run one on this Mac.
         </p>
@@ -1831,12 +1831,12 @@ exports[`DOM Wizard model ready 1280x800 dark 1`] = `
                   Hosted provider
                 </span>
                 <span
-                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166); line-height: 1.45;"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177); line-height: 1.45;"
                 >
                   Runs on the provider's servers. Needs an API key; provider usage charges may apply.
                 </span>
                 <span
-                  style="font-size: 12px; color: rgb(138, 148, 166); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
+                  style="font-size: 12px; color: rgb(150, 160, 177); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
                 >
                   Internet connection required
                 </span>
@@ -1862,12 +1862,12 @@ exports[`DOM Wizard model ready 1280x800 dark 1`] = `
                   On this Mac
                 </span>
                 <span
-                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166); line-height: 1.45;"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177); line-height: 1.45;"
                 >
                   Runs locally through Ollama. Uses this Mac's memory and disk space.
                 </span>
                 <span
-                  style="font-size: 12px; color: rgb(138, 148, 166); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
+                  style="font-size: 12px; color: rgb(150, 160, 177); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
                 >
                   Ollama ready · models installed
                 </span>
@@ -1893,12 +1893,12 @@ exports[`DOM Wizard model ready 1280x800 dark 1`] = `
                   Decide later
                 </span>
                 <span
-                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166); line-height: 1.45;"
+                  style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177); line-height: 1.45;"
                 >
                   Look around first. Your agent can't reply until a model is connected.
                 </span>
                 <span
-                  style="font-size: 12px; color: rgb(138, 148, 166); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
+                  style="font-size: 12px; color: rgb(150, 160, 177); min-height: 2.9em; line-height: 1.45; margin-top: 6px;"
                 >
                   Setup is optional
                 </span>
@@ -1925,7 +1925,7 @@ exports[`DOM Wizard model ready 1280x800 dark 1`] = `
         <button
           class="pa-btn pa-btn--primary"
           disabled=""
-          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #828C9E; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
+          style="--pa-btn-radius: 8px; --pa-btn-success: #34D399; --pa-btn-bg: rgba(141,68,174,0.18); --pa-btn-fg: #8C96A8; --pa-btn-border: transparent; --pa-btn-bg-hover: #A855CC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #8D44AE; --pa-btn-pad: 10px 20px; --pa-btn-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; letter-spacing: -0.01em; min-height: 40px; min-width: 220px; width: auto; box-shadow: none; flex-shrink: 0;"
           type="submit"
         >
           <span
@@ -2126,7 +2126,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
           Ready when you are
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(138, 148, 166); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(150, 160, 177); margin: 8px auto 0px; text-align: center; max-width: 460px;"
         >
           Here's what's set up. Change anything now, or later in Settings.
         </p>
@@ -2153,7 +2153,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Model
               </dt>
@@ -2165,7 +2165,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
               <button
                 aria-label="Change model"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -2179,7 +2179,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Agent
               </dt>
@@ -2191,7 +2191,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
               <button
                 aria-label="Change agent"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -2205,7 +2205,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Code folders
               </dt>
@@ -2217,7 +2217,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
               <button
                 aria-label="Change code folders"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -2231,7 +2231,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Web search
               </dt>
@@ -2243,7 +2243,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
               <button
                 aria-label="Change web search"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -2257,7 +2257,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px;"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Memory model
               </dt>
@@ -2269,7 +2269,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
               <button
                 aria-label="Change memory model"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -2283,7 +2283,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
           <div>
             <label
               for=":ra:"
-              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(138, 148, 166); display: block; margin-bottom: 6px;"
+              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
@@ -2568,7 +2568,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
           Ready when you are
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(138, 148, 166); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(150, 160, 177); margin: 8px auto 0px; text-align: center; max-width: 460px;"
         >
           Here's what's set up. Change anything now, or later in Settings.
         </p>
@@ -2595,7 +2595,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Model
               </dt>
@@ -2607,7 +2607,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
               <button
                 aria-label="Change model"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -2621,7 +2621,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Agent
               </dt>
@@ -2633,7 +2633,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
               <button
                 aria-label="Change agent"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -2647,7 +2647,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Code folders
               </dt>
@@ -2659,7 +2659,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
               <button
                 aria-label="Change code folders"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -2673,7 +2673,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Web search
               </dt>
@@ -2685,7 +2685,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
               <button
                 aria-label="Change web search"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -2699,7 +2699,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px;"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Memory model
               </dt>
@@ -2711,7 +2711,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
               <button
                 aria-label="Change memory model"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -2725,7 +2725,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
           <div>
             <label
               for=":r4:"
-              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(138, 148, 166); display: block; margin-bottom: 6px;"
+              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
@@ -3010,7 +3010,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
           Ready when you are
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(138, 148, 166); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(150, 160, 177); margin: 8px auto 0px; text-align: center; max-width: 460px;"
         >
           Here's what's set up. Change anything now, or later in Settings.
         </p>
@@ -3023,7 +3023,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
           >
             <div
               role="status"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5; color: rgb(138, 148, 166); display: flex; gap: 6px; align-items: flex-start;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5; color: rgb(150, 160, 177); display: flex; gap: 6px; align-items: flex-start;"
             >
               <span>
                 Checking saved settings… You can start while these checks finish.
@@ -3037,7 +3037,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Model
               </dt>
@@ -3049,7 +3049,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
               <button
                 aria-label="Change model"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -3063,7 +3063,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Agent
               </dt>
@@ -3075,7 +3075,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
               <button
                 aria-label="Change agent"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -3089,7 +3089,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Code folders
               </dt>
@@ -3101,7 +3101,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
               <button
                 aria-label="Change code folders"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -3115,7 +3115,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Web search
               </dt>
@@ -3127,7 +3127,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
               <button
                 aria-label="Change web search"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -3141,7 +3141,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px;"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Memory model
               </dt>
@@ -3153,7 +3153,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
               <button
                 aria-label="Change memory model"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -3167,7 +3167,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
           <div>
             <label
               for=":r8:"
-              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(138, 148, 166); display: block; margin-bottom: 6px;"
+              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
@@ -3452,7 +3452,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
           Ready when you are
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(138, 148, 166); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(150, 160, 177); margin: 8px auto 0px; text-align: center; max-width: 460px;"
         >
           Here's what's set up. Change anything now, or later in Settings.
         </p>
@@ -3465,7 +3465,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
           >
             <div
               role="status"
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5; color: rgb(138, 148, 166); display: flex; gap: 6px; align-items: flex-start;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5; color: rgb(150, 160, 177); display: flex; gap: 6px; align-items: flex-start;"
             >
               <span>
                 Checking saved settings… You can start while these checks finish.
@@ -3479,7 +3479,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Model
               </dt>
@@ -3491,7 +3491,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
               <button
                 aria-label="Change model"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -3505,7 +3505,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Agent
               </dt>
@@ -3517,7 +3517,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
               <button
                 aria-label="Change agent"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -3531,7 +3531,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Code folders
               </dt>
@@ -3543,7 +3543,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
               <button
                 aria-label="Change code folders"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -3557,7 +3557,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Web search
               </dt>
@@ -3569,7 +3569,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
               <button
                 aria-label="Change web search"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -3583,7 +3583,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px;"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Memory model
               </dt>
@@ -3595,7 +3595,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
               <button
                 aria-label="Change memory model"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -3609,7 +3609,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
           <div>
             <label
               for=":r2:"
-              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(138, 148, 166); display: block; margin-bottom: 6px;"
+              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
@@ -3894,7 +3894,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
           Ready when you are
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(138, 148, 166); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(150, 160, 177); margin: 8px auto 0px; text-align: center; max-width: 460px;"
         >
           Here's what's set up. Change anything now, or later in Settings.
         </p>
@@ -3921,7 +3921,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Model
               </dt>
@@ -3933,7 +3933,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
               <button
                 aria-label="Change model"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -3947,7 +3947,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Agent
               </dt>
@@ -3959,7 +3959,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
               <button
                 aria-label="Change agent"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -3973,7 +3973,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Code folders
               </dt>
@@ -3985,7 +3985,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
               <button
                 aria-label="Change code folders"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -3999,7 +3999,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Web search
               </dt>
@@ -4011,7 +4011,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
               <button
                 aria-label="Change web search"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -4025,7 +4025,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px;"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Memory model
               </dt>
@@ -4037,7 +4037,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
               <button
                 aria-label="Change memory model"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -4051,7 +4051,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
           <div>
             <label
               for=":r9:"
-              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(138, 148, 166); display: block; margin-bottom: 6px;"
+              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
@@ -4336,7 +4336,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
           Ready when you are
         </h1>
         <p
-          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(138, 148, 166); margin: 8px auto 0px; text-align: center; max-width: 460px;"
+          style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; line-height: 1.55; color: rgb(150, 160, 177); margin: 8px auto 0px; text-align: center; max-width: 460px;"
         >
           Here's what's set up. Change anything now, or later in Settings.
         </p>
@@ -4363,7 +4363,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Model
               </dt>
@@ -4375,7 +4375,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
               <button
                 aria-label="Change model"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -4389,7 +4389,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Agent
               </dt>
@@ -4401,7 +4401,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
               <button
                 aria-label="Change agent"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -4415,7 +4415,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Code folders
               </dt>
@@ -4427,7 +4427,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
               <button
                 aria-label="Change code folders"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -4441,7 +4441,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Web search
               </dt>
@@ -4453,7 +4453,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
               <button
                 aria-label="Change web search"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -4467,7 +4467,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
               style="display: grid; grid-template-columns: 128px 1fr auto; align-items: center; gap: 12px; padding: 8px 0px;"
             >
               <dt
-                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(138, 148, 166);"
+                style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(150, 160, 177);"
               >
                 Memory model
               </dt>
@@ -4479,7 +4479,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
               <button
                 aria-label="Change memory model"
                 class="pa-btn pa-btn--bare"
-                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
+                style="--pa-btn-radius: 0; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: transparent; --pa-btn-border-hover: transparent; --pa-btn-bg-active: transparent; --pa-btn-pad: 6px 2px; --pa-btn-fg-hover: #FFFFFF; --pa-btn-weight: 500; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; line-height: 1.5;"
                 type="button"
               >
                 <span
@@ -4493,7 +4493,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
           <div>
             <label
               for=":r3:"
-              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(138, 148, 166); display: block; margin-bottom: 6px;"
+              style="font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>

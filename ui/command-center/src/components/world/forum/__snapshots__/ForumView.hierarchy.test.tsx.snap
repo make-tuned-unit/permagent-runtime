@@ -11,7 +11,7 @@ exports[`DOM World appearance 1024x640 dark dock-closed 1`] = `
     data-desk="closed"
     data-habitat="true"
     data-narrow="false"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -361,7 +361,7 @@ exports[`DOM World appearance 1024x640 dark dock-closed 1`] = `
             </div>
             <button
               class="pa-btn pa-btn--bare habitat-subtle"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -428,7 +428,7 @@ exports[`DOM World appearance 1024x640 dark dock-closed 1`] = `
               aria-controls="habitat-movement"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -445,7 +445,7 @@ exports[`DOM World appearance 1024x640 dark dock-closed 1`] = `
               aria-controls="habitat-work-feed"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -985,7 +985,7 @@ exports[`DOM World appearance 1024x640 dark dock-open 1`] = `
     data-desk="closed"
     data-habitat="true"
     data-narrow="true"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -1335,7 +1335,7 @@ exports[`DOM World appearance 1024x640 dark dock-open 1`] = `
             </div>
             <button
               class="pa-btn pa-btn--bare habitat-subtle"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -1402,7 +1402,7 @@ exports[`DOM World appearance 1024x640 dark dock-open 1`] = `
               aria-controls="habitat-movement"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -1419,7 +1419,7 @@ exports[`DOM World appearance 1024x640 dark dock-open 1`] = `
               aria-controls="habitat-work-feed"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -3907,7 +3907,7 @@ exports[`DOM World appearance 1280x800 dark dock-closed 1`] = `
     data-desk="closed"
     data-habitat="true"
     data-narrow="false"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -4257,7 +4257,7 @@ exports[`DOM World appearance 1280x800 dark dock-closed 1`] = `
             </div>
             <button
               class="pa-btn pa-btn--bare habitat-subtle"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -4324,7 +4324,7 @@ exports[`DOM World appearance 1280x800 dark dock-closed 1`] = `
               aria-controls="habitat-movement"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -4341,7 +4341,7 @@ exports[`DOM World appearance 1280x800 dark dock-closed 1`] = `
               aria-controls="habitat-work-feed"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -4881,7 +4881,7 @@ exports[`DOM World appearance 1280x800 dark dock-open 1`] = `
     data-desk="closed"
     data-habitat="true"
     data-narrow="true"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -5231,7 +5231,7 @@ exports[`DOM World appearance 1280x800 dark dock-open 1`] = `
             </div>
             <button
               class="pa-btn pa-btn--bare habitat-subtle"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -5298,7 +5298,7 @@ exports[`DOM World appearance 1280x800 dark dock-open 1`] = `
               aria-controls="habitat-movement"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -5315,7 +5315,7 @@ exports[`DOM World appearance 1280x800 dark dock-open 1`] = `
               aria-controls="habitat-work-feed"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -7803,7 +7803,7 @@ exports[`DOM World arrival 1024x640 dark dock-closed 1`] = `
     data-desk="closed"
     data-habitat="true"
     data-narrow="false"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -8153,7 +8153,7 @@ exports[`DOM World arrival 1024x640 dark dock-closed 1`] = `
             </div>
             <button
               class="pa-btn pa-btn--bare habitat-subtle"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -8220,7 +8220,7 @@ exports[`DOM World arrival 1024x640 dark dock-closed 1`] = `
               aria-controls="habitat-movement"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -8237,7 +8237,7 @@ exports[`DOM World arrival 1024x640 dark dock-closed 1`] = `
               aria-controls="habitat-work-feed"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -8778,7 +8778,7 @@ exports[`DOM World arrival 1024x640 dark dock-open 1`] = `
     data-desk="closed"
     data-habitat="true"
     data-narrow="true"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -9128,7 +9128,7 @@ exports[`DOM World arrival 1024x640 dark dock-open 1`] = `
             </div>
             <button
               class="pa-btn pa-btn--bare habitat-subtle"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -9195,7 +9195,7 @@ exports[`DOM World arrival 1024x640 dark dock-open 1`] = `
               aria-controls="habitat-movement"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -9212,7 +9212,7 @@ exports[`DOM World arrival 1024x640 dark dock-open 1`] = `
               aria-controls="habitat-work-feed"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -11703,7 +11703,7 @@ exports[`DOM World arrival 1280x800 dark dock-closed 1`] = `
     data-desk="closed"
     data-habitat="true"
     data-narrow="false"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -12053,7 +12053,7 @@ exports[`DOM World arrival 1280x800 dark dock-closed 1`] = `
             </div>
             <button
               class="pa-btn pa-btn--bare habitat-subtle"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -12120,7 +12120,7 @@ exports[`DOM World arrival 1280x800 dark dock-closed 1`] = `
               aria-controls="habitat-movement"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -12137,7 +12137,7 @@ exports[`DOM World arrival 1280x800 dark dock-closed 1`] = `
               aria-controls="habitat-work-feed"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -12678,7 +12678,7 @@ exports[`DOM World arrival 1280x800 dark dock-open 1`] = `
     data-desk="closed"
     data-habitat="true"
     data-narrow="true"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -13028,7 +13028,7 @@ exports[`DOM World arrival 1280x800 dark dock-open 1`] = `
             </div>
             <button
               class="pa-btn pa-btn--bare habitat-subtle"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -13095,7 +13095,7 @@ exports[`DOM World arrival 1280x800 dark dock-open 1`] = `
               aria-controls="habitat-movement"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -13112,7 +13112,7 @@ exports[`DOM World arrival 1280x800 dark dock-open 1`] = `
               aria-controls="habitat-work-feed"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -15603,7 +15603,7 @@ exports[`DOM World desk 1024x640 dark dock-closed 1`] = `
     data-desk="open"
     data-habitat="true"
     data-narrow="false"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -16394,7 +16394,7 @@ exports[`DOM World desk 1024x640 dark dock-open 1`] = `
     data-desk="open"
     data-habitat="true"
     data-narrow="true"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -18767,7 +18767,7 @@ exports[`DOM World desk 1280x800 dark dock-closed 1`] = `
     data-desk="open"
     data-habitat="true"
     data-narrow="false"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -19558,7 +19558,7 @@ exports[`DOM World desk 1280x800 dark dock-open 1`] = `
     data-desk="open"
     data-habitat="true"
     data-narrow="true"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -21931,7 +21931,7 @@ exports[`DOM World overview 1024x640 dark dock-closed 1`] = `
     data-desk="closed"
     data-habitat="true"
     data-narrow="false"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -22281,7 +22281,7 @@ exports[`DOM World overview 1024x640 dark dock-closed 1`] = `
             </div>
             <button
               class="pa-btn pa-btn--bare habitat-subtle"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -22348,7 +22348,7 @@ exports[`DOM World overview 1024x640 dark dock-closed 1`] = `
               aria-controls="habitat-movement"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -22365,7 +22365,7 @@ exports[`DOM World overview 1024x640 dark dock-closed 1`] = `
               aria-controls="habitat-work-feed"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -22906,7 +22906,7 @@ exports[`DOM World overview 1024x640 dark dock-open 1`] = `
     data-desk="closed"
     data-habitat="true"
     data-narrow="true"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -23256,7 +23256,7 @@ exports[`DOM World overview 1024x640 dark dock-open 1`] = `
             </div>
             <button
               class="pa-btn pa-btn--bare habitat-subtle"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -23323,7 +23323,7 @@ exports[`DOM World overview 1024x640 dark dock-open 1`] = `
               aria-controls="habitat-movement"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -23340,7 +23340,7 @@ exports[`DOM World overview 1024x640 dark dock-open 1`] = `
               aria-controls="habitat-work-feed"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -25831,7 +25831,7 @@ exports[`DOM World overview 1280x800 dark dock-closed 1`] = `
     data-desk="closed"
     data-habitat="true"
     data-narrow="false"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -26181,7 +26181,7 @@ exports[`DOM World overview 1280x800 dark dock-closed 1`] = `
             </div>
             <button
               class="pa-btn pa-btn--bare habitat-subtle"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -26248,7 +26248,7 @@ exports[`DOM World overview 1280x800 dark dock-closed 1`] = `
               aria-controls="habitat-movement"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -26265,7 +26265,7 @@ exports[`DOM World overview 1280x800 dark dock-closed 1`] = `
               aria-controls="habitat-work-feed"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -26806,7 +26806,7 @@ exports[`DOM World overview 1280x800 dark dock-open 1`] = `
     data-desk="closed"
     data-habitat="true"
     data-narrow="true"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -27156,7 +27156,7 @@ exports[`DOM World overview 1280x800 dark dock-open 1`] = `
             </div>
             <button
               class="pa-btn pa-btn--bare habitat-subtle"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 4px;"
             >
               <span
                 class="pa-btn__label"
@@ -27223,7 +27223,7 @@ exports[`DOM World overview 1280x800 dark dock-open 1`] = `
               aria-controls="habitat-movement"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -27240,7 +27240,7 @@ exports[`DOM World overview 1280x800 dark dock-open 1`] = `
               aria-controls="habitat-work-feed"
               aria-expanded="false"
               class="pa-btn pa-btn--bare"
-              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #8A94A6; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
+              style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #96A0B1; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 5px 8px;"
             >
               <span
                 class="pa-btn__label"
@@ -29731,7 +29731,7 @@ exports[`DOM World overview-desk 1024x640 dark dock-closed 1`] = `
     data-desk="open"
     data-habitat="true"
     data-narrow="false"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -30522,7 +30522,7 @@ exports[`DOM World overview-desk 1024x640 dark dock-open 1`] = `
     data-desk="open"
     data-habitat="true"
     data-narrow="true"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -32895,7 +32895,7 @@ exports[`DOM World overview-desk 1280x800 dark dock-closed 1`] = `
     data-desk="open"
     data-habitat="true"
     data-narrow="false"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"
@@ -33686,7 +33686,7 @@ exports[`DOM World overview-desk 1280x800 dark dock-open 1`] = `
     data-desk="open"
     data-habitat="true"
     data-narrow="true"
-    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #8A94A6; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
+    style="--forum-bg: #0B1220; --forum-panel: #1E2433; --forum-inset: #1E2433; --forum-text: #FFFFFF; --forum-muted: #96A0B1; --forum-border: rgba(255,255,255,0.07); --forum-accent: #00D5FF; --forum-accent-soft: rgba(0,213,255,0.14); --forum-ink: #04141B; --forum-elevated: #262D3F; --forum-border-hi: rgba(0,213,255,0.18); --forum-ribbon: linear-gradient(135deg, #00D5FF 0%, #6366F1 50%, #8D44AE 100%); --forum-success: #34D399; --forum-warning: #FBBF24; --forum-danger: #FFB4A2; --forum-glass: rgba(30,36,51,0.94); --forum-blur: blur(24px) saturate(150%); --forum-shadow: inset 0 0.5px 0 rgba(255,255,255,0.28), inset 0 -0.5px 0 rgba(0,0,0,0.30), inset 0 0 0 0.5px rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.40), 0 10px 30px rgba(0,0,0,0.40); --forum-color-scheme: dark; --forum-mono: ui-monospace, "SF Mono", Menlo, monospace; --forum-display: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-body: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; --forum-radius: 6px; --forum-space-xl: 12px; --forum-space-xxl: 16px; --forum-space-xxxl: 20px; --forum-space-huge: 24px; --forum-idle: #8A94A6; --forum-bronze: #A08555;"
   >
     <section
       aria-label="Interactive solarpunk forum"

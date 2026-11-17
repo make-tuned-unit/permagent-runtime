@@ -184,3 +184,49 @@ describe('dim text, accent text and the focus ring', () => {
   });
 });
 
+
+/**
+ * R1-H2 / M7: composite against the backdrops these colours actually sit on —
+ * bgDeeper (segment strips, wells), surfaceHi (modals, popovers), the
+ * selection fills, and each glass tier over worst-case light and dark content.
+ */
+describe('selection, status text and secondary text where they really sit', () => {
+  const ALL_SOLID = ['bg', 'surface', 'surfaceHi', 'bgDeeper'] as const;
+
+  it.each(THEMES)('puts white text on the accent and danger fills at AA in %s', theme => {
+    setTheme(theme);
+    const c = getThemedColors();
+    expect(contrastRatio(c.onAccentFill, c.accentFill)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(c.onAccentFill, c.dangerFill)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it.each(THEMES)('keeps the selected segment label at AA on its thumb in %s', theme => {
+    setTheme(theme);
+    const c = getThemedColors();
+    expect(contrastRatio(c.text, c.selectionThumb)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it.each(THEMES)('keeps status text and dim text at AA on every solid backdrop in %s', theme => {
+    setTheme(theme);
+    const c = getThemedColors();
+    for (const s of ALL_SOLID) {
+      expect(contrastRatio(c.successText, c[s]), `${theme} successText on ${s}`).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(c.warningText, c[s]), `${theme} warningText on ${s}`).toBeGreaterThanOrEqual(4.5);
+    }
+    for (const s of ['bg', 'surface', 'surfaceHi'] as const) {
+      expect(contrastRatio(c.textMuted, c[s]), `${theme} textMuted on ${s}`).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(c.textDim, c[s]), `${theme} textDim on ${s}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it.each(THEMES)('keeps danger text on glass at AA over black and white in %s', theme => {
+    setTheme(theme);
+    const c = getThemedColors();
+    for (const tier of ['bar', 'panel', 'glass', 'glassHi'] as const) {
+      for (const backdrop of ['#000000', '#FFFFFF']) {
+        expect(contrastRatio(c.dangerOnGlass, over(THEME_GLASS[theme][tier].background, backdrop)), `${theme} ${tier} ${backdrop}`)
+          .toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+});

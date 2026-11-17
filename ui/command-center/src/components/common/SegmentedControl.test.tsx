@@ -34,7 +34,8 @@ it('is a tablist with one tab in the tab order, selected', () => {
   expect(container.querySelector('[role="tablist"]')!.getAttribute('aria-label')).toBe('Views');
   expect(tabs().map(t => t.tabIndex)).toEqual([0, -1, -1, -1]);
   expect(tabs()[0].getAttribute('aria-selected')).toBe('true');
-  expect(tabs()[0].style.getPropertyValue('--pa-btn-fg')).toBe(colors.accentText);
+  // R1-H2: the selected label is text on a raised neutral thumb.
+  expect(tabs()[0].style.getPropertyValue('--pa-btn-fg')).toBe(colors.text);
 });
 
 it('moves selection with the arrow keys, skipping disabled, wrapping, Home/End', () => {

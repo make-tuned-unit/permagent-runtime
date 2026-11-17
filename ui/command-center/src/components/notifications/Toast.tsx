@@ -235,7 +235,12 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
             color: colors.text,
           } as CSSProperties}
         >
-          <div style={{ fontFamily: font.body, fontSize: textSize.caption, fontWeight: 600, color: toneColor }}>
+          {/* R1-H2: the title is text (a raw tone colour as text failed AA —
+              neutral cyan on silver 2.17:1); the tone is the dot beside it. */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, fontFamily: font.body, fontSize: textSize.caption, fontWeight: 600, color: colors.text }}>
+            {tone !== 'neutral' && (
+              <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: radius.pill, background: toneColor, flexShrink: 0 }} />
+            )}
             {notification.title}
           </div>
           {notification.body && (

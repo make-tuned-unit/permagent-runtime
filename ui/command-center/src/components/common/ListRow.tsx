@@ -75,14 +75,15 @@ export function ListRow({
         }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: space.md, minWidth: 0 }}>
             <span style={{
-              fontSize: textSize.small, fontWeight: inset || selected ? 600 : 400, color: colors.text,
+              fontSize: textSize.small, fontWeight: inset || selected ? 600 : 400,
+              color: selected ? colors.onAccentFill : colors.text,
               overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
             }}>{title}</span>
             {chip}
           </span>
           {status}
         </div>
-        {detail && <div style={{ fontSize: textSize.caption, color: colors.textMuted, lineHeight: 1.45 }}>{detail}</div>}
+        {detail && <div style={{ fontSize: textSize.caption, color: selected ? colors.onAccentFill : colors.textMuted, lineHeight: 1.45 }}>{detail}</div>}
         {trailing && <div style={{ marginTop: space.md }}>{trailing}</div>}
       </div>
     </div>
@@ -92,7 +93,8 @@ export function ListRow({
     '--pa-row-bg': inset ? colors.bgDeeper : 'transparent',
     '--pa-row-hover': colors.fillHover,
     '--pa-row-active': colors.fillActive,
-    '--pa-row-selected': colors.cyanSoft,
+    // R1-H2: list selection is the solid accent fill with white text.
+    '--pa-row-selected': colors.accentFill,
     '--pa-row-radius': `${r}px`,
     display: 'block',
     width: '100%',
