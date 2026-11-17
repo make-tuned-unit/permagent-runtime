@@ -557,9 +557,10 @@ struct ChatMemoryJob {
 /// ingestion is asynchronous and retryable; the transcript remains evidence.
 ///
 /// `require_live_session`: enqueue only while the session row exists, in the
-/// same statement. A chat route passes `true`, so a turn still winding down
-/// when its session is deleted cannot queue the deleted chat for the Brain.
-/// Harness and voice turns may name sessions this database does not hold.
+/// same statement. The chat and voice routes pass `true`, so a turn still
+/// winding down when its session is deleted cannot queue the deleted chat
+/// for the Brain. A harness turn may name a session this database does not
+/// hold.
 #[allow(clippy::too_many_arguments)]
 pub async fn persist_chat_turn(
     brain: permagent::brain_handle::SafeBrain,

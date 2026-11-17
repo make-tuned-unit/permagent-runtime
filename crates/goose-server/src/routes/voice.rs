@@ -5791,7 +5791,7 @@ async fn stream_reply_with_tts(
                 transcript.to_string(),
                 full_reply,
                 String::new(),
-                false,
+                true,
             )
             .await
             {
