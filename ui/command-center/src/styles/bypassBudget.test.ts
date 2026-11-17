@@ -154,12 +154,11 @@ const BUDGET = {
     'components/world': 5,
   } as Record<string, number>,
   cssRadiusPx: {
-    'components/world/forum/forum.css': 21,
+    'components/world/forum/forum.css': 9,
     'index.css': 1,
   } as Record<string, number>,
   cssFontPx: {
-    'components/projects/projectsCollection.css': 9,
-    'components/world/forum/forum.css': 90,
+    'components/world/forum/forum.css': 37,
     'index.css': 3,
   } as Record<string, number>,
   cssBackdrop: {
