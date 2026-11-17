@@ -649,6 +649,15 @@ export interface ThemeColors {
    * glyphs; keep `cyan` for fills, rings and dots.
    */
   accentText: string;
+  /**
+   * Secondary text ON GLASS (C, from the phase-2 open list). `textMuted` on
+   * the dark glass tiers reaches only ~3:1 when white content scrolls under
+   * them — the spec's own floor for secondary text on glass, but not AA. This
+   * is the step that holds 4.5:1 over pure black AND pure white on the bar,
+   * panel and large-panel tiers (semanticContrast.test.ts). Dark #B0B7C3;
+   * silver's textMuted already clears it, so silver is textMuted.
+   */
+  textMutedOnGlass: string;
   /** Keyboard focus ring colour (A8; spec §2.6 keyboardFocusIndicator is the
    *  accent at 50%). Composited over bg/surface it clears 3:1 (WCAG 1.4.11). */
   focusRing: string;
@@ -790,6 +799,7 @@ const DARK_COLORS: ThemeColors = {
   textOnAccent: '#FFFFFF',
   textOnCyan: '#04141B',
   accentText: color.cyan,
+  textMutedOnGlass: '#B0B7C3',
   focusRing: 'rgba(0,213,255,0.5)',
   success: '#34D399',
   warning: '#FBBF24',
@@ -856,6 +866,7 @@ const SILVER_COLORS: ThemeColors = {
   textOnAccent: '#FFFFFF',
   textOnCyan: '#04141B',    // Deep ink — ~12:1 on #00BFEF (white would be ~1.9:1)
   accentText: '#007897',    // A8: cyan as text, 4.86:1 on white (#00BFEF is 2.17)
+  textMutedOnGlass: '#4B5563', // = textMuted: 4.7:1 on the bar tier over black
   focusRing: 'rgba(0,120,151,0.8)', // accentText at 80%: 3.4:1 on bg (50% is 2.1)
   success: '#059669',
   warning: '#D97706',
@@ -1156,6 +1167,7 @@ function _increaseContrast(c: ThemeColors, light: boolean): ThemeColors {
     ...c,
     textMuted: light ? '#374151' : '#B9BFCA',
     textDim: c.textMuted,
+    textMutedOnGlass: light ? '#374151' : '#C8CDD6',
     border: light ? 'rgba(30,37,48,0.45)' : 'rgba(255,255,255,0.40)',
     borderHi: light ? 'rgba(0,100,128,0.75)' : 'rgba(0,213,255,0.60)',
     accentText: light ? '#006480' : c.accentText,

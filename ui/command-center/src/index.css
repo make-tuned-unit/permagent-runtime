@@ -592,6 +592,22 @@ a[href]:active,
 .pa-menuitem:active { transform: none; }
 .pa-menuitem[aria-disabled='true'] { opacity: 0.45; }
 
+/* ── Toggle (components/common/Toggle.tsx) ─────────────────────────────────
+   Colours as custom properties so hover can land over the track (inline
+   backgrounds beat :hover). The knob's travel is its inline transform; the
+   press adds the spec's lift with the independent `scale` property, which
+   composes with it — scale 1.15 while pressed (§4.2). WebKit 14.1+; on
+   11.0–11.2 there is simply no lift. Reduce Motion drops the lift. */
+.pa-toggle { background-color: var(--pa-toggle-bg, transparent); }
+.pa-toggle:hover:not(:disabled) {
+  background-image: linear-gradient(var(--pa-toggle-hover, transparent), var(--pa-toggle-hover, transparent));
+}
+.pa-toggle:active:not(:disabled) .pa-toggle__knob { scale: 1.15; }
+@media (prefers-reduced-motion: reduce) {
+  .pa-toggle:active:not(:disabled) .pa-toggle__knob { scale: none; }
+}
+:root[data-reduce-motion='true'] .pa-toggle:active:not(:disabled) .pa-toggle__knob { scale: none; }
+
 /* ── Enter/exit (R8) ───────────────────────────────────────────────────────
    `.pa-enter` — fade + small rise for anything that just appeared: a card on
    first paint, a list row, a chat message. `--pa-enter-delay` staggers a list

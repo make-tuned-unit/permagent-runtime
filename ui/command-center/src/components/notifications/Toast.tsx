@@ -218,7 +218,7 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
       <div
         style={{
           ...glass,
-          border: `1px solid ${tone === 'neutral' ? colors.borderHi : toneColor}`, borderRadius: OUTER_R,
+          border: `1px solid ${tone === 'neutral' ? 'transparent' : toneColor}`, borderRadius: OUTER_R,
           boxShadow: `${glass.boxShadow}, ${colors.elevationFloating}`,
           overflow: 'hidden',
         }}
@@ -239,7 +239,7 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
             {notification.title}
           </div>
           {notification.body && (
-            <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xxs }}>
+            <div style={{ fontSize: textSize.micro, color: colors.textMutedOnGlass, marginTop: space.xxs }}>
               {notification.body}
             </div>
           )}

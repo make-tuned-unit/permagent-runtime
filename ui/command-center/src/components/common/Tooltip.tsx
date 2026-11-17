@@ -150,7 +150,9 @@ export function TooltipBubble({
         maxWidth,
         padding: `${PAD_Y}px ${PAD_X}px`,
         borderRadius: OUTER_R,
-        border: `1px solid ${colors.borderHi}`,
+        // The glass tier's own rim is the edge (A5); a cyan border on top of
+        // it was decoration. Transparent, so the bubble's box is unchanged.
+        border: '1px solid transparent',
         ...material,
         fontFamily: font.body,
         fontSize: textSize.caption,
@@ -168,7 +170,7 @@ export function TooltipBubble({
           fontSize: textSize.micro,
           fontWeight: 600,
           letterSpacing: '0.04em',
-          color: colors.textDim,
+          color: colors.textMutedOnGlass,
           border: `1px solid ${colors.border}`,
           borderRadius: INNER_R,
           padding: `1px ${space.xs}px`,

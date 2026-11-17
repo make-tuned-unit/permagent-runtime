@@ -118,6 +118,18 @@ describe('text on glass', () => {
     }
   });
 
+  it.each(THEMES)('keeps textMutedOnGlass at AA on the text tiers over black and white in %s', theme => {
+    setTheme(theme);
+    const colors = getThemedColors();
+    for (const tier of TEXT_TIERS) {
+      for (const backdrop of ['#000000', '#FFFFFF']) {
+        const fill = over(THEME_GLASS[theme][tier].background, backdrop);
+        expect(contrastRatio(colors.textMutedOnGlass, fill), `${theme} textMutedOnGlass on ${tier} over ${backdrop}`)
+          .toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
   it.each(THEMES)('keeps secondary text legible on the text-bearing tiers in %s', theme => {
     setTheme(theme);
     const colors = getThemedColors();

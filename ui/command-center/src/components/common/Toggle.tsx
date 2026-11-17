@@ -116,9 +116,13 @@ export function Toggle({ on, onChange, disabled = false, disabledReason, label, 
       data-pending={busy ? 'true' : undefined}
       disabled={disabled}
       onClick={flip}
+      className="pa-toggle"
       style={{
         width: 36, height: 22, borderRadius: radius.pill, padding: space.xxs,
-        background: shown ? colors.cyan : colors.surfaceHi,
+        // Through a custom property, not `background`: an inline background
+        // would beat the stylesheet :hover, so the switch had no hover.
+        '--pa-toggle-bg': shown ? colors.cyan : colors.surfaceHi,
+        '--pa-toggle-hover': colors.fillHover,
         border: 'none',
         cursor: disabled ? 'not-allowed' : busy ? 'progress' : 'pointer',
         position: 'relative',
@@ -128,13 +132,14 @@ export function Toggle({ on, onChange, disabled = false, disabledReason, label, 
         // A hairline keeps the OFF track visible against its surface.
         transition: transition('hover', 'background-color', 'box-shadow'),
         boxShadow: shown ? 'none' : `inset 0 0 0 1px ${colors.border}`,
-      }}
+      } as CSSProperties}
     >
       {/* The thumb carries the busy phase rather than a badge beside the
           track: the switch is 36px wide, and anything alongside it would
           move the row. Reuses the app's one spin keyframe, so it rides the
           global prefers-reduced-motion guard. */}
       <div
+        className="pa-toggle__knob"
         style={{
           // B10: the knob is the theme's on-accent white with a contact
           // shadow (was a '#fff' literal), and it travels on the snappy spring
@@ -142,10 +147,13 @@ export function Toggle({ on, onChange, disabled = false, disabledReason, label, 
           // was 180ms on a hand-typed bouncy bezier).
           width: 18, height: 18, borderRadius: '50%', background: colors.textOnAccent,
           boxShadow: colors.cardShadow,
+          // Travel stays an inline transform; the press lift (scale 1.15 —
+          // spec §4.2) is the independent CSS `scale` property in
+          // .pa-toggle__knob, which composes with it.
           transform: shown ? 'translateX(14px)' : 'translateX(0)',
-          transition: transition('release', 'transform'),
+          transition: transition('release', 'transform', 'scale'),
           display: 'flex', alignItems: 'center', justifyContent: 'center',
-        }}
+        } as CSSProperties}
       >
         {busy && (
           <span
