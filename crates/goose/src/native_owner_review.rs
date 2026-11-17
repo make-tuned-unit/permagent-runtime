@@ -474,6 +474,9 @@ pub struct OwnerReviewView {
     pub max_reviews_per_commit: i64,
     /// Whether a new owner Approve may start another review of this commit.
     pub can_review_again: bool,
+    /// Why not, when the commit itself rules it out: `changes_requested`
+    /// (send the work back) or `cap_reached`; `None` otherwise.
+    pub review_again_blocked: Option<&'static str>,
     /// [`SPEND_NOT_REFUNDED`].
     pub cancel_note: &'static str,
 }
@@ -523,6 +526,8 @@ pub async fn view(pool: &Pool<Sqlite>, job: &OwnerReviewJob) -> Result<OwnerRevi
         job.state.as_str(),
         STATE_NOT_APPROVED | STATE_UNCERTAIN | STATE_FAILED | STATE_CANCELLED | STATE_INTERRUPTED
     );
+    let review_again_blocked =
+        review_again_blocked(pool, &job.goal_id, &job.candidate_head).await?;
     Ok(OwnerReviewView {
         job_id: job.job_id.clone(),
         decision_id: job.decision_id.clone(),
@@ -552,7 +557,8 @@ pub async fn view(pool: &Pool<Sqlite>, job: &OwnerReviewJob) -> Result<OwnerRevi
         held_usd,
         reviews_of_this_commit: reviews,
         max_reviews_per_commit: MAX_REVIEWS_PER_CANDIDATE,
-        can_review_again: finished_without_landing && reviews < MAX_REVIEWS_PER_CANDIDATE,
+        can_review_again: finished_without_landing && review_again_blocked.is_none(),
+        review_again_blocked,
         cancel_note: SPEND_NOT_REFUNDED,
     })
 }
@@ -658,6 +664,13 @@ pub enum RequestOutcome {
     Refused(String),
 }
 
+/// What the owner can do about an unverifiable worker family: sending the
+/// work back keeps the unverifiable attempt in its lineage, so it cannot help.
+pub const WORKER_FAMILY_REMEDY: &str = "This work cannot be independently reviewed because \
+     the worker ran on a provider route whose model family the app cannot verify. Run goals \
+     on a built-in provider route, and redo this work as a new goal: sending it back keeps \
+     the old attempt";
+
 /// Pure: the owner-facing refusal for contributor evidence that is Unknown.
 pub(crate) fn evidence_refusal(reason: &str) -> String {
     if reason.starts_with(goal_candidates::DISPATCH_COVERAGE_INCOMPLETE)
@@ -665,7 +678,7 @@ pub(crate) fn evidence_refusal(reason: &str) -> String {
     {
         LEGACY_CANDIDATE.to_string()
     } else if reason.starts_with(goal_candidates::WORKER_FAMILY_UNKNOWN) {
-        reason.to_string()
+        format!("{reason}. {WORKER_FAMILY_REMEDY}")
     } else {
         format!("cannot pick an independent reviewer: {reason}")
     }
@@ -765,18 +778,12 @@ pub async fn request(
         let reason = TRUNK_MOVED.to_string();
         return Ok(refuse_on_card(pool, &goal_id, decision_id, reason).await);
     }
-    if last_answered_review(pool, &goal_id, &lineage.candidate.head)
-        .await?
-        .as_deref()
-        == Some(STATE_NOT_APPROVED)
-    {
-        let reason = CHANGES_REQUESTED.to_string();
-        return Ok(refuse_on_card(pool, &goal_id, decision_id, reason).await);
-    }
-    if finished_reviews_of(pool, &goal_id, &lineage.candidate.head).await?
-        >= MAX_REVIEWS_PER_CANDIDATE
-    {
-        let reason = REVIEW_CAP_REACHED.to_string();
+    if let Some(blocked) = review_again_blocked(pool, &goal_id, &lineage.candidate.head).await? {
+        let reason = match blocked {
+            BLOCKED_CHANGES_REQUESTED => CHANGES_REQUESTED,
+            _ => REVIEW_CAP_REACHED,
+        }
+        .to_string();
         return Ok(refuse_on_card(pool, &goal_id, decision_id, reason).await);
     }
     if let Some(reason) = task_gate_refusal(pool, &lineage.task_id).await? {
@@ -833,6 +840,29 @@ async fn recovery_pending(pool: &Pool<Sqlite>, goal_id: &str, head: &str) -> Res
     .await
     .map_err(|e| e.to_string())?;
     Ok(count > 0)
+}
+
+/// [`OwnerReviewView::review_again_blocked`]: the last answered review of
+/// this commit asked for changes.
+pub const BLOCKED_CHANGES_REQUESTED: &str = "changes_requested";
+/// [`OwnerReviewView::review_again_blocked`]: the commit is at the cap.
+pub const BLOCKED_CAP_REACHED: &str = "cap_reached";
+
+/// Why a new owner Approve may NOT start another review of this commit, if
+/// it may not. The one rule `request` enforces and the view reports, so the
+/// card never offers a review the server would refuse.
+async fn review_again_blocked(
+    pool: &Pool<Sqlite>,
+    goal_id: &str,
+    head: &str,
+) -> Result<Option<&'static str>, String> {
+    if last_answered_review(pool, goal_id, head).await?.as_deref() == Some(STATE_NOT_APPROVED) {
+        return Ok(Some(BLOCKED_CHANGES_REQUESTED));
+    }
+    if finished_reviews_of(pool, goal_id, head).await? >= MAX_REVIEWS_PER_CANDIDATE {
+        return Ok(Some(BLOCKED_CAP_REACHED));
+    }
+    Ok(None)
 }
 
 /// The state of the last review of this head a reviewer answered.

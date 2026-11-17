@@ -48,10 +48,41 @@ impl InboxQuery {
     }
 }
 
+/// One open decision as the inbox lists it: the item itself plus what an
+/// owner Approve of it would do.
+#[derive(Serialize)]
+struct InboxItemView {
+    #[serde(flatten)]
+    item: decisions::OpenDecisionItem,
+    /// True only for an open `approve_review` of a NATIVE goal: an owner
+    /// Approve starts the independent review (202) instead of answering.
+    #[serde(rename = "approveStartsReview")]
+    approve_starts_review: bool,
+}
+
+/// Whether an owner Approve of `decision` would start an independent review:
+/// the same test the answer route applies. A failed lookup reads as `false`
+/// (the plain wording); the answer route decides for real either way.
+async fn approve_starts_review(pool: &Pool<Sqlite>, decision: &decisions::Decision) -> bool {
+    if decision.kind != "approve_review" || decision.status != "open" {
+        return false;
+    }
+    let Some(goal_id) = decision.goal_id.as_deref() else {
+        return false;
+    };
+    match permagent::native_owner_review::is_native_goal(pool, goal_id).await {
+        Ok(native) => native,
+        Err(error) => {
+            tracing::warn!(decision_id = %decision.id, %error, "native-goal lookup failed");
+            false
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct InboxResponse {
-    items: Vec<decisions::OpenDecisionItem>,
+    items: Vec<InboxItemView>,
     summary: decisions::InboxSummary,
     /// Goals parked `needs_human_attention` — the bucket that makes the flag
     /// mean what it says (wave-1 item 1: previously it only hid the goal).
@@ -182,10 +213,26 @@ async fn list_decisions_handler(
         .iter()
         .filter(|item| item.decision.kind == "approve_review")
     {
-        if let Some(view) = owner_review_view(&pool, &item.decision.id).await? {
-            owner_reviews.push(view);
+        // One unreadable review must not take the whole inbox down.
+        match owner_review_view(&pool, &item.decision.id).await {
+            Ok(Some(view)) => owner_reviews.push(view),
+            Ok(None) => {}
+            Err((_, error)) => tracing::warn!(
+                decision_id = %item.decision.id,
+                %error,
+                "owner review view failed (skipped)"
+            ),
         }
     }
+    let mut views = Vec::with_capacity(items.len());
+    for item in items {
+        let approve_starts_review = approve_starts_review(&pool, &item.decision).await;
+        views.push(InboxItemView {
+            item,
+            approve_starts_review,
+        });
+    }
+    let items = views;
     Ok(Json(InboxResponse {
         items,
         summary,
@@ -1318,6 +1365,77 @@ pub fn routes(state: Arc<AppState>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decision_for(kind: &str, status: &str, goal_id: Option<&str>) -> decisions::Decision {
+        decisions::Decision {
+            id: format!("d-{kind}-{status}"),
+            kind: kind.to_string(),
+            goal_id: goal_id.map(str::to_string),
+            project_id: None,
+            tier: 1,
+            headline: String::new(),
+            detail: String::new(),
+            payload: serde_json::json!({}),
+            rank: None,
+            status: status.to_string(),
+            answer: None,
+            answer_note: None,
+            answer_choice_id: None,
+            answer_input: None,
+            acted_by: None,
+            created_at: String::new(),
+            resolved_at: None,
+            staged_answer: None,
+        }
+    }
+
+    /// `approveStartsReview` is true exactly where the answer route would
+    /// start an independent review: an open `approve_review` of a native goal.
+    #[tokio::test]
+    async fn approve_starts_review_only_for_an_open_native_goal_approval() {
+        use permagent::session::spectral_schema::init_spectral_db;
+        let pool = permagent::sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        init_spectral_db(&pool).await.unwrap();
+        // The binding row references a card; this test needs only the row.
+        permagent::sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (goal, authority) in [
+            ("goal-native", "native"),
+            ("goal-tracked", "legacy_unverified"),
+        ] {
+            permagent::sqlx::query(
+                "INSERT INTO goal_execution_bindings(goal_id,project_id,authority) \
+                 VALUES(?,'project',?)",
+            )
+            .bind(goal)
+            .bind(authority)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let native = decision_for("approve_review", "open", Some("goal-native"));
+        assert!(approve_starts_review(&pool, &native).await);
+        for (kind, status, goal) in [
+            ("approve_review", "open", Some("goal-tracked")),
+            ("approve_review", "open", Some("goal-without-a-row")),
+            ("approve_review", "open", None),
+            ("approve_review", "answered", Some("goal-native")),
+            ("risk_gate", "open", Some("goal-native")),
+        ] {
+            let decision = decision_for(kind, status, goal);
+            assert!(
+                !approve_starts_review(&pool, &decision).await,
+                "{kind} {status} {goal:?}"
+            );
+        }
+    }
 
     /// GuardError → HTTP status mapping (documented contract; effect errors
     /// surface in `effect_error` with the answer already 200-committed).

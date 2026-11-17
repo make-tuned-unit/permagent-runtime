@@ -11,7 +11,11 @@ fn a_legacy_candidate_and_an_unknown_worker_family_are_named_for_the_owner() {
         "{} (worker route custom_alias/claude-haiku-5-5)",
         goal_candidates::WORKER_FAMILY_UNKNOWN
     );
-    assert_eq!(evidence_refusal(&unknown), unknown);
+    let refusal = evidence_refusal(&unknown);
+    assert!(refusal.starts_with(&unknown), "{refusal}");
+    assert!(refusal.ends_with(WORKER_FAMILY_REMEDY), "{refusal}");
+    assert!(refusal.contains("redo this work as a new goal"), "{refusal}");
+    assert!(refusal.chars().count() <= VIEW_REASON_MAX_CHARS, "{refusal}");
     assert!(evidence_refusal("Paid hold has no matching authorization")
         .starts_with("cannot pick an independent reviewer: "));
 }
@@ -82,4 +86,101 @@ fn only_the_route_and_the_runner_start_or_land_an_owner_review() {
             }
         }
     }
+}
+
+async fn review_fixture_pool() -> Pool<Sqlite> {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    crate::session::spectral_schema::init_spectral_db(&pool)
+        .await
+        .unwrap();
+    apply_schema(&pool).await.unwrap();
+    pool
+}
+
+async fn insert_finished_review(pool: &Pool<Sqlite>, job: &str, head: &str, state: &str) {
+    sqlx::query(
+        "INSERT INTO native_owner_review_jobs (job_id, decision_id, goal_id, attempt_id, \
+         candidate_head, trunk_head, contract_sha256, worktree_path, requested_by, \
+         requested_principal, state, boot_id, time_limit_secs, created_at, finished_at) \
+         VALUES (?, ?, 'goal-1', 'attempt-1', ?, 'trunk', 'digest', '/tmp/wt', 'jesse', \
+         'master', ?, 'boot', 600, ?, ?)",
+    )
+    .bind(job)
+    .bind(format!("decision-{job}"))
+    .bind(head)
+    .bind(state)
+    .bind(format!("2026-11-17T00:00:0{job}.000Z"))
+    .bind(format!("2026-11-17T00:01:0{job}.000Z"))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn view_of_job(pool: &Pool<Sqlite>, job: &str) -> OwnerReviewView {
+    let decision = format!("decision-{job}");
+    let job = latest_job_for_decision(pool, &decision)
+        .await
+        .unwrap()
+        .unwrap();
+    view(pool, &job).await.unwrap()
+}
+
+/// The card must never offer a review `request` would refuse: both read the
+/// same rule.
+#[tokio::test]
+async fn the_view_offers_another_review_only_when_a_request_would_be_accepted() {
+    let pool = review_fixture_pool().await;
+
+    insert_finished_review(&pool, "1", "head-a", STATE_UNCERTAIN).await;
+    assert_eq!(
+        review_again_blocked(&pool, "goal-1", "head-a")
+            .await
+            .unwrap(),
+        None
+    );
+    let uncertain = view_of_job(&pool, "1").await;
+    assert!(uncertain.can_review_again);
+    assert_eq!(uncertain.review_again_blocked, None);
+
+    // The reviewer then asks for changes: the commit can only be sent back.
+    insert_finished_review(&pool, "2", "head-a", STATE_NOT_APPROVED).await;
+    assert_eq!(
+        review_again_blocked(&pool, "goal-1", "head-a")
+            .await
+            .unwrap(),
+        Some(BLOCKED_CHANGES_REQUESTED)
+    );
+    let changes = view_of_job(&pool, "2").await;
+    assert!(!changes.can_review_again);
+    assert_eq!(
+        changes.review_again_blocked,
+        Some(BLOCKED_CHANGES_REQUESTED)
+    );
+    assert_eq!(changes.reviews_of_this_commit, 2);
+
+    // A new commit (the send-back's result) starts clean.
+    assert_eq!(
+        review_again_blocked(&pool, "goal-1", "head-b")
+            .await
+            .unwrap(),
+        None
+    );
+
+    // Three answered reviews without an approval reach the cap.
+    for job in ["3", "4", "5"] {
+        insert_finished_review(&pool, job, "head-c", STATE_UNCERTAIN).await;
+    }
+    let capped = view_of_job(&pool, "5").await;
+    assert!(!capped.can_review_again);
+    assert_eq!(capped.review_again_blocked, Some(BLOCKED_CAP_REACHED));
+
+    // An outage does not count, and leaves another review available.
+    insert_finished_review(&pool, "6", "head-d", STATE_FAILED).await;
+    let failed = view_of_job(&pool, "6").await;
+    assert!(failed.can_review_again);
+    assert_eq!(failed.review_again_blocked, None);
 }
