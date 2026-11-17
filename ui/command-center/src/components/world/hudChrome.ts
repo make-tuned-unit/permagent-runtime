@@ -71,6 +71,7 @@ export function hudBareVars(
 /** Mono caption used across HUD bodies (was a scattered mix of 10px and micro). */
 export const hudCaption = {
   fontFamily: font.mono,
-  fontSize: textSize.micro,
+  // read at render, so it follows the text-size setting (M2)
+  get fontSize() { return textSize.micro; },
   lineHeight: 1.5,
 } as const;

@@ -1352,23 +1352,24 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
             e.preventDefault();
             handleReload();
             break;
-          // C7: the page-zoom keys are the browser's only while its pane is
-          // on screen (syncBounds publishes the rect only then). A browser
-          // left mounted in a hidden workspace hands them back to the app's
-          // text size (hooks/useTextSizeShortcuts yields on the same signal).
+          // M2 (review): the page-zoom keys are the browser's only while
+          // focus is IN the browser pane (its toolbar, address bar); anywhere
+          // else they are the app's text size (hooks/useTextSizeShortcuts
+          // yields on the same signal). When the page itself has focus, the
+          // native webview gets the keys and this handler never sees them.
           case '=':
           case '+':
-            if (useCommandCenter.getState().browserPaneRect === null) break;
+            if (!rootRef.current?.contains(document.activeElement)) break;
             e.preventDefault();
             handleZoom(0.1);
             break;
           case '-':
-            if (useCommandCenter.getState().browserPaneRect === null) break;
+            if (!rootRef.current?.contains(document.activeElement)) break;
             e.preventDefault();
             handleZoom(-0.1);
             break;
           case '0':
-            if (useCommandCenter.getState().browserPaneRect === null) break;
+            if (!rootRef.current?.contains(document.activeElement)) break;
             e.preventDefault();
             setZoomLevel(1.0);
             if (activeTabIdRef.current) {
@@ -1431,7 +1432,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
   }, [detached]);
 
   return (
-    <div ref={rootRef} onFocusCapture={selectPane} className="flex h-full flex-col" style={{ backgroundColor: colors.bg }}>
+    <div ref={rootRef} data-browser-pane onFocusCapture={selectPane} className="flex h-full flex-col" style={{ backgroundColor: colors.bg }}>
       {/* Top chrome — ONE glass plane (D1/D3). Tabs + URL + bookmarks share it;
           children use fillHover/fillActive, never a second backdrop-filter (D2).
           Geometry is frozen in CHROME_GEOM so containerRef's leftover (the

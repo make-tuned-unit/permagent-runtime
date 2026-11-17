@@ -29,7 +29,7 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { FiActivity, FiClock, FiDollarSign, FiInbox } from 'react-icons/fi';
 import { api, type IncidentView } from '../../lib/api';
-import { radius, space, textSize, type, font } from '../../styles/tokens';
+import { radius, space, textSize, type, font, textBox } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useNotifications } from '../../lib/notifications';
 import { Button } from '../common/Button';
@@ -227,7 +227,7 @@ export function HistoryView({ initialTab = 'sessions' }: { initialTab?: HistoryT
               {t.label}
               {t.key === 'inbox' && downloadUnread > 0 && (
                 <span style={{
-                  minWidth: 16, height: 16, padding: '0 4px', borderRadius: radius.pill,
+                  minWidth: textBox(16), height: textBox(16), padding: '0 4px', borderRadius: radius.pill,
                   background: colors.cyan, color: colors.textOnCyan,
                   fontSize: textSize.micro, fontWeight: 700,
                   display: 'inline-flex', alignItems: 'center', justifyContent: 'center',

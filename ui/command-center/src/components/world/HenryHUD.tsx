@@ -305,17 +305,20 @@ const briefingRowStyle: React.CSSProperties = {
 };
 
 const briefingSeverityStyle: React.CSSProperties = {
-  fontSize: textSize.micro,
+  // read at render, so it follows the text-size setting (M2)
+  get fontSize() { return textSize.micro; },
   fontWeight: 600,
 };
 
 const briefingFromStyle: React.CSSProperties = {
-  fontSize: textSize.micro,
+  // read at render, so it follows the text-size setting (M2)
+  get fontSize() { return textSize.micro; },
   color: COLORS.marbleVeining,
 };
 
 const briefingSummaryStyle: React.CSSProperties = {
-  fontSize: textSize.micro,
+  // read at render, so it follows the text-size setting (M2)
+  get fontSize() { return textSize.micro; },
   marginTop: space.xxs,
   lineHeight: 1.4,
 };

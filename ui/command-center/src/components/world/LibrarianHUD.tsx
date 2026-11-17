@@ -393,7 +393,8 @@ const actionBtnVars = {
   '--pa-btn-radius': `${radius.xs}px`,
   '--pa-btn-weight': 600,
   width: '100%',
-  fontSize: textSize.micro,
+  // read at render, so it follows the text-size setting (M2)
+  get fontSize() { return textSize.micro; },
   fontFamily: font.mono,
 } as CSSProperties;
 

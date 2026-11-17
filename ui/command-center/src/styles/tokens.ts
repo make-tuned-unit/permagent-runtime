@@ -76,7 +76,7 @@ export const font = {
  * Text size (C7; validation report T5). macOS gives apps no Dynamic Type, and
  * Tauri ships its zoom hotkeys off, yet the HIG asks for text enlargement to
  * at least 200% "through custom UI" (HIG Accessibility; WCAG 1.4.4). This is
- * that UI's state: one multiplier on the type ramp — and on the controls,
+ * that UI's state — capped at 150% for now (see TEXT_SCALES): one multiplier on the type ramp — and on the controls,
  * fields and rows that hold text, so a label never outgrows its box. Every
  * size below reads it through a getter, so it is EXACTLY the measured value
  * at 100%, and a change re-renders through `onThemeChange` and re-writes the
@@ -86,13 +86,18 @@ export const font = {
  * renderer hands to native code (the browser pane's bounds, the window's
  * traffic-light inset), and those must stay in points.
  */
-export const TEXT_SCALES = [1, 1.1, 1.25, 1.5, 1.75, 2] as const;
-export const MAX_TEXT_SCALE = 2;
+// M2 (review): capped at 150% until the layouts are verified at the larger
+// sizes in a real window; the HIG's 200% target is the next step, not this one.
+export const TEXT_SCALES = [1, 1.1, 1.25, 1.5] as const;
+export const MAX_TEXT_SCALE = 1.5;
 let _textScale = 1;
 /** A text size (px) at the current text scale. */
 function _txt(px: number): number { return _textScale === 1 ? px : Math.round(px * _textScale * 100) / 100; }
 /** A box dimension (px) that holds text, at the current text scale. */
 function _box(px: number): number { return _textScale === 1 ? px : Math.round(px * _textScale); }
+/** A fixed box that holds text (a badge, a day cell), sized at render so it
+ *  grows with the text-size setting instead of clipping it (M2). */
+export function textBox(px: number): number { return _box(px); }
 
 /**
  * Apple's macOS built-in text styles — the HIG Typography table, verbatim

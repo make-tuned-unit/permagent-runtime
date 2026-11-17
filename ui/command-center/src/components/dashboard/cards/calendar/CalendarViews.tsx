@@ -11,7 +11,7 @@
  */
 
 import { useLayoutEffect, useRef, type CSSProperties } from 'react';
-import { font, radius, space, tabularNums, textSize } from '../../../../styles/tokens';
+import { font, radius, space, tabularNums, textSize, textBox } from '../../../../styles/tokens';
 import { useTheme } from '../../../../styles/useTheme';
 import type { ThemeColors } from '../../../../styles/tokens';
 import {
@@ -107,7 +107,7 @@ function DayNumber({ ms, isToday, dim, onClick, label }: {
         '--pa-btn-fg': isToday ? colors.textOnCyan : dim ? colors.textDim : colors.text,
         '--pa-btn-bg-hover': isToday ? colors.cyan : colors.fillHover,
         '--pa-btn-fg-hover': isToday ? colors.textOnCyan : colors.text,
-        minWidth: 20, height: 20, justifyContent: 'center',
+        minWidth: textBox(20), height: textBox(20), justifyContent: 'center',
         fontFamily: font.body, fontSize: textSize.micro, fontWeight: isToday ? 700 : 500,
         ...tabularNums,
       } as CSSProperties}

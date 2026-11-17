@@ -23,11 +23,9 @@ import {
 
 import { Tooltip } from '../common/Tooltip';
 import { listenOutsideClick } from '../../lib/outsideClick';
-/** The bar's one label size — was 10px. Every use is a bookmark button, the
- *  add field or its prompt, i.e. a control's label, and 10pt is a metadata
- *  size only (C2.2): it is `micro`, 11px. The row grows by about a pixel and
- *  the webview below it gives that pixel up. */
-const CHROME_CAPTION = textSize.micro;
+// The bar's one label size was a 10px constant; every use is a control's
+// label, so it is `textSize.micro` (11px, C2.2), read at render so it follows
+// the text-size setting (M2).
 
 interface BookmarksBarProps {
   /** URL/title of the active tab — what the star bookmarks. */
@@ -221,7 +219,7 @@ export function BookmarksBar({
             role={loadFailed ? 'alert' : undefined}
             style={{
               fontFamily: font.body,
-              fontSize: CHROME_CAPTION,
+              fontSize: textSize.micro,
               padding: `0 ${CHROME_GEOM.bookmarksGap}px`,
               color: loadFailed ? colors.danger : colors.textMuted,
               opacity: loadFailed ? 1 : 0.6,
@@ -242,7 +240,7 @@ export function BookmarksBar({
                     radiusPx: CHIP_RADIUS,
                   }),
                   fontFamily: font.body,
-                  fontSize: CHROME_CAPTION,
+                  fontSize: textSize.micro,
                   gap: CHROME_GEOM.chipPadY * 2,
                 } as CSSProperties}
               >
@@ -292,7 +290,7 @@ export function BookmarksBar({
                 radiusPx: CHIP_RADIUS,
               }),
               fontFamily: font.body,
-              fontSize: CHROME_CAPTION,
+              fontSize: textSize.micro,
               gap: CHROME_GEOM.chipPadY * 2,
             } as CSSProperties}
           >
@@ -339,7 +337,7 @@ export function BookmarksBar({
                 className="bookmarks-set-name flex-1 bg-transparent outline-none"
                 style={{
                   fontFamily: font.mono,
-                  fontSize: CHROME_CAPTION,
+                  fontSize: textSize.micro,
                   color: colors.text,
                   padding: `${CHROME_GEOM.bookmarksGap}px`,
                   borderRadius: CHIP_RADIUS,
@@ -359,7 +357,7 @@ export function BookmarksBar({
                     radiusPx: CHIP_RADIUS,
                   }),
                   fontFamily: font.body,
-                  fontSize: CHROME_CAPTION,
+                  fontSize: textSize.micro,
                 } as CSSProperties}
               >
                 Save
@@ -371,7 +369,7 @@ export function BookmarksBar({
                 style={{
                   padding: `${CHROME_GEOM.chipPadX}px ${CHROME_GEOM.tabPadX}px`,
                   fontFamily: font.body,
-                  fontSize: CHROME_CAPTION,
+                  fontSize: textSize.micro,
                   color: colors.textMuted,
                   opacity: 0.6,
                 }}
@@ -391,7 +389,7 @@ export function BookmarksBar({
                         radiusPx: 0,
                       }),
                       fontFamily: font.body,
-                      fontSize: CHROME_CAPTION,
+                      fontSize: textSize.micro,
                       gap: CHROME_GEOM.bookmarksGap + 2,
                       textAlign: 'left',
                     } as CSSProperties}

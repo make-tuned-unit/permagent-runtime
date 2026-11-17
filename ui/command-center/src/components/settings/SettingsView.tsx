@@ -1640,8 +1640,8 @@ function AppearancePanel() {
       </Details>
       {/* C7: text enlargement to 200% through the app's own UI (HIG
           Accessibility; WCAG 1.4.4) — macOS has no Dynamic Type for apps. */}
-      <Section title="Text Size" sub="Makes text larger everywhere in Permagent — and the controls and rows that hold it — up to 200%.">
-        <Row label="Text size" hint="⌘+ and ⌘− change it from anywhere in the app, ⌘0 sets it back to 100%. While the browser pane is on screen those keys zoom the page instead.">
+      <Section title="Larger Text" sub="Makes the app's text larger, up to 150%, with the controls and rows that hold it. Some surfaces (the terminal, the World) keep their own size.">
+        <Row label="Text size" hint="⌘+ and ⌘− change it, ⌘0 sets it back to 100%. While you are working in the browser pane, those keys zoom the page instead.">
           <Select
             aria-label="Text size"
             value={String(prefs.textScale)}

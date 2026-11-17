@@ -183,8 +183,8 @@ function App() {
   // Window focus -> <html data-inactive> (X3): inactive-window styling.
   useEffect(() => initWindowFocusBridge(), []);
   // ⌘+ / ⌘− / ⌘0: text size (C7). The browser pane keeps the keys for its
-  // own page zoom while it is on screen (it publishes its rect only then).
-  useTextSizeShortcuts(() => useCommandCenter.getState().browserPaneRect !== null);
+  // own page zoom only while focus is in it (M2) — not merely while visible.
+  useTextSizeShortcuts(() => Boolean((document.activeElement as Element | null)?.closest?.('[data-browser-pane]')));
 
   // Colour only — the part that genuinely tracks the theme.
   useEffect(() => {
