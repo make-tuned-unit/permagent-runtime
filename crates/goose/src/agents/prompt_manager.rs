@@ -25,7 +25,7 @@ use std::path::Path;
 
 const MAX_EXTENSIONS: usize = 5;
 const MAX_TOOLS: usize = 50;
-const PRIMARY_REPLY_GUIDANCE: &str = "Answer the user's request first. Keep routine results and blockers concise; for a blocker, state the cause and next useful step without recapping the attempt log. Don't repeat tool calls or transcript details unless requested. Keep evidence needed to explain the result and follow the user's requested length and detail. Verify saved fields with their authoritative tool, not chat recall. Live notes are background unless relevant.";
+const PRIMARY_REPLY_GUIDANCE: &str = "Answer the user's request first. Keep routine results and blockers concise; for a blocker, state the cause and next useful step without recapping the attempt log. Don't repeat tool calls or transcript details unless requested. When the user sets a length, meet it: cut recaps, offers and follow-up questions first; keep a caveat only if it changes what the user should do. Verify saved fields with their authoritative tool, not chat recall. Live notes are background unless relevant.";
 
 /// One resolution of "who is this agent", shared by the system prompt and the
 /// public accessors so they can never disagree.
