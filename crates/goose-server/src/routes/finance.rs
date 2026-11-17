@@ -6,13 +6,14 @@
 //! Polybot start/pause/scan drive that user's bot; that bot can place orders.
 //! Keys stay in the keychain. Picker ranks the ticker universe the user lists.
 
+use crate::middleware::auth::AuthPrincipal;
 use crate::state::AppState;
 use axum::{
     extract::{DefaultBodyLimit, Multipart, Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use permagent::finance_ledger::{self, NewPosition};
 use permagent::finance_statements;
@@ -944,7 +945,26 @@ async fn scan_picker() -> Result<Json<PickerAction>, ApiError> {
     }))
 }
 
-async fn start_polybot() -> Result<Json<PickerAction>, ApiError> {
+/// Starting Polybot clears its PAUSED kill switch, and a scan asks a running
+/// bot for a trading cycle: the hub's own app (the master token) only, never a
+/// paired device. Pause stays open to every authenticated client.
+fn require_owner_app(principal: &AuthPrincipal) -> Result<(), ApiError> {
+    match principal {
+        AuthPrincipal::Master => Ok(()),
+        AuthPrincipal::Device(_) => Err((
+            StatusCode::FORBIDDEN,
+            "Starting or scanning Polybot is only available in the Permagent app on this \
+             Mac, not from a paired device"
+                .into(),
+        )
+            .into()),
+    }
+}
+
+async fn start_polybot(
+    Extension(principal): Extension<AuthPrincipal>,
+) -> Result<Json<PickerAction>, ApiError> {
+    require_owner_app(&principal)?;
     if !polybot::is_enabled() {
         return Err((
             StatusCode::FORBIDDEN,
@@ -966,7 +986,10 @@ async fn pause_polybot() -> Result<Json<PickerAction>, ApiError> {
         .map_err(|e| (StatusCode::BAD_GATEWAY, e).into())
 }
 
-async fn scan_polybot() -> Result<Json<PickerAction>, ApiError> {
+async fn scan_polybot(
+    Extension(principal): Extension<AuthPrincipal>,
+) -> Result<Json<PickerAction>, ApiError> {
+    require_owner_app(&principal)?;
     if !polybot::is_enabled() {
         return Err((
             StatusCode::FORBIDDEN,
@@ -1413,6 +1436,30 @@ async fn get_fx(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_the_owner_app_can_start_or_scan_polybot() {
+        use tower::ServiceExt;
+        assert!(require_owner_app(&AuthPrincipal::Master).is_ok());
+        let app = Router::new()
+            .route("/api/finance/polybot/start", post(start_polybot))
+            .route("/api/finance/polybot/scan", post(scan_polybot))
+            .layer(Extension(AuthPrincipal::Device("phone-1".to_string())));
+        for path in ["/api/finance/polybot/start", "/api/finance/polybot/scan"] {
+            let request = axum::http::Request::builder()
+                .method("POST")
+                .uri(path)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body = String::from_utf8_lossy(&body);
+            assert!(body.contains("paired device"), "{path}: {body}");
+        }
+    }
 
     /// Yahoo prices FX under the same symbols it prices equities. `CAD=X` is
     /// one US dollar in Canadian dollars; a non-USD base pairs both codes.

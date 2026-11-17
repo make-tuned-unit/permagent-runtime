@@ -486,16 +486,34 @@ pub async fn resume() -> Result<String, String> {
     start().await
 }
 
-/// `risk_gate` action class for a Polybot start the agent asked for. Not
-/// seeded in `risk_policy`, so it resolves fail-closed to Tier 2: only the
-/// owner's own answer in the app approves it. The chat relay answers as
-/// `henry-policy`, which the tier gate refuses, so the agent cannot approve
-/// its own request.
+/// `risk_gate` action class for a Polybot start the agent asked for. Pinned
+/// at Tier 2 in `risk_policy` immediately before each card is filed (see
+/// [`request_start_approval`]), so only the owner's own answer in the app
+/// approves it. The chat relay answers as `henry-policy`, which the tier gate
+/// refuses.
 pub const START_ACTION_CLASS: &str = "polybot_start";
 
-/// What the agent says when the kill switch is set. It never clears `PAUSED`.
+/// What the tool says when the kill switch is set. It never clears `PAUSED`.
 pub const KILL_SWITCH_OWNER_ONLY: &str = "Polybot's PAUSED kill switch is set. Only the owner \
-     can clear it, from the Finance tab; the agent cannot clear it or ask to.";
+     can clear it, from the Finance tab; this tool will not clear it or ask to.";
+
+/// How long an agent's start request stays approvable. An approval given
+/// later starts nothing: the market, the bankroll and the owner's intent may
+/// all have moved since the request was filed.
+const START_REQUEST_TTL_HOURS: i64 = 24;
+
+/// Serialises approved starts. The effect outbox re-claims an effect whose
+/// run lease ran out, and a slow first start (venv install, launchd) must not
+/// race a second one: the second waits, then finds the bot running.
+static START_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Whether a start request filed at `created_at` is too old to act on. An
+/// unreadable stamp counts as expired.
+pub fn start_request_expired(created_at: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
+    parse_timestamp(created_at).is_none_or(|created| {
+        now.signed_duration_since(created) > chrono::Duration::hours(START_REQUEST_TTL_HOURS)
+    })
+}
 
 /// Where the agent's request to start Polybot stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -512,10 +530,15 @@ pub enum StartRequest {
     },
 }
 
-/// The agent's `polybot_start`. It never starts the bot and never clears
+/// The agent's `polybot_start` tool. It never starts the bot and never clears
 /// `PAUSED`, in any permission mode: it files a Tier-2 `risk_gate` card, and
 /// the bot starts only when the owner approves that card in the app (the
 /// decision's effect calls [`start_approved`]).
+///
+/// This gates the TOOL, not the agent. The agent's unrestricted shell can
+/// still delete `PAUSED`, run `launchctl`, or read `secrets/daemon_token.json`
+/// and call the Finance routes. Closing that needs a sandboxed agent shell and
+/// an owner credential distinct from the daemon token; neither exists yet.
 pub async fn request_start_approval(
     pool: &sqlx::Pool<sqlx::Sqlite>,
 ) -> Result<StartRequest, String> {
@@ -566,6 +589,18 @@ async fn request_start_approval_at(
          clears PAUSED. Declining changes nothing.",
         root.display()
     );
+    // Pinned where it is read: `create_decision` stamps the card's tier from
+    // `risk_policy`, so an UPSERT right before filing means neither an edited
+    // policy row nor a change to the unknown-class default files it below 2.
+    sqlx::query(
+        "INSERT INTO risk_policy (action_class, tier, rationale) \
+         VALUES (?, 2, 'Starting the real-money Polybot: owner only') \
+         ON CONFLICT(action_class) DO UPDATE SET tier = excluded.tier",
+    )
+    .bind(START_ACTION_CLASS)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
     let decision = crate::decisions::create_decision(
         pool,
         crate::decisions::NewDecision {
@@ -610,6 +645,7 @@ where
     F: FnOnce(PathBuf) -> Fut,
     Fut: std::future::Future<Output = Result<String, String>>,
 {
+    let _one_start_at_a_time = START_LOCK.lock().await;
     if root.join("PAUSED").is_file() {
         return Err(
             "the PAUSED kill switch is set and an approval never clears it; resume Polybot \
@@ -1256,6 +1292,47 @@ mod tests {
         assert!(dir.path().join("PAUSED").is_file(), "PAUSED must survive");
         assert_eq!(start_requests(&pool).await, 0);
         assert!(KILL_SWITCH_OWNER_ONLY.contains("Only the owner"));
+    }
+
+    #[tokio::test]
+    async fn the_start_card_is_tier_2_even_if_the_policy_row_was_downgraded() {
+        let pool = decisions_pool().await;
+        sqlx::query(
+            "INSERT OR REPLACE INTO risk_policy (action_class, tier, rationale) \
+             VALUES (?, 0, 'downgraded by hand')",
+        )
+        .bind(START_ACTION_CLASS)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let dir = tempdir().unwrap();
+        write_checkout(dir.path());
+
+        let filed = request_start_approval_at(&pool, dir.path()).await.unwrap();
+        let decision_id = match filed {
+            StartRequest::Filed { decision_id, .. } => decision_id,
+            other => panic!("expected a card, got {other:?}"),
+        };
+        let decision = crate::decisions::get_decision(&pool, &decision_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(decision.tier, 2);
+        let policy: i64 =
+            sqlx::query_scalar("SELECT tier FROM risk_policy WHERE action_class = ?")
+                .bind(START_ACTION_CLASS)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(policy, 2, "the policy row is pinned back to Tier 2");
+    }
+
+    #[test]
+    fn a_start_request_expires_after_a_day() {
+        let now = parse_timestamp("2026-11-17T12:00:00Z").unwrap();
+        assert!(!start_request_expired("2026-11-16T12:00:01.000Z", now));
+        assert!(start_request_expired("2026-11-16T11:59:59.000Z", now));
+        assert!(start_request_expired("not a time", now), "unreadable is expired");
     }
 
     #[tokio::test]

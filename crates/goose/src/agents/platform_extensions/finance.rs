@@ -386,7 +386,8 @@ impl FinanceClient {
     }
 
     /// Never starts the bot and never clears `PAUSED`: files the owner's
-    /// approval card instead (`polybot::request_start_approval`).
+    /// approval card instead (`polybot::request_start_approval`, which also
+    /// says what this tool gate does not cover: the agent's own shell).
     async fn handle_polybot_start(&self) -> std::result::Result<CallToolResult, String> {
         use crate::polybot::StartRequest;
         let pool = self.pool().await?;

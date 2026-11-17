@@ -2940,10 +2940,11 @@ pub async fn apply_decision_effect_with_auto_land(
             crate::steward::hygiene::apply_repo_hygiene(&payload.action_class, target).await
         }
         // An approved Polybot start, filed by the Financier's `polybot_start`
-        // (which never starts the bot itself). `start_approved` re-checks at
-        // effect time and never clears the PAUSED kill switch. A failed start
-        // is reported, not retried: the outbox must not keep relaunching a bot
-        // that trades real money.
+        // tool (which never starts the bot itself). A request older than a day
+        // starts nothing. `start_approved` re-checks at effect time, never
+        // clears the PAUSED kill switch, and serialises concurrent runs. A
+        // failed start is reported, not retried: the outbox must not keep
+        // relaunching a bot that trades real money.
         ("risk_gate", Some("approve"))
             if decision
                 .payload
@@ -2951,6 +2952,12 @@ pub async fn apply_decision_effect_with_auto_land(
                 .and_then(|v| v.as_str())
                 == Some(crate::polybot::START_ACTION_CLASS) =>
         {
+            if crate::polybot::start_request_expired(&decision.created_at, chrono::Utc::now()) {
+                return already_applied(
+                    "Polybot was not started: the request is more than a day old. Ask again if \
+                     you still want it started.",
+                );
+            }
             match crate::polybot::start_approved().await {
                 Ok(message) => already_applied(message),
                 Err(e) => already_applied(format!("Polybot was not started: {e}")),
