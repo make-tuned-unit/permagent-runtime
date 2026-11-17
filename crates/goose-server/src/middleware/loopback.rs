@@ -68,6 +68,9 @@ const PROXY_HEADERS: &[&str] = &[
     "via",
     "cf-connecting-ip",
     "true-client-ip",
+    // The lapstone tunnel copies the remote client's headers and then always
+    // adds its own `X-Secret-Key`; no same-box caller sends it.
+    "x-secret-key",
 ];
 
 /// `localhost`, `127.0.0.0/8` or `[::1]`, with or without a port.
@@ -290,6 +293,7 @@ mod tests {
             ("forwarded", "for=100.101.102.103"),
             ("tailscale-user-login", "someone@example.com"),
             ("via", "1.1 proxy"),
+            ("x-secret-key", "tunnel-secret"),
         ] {
             assert_eq!(
                 bridge_status(Some(TOKEN), &[host, auth, proxy_header]).await,

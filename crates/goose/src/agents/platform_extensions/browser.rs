@@ -47,18 +47,29 @@ async fn bridge_token() -> Option<String> {
     Some(parsed.get("token")?.as_str()?.to_string())
 }
 
+/// What a bridge call says when the daemon token cannot be read: a broken
+/// install, not "the desktop browser is not connected".
+const NO_DAEMON_TOKEN: &str = "Permagent's daemon token (secrets/daemon_token.json) could not be \
+     read, so the browser bridge cannot be called. Restart Permagent; if this persists, the \
+     install needs repair.";
+
+/// `builder` carrying the daemon token, or [`NO_DAEMON_TOKEN`] without one: the
+/// bridge would refuse the call anyway, with a status the tool reads as
+/// "desktop not connected".
 fn with_bridge_token(
     builder: reqwest::RequestBuilder,
     token: Option<String>,
-) -> reqwest::RequestBuilder {
-    match token {
-        Some(token) => builder.bearer_auth(token),
-        None => builder,
-    }
+) -> Result<reqwest::RequestBuilder, String> {
+    token
+        .map(|token| builder.bearer_auth(token))
+        .ok_or_else(|| NO_DAEMON_TOKEN.to_string())
 }
 
 /// A POST to one of the daemon's same-box bridges, carrying the daemon token.
-async fn bridge_post(client: &reqwest::Client, path: &str) -> reqwest::RequestBuilder {
+async fn bridge_post(
+    client: &reqwest::Client,
+    path: &str,
+) -> Result<reqwest::RequestBuilder, String> {
     with_bridge_token(client.post(control_plane_url(path)), bridge_token().await)
 }
 const READ_BYTE_CAP: usize = 2 * 1024 * 1024;
@@ -804,7 +815,7 @@ impl BrowserClient {
             .cloned();
         let client = reqwest::Client::new();
         let resp = bridge_post(&client, "/api/browser/content/read")
-            .await
+            .await?
             .timeout(std::time::Duration::from_secs(15))
             .json(&serde_json::json!({ "expected": expected }))
             .send()
@@ -855,7 +866,7 @@ impl BrowserClient {
         let url = guard_webview_url(url)?;
         let client = reqwest::Client::new();
         let resp = bridge_post(&client, "/api/browser/navigate")
-            .await
+            .await?
             // The daemon's navigate-ready bridge is bounded to eight seconds.
             .timeout(std::time::Duration::from_secs(10))
             .json(&serde_json::json!({ "url": url }))
@@ -927,7 +938,7 @@ impl BrowserClient {
     async fn handle_wake_desktop(&self) -> Result<Vec<Content>, String> {
         let client = reqwest::Client::new();
         let resp = bridge_post(&client, "/api/desktop/launch")
-            .await
+            .await?
             .timeout(std::time::Duration::from_secs(15))
             .send()
             .await
@@ -1047,7 +1058,7 @@ impl BrowserClient {
         };
         let client = reqwest::Client::new();
         let resp = bridge_post(&client, "/api/browser/snapshot/read")
-            .await
+            .await?
             .timeout(std::time::Duration::from_secs(15))
             .send()
             .await
@@ -1104,7 +1115,7 @@ impl BrowserClient {
 
         let client = reqwest::Client::new();
         let resp = bridge_post(&client, "/api/browser/act")
-            .await
+            .await?
             .timeout(std::time::Duration::from_secs(20))
             .json(&serde_json::json!({
                 "ref": ref_id,
@@ -2034,6 +2045,7 @@ mod tests {
         let client = reqwest::Client::new();
         let url = control_plane_url("/api/browser/act");
         let with = with_bridge_token(client.post(&url), Some("tok".to_string()))
+            .unwrap()
             .build()
             .unwrap();
         assert_eq!(
@@ -2042,7 +2054,8 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("Bearer tok")
         );
-        let without = with_bridge_token(client.post(&url), None).build().unwrap();
-        assert!(without.headers().get("authorization").is_none());
+        // No token: refused here with its own message, never sent unauthenticated.
+        let without = with_bridge_token(client.post(&url), None).err();
+        assert_eq!(without.as_deref(), Some(NO_DAEMON_TOKEN));
     }
 }
