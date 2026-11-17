@@ -43,10 +43,8 @@ export function MarkdownContent({ content }: { content: string }) {
               target={isWeb ? undefined : '_blank'}
               rel="noopener noreferrer"
               onClick={isWeb ? (e) => { e.preventDefault(); openInBrowser(href!); } : undefined}
-              className="underline transition-colors cursor-pointer"
+              className="underline transition-colors cursor-pointer hover:opacity-80"
               style={{ color: colors.accentText }}
-              onMouseEnter={e => (e.currentTarget.style.opacity = '0.8')}
-              onMouseLeave={e => (e.currentTarget.style.opacity = '1')}
             >
               {children}
             </a>

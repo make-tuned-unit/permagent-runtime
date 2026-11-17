@@ -1,7 +1,7 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { FiZap, FiX } from 'react-icons/fi';
 import { api, type PacksResponse } from '../../lib/api';
-import { font, radius, textSize, alpha } from '../../styles/tokens';
+import { font, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 
@@ -120,14 +120,12 @@ export function RoleRoutingPrompt({ variant = 'banner' }: { variant?: RoleRoutin
                 '--pa-btn-border': 'transparent',
                 '--pa-btn-bg-hover': alpha(colors.cyan, 0.302),
                 '--pa-btn-border-hover': 'transparent',
-                '--pa-btn-radius': `${radius.sm}px`,
                 fontFamily: font.mono,
-                fontSize: textSize.micro,
               } as CSSProperties}
             >
               {applying ? 'Applying…' : 'Apply recommended routing'}
             </Button>
-            <Button
+            <Button size="medium"
               colors={colors}
               variant="bare"
               type="button"
@@ -135,10 +133,7 @@ export function RoleRoutingPrompt({ variant = 'banner' }: { variant?: RoleRoutin
               style={{
                 '--pa-btn-fg': colors.textMuted,
                 '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-pad': '4px 8px',
-                '--pa-btn-radius': `${radius.sm}px`,
                 fontFamily: font.mono,
-                fontSize: textSize.micro,
               } as CSSProperties}
             >
               <FiX size={12} className="inline mr-0.5" />

@@ -2,10 +2,12 @@ import { useState, useRef, useEffect, useCallback, useImperativeHandle, forwardR
 import { FiSend, FiLoader, FiPaperclip } from 'react-icons/fi';
 import { useCommandCenter } from '../../lib/store';
 import { CHAT_SETUP_INTENT_EVENT, CHAT_SETUP_INTENT_KEY, adoptChatSetupIntentRecord, discardChatSetupIntent, peekChatSetupIntentRecord, peekWizardIntent, takeChatSetupIntent, takeWizardIntent, type ChatSetupIntentRecord } from '../../lib/wizardIntent';
-import { font, radius, space, textSize, alpha, shape, transition } from '../../styles/tokens';
+import { control, font, space, textSize, alpha, shape, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { AttachmentChip } from './AttachmentChip';
 import { Button } from '../common/Button';
+import { IconButton } from '../common/IconButton';
+import { TextArea } from '../common/Field';
 import { VoiceButton } from '../voice/VoiceButton';
 import { useOrchestratorName } from '../world/shared/useOrchestratorName';
 import { openChatModelSetup } from './ChatSetupCard';
@@ -17,7 +19,13 @@ const MAX_FILE_SIZE = 50 * 1024 * 1024;
 
 /** The composer's controls are square and share the text field's height, so the
  *  row reads as one control rather than three sizes stacked beside a field. */
-const COMPOSER_CONTROL = 36;
+const COMPOSER_CONTROL = control.xl.height;
+/** The composer's square controls: the xl control height (36), the control
+ *  corner — an IconButton box sized to the field beside it. */
+const composerBox = {
+  width: COMPOSER_CONTROL, height: COMPOSER_CONTROL, flexShrink: 0,
+  '--pa-btn-radius': `${shape.control}px`,
+} as CSSProperties;
 
 export interface ChatInputHandle {
   addFiles: (files: File[]) => void;
@@ -286,24 +294,21 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
       )}
       <div className="flex items-end" style={{ gap: space.md }}>
         <Tooltip content="Attach files">
-          <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
-            <Button
+          <span tabIndex={0} style={{ display: 'inline-flex' }}>
+            <IconButton
               colors={colors}
               onClick={() => fileInputRef.current?.click()}
               disabled={disabled}
-              aria-label="Attach files"
+              label="Attach files"
               style={{
+                ...composerBox,
                 '--pa-btn-bg': colors.inputBg,
-                '--pa-btn-fg': colors.textMuted,
                 '--pa-btn-border': colors.border,
-                '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-pad': '0',
-                '--pa-btn-radius': `${radius.md}px`,
-                width: COMPOSER_CONTROL, height: COMPOSER_CONTROL, flexShrink: 0,
+                '--pa-btn-border-hover': colors.borderHi,
               } as CSSProperties}
             >
               <FiPaperclip size={13} style={{ display: 'block' }} />
-            </Button>
+            </IconButton>
           </span>
         </Tooltip>
         <VoiceButton />
@@ -331,10 +336,11 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
             <span
               aria-hidden="true"
               style={{
-                // The field's own text inset: its px-3 padding plus its 1px border,
-                // so the drawn placeholder starts exactly where typing does.
-                position: 'absolute', left: `calc(${space.xl}px + 1px)`,
-                right: `calc(${space.xl}px + 1px)`, top: '50%',
+                // The field's own text inset (its side padding; the rim is a
+                // box-shadow, not a border), so the drawn placeholder starts
+                // exactly where typing does.
+                position: 'absolute', left: space.xl,
+                right: space.xl, top: '50%',
                 transform: 'translateY(-50%)', pointerEvents: 'none',
                 whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
                 fontFamily: font.body, fontSize: textSize.body, lineHeight: 1.2,
@@ -342,7 +348,13 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
               }}
             >{placeholder}</span>
           )}
-        <textarea
+        {/* C3: the composer is the Field primitive's TextArea — its rim,
+            hover rim, disabled state and the global focus ring (text entry:
+            hard against the edge). It was a Tailwind box with its ring
+            suppressed (outline-none) and a JS focus glow (borderHi border +
+            0 0 8px cyanGlow) standing in for it. Auto-grow is unchanged: the
+            effect writes an inline height, which beats the recipe. */}
+        <TextArea
           ref={textareaRef}
           value={input}
           onChange={e => {
@@ -356,24 +368,16 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
           aria-label={placeholder}
           disabled={disabled}
           rows={1}
-          className="flex-1 resize-none rounded-lg px-3 py-2 text-pa-body outline-none transition disabled:opacity-40"
           style={{
-            fontFamily: font.body,
-            color: colors.text,
-            backgroundColor: colors.inputBg,
-            border: `1px solid ${colors.border}`,
+            flex: 1, minWidth: 0, resize: 'none',
+            padding: `${space.md}px ${space.xl}px`,
+            fontFamily: font.body, ...type.body,
+            // The composer's controls are 36px with the control corner; the
+            // field matches them so the row reads as one group.
+            borderRadius: shape.control,
             caretColor: colors.cyan,
-            minHeight: '36px',
+            minHeight: COMPOSER_CONTROL,
             maxHeight: '120px',
-            transition: transition('hover', 'border-color', 'box-shadow'),
-          }}
-          onFocus={e => {
-            e.currentTarget.style.borderColor = colors.borderHi;
-            e.currentTarget.style.boxShadow = `0 0 8px ${colors.cyanGlow}`;
-          }}
-          onBlur={e => {
-            e.currentTarget.style.borderColor = colors.border;
-            e.currentTarget.style.boxShadow = 'none';
           }}
         />
         </div>
@@ -383,8 +387,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
           // outlined so it reads as an interrupt and stays legible on every
           // theme (dark's coral + silver's red both contrast on the inset).
           <Tooltip content={stopFailed ? "Couldn't stop the reply — try again" : 'Stop generating'}>
-            <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
-              <Button
+            <span tabIndex={0} style={{ display: 'inline-flex' }}>
+              <IconButton
                 key="stop"
                 colors={colors}
                 // Stop keeps its OWN in-flight state rather than handing the click's
@@ -399,8 +403,9 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
                 onClick={() => { void handleStop(); }}
                 flashSuccess={false}
                 disabled={stopping}
-                aria-label="Stop generating"
+                label="Stop generating"
                 style={{
+                  ...composerBox,
                   // The failed attempt stays visible on the control itself until
                   // the next press, not just in the line above it.
                   '--pa-btn-bg': stopFailed ? alpha(colors.danger, 0.149) : colors.inputBg,
@@ -409,20 +414,18 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
                   '--pa-btn-bg-hover': alpha(colors.danger, 0.2),
                   '--pa-btn-border-hover': colors.danger,
                   '--pa-btn-bg-active': alpha(colors.danger, 0.251),
-                  '--pa-btn-pad': '0',
-                  '--pa-btn-radius': `${radius.md}px`,
-                  width: COMPOSER_CONTROL, height: COMPOSER_CONTROL, flexShrink: 0,
+                  '--pa-btn-fg-hover': colors.danger,
                 } as CSSProperties}
               >
                 {stopping
                   ? <FiLoader size={12} className="animate-spin" style={{ display: 'block' }} />
                   : <span style={{ width: 9, height: 9, borderRadius: shape.mark, backgroundColor: colors.danger, display: 'block' }} />}
-              </Button>
+              </IconButton>
             </span>
           </Tooltip>
         ) : (
           <Tooltip content="Send message">
-            <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
+            <span tabIndex={0} style={{ display: 'inline-flex' }}>
               <Button
                 // Distinct key from Stop: same component type in the same slot, so
                 // without one React would carry the Send button's in-flight state
@@ -436,6 +439,10 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
                 flashSuccess={false}
                 disabled={!canSend}
                 aria-label="Send message"
+                // The xl control box (36), square: the prominent send keeps
+                // the primary variant (its hover/press brightness), so it is a
+                // sized Button rather than an IconButton (which is bare).
+                size="xl"
                 // Flat accent, not the brand ribbon: the gradient belongs to
                 // the mark, and on a control it read as a sticker pasted onto
                 // the composer — with hover and press set to the SAME gradient
@@ -443,6 +450,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
                 // it" fill, it squares up with the field's height and radius,
                 // and it goes quiet when there is nothing to send.
                 style={{
+                  ...composerBox,
+                  '--pa-btn-pad': '0',
                   '--pa-btn-bg': canSend ? colors.cyan : colors.inputBg,
                   '--pa-btn-fg': canSend ? colors.textOnCyan : colors.textDim,
                   '--pa-btn-border': canSend ? 'transparent' : colors.border,
@@ -450,15 +459,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
                   '--pa-btn-fg-hover': canSend ? colors.textOnCyan : colors.textDim,
                   '--pa-btn-border-hover': canSend ? 'transparent' : colors.border,
                   '--pa-btn-bg-active': canSend ? colors.cyanGlow : colors.inputBg,
-                  '--pa-btn-pad': '0',
-                  '--pa-btn-radius': `${radius.md}px`,
                   // `sendMessage` creates/verifies the session before the turn
                   // starts, so the spinner is real time, not decoration — and it
                   // shares the box with the glyph, which the default 5px gap
-                  // would overflow.
-                  width: COMPOSER_CONTROL, height: COMPOSER_CONTROL, flexShrink: 0, gap: 0,
-                  boxShadow: canSend ? `0 0 10px ${colors.cyanSoft}` : 'none',
-                  transition: transition('hover', 'background-color', 'box-shadow'),
+                  // would overflow. No `0 0 10px cyanSoft` halo any more (neon
+                  // glow, A7/D13): the accent fill is the signal.
+                  gap: 0,
                 } as CSSProperties}
               >
                 {/* The paper plane's mass sits to its right, so it reads

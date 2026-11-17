@@ -1,7 +1,8 @@
 import { useEffect, useState, useCallback, type CSSProperties } from 'react';
 import { FiX, FiChevronLeft, FiChevronRight } from 'react-icons/fi';
+import { alpha, color, icon, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
-import { Button } from '../common/Button';
+import { IconButton } from '../common/IconButton';
 
 interface LightboxProps {
   images: string[];
@@ -16,8 +17,17 @@ const overlayBtn: CSSProperties = {
   '--pa-btn-fg-hover': '#FFFFFF',
   '--pa-btn-bg-hover': 'transparent',
   '--pa-btn-bg-active': 'transparent',
-  '--pa-btn-pad': '0',
+  zIndex: z.raised,
 } as CSSProperties;
+
+/** C3: the media scrim from tokens — the dark palette's deepest ground at
+ *  80%, the same in every theme because the controls on it are white (see
+ *  above). Was a Tailwind black/80 scrim with the small (4px) backdrop blur
+ *  class at layer 50: the full-window blur is gone (an 80% scrim hides what
+ *  it would blur, and a
+ *  window-sized backdrop-filter is the most expensive kind — spec §5.5);
+ *  the layer is the modal one. */
+const scrim: CSSProperties = { zIndex: z.modal, background: alpha(color.bgDeeper, 0.8) };
 
 export function Lightbox({ images, startIndex, onClose }: LightboxProps) {
   const { colors } = useTheme();
@@ -39,42 +49,40 @@ export function Lightbox({ images, startIndex, onClose }: LightboxProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm"
+      className="pa-scrim-in fixed inset-0 flex items-center justify-center"
+      style={scrim}
       onClick={onClose}
     >
-      <Button
+      <IconButton
         colors={colors}
-        variant="bare"
         onClick={onClose}
-        aria-label="Close image viewer"
-        className="absolute top-4 right-4 z-10"
+        label="Close image viewer"
+        className="absolute top-4 right-4"
         style={overlayBtn}
       >
-        <FiX size={24} />
-      </Button>
+        <FiX size={icon.lg} />
+      </IconButton>
 
       {multi && (
         <>
-          <Button
+          <IconButton
             colors={colors}
-            variant="bare"
             onClick={(e) => { e.stopPropagation(); prev(); }}
-            aria-label="Previous image"
-            className="absolute left-4 z-10"
+            label="Previous image"
+            className="absolute left-4"
             style={overlayBtn}
           >
-            <FiChevronLeft size={32} />
-          </Button>
-          <Button
+            <FiChevronLeft size={icon.lg} />
+          </IconButton>
+          <IconButton
             colors={colors}
-            variant="bare"
             onClick={(e) => { e.stopPropagation(); next(); }}
-            aria-label="Next image"
-            className="absolute right-4 z-10"
+            label="Next image"
+            className="absolute right-4"
             style={overlayBtn}
           >
-            <FiChevronRight size={32} />
-          </Button>
+            <FiChevronRight size={icon.lg} />
+          </IconButton>
         </>
       )}
 
