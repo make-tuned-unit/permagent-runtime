@@ -6,8 +6,10 @@
   color-scheme: dark;
 }
 
-/* Spring easings — see SPRING_LINEAR in styles/tokens.ts for the physics that
-   produced these three strings and the durations they must be paired with.
+/* Spring easings — see SPRING_LINEAR in styles/tokens.ts: SwiftUI's own
+   .smooth/.snappy/.bouncy presets, sampled (Liquid Glass spec §4.2). Each is
+   only correct at its settle time, `--pa-dur-smooth/-snappy/-bouncy` (written
+   by tokens.ts); buttonMotion.test.ts fails any rule that pairs them wrong.
 
    Two rungs on purpose. The bare :root values are beziers, so a WKWebView
    without linear() (Safari < 17.2; our minimumSystemVersion is macOS 11) falls
@@ -25,9 +27,9 @@
 
 @supports (transition-timing-function: linear(0, 1)) {
   :root {
-    --pa-ease-smooth: linear(0, 0.0493, 0.1576, 0.2855, 0.4117, 0.526, 0.6243, 0.7061, 0.7724, 0.8253, 0.8668, 0.8991, 0.9239, 0.9429, 0.9574, 0.9683, 0.9764, 0.9826, 0.9871, 0.9905, 0.993, 0.9949, 0.9963, 0.9973, 1);
-    --pa-ease-snappy: linear(0, 0.0466, 0.1541, 0.2869, 0.4226, 0.5485, 0.658, 0.749, 0.8218, 0.8781, 0.9203, 0.9509, 0.9724, 0.9869, 0.9962, 1.0018, 1.0048, 1.0061, 1.0063, 1.0059, 1.0051, 1.0043, 1.0034, 1.0027, 1);
-    --pa-ease-bouncy: linear(0, 0.0607, 0.2009, 0.3722, 0.5425, 0.6933, 0.8159, 0.9083, 0.9726, 1.0134, 1.0358, 1.045, 1.0453, 1.0405, 1.0331, 1.0251, 1.0176, 1.0113, 1.0063, 1.0027, 1.0003, 0.9988, 0.9981, 0.9979, 1);
+    --pa-ease-smooth: linear(0, 0.097, 0.282, 0.466, 0.619, 0.736, 0.821, 0.881, 0.921, 0.949, 0.967, 0.979, 0.986, 0.991, 0.995, 0.997, 1);
+    --pa-ease-snappy: linear(0, 0.13, 0.37, 0.595, 0.766, 0.879, 0.946, 0.982, 0.999, 1.005, 1.006, 1.005, 1.004, 1.002, 1.001, 1.001, 1);
+    --pa-ease-bouncy: linear(0, 0.168, 0.475, 0.745, 0.922, 1.013, 1.044, 1.043, 1.03, 1.016, 1.006, 1.001, 0.998, 0.998, 0.998, 0.999, 1);
   }
 }
 
@@ -197,6 +199,32 @@ select:focus-visible {
   transition-duration: 0.001ms !important;
   scroll-behavior: auto !important;
 }
+/* Spec §4.4: under Reduce Motion "the press scale is removed (keep the colour
+   change)". The collapse above only made it instant; this takes it away. */
+@media (prefers-reduced-motion: reduce) {
+  .pa-btn:active,
+  button:active,
+  [role='button']:active,
+  [role='tab']:active,
+  [role='menuitem']:active,
+  [role='option']:active,
+  summary:active,
+  a[href]:active,
+  .pa-pressable:active {
+    transform: none !important;
+  }
+}
+:root[data-reduce-motion='true'] .pa-btn:active,
+:root[data-reduce-motion='true'] button:active,
+:root[data-reduce-motion='true'] [role='button']:active,
+:root[data-reduce-motion='true'] [role='tab']:active,
+:root[data-reduce-motion='true'] [role='menuitem']:active,
+:root[data-reduce-motion='true'] [role='option']:active,
+:root[data-reduce-motion='true'] summary:active,
+:root[data-reduce-motion='true'] a[href]:active,
+:root[data-reduce-motion='true'] .pa-pressable:active {
+  transform: none !important;
+}
 
 /* Spinner utility — used for in-progress affordances (e.g. dictation
    transcribing). Honors prefers-reduced-motion via the block above. */
@@ -254,17 +282,18 @@ select:focus-visible {
   border: 1px solid var(--pa-btn-border, transparent);
   cursor: pointer;
   box-shadow: 0 0 0 0 transparent;
+  /* Hover is 120ms ease-out (spec §4.2); `filter` is applied, never
+     animated (spec §4.3: composited properties only). */
   transition:
-    background-color 160ms var(--pa-ease-smooth),
-    border-color 160ms var(--pa-ease-smooth),
-    color 160ms var(--pa-ease-smooth),
-    box-shadow 160ms var(--pa-ease-smooth),
-    opacity 160ms var(--pa-ease-smooth),
-    filter 160ms var(--pa-ease-smooth),
+    background-color var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+    border-color var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+    color var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+    box-shadow var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+    opacity var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
     /* Governs the RELEASE (the spring back to rest). The press-IN overrides
-       this to 60ms on `:active` below, so going down is near-instant and
-       coming back up is the felt spring — see R8. */
-    transform 220ms var(--pa-ease-snappy);
+       this to --pa-dur-press on `:active` below, so going down is near-
+       instant and coming back up is the felt spring — see R8. */
+    transform var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy);
 }
 /* Text color is part of hover, not just fill: the commonest resting pattern in
    this app is a muted icon that comes up to full on hover, and expressing that
@@ -289,10 +318,11 @@ select:focus-visible {
   transform: scale(0.96);
   filter: brightness(0.96);
   background: var(--pa-btn-bg-active, var(--pa-btn-bg-hover, var(--pa-btn-bg, transparent)));
-  /* Fast in. The base rule's `transform 220ms var(--pa-ease-snappy)` still
-     governs the RELEASE, because removing `:active` reverts to it — only the
-     press-in itself needs to be quicker than a spring can read. */
-  transition-duration: 60ms;
+  /* Fast in. The base rule's snappy spring still governs the RELEASE,
+     because removing `:active` reverts to it — only the press-in itself
+     needs to be quicker than a spring can read (spec §4.2: 60ms). */
+  transition-duration: var(--pa-dur-press, 60ms);
+  transition-timing-function: var(--pa-ease-press, cubic-bezier(0.3, 0, 0.5, 1));
 }
 .pa-btn--primary:active:not(:disabled) {
   filter: brightness(0.9);
@@ -323,7 +353,7 @@ select:focus-visible {
 .pa-btn[data-state='failure'] {
   border-color: var(--pa-btn-danger, #ffb4a2);
   color: var(--pa-btn-danger, #ffb4a2);
-  animation: pa-btn-shake 320ms var(--pa-ease-snappy);
+  animation: pa-btn-shake var(--pa-dur-slow, 320ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
 }
 @keyframes pa-btn-shake {
   0%, 100% { transform: translateX(0); }
@@ -380,7 +410,7 @@ button,
 summary,
 a[href],
 .pa-pressable {
-  transition: transform 220ms var(--pa-ease-snappy), filter 160ms var(--pa-ease-smooth);
+  transition: transform var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy);
 }
 button:active:not(:disabled),
 [role='button']:active,
@@ -391,7 +421,8 @@ summary:active,
 a[href]:active,
 .pa-pressable:active {
   transform: scale(0.97);
-  transition-duration: 60ms;
+  transition-duration: var(--pa-dur-press, 60ms);
+  transition-timing-function: var(--pa-ease-press, cubic-bezier(0.3, 0, 0.5, 1));
 }
 /* Row/card affordance (D13: no shadow-elevation, anti-slop #8: no glow as
    depth) — a luminance lift on hover, a filter dip on press. `filter` never
@@ -422,7 +453,7 @@ a[href]:active,
   to   { opacity: 1; transform: translateY(0); }
 }
 .pa-enter {
-  animation: pa-enter 220ms var(--pa-ease-snappy) both;
+  animation: pa-enter var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy) both;
   animation-delay: var(--pa-enter-delay, 0ms);
 }
 
@@ -455,7 +486,16 @@ a[href]:active,
   to   { opacity: 1; transform: scale(1); }
 }
 .pa-modal-in {
-  animation: pa-modal-in 180ms var(--pa-ease-snappy) both;
+  animation: pa-modal-in var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth) both;
+}
+/* Exits (step A6/B8). Faster than the entrance and on an ease-in, the way
+   Apple's sheets and menus leave (spec §4.2: sheet out 200ms, menu 150ms). */
+@keyframes pa-modal-out {
+  from { opacity: 1; transform: scale(1); }
+  to   { opacity: 0; transform: scale(0.98); }
+}
+.pa-modal-out {
+  animation: pa-modal-out var(--pa-dur-base, 200ms) var(--pa-ease-in, cubic-bezier(0.4, 0, 1, 1)) both;
 }
 @keyframes pa-popover-in {
   from { opacity: 0; transform: scale(0.94); }
@@ -463,14 +503,29 @@ a[href]:active,
 }
 .pa-popover-in {
   transform-origin: var(--pa-pop-origin, top center);
-  animation: pa-popover-in 140ms var(--pa-ease-snappy) both;
+  animation: pa-popover-in var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy) both;
+}
+@keyframes pa-popover-out {
+  from { opacity: 1; transform: scale(1); }
+  to   { opacity: 0; transform: scale(0.98); }
+}
+.pa-popover-out {
+  transform-origin: var(--pa-pop-origin, top center);
+  animation: pa-popover-out var(--pa-dur-exit, 150ms) var(--pa-ease-in, cubic-bezier(0.4, 0, 1, 1)) both;
 }
 @keyframes pa-scrim-in {
   from { opacity: 0; }
   to   { opacity: 1; }
 }
 .pa-scrim-in {
-  animation: pa-scrim-in 160ms var(--pa-ease-smooth) both;
+  animation: pa-scrim-in var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth) both;
+}
+@keyframes pa-scrim-out {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+.pa-scrim-out {
+  animation: pa-scrim-out var(--pa-dur-base, 200ms) var(--pa-ease-in, cubic-bezier(0.4, 0, 1, 1)) both;
 }
 
 /* ── Agent-activity pulse (R8 item 7) ──────────────────────────────────────
@@ -482,23 +537,23 @@ a[href]:active,
   50% { opacity: 0.55; }
 }
 .pa-agent-pulse {
-  animation: pa-agent-pulse 1.8s var(--pa-ease-smooth) infinite;
+  animation: pa-agent-pulse 1.8s ease-in-out infinite;
 }
 
 /* Toast (components/common/Toast.tsx) enter/exit springs. */
 @keyframes pa-toast-in {
-  from { opacity: 0; transform: translateY(12px) scale(0.98); }
-  to   { opacity: 1; transform: translateY(0) scale(1); }
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
 @keyframes pa-toast-out {
-  from { opacity: 1; transform: translateY(0) scale(1); }
-  to   { opacity: 0; transform: translateY(6px) scale(0.98); }
+  from { opacity: 1; transform: translateY(0); }
+  to   { opacity: 0; transform: translateY(4px); }
 }
 .pa-toast-in {
-  animation: pa-toast-in 220ms var(--pa-ease-snappy) both;
+  animation: pa-toast-in var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy) both;
 }
 .pa-toast-out {
-  animation: pa-toast-out 140ms var(--pa-ease-smooth) both;
+  animation: pa-toast-out var(--pa-dur-exit, 150ms) var(--pa-ease-in, cubic-bezier(0.4, 0, 1, 1)) both;
 }
 
 /* ── Same-document View Transitions (R8 item 5) ────────────────────────────
@@ -518,8 +573,8 @@ a[href]:active,
 }
 ::view-transition-old(root),
 ::view-transition-new(root) {
-  animation-duration: 220ms;
-  animation-timing-function: var(--pa-ease-smooth);
+  animation-duration: var(--pa-dur-base, 200ms);
+  animation-timing-function: var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
 }
 ::view-transition-old(root) {
   animation-name: pa-vt-out;

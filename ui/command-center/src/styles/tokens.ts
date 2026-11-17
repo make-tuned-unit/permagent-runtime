@@ -138,66 +138,98 @@ export const textSize = {
 export const tabularNums = { fontVariantNumeric: 'tabular-nums' } as const;
 
 /**
- * Spring easings, sampled as CSS `linear()`.
+ * Spring easings, sampled as CSS `linear()` (Liquid Glass spec §4.2, step A6).
  *
- * Apple's motion primitive is a spring, not a bezier — SwiftUI ships `.smooth`
- * (bounce 0), `.snappy` (bounce ~0.15) and `.bouncy` (bounce ~0.3), and every
- * bezier is an approximation of one. `linear()` lets us sample the real step
- * response of a damped second-order system, which for UI-scale motion is
- * indistinguishable from the spring itself.
+ * Apple's motion primitive is a spring, not a bezier, and Apple publishes no
+ * Liquid Glass spring constants. These three are SwiftUI's own presets,
+ * sampled from `Spring.value(target:time:)` on macOS 26.2 (spec (M)):
  *
- * These three strings are the unit step response of `zeta = 1 - bounce`,
- * sampled at 25 points and solved so the response is settled (within 0.2% and
- * staying there) exactly at the paired `duration.*` below. That last part is
- * the bit people get wrong: a spring's *perceptual* duration is shorter than
- * its settle time, and putting the perceptual number in CSS clips the tail.
- * Each curve's perceptual duration is noted beside it; the CSS duration is
- * the settle time, and all three are under Apple's 500ms ceiling (HIG:
- * "keep animation duration under 0.5s", "prefer quick, precise animations").
+ *   smooth  `.smooth(duration: 0.30)`  bounce 0     settles 400ms
+ *   snappy  `.snappy(duration: 0.30)`  bounce 0.15  settles 462ms (0.6% overshoot)
+ *   bouncy  `.bouncy(duration: 0.45)`  bounce 0.3   settles 785ms (4.4% overshoot)
  *
- * They are referenced through `var()` rather than inlined because `linear()`
- * needs Safari 17.2+ and our floor is macOS 11. `index.css` defines the custom
- * properties as beziers and upgrades them to these springs behind
- * `@supports`, so an old WKWebView degrades to a curve we chose instead of to
- * the browser's `ease`. The literal spring strings live here, next to the
- * physics that produced them; `index.css` holds the same values as CSS.
+ * They replace the earlier hand-solved curves (zeta = 1 − bounce, settled at
+ * 320/240/440ms), which approximated the presets; these ARE the presets.
+ *
+ * The paired `duration.*` is each curve's SETTLING time (epsilon 0.005), not
+ * its nominal duration: a spring feels finished at about its nominal 0.30s and
+ * keeps moving imperceptibly after. Sampling a spring over a shorter CSS
+ * duration clips that tail and makes it a different curve, so curve and
+ * duration only ever travel together — `buttonMotion.test.ts` fails any
+ * stylesheet that pairs `--pa-ease-snappy` with anything but `--pa-dur-snappy`.
+ * (The old D9 "under 500ms" rule now applies to perceptual duration; bouncy's
+ * 785ms settle is a 0.45s spring.)
+ *
+ * Referenced through `var()` rather than inlined because `linear()` needs
+ * Safari 17.2+ and our floor is macOS 11. `index.css` defines the custom
+ * properties as beziers and upgrades them to these springs behind `@supports`.
  */
 export const SPRING_LINEAR = {
-  /** bounce 0, zeta 1.00 — critically damped, no overshoot. The default. */
-  smooth: 'linear(0, 0.0493, 0.1576, 0.2855, 0.4117, 0.526, 0.6243, 0.7061, 0.7724, 0.8253, 0.8668, 0.8991, 0.9239, 0.9429, 0.9574, 0.9683, 0.9764, 0.9826, 0.9871, 0.9905, 0.993, 0.9949, 0.9963, 0.9973, 1)',
-  /** bounce 0.15, zeta 0.85 — 0.6% overshoot at 180ms. Control state changes. */
-  snappy: 'linear(0, 0.0466, 0.1541, 0.2869, 0.4226, 0.5485, 0.658, 0.749, 0.8218, 0.8781, 0.9203, 0.9509, 0.9724, 0.9869, 0.9962, 1.0018, 1.0048, 1.0061, 1.0063, 1.0059, 1.0051, 1.0043, 1.0034, 1.0027, 1)',
-  /** bounce 0.30, zeta 0.70 — 4.5% overshoot at 220ms. One or two moments only. */
-  bouncy: 'linear(0, 0.0607, 0.2009, 0.3722, 0.5425, 0.6933, 0.8159, 0.9083, 0.9726, 1.0134, 1.0358, 1.045, 1.0453, 1.0405, 1.0331, 1.0251, 1.0176, 1.0113, 1.0063, 1.0027, 1.0003, 0.9988, 0.9981, 0.9979, 1)',
+  /** bounce 0 — critically damped, no overshoot. The default. */
+  smooth: 'linear(0, 0.097, 0.282, 0.466, 0.619, 0.736, 0.821, 0.881, 0.921, 0.949, 0.967, 0.979, 0.986, 0.991, 0.995, 0.997, 1)',
+  /** bounce 0.15 — 0.6% overshoot. Control state changes, menus opening. */
+  snappy: 'linear(0, 0.13, 0.37, 0.595, 0.766, 0.879, 0.946, 0.982, 0.999, 1.005, 1.006, 1.005, 1.004, 1.002, 1.001, 1.001, 1)',
+  /** bounce 0.3 — 4.4% overshoot. Interactive-glass release; one or two moments only. */
+  bouncy: 'linear(0, 0.168, 0.475, 0.745, 0.922, 1.013, 1.044, 1.043, 1.03, 1.016, 1.006, 1.001, 0.998, 0.998, 0.998, 0.999, 1)',
 } as const;
 
 export const ease = {
   out: 'cubic-bezier(0.22, 1, 0.36, 1)',
   inOut: 'cubic-bezier(0.65, 0, 0.35, 1)',
   spring: 'cubic-bezier(0.34, 1.56, 0.64, 1)',
-  /** Spring, no overshoot. Pair with `duration.smooth` (320ms). */
+  /** Exits (spec §4.2: menus close 150ms ease-in, sheets 200ms, toasts 180ms). */
+  in: 'cubic-bezier(0.4, 0, 1, 1)',
+  /** The press-in of a button (spec §4.2: 60ms). */
+  press: 'cubic-bezier(0.3, 0, 0.5, 1)',
+  /** Spring, no overshoot. Pair with `duration.smooth` (400ms). */
   smooth: 'var(--pa-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1))',
-  /** Spring, slight overshoot. Pair with `duration.snappy` (240ms). */
+  /** Spring, slight overshoot. Pair with `duration.snappy` (462ms). */
   snappy: 'var(--pa-ease-snappy, cubic-bezier(0.34, 1.4, 0.64, 1))',
-  /** Spring, visible overshoot. Pair with `duration.bouncy` (440ms). */
+  /** Spring, visible overshoot. Pair with `duration.bouncy` (785ms). */
   bouncy: 'var(--pa-ease-bouncy, cubic-bezier(0.34, 1.56, 0.64, 1))',
 } as const;
 
 /**
  * Motion duration scale (ms). One vocabulary for transitions so surfaces don't
- * hand-roll a grab-bag of 160/200/320 timings (wizard audit #603). `fast` =
- * hover/focus feedback, `base` = element state changes, `slow` = view/crossfade.
- * Pair with an `ease` token: `transition: \`all ${duration.fast}ms ${ease.out}\``.
+ * hand-roll a grab-bag of timings (wizard audit #603).
  *
- * `smooth` / `snappy` / `bouncy` are the settle times of the matching spring in
- * `ease`, and are only correct with that spring — a spring sampled over the
- * wrong duration is a different spring. Use them as a pair:
- * `transition: \`transform ${duration.snappy}ms ${ease.snappy}\``.
+ *   fast    120  hover and focus feedback (spec §4.2: hover 120ms ease-out;
+ *                was 160). Row and menu hover should be instant — no motion.
+ *   base    200  element state changes; the Reduce Motion fade ceiling.
+ *   slow    320  view crossfades, the failure shake.
+ *   press    60  the press-in, so going down is near-instant (spec §4.2).
+ *   exit    150  menus/popovers/toasts leaving — faster than they arrive.
+ *   smooth / snappy / bouncy — the settle times of the springs above, and
+ *   only correct with that spring.
  */
 export const duration = {
-  fast: 160, base: 200, slow: 320,
-  smooth: 320, snappy: 240, bouncy: 440,
+  fast: 120, base: 200, slow: 320, press: 60, exit: 150,
+  smooth: 400, snappy: 462, bouncy: 785,
 } as const;
+
+/** What an interaction is, and therefore how it moves (spec §4.2). */
+export type MotionKind = 'hover' | 'press' | 'release' | 'selection' | 'enter' | 'exit' | 'bounce';
+
+const MOTION: Record<MotionKind, readonly [ms: number, curve: string]> = {
+  hover: [duration.fast, ease.out],          // background / colour on hover
+  press: [duration.press, ease.press],       // the press-in
+  release: [duration.snappy, ease.snappy],   // the spring back after a press
+  selection: [duration.smooth, ease.smooth], // a selection indicator moving
+  enter: [duration.snappy, ease.snappy],     // a menu/popover/toast arriving
+  exit: [duration.exit, ease.in],            // ... and leaving
+  bounce: [duration.bouncy, ease.bouncy],    // interactive-glass release only
+};
+
+/**
+ * A `transition` value for the named interaction, over the given properties:
+ * `transition('hover', 'background-color', 'color')`. Keeps each spring with
+ * its own settle time, so a call site cannot mis-pair them. Animate only
+ * `transform`, `opacity`, colours and `box-shadow` (spec §4.3) — never layout.
+ */
+export function transition(kind: MotionKind, ...props: string[]): string {
+  const [ms, curve] = MOTION[kind];
+  return props.map(p => `${p} ${ms}ms ${curve}`).join(', ');
+}
 
 /**
  * Spacing scale, in px — the one the code already writes, written down.
@@ -1112,6 +1144,8 @@ export function cssScaleVars(): Record<string, string> {
   for (const [k, ms] of Object.entries(duration)) out[`--pa-dur-${_kebab(k)}`] = `${ms}ms`;
   out['--pa-ease-out'] = ease.out;
   out['--pa-ease-in-out'] = ease.inOut;
+  out['--pa-ease-in'] = ease.in;
+  out['--pa-ease-press'] = ease.press;
   return out;
 }
 

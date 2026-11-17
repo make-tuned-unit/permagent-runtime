@@ -10,7 +10,7 @@
    it on focus — it is in the tab order whether or not it is visible. */
 .pa-home-cell .pa-home-expand {
   opacity: 0;
-  transition: opacity var(--pa-dur-fast, 160ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  transition: opacity var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .pa-home-cell:hover .pa-home-expand,
 .pa-home-cell:focus-within .pa-home-expand,
@@ -36,8 +36,9 @@
   animation: none;
 }
 :root[data-home-focus-vt]::view-transition-group(*) {
-  animation-duration: 280ms;
-  animation-timing-function: var(--pa-ease-smooth, cubic-bezier(0.2, 0, 0, 1));
+  /* The smooth spring at its own settle time (A6: was 280ms, which clipped it). */
+  animation-duration: var(--pa-dur-smooth, 400ms);
+  animation-timing-function: var(--pa-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1));
 }
 :root[data-home-focus-vt]::view-transition-old(*),
 :root[data-home-focus-vt]::view-transition-new(*) {
@@ -58,7 +59,7 @@
   to   { opacity: 1; }
 }
 .pa-home-focus-enter {
-  animation: pa-home-focus-in 240ms var(--pa-ease-smooth, ease-out) both;
+  animation: pa-home-focus-in var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
 /* Expand sits at right:8px and is 26px wide. Reserve a header-only gutter

@@ -77,8 +77,8 @@ export default {
         'pa-micro': ['var(--pa-text-micro, 11px)', { lineHeight: 'var(--pa-leading-micro, 14px)' }],
       },
       transitionDuration: {
-        DEFAULT: 'var(--pa-dur-fast, 160ms)',
-        'pa-fast': 'var(--pa-dur-fast, 160ms)',
+        DEFAULT: 'var(--pa-dur-fast, 120ms)',
+        'pa-fast': 'var(--pa-dur-fast, 120ms)',
         'pa-base': 'var(--pa-dur-base, 200ms)',
         'pa-slow': 'var(--pa-dur-slow, 320ms)',
       },

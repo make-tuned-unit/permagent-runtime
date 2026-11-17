@@ -6,6 +6,7 @@
  */
 import type { ComponentType } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { duration } from '../../../../styles/tokens';
 import { placeSchema } from '../data/placeSchema';
 import type { WorldPlaceId } from '../data/identity';
 import type { PlaceSections, Section } from '../data/types';
@@ -183,7 +184,8 @@ export function runPlaceConformance(placeId: WorldPlaceId, Place: ComponentType<
       const dialog = mounted.host.querySelector<HTMLElement>('[role="dialog"]')!;
       expect(dialog.getAttribute('data-reduced-motion')).toBe('true');
       expect(dialog.style.transform).toBe('');
-      expect(dialog.style.transition).toMatch(/^opacity 160ms/);
+      // Reduce Motion fades on the `fast` token (120ms since A6; was 160).
+      expect(dialog.style.transition).toMatch(new RegExp(`^opacity ${duration.fast}ms`));
       mounted.unmount();
       mounted = null;
       localStorage.setItem('permagent-reduce-motion', 'false');

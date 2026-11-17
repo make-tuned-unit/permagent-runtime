@@ -2292,7 +2292,7 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(255, 255, 255); background: rgb(30, 36, 51); resize: none; line-height: 1.55; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(255, 255, 255); background: rgb(30, 36, 51); resize: none; line-height: 1.55; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
             />
           </div>
         </div>
@@ -2513,7 +2513,7 @@ exports[`DOM Wizard review failed 1024x640 silver 1`] = `
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(30, 37, 48); background: rgb(238, 242, 247); resize: none; line-height: 1.55; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(30, 37, 48); background: rgb(238, 242, 247); resize: none; line-height: 1.55; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
             />
           </div>
         </div>
@@ -2734,7 +2734,7 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(255, 255, 255); background: rgb(30, 36, 51); resize: none; line-height: 1.55; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(255, 255, 255); background: rgb(30, 36, 51); resize: none; line-height: 1.55; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
             />
           </div>
         </div>
@@ -2955,7 +2955,7 @@ exports[`DOM Wizard review failed 1280x800 silver 1`] = `
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(30, 37, 48); background: rgb(238, 242, 247); resize: none; line-height: 1.55; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(30, 37, 48); background: rgb(238, 242, 247); resize: none; line-height: 1.55; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
             />
           </div>
         </div>
@@ -3176,7 +3176,7 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(255, 255, 255); background: rgb(30, 36, 51); resize: none; line-height: 1.55; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(255, 255, 255); background: rgb(30, 36, 51); resize: none; line-height: 1.55; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
             />
           </div>
         </div>
@@ -3397,7 +3397,7 @@ exports[`DOM Wizard review loading 1024x640 silver 1`] = `
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(30, 37, 48); background: rgb(238, 242, 247); resize: none; line-height: 1.55; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(30, 37, 48); background: rgb(238, 242, 247); resize: none; line-height: 1.55; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
             />
           </div>
         </div>
@@ -3618,7 +3618,7 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(255, 255, 255); background: rgb(30, 36, 51); resize: none; line-height: 1.55; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(255, 255, 255); background: rgb(30, 36, 51); resize: none; line-height: 1.55; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
             />
           </div>
         </div>
@@ -3839,7 +3839,7 @@ exports[`DOM Wizard review loading 1280x800 silver 1`] = `
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(30, 37, 48); background: rgb(238, 242, 247); resize: none; line-height: 1.55; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(30, 37, 48); background: rgb(238, 242, 247); resize: none; line-height: 1.55; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
             />
           </div>
         </div>
@@ -4060,7 +4060,7 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(255, 255, 255); background: rgb(30, 36, 51); resize: none; line-height: 1.55; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(255, 255, 255); background: rgb(30, 36, 51); resize: none; line-height: 1.55; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
             />
           </div>
         </div>
@@ -4281,7 +4281,7 @@ exports[`DOM Wizard review ready 1024x640 silver 1`] = `
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(30, 37, 48); background: rgb(238, 242, 247); resize: none; line-height: 1.55; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(30, 37, 48); background: rgb(238, 242, 247); resize: none; line-height: 1.55; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
             />
           </div>
         </div>
@@ -4502,7 +4502,7 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(255, 255, 255); background: rgb(30, 36, 51); resize: none; line-height: 1.55; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(255, 255, 255); background: rgb(30, 36, 51); resize: none; line-height: 1.55; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
             />
           </div>
         </div>
@@ -4723,7 +4723,7 @@ exports[`DOM Wizard review ready 1280x800 silver 1`] = `
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
-              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(30, 37, 48); background: rgb(238, 242, 247); resize: none; line-height: 1.55; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);"
+              style="width: 100%; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; font-weight: 400; color: rgb(30, 37, 48); background: rgb(238, 242, 247); resize: none; line-height: 1.55; border: 1px solid rgba(167, 176, 190, 0.35); border-radius: 8px; padding: 10px 12px; outline: none; box-shadow: none; transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);"
             />
           </div>
         </div>

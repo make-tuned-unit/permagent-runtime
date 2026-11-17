@@ -15,7 +15,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  THEME_GLASS, THEME_GRADIENTS, GLASS_TIERS, space, radius, concentric, ease, duration, SPRING_LINEAR,
+  THEME_GLASS, THEME_GRADIENTS, GLASS_TIERS, space, radius, concentric, ease, duration, SPRING_LINEAR, transition,
   getThemedColors, setTheme, getTheme, type ThemeId,
 } from './tokens';
 
@@ -267,11 +267,13 @@ describe('motion tokens', () => {
   });
 
   it('starts at 0 and ends at 1', () => {
+    // A6: SwiftUI's own presets as sampled in the spec (§4.2, (M)), 17 stops
+    // each (were 25-stop hand-solved approximations).
     for (const [name, curve] of Object.entries(SPRING_LINEAR)) {
       const stops = curve.slice('linear('.length, -1).split(',').map(Number);
       expect(stops[0], name).toBe(0);
       expect(stops[stops.length - 1], name).toBe(1);
-      expect(stops.length, name).toBe(25);
+      expect(stops.length, name).toBe(17);
     }
   });
 
@@ -287,16 +289,22 @@ describe('motion tokens', () => {
     expect(peak(SPRING_LINEAR.bouncy)).toBeLessThan(1.06);
   });
 
-  it('stays under Apple half-second ceiling', () => {
-    // HIG: "keep animation duration under 0.5s to avoid feeling delayed", and
-    // "prefer quick, precise animations". These are SETTLE times, not
-    // perceptual ones — a spring feels finished before it stops moving.
-    for (const [name, ms] of Object.entries(duration)) {
-      expect(ms, name).toBeLessThan(500);
-    }
-    expect(duration.smooth).toBe(320);
-    expect(duration.snappy).toBe(240);
-    expect(duration.bouncy).toBe(440);
+  it('keeps every non-spring duration under Apple half-second ceiling', () => {
+    // HIG: "keep animation duration under 0.5s", "prefer quick, precise
+    // animations". A6 (spec §4.2): the spring durations are SETTLE times of
+    // SwiftUI's .smooth(0.30)/.snappy(0.30)/.bouncy(0.45) — perceptually
+    // 0.30–0.45s — so the ceiling applies to their nominal duration, and
+    // bouncy's 785ms settle (a 0.45s spring) is allowed past 500.
+    // Was: smooth 320, snappy 240, bouncy 440, fast 160.
+    const { smooth, snappy, bouncy, ...plain } = duration;
+    for (const [name, ms] of Object.entries(plain)) expect(ms, name).toBeLessThan(500);
+    expect(smooth).toBe(400);
+    expect(snappy).toBe(462);
+    expect(bouncy).toBe(785);
+    // Hover 120ms, press 60ms, exits faster than entrances (spec §4.2).
+    expect(duration.fast).toBe(120);
+    expect(duration.press).toBe(60);
+    expect(duration.exit).toBeLessThan(duration.snappy);
   });
 
   it('reaches the springs through a var() with a bezier fallback', () => {
@@ -310,5 +318,16 @@ describe('motion tokens', () => {
     expect(ease.out).toBe('cubic-bezier(0.22, 1, 0.36, 1)');
     expect(ease.inOut).toBe('cubic-bezier(0.65, 0, 0.35, 1)');
     expect(ease.spring).toBe('cubic-bezier(0.34, 1.56, 0.64, 1)');
+    // A6 additions from spec §4.2 / §6.1.
+    expect(ease.in).toBe('cubic-bezier(0.4, 0, 1, 1)');
+    expect(ease.press).toBe('cubic-bezier(0.3, 0, 0.5, 1)');
+  });
+
+  it('pairs each interaction with its curve and duration', () => {
+    expect(transition('hover', 'background-color', 'color'))
+      .toBe(`background-color 120ms ${ease.out}, color 120ms ${ease.out}`);
+    expect(transition('release', 'transform')).toBe(`transform 462ms ${ease.snappy}`);
+    expect(transition('selection', 'transform')).toBe(`transform 400ms ${ease.smooth}`);
+    expect(transition('exit', 'opacity')).toBe(`opacity 150ms ${ease.in}`);
   });
 });
