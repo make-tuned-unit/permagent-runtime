@@ -3719,15 +3719,13 @@ fn log_tool_metrics(message: &Message, messages: &Conversation) {
                 })
                 .unwrap_or_else(|| "unknown".to_string().into());
 
-            let result_status = if tool_response.tool_result.is_ok() {
-                "success"
-            } else {
-                "error"
-            };
+            let outcome = permagent::tool_monitor::ToolOutcome::of(&tool_response.tool_result);
+            let result_status = outcome.result_label();
             tracing::info!(
                 monotonic_counter.goose.tool_completions = 1,
                 tool_name = %tool_name,
                 result = %result_status,
+                blocked_by_loop_guard = outcome.is_loop_guard_block(),
                 "Tool call completed"
             );
         }

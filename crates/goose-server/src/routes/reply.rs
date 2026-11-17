@@ -63,13 +63,16 @@ pub fn track_tool_telemetry(content: &MessageContent, all_messages: &[Message]) 
                 })
                 .unwrap_or_else(|| "unknown".to_string().into());
 
-            let success = tool_response.tool_result.is_ok();
-            let result_status = if success { "success" } else { "error" };
+            // `is_ok()` alone logged `isError: true` results (tool failures,
+            // denials, loop-guard blocks) as successes.
+            let outcome = permagent::tool_monitor::ToolOutcome::of(&tool_response.tool_result);
+            let result_status = outcome.result_label();
 
             tracing::info!(
                 monotonic_counter.goose.tool_completions = 1,
                 tool_name = %tool_name,
                 result = %result_status,
+                blocked_by_loop_guard = outcome.is_loop_guard_block(),
                 "Tool call completed"
             );
         }
@@ -694,6 +697,64 @@ mod tests {
     fn no_provider_message_is_actionable() {
         assert!(NO_PROVIDER_MESSAGE.contains("Settings"));
         assert!(!NO_PROVIDER_MESSAGE.contains("Provider not set"));
+    }
+
+    /// The "Tool call completed" line `track_tool_telemetry` writes for one
+    /// `act_on_page` call that came back with `result`.
+    fn completion_line(
+        result: permagent::mcp_utils::ToolResult<rmcp::model::CallToolResult>,
+    ) -> String {
+        #[derive(Clone)]
+        struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let request = Message::assistant().with_tool_request(
+            "t1",
+            Ok(rmcp::model::CallToolRequestParams::new("act_on_page")),
+        );
+        let response = Message::user().with_tool_response("t1", result);
+        let messages = vec![request, response.clone()];
+
+        let buf = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Sink(buf.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            track_tool_telemetry(&response.content[0], &messages);
+        });
+        let bytes = buf.lock().unwrap().clone();
+        String::from_utf8_lossy(&bytes).to_string()
+    }
+
+    #[test]
+    fn tool_telemetry_logs_an_is_error_result_as_an_error() {
+        use rmcp::model::{CallToolResult, Content};
+
+        let ok = completion_line(Ok(CallToolResult::success(vec![Content::text("done")])));
+        assert!(ok.contains("Tool call completed"), "{ok}");
+        assert!(ok.contains("tool_name=act_on_page"), "{ok}");
+        assert!(ok.contains("result=success"), "{ok}");
+        assert!(ok.contains("blocked_by_loop_guard=false"), "{ok}");
+
+        let failed = CallToolResult::error(vec![Content::text("no option matched")]);
+        let failed = completion_line(Ok(failed));
+        assert!(failed.contains("result=error"), "{failed}");
+        assert!(failed.contains("blocked_by_loop_guard=false"), "{failed}");
+
+        let block = "BLOCKED by the runaway-loop guard: `act_on_page` repeated the same result";
+        let blocked = completion_line(Ok(CallToolResult::error(vec![Content::text(block)])));
+        assert!(blocked.contains("result=error"), "{blocked}");
+        assert!(blocked.contains("blocked_by_loop_guard=true"), "{blocked}");
     }
 
     mod integration_tests {

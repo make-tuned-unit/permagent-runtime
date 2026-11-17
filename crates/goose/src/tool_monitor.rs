@@ -1145,6 +1145,49 @@ fn is_guard_block_result(result: &rmcp::model::CallToolResult) -> bool {
     response_text(result).is_some_and(|text| text.starts_with(GUARD_BLOCK_PREFIX))
 }
 
+/// How a tool call ended, for logs, metrics and telemetry.
+///
+/// A call failed when it returned an error OR its result carries the MCP
+/// `isError` flag. A tool's own failure, a permission or inspector denial, and
+/// this monitor's blocks all arrive as `Ok` results with `isError: true`, which
+/// `tool_result.is_ok()` counted as successes: the daemon logged 136 successes
+/// and 2 errors for 2026-11-13..16 while the stored messages held 17 failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolOutcome {
+    Success,
+    Error,
+    /// Refused by the runaway-loop guard before it ran. Still a failed call.
+    BlockedByLoopGuard,
+}
+
+impl ToolOutcome {
+    pub fn of(result: &crate::mcp_utils::ToolResult<rmcp::model::CallToolResult>) -> Self {
+        match result {
+            Ok(r) if r.is_error != Some(true) => ToolOutcome::Success,
+            Ok(r) if is_guard_block_result(r) => ToolOutcome::BlockedByLoopGuard,
+            Ok(_) | Err(_) => ToolOutcome::Error,
+        }
+    }
+
+    /// Whether the call failed. A loop-guard block is a failure.
+    pub fn is_error(self) -> bool {
+        self != ToolOutcome::Success
+    }
+
+    /// The `result` value of a tool-completion log line: `"success"` or
+    /// `"error"`. A loop-guard block is an `"error"`.
+    pub fn result_label(self) -> &'static str {
+        match self {
+            ToolOutcome::Success => "success",
+            ToolOutcome::Error | ToolOutcome::BlockedByLoopGuard => "error",
+        }
+    }
+
+    pub fn is_loop_guard_block(self) -> bool {
+        self == ToolOutcome::BlockedByLoopGuard
+    }
+}
+
 /// Whether any tool response in `messages` is a runaway-loop guard block.
 /// The turn budget reads this: a window with a block in it is not progress.
 pub fn messages_contain_guard_block(messages: &[Message]) -> bool {
@@ -3773,5 +3816,45 @@ diff --git a/tests/a.rs b/tests/a.rs
             "x",
             &Err("pool gone".to_string())
         ));
+    }
+
+    #[test]
+    fn tool_outcome_counts_is_error_results_and_loop_guard_blocks_as_failures() {
+        use rmcp::model::{CallToolResult, Content, ErrorCode, ErrorData};
+        type R = crate::mcp_utils::ToolResult<CallToolResult>;
+
+        let ok: R = Ok(CallToolResult::success(vec![Content::text("done")]));
+        assert_eq!(ToolOutcome::of(&ok), ToolOutcome::Success);
+        assert_eq!(ToolOutcome::of(&ok).result_label(), "success");
+
+        let mut unflagged = CallToolResult::success(vec![Content::text("done")]);
+        unflagged.is_error = None;
+        assert_eq!(ToolOutcome::of(&Ok(unflagged)), ToolOutcome::Success);
+
+        // act_on_page on 2026-11-14: an Ok result flagged isError was logged
+        // "success".
+        let failed: R = Ok(CallToolResult::error(vec![Content::text(
+            "No bound browser snapshot",
+        )]));
+        assert_eq!(ToolOutcome::of(&failed), ToolOutcome::Error);
+        assert_eq!(ToolOutcome::of(&failed).result_label(), "error");
+        assert!(ToolOutcome::of(&failed).is_error());
+        assert!(!ToolOutcome::of(&failed).is_loop_guard_block());
+
+        let errored: R = Err(ErrorData::new(ErrorCode::INTERNAL_ERROR, "boom", None));
+        assert_eq!(ToolOutcome::of(&errored), ToolOutcome::Error);
+
+        // Exactly what `Agent::handle_denied_tools` sends back for a block.
+        let block = block_message(
+            Signal::RepeatedCall,
+            "act_on_page",
+            LoopAction::Nudge(Signal::RepeatedCall),
+        );
+        let blocked: R = Ok(CallToolResult::error(vec![Content::text(block)]));
+        let outcome = ToolOutcome::of(&blocked);
+        assert_eq!(outcome, ToolOutcome::BlockedByLoopGuard);
+        assert_eq!(outcome.result_label(), "error");
+        assert!(outcome.is_error());
+        assert!(outcome.is_loop_guard_block());
     }
 }
