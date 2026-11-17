@@ -60439,6 +60439,10 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         std::fs::write(dir.path().join("src/huge.rs"), format!("// {huge_line}\n")).unwrap();
         r20b_git(dir.path(), &["add", "-A"]);
         r20b_git(dir.path(), &["commit", "-q", "-m", "add an oversized file"]);
+        // The reviewer reads only a native candidate (its lineage gate runs
+        // first): the oversized commit is the candidate, worked from `main`.
+        let candidate = r20b_git(dir.path(), &["rev-parse", "HEAD"]);
+        r20b_git(dir.path(), &["checkout", "-q", "main"]);
 
         let card = setup_goal_in_state(&pool, "in_progress", 1).await;
         cards::set_goal_dispatch_evidence(
@@ -60471,12 +60475,22 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         })
         .await
         .unwrap();
+        let (binding, _worktree_owner) =
+            crate::goal_candidates::test_support::seed_native_review_binding(
+                &pool,
+                &card.id,
+                &card.project_id,
+                dir.path(),
+                &candidate,
+                &session_id,
+            )
+            .await;
         let card = cards::get_card(&pool, &card.id).await.unwrap().unwrap();
 
         let outcome = dispatch_cross_family_reviewer_for_salvage(
             &pool,
             &card,
-            dir.path(),
+            &binding.lineage.candidate.worktree,
             &baseline,
             "no automated checks ran; review the diff on its merits",
             None,
