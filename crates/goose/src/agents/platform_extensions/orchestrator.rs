@@ -34023,6 +34023,50 @@ fn without_generated_artefact_entries(status: &str) -> String {
 // block), so `maybe_salvage_committed_work`'s later, independent git
 // inspection always sees whatever this just committed.
 
+/// `git commit -m <message>` in `worktree` as the harness
+/// ([`goal_engine::HARNESS_GIT_USER_NAME`] / `HARNESS_GIT_USER_EMAIL`): the
+/// author via `--author`, the committer via `GIT_COMMITTER_NAME`/`_EMAIL` set
+/// for this one child (both override an ambient `GIT_AUTHOR_*`/
+/// `GIT_COMMITTER_*` or a missing global identity), and `-c
+/// commit.gpgsign=false`, since the harness identity has no signing key and an
+/// ambient `commit.gpgsign=true` would fail the commit and strand the work.
+/// Nothing is written to any config. Same 20 s bound as [`git_in_worktree`].
+async fn git_commit_as_harness(worktree: &std::path::Path, message: &str) -> Result<(), String> {
+    let harness = format!(
+        "{} <{}>",
+        goal_engine::HARNESS_GIT_USER_NAME,
+        goal_engine::HARNESS_GIT_USER_EMAIL
+    );
+    let mut command = tokio::process::Command::new("git");
+    command
+        .arg("-C")
+        .arg(worktree)
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--author",
+            harness.as_str(),
+            "-m",
+            message,
+        ])
+        .env("GIT_COMMITTER_NAME", goal_engine::HARNESS_GIT_USER_NAME)
+        .env("GIT_COMMITTER_EMAIL", goal_engine::HARNESS_GIT_USER_EMAIL)
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(20), command.output())
+        .await
+        .map_err(|_| "git commit timed out after 20 s".to_string())?
+        .map_err(|e| format!("cannot run git commit: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git commit failed in {}: {}",
+            worktree.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
 /// Result of a successful [`checkpoint_uncommitted_changes_in`] call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CheckpointCommit {
@@ -34069,14 +34113,12 @@ const TIMEOUT_HANDLER_CHECKPOINT_REASON: &str = "goal_teardown_park";
 /// add -A` — which, like any `git add`, only ever picks up untracked files
 /// that are not `.gitignore`d, nothing invented beyond what git itself would
 /// already track — and commits with a message naming `reason`. The commit is
-/// the harness's own, so it carries the harness's neutral identity
-/// ([`goal_engine::HARNESS_GIT_USER_NAME`] / `HARNESS_GIT_USER_EMAIL`, passed
-/// with `-c` on this one command, never written to any config): with the
-/// ambient identity, a machine with no global `user.name`/`user.email` failed
-/// the commit, only warned, and left the work uncommitted for the native
-/// candidate seal to refuse as dirt. Signing still follows the ambient config
-/// (no `--no-gpg-sign`); tests set `commit.gpgsign=false` explicitly, the
-/// same convention the rest of this file's git fixtures already use.
+/// the harness's own and is made by [`git_commit_as_harness`]: the harness's
+/// neutral identity as author and committer, unsigned, whatever the ambient
+/// git identity, `GIT_AUTHOR_*`/`GIT_COMMITTER_*` or `commit.gpgsign` say.
+/// With the ambient identity, a machine with no global `user.name`/
+/// `user.email` (or one that signs commits) failed the commit, only warned,
+/// and left the work uncommitted for the native candidate seal to refuse.
 pub(crate) async fn checkpoint_uncommitted_changes_in(
     worktree: &std::path::Path,
     reason: &str,
@@ -34136,13 +34178,7 @@ pub(crate) async fn checkpoint_uncommitted_changes_in(
         return Ok(None);
     }
     let message = format!("{CHECKPOINT_COMMIT_PREFIX} ({reason})");
-    let name = format!("user.name={}", goal_engine::HARNESS_GIT_USER_NAME);
-    let email = format!("user.email={}", goal_engine::HARNESS_GIT_USER_EMAIL);
-    git_in_worktree(
-        worktree,
-        &["-c", &name, "-c", &email, "commit", "-m", &message],
-    )
-    .await?;
+    git_commit_as_harness(worktree, &message).await?;
     let sha = git_in_worktree(worktree, &["rev-parse", "HEAD"]).await?;
 
     // G27 HIGH-1: before this commit is visible to salvage/landing, run the
@@ -35691,6 +35727,10 @@ mod r28a_checkpoint_tests {
             if !usable {
                 r28a_git(root, &["config", "user.name", ""]);
                 r28a_git(root, &["config", "user.email", ""]);
+                // Signing on, with a signer that always fails: the harness's
+                // own commit is unsigned whatever the ambient config says.
+                r28a_git(root, &["config", "commit.gpgsign", "true"]);
+                r28a_git(root, &["config", "gpg.program", "false"]);
             }
             std::fs::write(root.join("a.txt"), "two\n").unwrap();
             let commit = checkpoint_uncommitted_changes_in(root, "worker_finished")

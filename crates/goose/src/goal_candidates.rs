@@ -220,24 +220,70 @@ pub(crate) async fn dirty_paths(worktree: &Path) -> Result<Vec<String>> {
 /// one that cannot be parsed and a rename with any non-artefact side; a
 /// credential-quarantined checkpoint or a failed checkpoint commit is still
 /// refused. The prepared-worktree check keeps the strict [`dirty_paths`].
+///
+/// Read as NUL-separated records (`git status --porcelain=v1 -z
+/// --untracked-files=all`), so a path is never split on text inside it (a
+/// directory named `foo.pyc -> __pycache__` is one path, not a rename) and an
+/// untracked directory is judged file by file.
 pub(crate) async fn candidate_dirty_paths(worktree: &Path) -> Result<Vec<String>> {
-    Ok(dirty_paths(worktree)
-        .await?
+    let exclude = format!(":(exclude){WORKER_MARKER_DIR}");
+    let status = git(
+        worktree,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--",
+            ".",
+            exclude.as_str(),
+        ],
+    )
+    .await?;
+    if !status.status.success() {
+        bail!(
+            "git status failed: {}",
+            String::from_utf8_lossy(&status.stderr).trim()
+        );
+    }
+    Ok(porcelain_z_entries(&String::from_utf8_lossy(&status.stdout))
         .into_iter()
-        .filter(|line| !names_only_generated_artefacts(line))
+        .filter(|(_, paths)| !names_only_generated_artefacts(paths))
+        .map(|(line, _)| line)
         .collect())
 }
 
-/// Whether a `git status --porcelain` (v1) line names only regenerated
-/// artefacts: every path after the two status columns (both sides of a
-/// rename) is one.
-fn names_only_generated_artefacts(line: &str) -> bool {
-    use crate::agents::platform_extensions::goal_engine::is_generated_artefact_path;
-    let artefact = |path: &str| !path.trim().is_empty() && is_generated_artefact_path(path);
-    match line.get(3..) {
-        Some(paths) if !paths.trim().is_empty() => paths.split(" -> ").all(artefact),
-        _ => false,
+/// Pure: the records of `git status --porcelain=v1 -z` as (a display line,
+/// every path the record names). A rename or copy record (`R`/`C` in either
+/// status column) is followed by its source path in a record of its own; both
+/// paths belong to the entry. A record too short to carry a path keeps an
+/// empty path list, which is never a leftover.
+fn porcelain_z_entries(raw: &str) -> Vec<(String, Vec<String>)> {
+    let mut entries = Vec::new();
+    let mut records = raw.split('\0').filter(|record| !record.is_empty());
+    while let Some(record) = records.next() {
+        let code = record.get(..2).unwrap_or(record);
+        let mut paths: Vec<String> = record.get(3..).map(str::to_owned).into_iter().collect();
+        let mut line = record.to_owned();
+        if code.contains('R') || code.contains('C') {
+            if let Some(source) = records.next() {
+                line = format!("{line} (from {source})");
+                paths.push(source.to_owned());
+            }
+        }
+        entries.push((line, paths));
     }
+    entries
+}
+
+/// Whether an entry names only regenerated artefacts: it names at least one
+/// path, and every path (both sides of a rename) is one.
+fn names_only_generated_artefacts(paths: &[String]) -> bool {
+    use crate::agents::platform_extensions::goal_engine::is_generated_artefact_path;
+    !paths.is_empty()
+        && paths
+            .iter()
+            .all(|path| !path.trim().is_empty() && is_generated_artefact_path(path))
 }
 
 /// First 10 dirty lines, capped at ~600 characters (the text is persisted).

@@ -1307,26 +1307,40 @@ async fn checkpoint_leftover_artefacts_do_not_block_seal_but_stray_source_does()
 }
 
 #[test]
-fn only_regenerated_artefact_lines_are_checkpoint_leftovers() {
-    for line in [
-        " M pkg/__pycache__/m.cpython-312.pyc",
-        "?? __pycache__/",
-        "?? .pytest_cache/v/cache/lastfailed",
-        " M web/node_modules/.cache/babel/x.json",
-        "R  a.pyc -> b.pyc",
-    ] {
-        assert!(names_only_generated_artefacts(line), "{line}");
-    }
-    for line in [
-        " M src/app.py",
-        "?? stray.txt",
-        "R  src/app.py -> src/app.pyc",
-        "?? node_modules/",
-        "??",
-        "",
-    ] {
-        assert!(!names_only_generated_artefacts(line), "{line}");
-    }
+fn only_regenerated_artefact_records_are_checkpoint_leftovers() {
+    let leftover = |raw: &str| {
+        porcelain_z_entries(raw)
+            .iter()
+            .map(|(_, paths)| names_only_generated_artefacts(paths))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        leftover(
+            " M pkg/__pycache__/m.cpython-312.pyc\0?? .pytest_cache/v/cache/lastfailed\0\
+             ?? web/node_modules/.cache/babel/x.json\0R  b.pyc\0a.pyc\0"
+        ),
+        vec![true, true, true, true]
+    );
+    assert_eq!(
+        leftover(
+            " M src/app.py\0?? stray.txt\0R  src/app.pyc\0src/app.py\0\
+             ?? node_modules/x/index.js\0??\0?? foo.pyc -> __pycache__/conftest.py\0"
+        ),
+        vec![false, false, false, false, false, false]
+    );
+}
+
+/// A directory named `foo.pyc -> __pycache__` holding source is one path,
+/// not a rename of two artefacts: the stray `conftest.py` inside it is dirt.
+#[tokio::test]
+async fn a_path_that_looks_like_an_artefact_rename_is_still_dirt() {
+    let (_temp, root, _head) = prepared_repo();
+    let dir = root.join("foo.pyc -> __pycache__");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("conftest.py"), "import os\n").unwrap();
+    let dirt = candidate_dirty_paths(&root).await.unwrap();
+    assert_eq!(dirt.len(), 1, "{dirt:?}");
+    assert!(dirt[0].contains("conftest.py"), "{dirt:?}");
 }
 
 /// The pristine check is as strict as it was: environment-bootstrap
