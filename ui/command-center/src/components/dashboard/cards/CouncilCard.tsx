@@ -133,7 +133,7 @@ export function CouncilCard() {
               Couldn't load the Council report — the daemon didn't answer.
             </div>
             <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>{error}</div>
-            <Button colors={colors} type="button" onClick={() => load()}>Retry</Button>
+            <Button colors={colors} type="button" size="medium" onClick={() => load()}>Retry</Button>
           </div>
         )}
 
@@ -198,7 +198,7 @@ export function CouncilCard() {
             {pastState.kind === 'error' && (
               <div style={{ padding: space.md, display: 'flex', gap: space.sm, alignItems: 'center', fontSize: textSize.micro, color: colors.danger }}>
                 Couldn't load past sessions.
-                <Button colors={colors} type="button" onClick={loadPast}>Retry</Button>
+                <Button colors={colors} type="button" size="medium" onClick={loadPast}>Retry</Button>
               </div>
             )}
             {pastState.kind === 'ready' && pastState.sessions.length === 0 && (

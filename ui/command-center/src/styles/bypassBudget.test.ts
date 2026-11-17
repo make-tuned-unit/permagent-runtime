@@ -199,7 +199,7 @@ const BUDGET = {
     'components/build': 6,
     'components/chat': 18,
     'components/common': 5,
-    'components/dashboard': 36,
+    'components/dashboard': 27,
     'components/finance': 5,
     'components/goals': 10,
     'components/grow': 11,

@@ -25,6 +25,7 @@ import { FiChevronLeft, FiChevronRight } from 'react-icons/fi';
 import { font, radius, space, tabularNums, textSize, focusRing } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { Button } from '../../common/Button';
+import { IconButton } from '../../common/IconButton';
 import { Tooltip } from '../../common/Tooltip';
 import { segmentedTab, SEGMENT_STRIP_PAD, SEGMENT_STRIP_RADIUS } from '../../common/segmented';
 import { runViewTransition } from '../../../lib/viewTransition';
@@ -202,12 +203,13 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
     else if (VIEW_KEY[e.key.toLowerCase()]) { e.preventDefault(); switchView(VIEW_KEY[e.key.toLowerCase()]); }
   };
 
+  // Colours only (app-wide pass): the box is the caller's size — Today and
+  // Retry medium (a 6px pad), the period arrows IconButton medium beside it.
   const ghost = {
     '--pa-btn-bg': 'transparent', '--pa-btn-fg': colors.textMuted, '--pa-btn-border': colors.border,
     '--pa-btn-bg-hover': colors.surfaceHi, '--pa-btn-fg-hover': colors.text, '--pa-btn-border-hover': colors.borderHi,
-    '--pa-btn-bg-active': colors.surface, '--pa-btn-pad': `${space.sm}px ${space.lg}px`,
-    '--pa-btn-radius': `${radius.sm}px`, '--pa-btn-weight': 500,
-    fontFamily: font.body, fontSize: textSize.caption,
+    '--pa-btn-bg-active': colors.surface, '--pa-btn-weight': 500,
+    fontFamily: font.body,
   } as CSSProperties;
 
   const showAccess = access.kind !== 'connected' && access.kind !== 'checking' && access.text !== '';
@@ -275,20 +277,20 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
           </div>
           <div data-testid="calendar-period-controls" style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: space.sm }}>
             <Tooltip content="Previous" shortcut="←">
-              <Button colors={colors} type="button" aria-label="Previous period" onClick={() => step(-1)}
-                flashSuccess={false} data-testid="calendar-prev" style={{ ...ghost, '--pa-btn-pad': `${space.sm}px` } as CSSProperties}>
+              <IconButton colors={colors} size="medium" type="button" label="Previous period" onClick={() => step(-1)}
+                flashSuccess={false} data-testid="calendar-prev" style={ghost}>
                 <FiChevronLeft size={14} />
-              </Button>
+              </IconButton>
             </Tooltip>
             <Tooltip content="Jump to today" shortcut="T">
-              <Button colors={colors} type="button" onClick={goToday} flashSuccess={false}
+              <Button colors={colors} type="button" size="medium" onClick={goToday} flashSuccess={false}
                 data-testid="calendar-today" style={ghost}>Today</Button>
             </Tooltip>
             <Tooltip content="Next" shortcut="→">
-              <Button colors={colors} type="button" aria-label="Next period" onClick={() => step(1)}
-                flashSuccess={false} data-testid="calendar-next" style={{ ...ghost, '--pa-btn-pad': `${space.sm}px` } as CSSProperties}>
+              <IconButton colors={colors} size="medium" type="button" label="Next period" onClick={() => step(1)}
+                flashSuccess={false} data-testid="calendar-next" style={ghost}>
                 <FiChevronRight size={14} />
-              </Button>
+              </IconButton>
             </Tooltip>
           </div>
         </div>
@@ -305,7 +307,7 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
 
       {compact && readFailed && <div data-testid="calendar-failed" role="status" style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
         <EmptyNote>The calendar could not be read just now</EmptyNote>
-        <Button colors={colors} type="button" onClick={ahead.refresh} flashSuccess={false} data-testid="calendar-retry" style={ghost}>Retry</Button>
+        <Button colors={colors} type="button" size="medium" onClick={ahead.refresh} flashSuccess={false} data-testid="calendar-retry" style={ghost}>Retry</Button>
       </div>}
       {compact ? (
         <CompactList events={ahead.events} nowMs={nowMs} onPick={pick} loading={loadingFirst} />
@@ -315,7 +317,7 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
           {readFailed ? (
             <div data-testid="calendar-failed" style={{ display: 'flex', alignItems: 'center', gap: space.lg, marginBottom: space.md }}>
               <EmptyNote>The calendar could not be read just now</EmptyNote>
-              <Button colors={colors} type="button" onClick={main.refresh} flashSuccess={false}
+              <Button colors={colors} type="button" size="medium" onClick={main.refresh} flashSuccess={false}
                 data-testid="calendar-retry" style={ghost}>Retry</Button>
             </div>
           ) : main.source === 'eventkit' && main.events.length === 0 && !main.loading && view !== 'month' ? (
