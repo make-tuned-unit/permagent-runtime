@@ -17,6 +17,7 @@ import { apiFetch } from '../../lib/api';
 import { font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { TextField } from '../common/Field';
 import type { DirectoryPerson, DuplicateSuggestion, MergePreview, MergeReport, Person } from '../projects/types';
 
 /** The minimal identity of "one side" of a merge — enough to label the UI and
@@ -240,7 +241,8 @@ function PickStep({
           key={other.entity_uuid}
           colors={colors}
           onClick={() => onPick(other)}
-                    style={rowBtn(colors)}
+          size="medium"
+          style={rowBtn(colors)}
         >
           <span style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600 }}>{other.display_name}</span>
           <span style={{ fontSize: textSize.micro, color: colors.accentText, fontFamily: font.mono, flexShrink: 0 }}>{Math.round(score * 100)}%</span>
@@ -253,13 +255,13 @@ function PickStep({
       ))}
 
       <SectionLabel colors={colors}>Or search the directory</SectionLabel>
-      <input
+      <TextField
         autoFocus
         value={query}
         onChange={e => onQuery(e.target.value)}
         placeholder="Search people…"
         aria-label="Search people to merge"
-        style={inputStyle(colors)}
+        style={{ width: '100%' }}
       />
       {directoryStatus === 'loading' && <Small colors={colors}>Loading directory…</Small>}
       {directoryStatus === 'error' && <Small colors={colors}>Couldn't load the directory.</Small>}
@@ -273,7 +275,8 @@ function PickStep({
               key={p.entity_uuid}
               colors={colors}
               onClick={() => onPick({ entity_uuid: p.entity_uuid, display_name: p.display_name })}
-                            style={rowBtn(colors)}
+              size="medium"
+              style={rowBtn(colors)}
             >
               <span style={{ fontSize: textSize.caption, color: colors.text }}>{p.display_name}</span>
               <span style={{ fontSize: textSize.micro, color: colors.textDim, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -285,7 +288,7 @@ function PickStep({
       )}
 
       <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-        <Button colors={colors} onClick={onCancel} style={ghostBtn(colors)}>Cancel</Button>
+        <Button colors={colors} size="medium" onClick={onCancel} style={ghostBtn(colors)}>Cancel</Button>
       </div>
     </>
   );
@@ -316,8 +319,8 @@ function PreviewStep({
         Keep <strong>{survivor.display_name}</strong>, absorb <strong>{duplicate.display_name}</strong>.
       </div>
       <div style={{ display: 'flex', gap: space.sm }}>
-        <Button colors={colors} onClick={onBack} style={miniBtn(colors)}>Back</Button>
-        <Button colors={colors} onClick={onSwap} style={miniBtn(colors)}>Swap: keep {duplicate.display_name} instead</Button>
+        <Button colors={colors} size="medium" onClick={onBack} style={miniBtn(colors)}>Back</Button>
+        <Button colors={colors} size="medium" onClick={onSwap} style={miniBtn(colors)}>Swap: keep {duplicate.display_name} instead</Button>
       </div>
 
       {status === 'loading' && <Small colors={colors}>Loading merge preview…</Small>}
@@ -396,8 +399,8 @@ function PreviewStep({
       )}
 
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: space.md }}>
-        <Button colors={colors} onClick={onCancel} disabled={confirming} style={ghostBtn(colors)}>Cancel</Button>
-        <Button colors={colors} onClick={onConfirm} disabled={disabled} style={dangerBtn(colors)}>
+        <Button colors={colors} size="medium" onClick={onCancel} disabled={confirming} style={ghostBtn(colors)}>Cancel</Button>
+        <Button colors={colors} size="medium" onClick={onConfirm} disabled={disabled} style={dangerBtn(colors)}>
           {confirming ? 'Merging…' : `Merge and delete ${duplicate.display_name}`}
         </Button>
       </div>
@@ -414,18 +417,12 @@ function Small({ colors, children }: { colors: ReturnType<typeof useTheme>['colo
   return <div style={{ fontSize: textSize.micro, color: colors.textDim, marginTop: space.xs }}>{children}</div>;
 }
 
-function inputStyle(colors: ReturnType<typeof useTheme>['colors']): React.CSSProperties {
-  return {
-    fontSize: textSize.caption, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.md,
-    background: 'rgba(255,255,255,0.03)', border: `1px solid ${colors.border}`,
-    color: colors.text, fontFamily: font.body, outline: 'none', width: '100%', boxSizing: 'border-box',
-  };
-}
-
 // The panel's five button faces. Each keeps the resting look it had as an
 // inline style and hands it to `.pa-btn` as custom properties instead, because
 // an inline `background`/`color` beats the `:hover` rule and would silently
-// kill the state the primitive exists to add.
+// kill the state the primitive exists to add. They carry colours (and the
+// row's layout) only: the box — height, pad, corner, label — is the caller's
+// `size` (medium for all four sized faces; the link face is a text link).
 
 function rowBtn(colors: ReturnType<typeof useTheme>['colors']): CSSProperties {
   return {
@@ -436,12 +433,12 @@ function rowBtn(colors: ReturnType<typeof useTheme>['colors']): CSSProperties {
     '--pa-btn-border-hover': colors.borderHi,
     '--pa-btn-fg-hover': colors.text,
     '--pa-btn-bg-active': colors.surface,
-    '--pa-btn-pad': '6px 9px',
-    '--pa-btn-radius': `${radius.md}px`,
     '--pa-btn-weight': 400,
-    // The row lays its own name/score/reasons out on a shared baseline and
-    // reads from the left edge; `.pa-btn` centres by default.
-    alignItems: 'baseline',
+    // The row reads from the left edge; `.pa-btn` centres by default. Its
+    // name/score/reasons share `.pa-btn`'s one line height, so centring them
+    // in the sized (24px) box keeps them on a common line — `baseline` in a
+    // fixed-height box would pin them to its top edge.
+    alignItems: 'center',
     justifyContent: 'flex-start',
     gap: space.md,
     textAlign: 'left',
@@ -459,12 +456,9 @@ function miniBtn(colors: ReturnType<typeof useTheme>['colors']): CSSProperties {
     '--pa-btn-border-hover': colors.borderHi,
     '--pa-btn-fg-hover': colors.text,
     '--pa-btn-bg-active': colors.surface,
-    '--pa-btn-pad': '4px 7px',
-    '--pa-btn-radius': `${radius.md}px`,
     '--pa-btn-weight': 400,
     gap: space.xxs,
     fontFamily: font.body,
-    fontSize: textSize.micro,
   } as CSSProperties;
 }
 
@@ -477,11 +471,8 @@ function ghostBtn(colors: ReturnType<typeof useTheme>['colors']): CSSProperties 
     '--pa-btn-border-hover': colors.borderHi,
     '--pa-btn-fg-hover': colors.text,
     '--pa-btn-bg-active': colors.surface,
-    '--pa-btn-pad': '6px 14px',
-    '--pa-btn-radius': `${radius.md}px`,
     '--pa-btn-weight': 400,
     fontFamily: font.body,
-    fontSize: textSize.caption,
   } as CSSProperties;
 }
 
@@ -494,11 +485,8 @@ function dangerBtn(colors: ReturnType<typeof useTheme>['colors']): CSSProperties
     '--pa-btn-border-hover': colors.danger,
     '--pa-btn-fg-hover': colors.danger,
     '--pa-btn-bg-active': alpha(colors.danger, 0.22),
-    '--pa-btn-pad': '6px 14px',
-    '--pa-btn-radius': `${radius.md}px`,
     '--pa-btn-weight': 500,
     fontFamily: font.body,
-    fontSize: textSize.caption,
   } as CSSProperties;
 }
 

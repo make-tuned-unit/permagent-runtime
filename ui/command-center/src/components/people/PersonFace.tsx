@@ -98,7 +98,7 @@ export function PersonFace({
   }
   return (
     <Tooltip content={name}>
-      <span tabIndex={0} style={{ outline: 'none' }}>
+      <span tabIndex={0}>
         <div aria-label={name} style={style}>
           {inner}
         </div>

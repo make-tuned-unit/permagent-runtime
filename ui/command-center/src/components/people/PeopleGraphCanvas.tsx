@@ -16,6 +16,7 @@ import { font, radius, space, textSize, alpha, transition } from '../../styles/t
 import { useTheme } from '../../styles/useTheme';
 import type { DirectoryPerson } from '../projects/types';
 import { ErrorBoundary } from '../common/ErrorBoundary';
+import { TextField } from '../common/Field';
 import { CanvasLegend } from '../common/CanvasLegend';
 import { PEOPLE_GESTURES, PEOPLE_VOCABULARY } from './peopleLegend';
 import { isBridge, isYou, layoutPeopleGraph, type GraphNode } from './peopleGraph';
@@ -151,7 +152,7 @@ export function PeopleGraph() {
 
   return (
     <div ref={hostRef} style={{ position: 'relative', width: '100%', height: '100%', background: gradient.workspace }}>
-      <input
+      <TextField
         value={query}
         onChange={e => setQuery(e.target.value)}
         placeholder="Filter people…"
@@ -162,14 +163,6 @@ export function PeopleGraph() {
           left: space.huge,
           zIndex: 2,
           width: 'min(240px, calc(100% - 64px))',
-          fontSize: textSize.caption,
-          fontFamily: font.body,
-          padding: `${space.sm}px ${space.lg}px`,
-          borderRadius: radius.sm,
-          border: `1px solid ${colors.border}`,
-          background: colors.inputBg,
-          color: colors.text,
-          outline: 'none',
         }}
       />
       {status === 'loading' && (

@@ -12,7 +12,7 @@ import './peopleLayout.css';
  */
 
 import { useEffect, useState, type CSSProperties } from 'react';
-import { font, radius, space, type, textSize } from '../../styles/tokens';
+import { font, radius, space, type } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { useCommandCenter } from '../../lib/store';
 import { apiFetch } from '../../lib/api';
@@ -171,7 +171,7 @@ function CalendarImportNote({
   return (
     <div style={{ display: 'inline-flex', alignItems: 'center', gap: space.md }}>
       <Tooltip content={line.title}>
-        <span tabIndex={0} style={{ outline: 'none' }}>
+        <span tabIndex={0}>
           <span
             data-testid="people-calendar-note"
             style={{
@@ -185,7 +185,7 @@ function CalendarImportNote({
         </span>
       </Tooltip>
       {line.retry && (
-        <Button colors={colors} type="button" flashSuccess={false} onClick={onRetry}>
+        <Button colors={colors} type="button" size="medium" flashSuccess={false} onClick={onRetry}>
           Retry
         </Button>
       )}
@@ -202,7 +202,9 @@ function ModeToggle({ mode, onChange }: { mode: PeopleMode; onChange: (m: People
   return (
     <div style={{
       display: 'inline-flex', gap: space.xxs, padding: space.xxs, borderRadius: radius.md,
-      background: 'rgba(255,255,255,0.04)', border: `1px solid ${colors.border}`,
+      // The segmented strip's own fill (as SegmentedControl): the white-alpha
+      // wash it had vanished on silver, leaving a white thumb with no track.
+      background: colors.bgDeeper, border: `1px solid ${colors.border}`,
     }}>
       {tabs.map(t => {
         const active = mode === t.key;
@@ -211,20 +213,23 @@ function ModeToggle({ mode, onChange }: { mode: PeopleMode; onChange: (m: People
             key={t.key}
             colors={colors}
             variant="bare"
+            size="small"
             onClick={() => onChange(t.key)}
+            // The segmented selection model (R1-H2, as segmentedTab()): the
+            // chosen segment is the raised thumb with the label in `text`;
+            // the others sit on the neutral fill ladder. The small control's
+            // corner (6) is concentric in the 8px strip with its 2px inset.
             style={{
-              '--pa-btn-bg': active ? colors.cyanSoft : 'transparent',
-              '--pa-btn-fg': active ? colors.accentText : colors.textMuted,
+              '--pa-btn-bg': active ? colors.selectionThumb : 'transparent',
+              '--pa-btn-fg': active ? colors.text : colors.textMuted,
               '--pa-btn-border': 'transparent',
-              '--pa-btn-bg-hover': active ? colors.cyanSoft : colors.surfaceHi,
-              '--pa-btn-fg-hover': active ? colors.accentText : colors.text,
-              '--pa-btn-bg-active': active ? colors.cyanSoft : colors.surface,
-              // One pixel off each edge pays for `.pa-btn`'s hairline border,
-              // so the segmented control keeps the height it has today.
-              '--pa-btn-pad': '3px 11px',
-              '--pa-btn-radius': `${radius.sm}px`,
+              '--pa-btn-bg-hover': active ? colors.selectionThumb : colors.fillHover,
+              '--pa-btn-fg-hover': colors.text,
+              '--pa-btn-border-hover': 'transparent',
+              '--pa-btn-bg-active': active ? colors.selectionThumb : colors.fillActive,
               '--pa-btn-weight': active ? 600 : 500,
-              fontFamily: font.body, fontSize: textSize.caption,
+              boxShadow: active ? colors.cardShadow : 'none',
+              fontFamily: font.body,
             } as CSSProperties}
           >
             {t.label}
