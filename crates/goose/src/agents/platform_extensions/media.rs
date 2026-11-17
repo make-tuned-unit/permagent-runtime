@@ -644,6 +644,15 @@ pub async fn generate_image(
             session.session_type
         ));
     }
+    // A child chat (orchestrator `start_agent`, fan-out) is a User session with
+    // a parent: nobody is watching it, and each one would get a fresh per-chat
+    // cap. Only the chat the user is actually in may generate.
+    if session.parent_session_id.is_some() {
+        return refuse(
+            "NOT GENERATED — image generation runs only in the chat the user is in, not in a \
+             child session started from it. Nothing was sent.",
+        );
+    }
 
     // Budget: the per-chat image cap, then the same hold every paid provider
     // call takes (task and session gates and hard ceilings). One lock across
@@ -1643,7 +1652,12 @@ mod tests {
         let ann = tool.annotations.as_ref().expect("annotated");
         assert_eq!(ann.read_only_hint, Some(false), "never masked or auto-allowed");
         assert_eq!(ann.open_world_hint, Some(true));
-        let props = tool.input_schema.get("properties").unwrap().as_object().unwrap();
+        let props = tool
+            .input_schema
+            .get("properties")
+            .unwrap()
+            .as_object()
+            .unwrap();
         for key in IMAGE_INPUT_ARGS {
             assert!(!props.contains_key(*key), "{key} must not be a parameter");
         }
@@ -1955,6 +1969,32 @@ mod tests {
             assert_eq!(transport.calls.load(Ordering::SeqCst), 0, "{session_type:?}");
             assert!(reservation_states(&manager).await.is_empty(), "{session_type:?}");
         }
+    }
+
+    /// A child chat (a User session with a parent, as orchestrator
+    /// `start_agent` creates) is refused: nobody watches it, and it would get
+    /// a fresh per-chat cap.
+    #[tokio::test]
+    async fn a_child_session_of_the_user_chat_is_refused() {
+        let (temp, manager, parent) = fixture().await;
+        let child = manager
+            .create_session_with_parent(
+                Some(&parent),
+                temp.path().to_path_buf(),
+                "child".to_string(),
+                SessionType::User,
+                GooseMode::Auto,
+            )
+            .await
+            .unwrap();
+        let transport = FakeTransport::ok(&success_body(1, 1));
+        let gate = gate(true);
+        let env = env(&manager, &transport, &gate, temp.path().join("uploads"), 0.15);
+        let result = run(&env, &child.id, serde_json::json!({ "prompt": "a fox" })).await;
+        let text = text_of(&result);
+        assert!(text.contains("only in the chat the user is in"), "{text}");
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
+        assert!(reservation_states(&manager).await.is_empty());
     }
 
     /// The per-chat cap counts settled image spend plus open image holds:

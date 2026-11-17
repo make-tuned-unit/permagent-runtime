@@ -301,7 +301,13 @@ fn missing_featured_ids(registered: &std::collections::HashSet<String>) -> Vec<S
 /// across an await in the spawned task below.
 fn registered_model_ids() -> Option<std::collections::HashSet<String>> {
     let registry = get_registry().lock().ok()?;
-    Some(registry.list_models().iter().map(|m| m.id.clone()).collect())
+    Some(
+        registry
+            .list_models()
+            .iter()
+            .map(|m| m.id.clone())
+            .collect(),
+    )
 }
 
 /// Seed the featured local models once at daemon start, so a fresh install

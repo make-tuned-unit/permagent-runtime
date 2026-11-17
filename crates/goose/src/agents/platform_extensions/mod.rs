@@ -1075,7 +1075,9 @@ pub const OWNER_ENABLED_ONLY: &[&str] = &["media"];
 /// Is `name` (any spelling `name_to_key` normalises) owner-enabled only?
 pub fn is_owner_enabled_only(name: &str) -> bool {
     let key = crate::config::name_to_key(name);
-    OWNER_ENABLED_ONLY.iter().any(|owner_only| *owner_only == key)
+    OWNER_ENABLED_ONLY
+        .iter()
+        .any(|owner_only| *owner_only == key)
 }
 
 /// The inventory state for an owner-only extension that is off.
@@ -1240,7 +1242,9 @@ mod required_secret_tests {
         assert!(is_owner_enabled_only("Media"));
         assert!(!is_owner_enabled_only("developer"));
         for name in OWNER_ENABLED_ONLY {
-            let def = PLATFORM_EXTENSIONS.get(name).expect("a registered extension");
+            let def = PLATFORM_EXTENSIONS
+                .get(name)
+                .expect("a registered extension");
             assert!(!def.default_enabled, "{name}: owner-only means off until the user acts");
         }
     }
