@@ -2555,14 +2555,16 @@ impl SessionManager {
     /// [`Self::delete_session`] for the session route: `live` names sessions
     /// with a running turn, kept (and detached) even when they would
     /// otherwise go with `id`. Returns every session id deleted, `id` first.
-    /// A live goal worker is refused with [`SessionDeleteRefused`].
+    /// A live goal's worker is refused with [`SessionDeleteRefused`]; the
+    /// internal [`Self::delete_session`] is not, so the goal engine can still
+    /// drop the empty worker session of a preparation that failed.
     pub async fn delete_session_tree(
         &self,
         id: &str,
         live: &HashSet<String>,
     ) -> Result<Vec<String>> {
         let root = Paths::in_data_dir("uploads");
-        self.delete_session_in(id, &root, live).await
+        self.delete_session_in(id, &root, live, true).await
     }
 
     /// [`Self::delete_session`] with the upload root explicit, so a test can
@@ -2572,7 +2574,7 @@ impl SessionManager {
         id: &str,
         uploads_root: &Path,
     ) -> Result<()> {
-        self.delete_session_in(id, uploads_root, &HashSet::new())
+        self.delete_session_in(id, uploads_root, &HashSet::new(), false)
             .await?;
         Ok(())
     }
@@ -2582,8 +2584,12 @@ impl SessionManager {
         id: &str,
         uploads_root: &Path,
         live: &HashSet<String>,
+        refuse_live_goal_worker: bool,
     ) -> Result<Vec<String>> {
-        let deleted = self.storage.delete_session(id, live).await?;
+        let deleted = self
+            .storage
+            .delete_session(id, live, refuse_live_goal_worker)
+            .await?;
         remove_session_upload_files(uploads_root, &deleted.unreferenced_uploads).await;
         let pool = self.storage.pool().await?;
         supersede_decisions_of_deleted_sessions(pool, &deleted.sessions).await;
@@ -5935,16 +5941,18 @@ impl SessionStorage {
     ///   them). Their session id is an opaque key with no FK. Global, daily
     ///   and task spend sums never join `sessions`, so they are unchanged.
     ///
-    /// Sessions: a live goal worker is refused (its transcript is its goal's
-    /// evidence). A `sub_agent` child that is only a delegation goes with its
-    /// parent, at any depth. Every other child (a goal worker, a Council
-    /// seat, one named in `keep` because it has a running turn, or any child
-    /// that is not a `sub_agent`) is kept and detached: a parent link to a
-    /// missing row would leave its session budget tree empty.
+    /// Sessions: with `refuse_live_goal_worker`, a live goal's worker is
+    /// refused (its transcript is its goal's evidence). A `sub_agent` child
+    /// that is only a delegation goes with its parent, at any depth. Every
+    /// other child (a goal worker, a Council seat, one named in `keep`
+    /// because it has a running turn, or any child that is not a
+    /// `sub_agent`) is kept and detached: a parent link to a missing row
+    /// would leave its session budget tree empty.
     async fn delete_session(
         &self,
         session_id: &str,
         keep: &HashSet<String>,
+        refuse_live_goal_worker: bool,
     ) -> Result<DeletedSessions> {
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -5958,7 +5966,7 @@ impl SessionStorage {
         if !exists {
             return Err(anyhow::anyhow!("Session not found"));
         }
-        if is_live_goal_worker(&mut *tx, session_id).await? {
+        if refuse_live_goal_worker && is_live_goal_worker(&mut *tx, session_id).await? {
             return Err(live_goal_worker_refusal(session_id).into());
         }
 
@@ -6997,7 +7005,10 @@ mod tests {
         .await;
 
         let live = HashSet::from([running.clone()]);
-        let deleted = sm.delete_session_in(&chat, &uploads, &live).await.unwrap();
+        let deleted = sm
+            .delete_session_in(&chat, &uploads, &live, true)
+            .await
+            .unwrap();
 
         assert_eq!(deleted.first(), Some(&chat), "the requested session first");
         let deleted: HashSet<String> = deleted.into_iter().collect();
@@ -7017,20 +7028,23 @@ mod tests {
         }
     }
 
-    /// The worker of a live goal is refused, up front and inside the delete;
-    /// once its goal has ended it can be deleted.
+    /// The route's delete refuses the worker of a live goal, up front and
+    /// inside the transaction; once its goal has ended it can be deleted. The
+    /// internal delete (the goal engine dropping the empty worker of a failed
+    /// preparation) is never refused.
     #[tokio::test]
     async fn deleting_the_worker_of_a_live_goal_is_refused() {
         let temp_dir = TempDir::new().unwrap();
         let dir = temp_dir.path();
         let uploads = dir.join("uploads");
+        let none = HashSet::new();
         let sm = SessionManager::new(dir.to_path_buf());
         let worker = fixture_session(&sm, dir, None, SessionType::SubAgent).await;
         let pool = sm.pool_clone().await.unwrap();
         insert_goal_attempt(&pool, &worker, "started").await;
 
         assert!(sm.session_delete_refusal(&worker).await.unwrap().is_some());
-        let result = sm.delete_session_with_uploads_root(&worker, &uploads).await;
+        let result = sm.delete_session_in(&worker, &uploads, &none, true).await;
         let error = result.unwrap_err();
         assert!(error.downcast_ref::<SessionDeleteRefused>().is_some(), "{error:#}");
         assert_eq!(count_rows(&pool, SESSION_ROWS, &worker).await, 1);
@@ -7043,9 +7057,15 @@ mod tests {
         )
         .await;
         assert!(sm.session_delete_refusal(&worker).await.unwrap().is_none());
-        let result = sm.delete_session_with_uploads_root(&worker, &uploads).await;
+        let result = sm.delete_session_in(&worker, &uploads, &none, true).await;
         result.unwrap();
         assert_eq!(count_rows(&pool, SESSION_ROWS, &worker).await, 0);
+
+        let prep = fixture_session(&sm, dir, None, SessionType::SubAgent).await;
+        insert_goal_attempt(&pool, &prep, "claimed").await;
+        let result = sm.delete_session_with_uploads_root(&prep, &uploads).await;
+        result.unwrap();
+        assert_eq!(count_rows(&pool, SESSION_ROWS, &prep).await, 0);
     }
 
     /// An open decision that can only act on the deleted session is
