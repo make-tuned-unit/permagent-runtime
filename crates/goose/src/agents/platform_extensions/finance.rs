@@ -385,9 +385,30 @@ impl FinanceClient {
         )]))
     }
 
+    /// Never starts the bot and never clears `PAUSED`: files the owner's
+    /// approval card instead (`polybot::request_start_approval`).
     async fn handle_polybot_start(&self) -> std::result::Result<CallToolResult, String> {
-        let msg = crate::polybot::start().await?;
-        Ok(CallToolResult::success(vec![Content::text(msg)]))
+        use crate::polybot::StartRequest;
+        let pool = self.pool().await?;
+        let text = match crate::polybot::request_start_approval(&pool).await? {
+            StartRequest::KillSwitchSet => {
+                return Ok(CallToolResult::error(vec![Content::text(
+                    crate::polybot::KILL_SWITCH_OWNER_ONLY,
+                )]));
+            }
+            StartRequest::AlreadyRunning(pid) => {
+                format!("Polybot is already running (pid {pid}); nothing was filed.")
+            }
+            StartRequest::Filed { decision_id, already_open: true } => format!(
+                "A request to start Polybot is already waiting for your approval (decision \
+                 {decision_id}). Nothing has started."
+            ),
+            StartRequest::Filed { decision_id, already_open: false } => format!(
+                "Filed for your approval (decision {decision_id}). Nothing has started: \
+                 Polybot starts only when you approve the card in the app's Decision Inbox."
+            ),
+        };
+        Ok(CallToolResult::success(vec![Content::text(text)]))
     }
 
     async fn handle_polybot_pause(&self) -> std::result::Result<CallToolResult, String> {
@@ -396,7 +417,7 @@ impl FinanceClient {
     }
 
     async fn handle_polybot_scan(&self) -> std::result::Result<CallToolResult, String> {
-        let msg = crate::polybot::request_scan().await?;
+        let msg = crate::polybot::request_scan_if_running()?;
         Ok(CallToolResult::success(vec![Content::text(msg)]))
     }
 
@@ -946,9 +967,10 @@ impl FinanceClient {
             ),
             Tool::new(
                 "polybot_start".to_string(),
-                "Clear the PAUSED kill switch and start the user's Polybot through \
-                 launchd. The bot can then place Polymarket orders. Refuses if the \
-                 keychain is missing required keys — do not invent a workaround."
+                "Ask the user to start their Polybot: files a Decision Inbox card and \
+                 returns. Nothing starts until the user approves it in the app; once \
+                 running, the bot can place real Polymarket orders. Refuses while the \
+                 PAUSED kill switch is set — only the user can clear it, on the Finance tab."
                     .to_string(),
                 schema::<NoParams>(),
             ),
@@ -961,9 +983,10 @@ impl FinanceClient {
             ),
             Tool::new(
                 "polybot_scan".to_string(),
-                "Ask a running Polybot for a full scan cycle now. Starts the bot if \
-                 it is down. Refuses while paused. A cycle can take 10–15 minutes — \
-                 poll polybot_status rather than starting another."
+                "Ask a RUNNING Polybot for a full scan cycle now. Refuses while paused \
+                 or when the bot is down (starting it needs the user's approval: use \
+                 polybot_start). A cycle can take 10–15 minutes — poll polybot_status \
+                 rather than starting another."
                     .to_string(),
                 schema::<NoParams>(),
             ),

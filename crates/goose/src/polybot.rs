@@ -464,6 +464,159 @@ pub async fn resume() -> Result<String, String> {
     start().await
 }
 
+/// `risk_gate` action class for a Polybot start the agent asked for. Not
+/// seeded in `risk_policy`, so it resolves fail-closed to Tier 2: only the
+/// owner's own answer in the app approves it. The chat relay answers as
+/// `henry-policy`, which the tier gate refuses, so the agent cannot approve
+/// its own request.
+pub const START_ACTION_CLASS: &str = "polybot_start";
+
+/// What the agent says when the kill switch is set. It never clears `PAUSED`.
+pub const KILL_SWITCH_OWNER_ONLY: &str = "Polybot's PAUSED kill switch is set. Only the owner \
+     can clear it, from the Finance tab; the agent cannot clear it or ask to.";
+
+/// Where the agent's request to start Polybot stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartRequest {
+    /// `PAUSED` is set: refused, nothing filed.
+    KillSwitchSet,
+    /// The bot is already running: nothing to approve.
+    AlreadyRunning(u32),
+    /// A Decision Inbox card is waiting for the owner. `already_open` when an
+    /// earlier request was still unanswered, so no second card was filed.
+    Filed {
+        decision_id: String,
+        already_open: bool,
+    },
+}
+
+/// The agent's `polybot_start`. It never starts the bot and never clears
+/// `PAUSED`, in any permission mode: it files a Tier-2 `risk_gate` card, and
+/// the bot starts only when the owner approves that card in the app (the
+/// decision's effect calls [`start_approved`]).
+pub async fn request_start_approval(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+) -> Result<StartRequest, String> {
+    if !is_enabled() {
+        return Err("Polybot is off — the owner turns it on from the Finance tab".into());
+    }
+    let root = require_root()?;
+    request_start_approval_at(pool, &root).await
+}
+
+async fn request_start_approval_at(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    root: &Path,
+) -> Result<StartRequest, String> {
+    if root.join("PAUSED").is_file() {
+        return Ok(StartRequest::KillSwitchSet);
+    }
+    if let Some(pid) = live_pid(root) {
+        return Ok(StartRequest::AlreadyRunning(pid));
+    }
+    let open = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM decisions WHERE kind = 'risk_gate' AND status = 'open' \
+         AND json_extract(payload_json, '$.action_class') = ? \
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(START_ACTION_CLASS)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some(decision_id) = open {
+        return Ok(StartRequest::Filed {
+            decision_id,
+            already_open: true,
+        });
+    }
+    let payload = crate::decisions::RiskGatePayload {
+        action_class: START_ACTION_CLASS.to_string(),
+        description: "starting Polybot, which can then place real-money Polymarket orders"
+            .to_string(),
+        requested_by: "financier".to_string(),
+        repo_target: None,
+        sell_notice: None,
+    };
+    let detail = format!(
+        "The agent asked to start your Polybot (launchd job {LAUNCH_LABEL}, checkout {}). \
+         Once it runs, it sizes and places real Polymarket orders on its own.\n\n\
+         Approving starts it only while the PAUSED kill switch is clear: an approval never \
+         clears PAUSED. Declining changes nothing.",
+        root.display()
+    );
+    let decision = crate::decisions::create_decision(
+        pool,
+        crate::decisions::NewDecision {
+            kind: "risk_gate".to_string(),
+            headline: Some("Start Polybot? It can place real-money orders".to_string()),
+            detail: Some(detail),
+            payload: serde_json::to_value(&payload).map_err(|e| e.to_string())?,
+            action_class: Some(START_ACTION_CLASS.to_string()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    if decision.kind == "malformed" {
+        return Err(format!(
+            "the start request was rejected as malformed: {}",
+            decision.detail
+        ));
+    }
+    Ok(StartRequest::Filed {
+        decision_id: decision.id,
+        already_open: false,
+    })
+}
+
+/// The effect of the owner approving a [`START_ACTION_CLASS`] card. Re-checks
+/// at effect time and never clears `PAUSED`: if the owner set the kill switch
+/// after the card was filed, the approval starts nothing.
+pub async fn start_approved() -> Result<String, String> {
+    if !is_enabled() {
+        return Err("Polybot is off — turn it on from the Finance tab first".into());
+    }
+    let root = require_root()?;
+    start_approved_at(&root).await
+}
+
+async fn start_approved_at(root: &Path) -> Result<String, String> {
+    if root.join("PAUSED").is_file() {
+        return Err(
+            "the PAUSED kill switch is set and an approval never clears it; resume Polybot \
+             from the Finance tab instead"
+                .into(),
+        );
+    }
+    ensure_running(root).await
+}
+
+/// The agent's `polybot_scan`: a scan for a bot that is ALREADY running.
+/// Unlike [`request_scan`] (the owner's Finance tab), it never starts a
+/// stopped bot; starting goes through [`request_start_approval`].
+pub fn request_scan_if_running() -> Result<String, String> {
+    let root = require_root()?;
+    scan_if_running_at(&root)
+}
+
+fn scan_if_running_at(root: &Path) -> Result<String, String> {
+    if root.join("PAUSED").is_file() {
+        return Err(KILL_SWITCH_OWNER_ONLY.to_string());
+    }
+    if live_pid(root).is_none() {
+        return Err(
+            "Polybot is not running. Starting it needs the owner's approval: call \
+             polybot_start to file the request."
+                .to_string(),
+        );
+    }
+    write_full_scan_trigger(root)?;
+    Ok(
+        "full scan requested — the running loop picks it up within a few seconds. \
+         A cycle can take 10–15 minutes; poll polybot_status rather than starting another."
+            .into(),
+    )
+}
+
 /// Ask a running bot for a full scan. Starts it if it is down (startup
 /// already runs one). Refuses while paused so a kill switch stays a kill
 /// switch.
@@ -1031,5 +1184,118 @@ mod tests {
             body.contains("<false/>"),
             "KeepAlive must be off — PAUSED exits"
         );
+    }
+
+    async fn decisions_pool() -> sqlx::Pool<sqlx::Sqlite> {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::session::spectral_schema::init_spectral_db(&pool)
+            .await
+            .unwrap();
+        pool
+    }
+
+    async fn start_requests(pool: &sqlx::Pool<sqlx::Sqlite>) -> i64 {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM decisions \
+             WHERE json_extract(payload_json, '$.action_class') = ?",
+        )
+        .bind(START_ACTION_CLASS)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_agent_never_clears_the_kill_switch_and_files_nothing_while_it_is_set() {
+        let pool = decisions_pool().await;
+        let dir = tempdir().unwrap();
+        write_checkout(dir.path());
+        fs::write(dir.path().join("PAUSED"), "").unwrap();
+
+        let outcome = request_start_approval_at(&pool, dir.path()).await.unwrap();
+        assert_eq!(outcome, StartRequest::KillSwitchSet);
+        assert!(dir.path().join("PAUSED").is_file(), "PAUSED must survive");
+        assert_eq!(start_requests(&pool).await, 0);
+        assert!(KILL_SWITCH_OWNER_ONLY.contains("Only the owner"));
+    }
+
+    #[tokio::test]
+    async fn an_agent_start_is_a_tier_2_card_the_agent_cannot_approve() {
+        let pool = decisions_pool().await;
+        let dir = tempdir().unwrap();
+        write_checkout(dir.path());
+
+        let first = request_start_approval_at(&pool, dir.path()).await.unwrap();
+        let decision_id = match first {
+            StartRequest::Filed { decision_id, already_open: false } => decision_id,
+            other => panic!("expected a new card, got {other:?}"),
+        };
+        let decision = crate::decisions::get_decision(&pool, &decision_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(decision.kind, "risk_gate");
+        assert_eq!(decision.tier, 2, "only the owner may approve a start");
+        assert_eq!(decision.payload["action_class"], START_ACTION_CLASS);
+        assert!(!dir.path().join("PAUSED").exists());
+        assert!(!dir.path().join("polybot.pid").exists(), "nothing started");
+
+        // Asking again while the card is open files nothing new.
+        let again = request_start_approval_at(&pool, dir.path()).await.unwrap();
+        assert_eq!(
+            again,
+            StartRequest::Filed {
+                decision_id: decision_id.clone(),
+                already_open: true
+            }
+        );
+        assert_eq!(start_requests(&pool).await, 1);
+
+        // The chat relay answers as henry-policy: refused for a Tier-2 card.
+        let err = crate::decisions::answer_decision(
+            &pool,
+            &decision_id,
+            &crate::decisions::DecisionAnswer {
+                answer: "approve".to_string(),
+                ..Default::default()
+            },
+            crate::decisions::ACTOR_HENRY,
+        )
+        .await
+        .err()
+        .expect("the chat relay must not approve a Tier-2 card");
+        assert!(matches!(err, crate::decisions::AnswerError::Forbidden(_)));
+    }
+
+    #[tokio::test]
+    async fn an_approved_start_never_clears_the_kill_switch() {
+        let dir = tempdir().unwrap();
+        write_checkout(dir.path());
+        fs::write(dir.path().join("PAUSED"), "").unwrap();
+
+        let err = start_approved_at(dir.path()).await.unwrap_err();
+        assert!(err.contains("never clears"), "{err}");
+        assert!(dir.path().join("PAUSED").is_file(), "PAUSED must survive");
+    }
+
+    #[test]
+    fn the_agent_scan_never_starts_a_stopped_bot() {
+        let dir = tempdir().unwrap();
+        write_checkout(dir.path());
+
+        let err = scan_if_running_at(dir.path()).unwrap_err();
+        assert!(err.contains("polybot_start"), "{err}");
+        assert!(!dir.path().join(FULL_SCAN_FILE).exists());
+
+        fs::write(dir.path().join("PAUSED"), "").unwrap();
+        assert_eq!(
+            scan_if_running_at(dir.path()).unwrap_err(),
+            KILL_SWITCH_OWNER_ONLY
+        );
+        assert!(dir.path().join("PAUSED").is_file());
     }
 }

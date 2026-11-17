@@ -1798,6 +1798,9 @@ pub fn answer_effects_for_goal(
                     "Deletes this branch, after checking again that it is safe to."
                 } else if action_class == crate::decision_inbox::sink::CAPABILITY_ACTION_CLASS {
                     "Grants the request. If the goal is paused, it wakes up to continue."
+                } else if action_class == crate::polybot::START_ACTION_CLASS {
+                    "Starts Polybot, which can then place real-money Polymarket orders. It \
+                     does not clear the PAUSED kill switch."
                 } else {
                     "Records your permission."
                 };
@@ -2935,6 +2938,23 @@ pub async fn apply_decision_effect_with_auto_land(
                 ));
             };
             crate::steward::hygiene::apply_repo_hygiene(&payload.action_class, target).await
+        }
+        // An approved Polybot start, filed by the Financier's `polybot_start`
+        // (which never starts the bot itself). `start_approved` re-checks at
+        // effect time and never clears the PAUSED kill switch. A failed start
+        // is reported, not retried: the outbox must not keep relaunching a bot
+        // that trades real money.
+        ("risk_gate", Some("approve"))
+            if decision
+                .payload
+                .get("action_class")
+                .and_then(|v| v.as_str())
+                == Some(crate::polybot::START_ACTION_CLASS) =>
+        {
+            match crate::polybot::start_approved().await {
+                Ok(message) => already_applied(message),
+                Err(e) => already_applied(format!("Polybot was not started: {e}")),
+            }
         }
         ("automation_proposal", Some("reject")) => {
             let normalized = decision
@@ -7762,6 +7782,55 @@ mod tests {
             "a world-changed refusal is terminal — the outbox must NOT retry it"
         );
         let _ = repo;
+    }
+
+    #[tokio::test]
+    async fn an_approved_polybot_start_reaches_its_own_arm_and_is_not_retried() {
+        // The arm calls the real `polybot::start_approved`; with Polybot off in
+        // the test config it refuses before resolving any checkout.
+        assert!(
+            !crate::polybot::is_enabled(),
+            "the test config must not enable Polybot"
+        );
+        let pool = test_pool().await;
+        let decision = decisions::create_decision(
+            &pool,
+            NewDecision {
+                kind: "risk_gate".to_string(),
+                headline: Some("Start Polybot?".to_string()),
+                detail: Some("test".to_string()),
+                payload: serde_json::json!({
+                    "action_class": crate::polybot::START_ACTION_CLASS,
+                    "description": "starting Polybot",
+                    "requested_by": "financier"
+                }),
+                action_class: Some(crate::polybot::START_ACTION_CLASS.to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(decision.tier, 2);
+        let effects = answer_effects("risk_gate", &decision.payload, false);
+        assert!(effects["approve"].contains("does not clear the PAUSED kill switch"));
+
+        let (decision, proof) = decisions::answer_decision(
+            &pool,
+            &decision.id,
+            &DecisionAnswer {
+                answer: "approve".to_string(),
+                ..Default::default()
+            },
+            ACTOR_JESSE,
+        )
+        .await
+        .unwrap();
+        let (effect, warning) = apply_decision_effect(&pool, &decision, proof, "risk_gate")
+            .await
+            .expect("a refused start resolves the outbox instead of retrying");
+        let effect = effect.unwrap_or_default();
+        assert!(effect.starts_with("Polybot was not started"), "{effect}");
+        assert!(warning.is_none());
     }
 
     #[tokio::test]
