@@ -359,7 +359,7 @@ export function WeekView({ anchorMs, nowMs, firstDay, events, onPickEvent, onPic
           return (
             <div key={d} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: space.sm }}>
               <span style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em',
-                textTransform: 'uppercase', color: today ? colors.cyan : colors.textDim }}>{weekdayShort(d)}</span>
+                textTransform: 'uppercase', color: today ? colors.accentText : colors.textDim }}>{weekdayShort(d)}</span>
               <DayNumber ms={d} isToday={today} onClick={() => onPickDay(d)} />
             </div>
           );

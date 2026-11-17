@@ -161,7 +161,7 @@ export function CardDetailModal({
     .filter(([k]) => !HANDLED_METADATA_KEYS.has(k));
 
   const badge = card
-    ? { label: card.cardType, color: colors.cyan, bg: colors.cyanSoft }
+    ? { label: card.cardType, color: colors.accentText, bg: colors.cyanSoft }
     : null;
 
   const footer = card && !loading ? (
@@ -176,8 +176,8 @@ export function CardDetailModal({
           disabled={saving}
           style={{
             ...ghostVars(colors),
-            '--pa-btn-fg': colors.cyan,
-            '--pa-btn-fg-hover': colors.cyan,
+            '--pa-btn-fg': colors.accentText,
+            '--pa-btn-fg-hover': colors.accentText,
             '--pa-btn-border': colors.cyan,
             '--pa-btn-border-hover': colors.cyan,
             '--pa-btn-bg-hover': colors.cyanSoft,

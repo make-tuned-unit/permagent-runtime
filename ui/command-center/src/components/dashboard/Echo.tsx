@@ -244,8 +244,8 @@ export function Echo() {
         className="hover:underline"
         onClick={explore}
         style={{
-          '--pa-btn-fg': colors.cyan,
-          '--pa-btn-fg-hover': colors.cyan,
+          '--pa-btn-fg': colors.accentText,
+          '--pa-btn-fg-hover': colors.accentText,
           '--pa-btn-bg-hover': 'transparent',
           '--pa-btn-bg-active': 'transparent',
           '--pa-btn-pad': '0',

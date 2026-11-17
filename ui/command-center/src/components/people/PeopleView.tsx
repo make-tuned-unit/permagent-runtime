@@ -214,10 +214,10 @@ function ModeToggle({ mode, onChange }: { mode: PeopleMode; onChange: (m: People
             onClick={() => onChange(t.key)}
             style={{
               '--pa-btn-bg': active ? colors.cyanSoft : 'transparent',
-              '--pa-btn-fg': active ? colors.cyan : colors.textMuted,
+              '--pa-btn-fg': active ? colors.accentText : colors.textMuted,
               '--pa-btn-border': 'transparent',
               '--pa-btn-bg-hover': active ? colors.cyanSoft : colors.surfaceHi,
-              '--pa-btn-fg-hover': active ? colors.cyan : colors.text,
+              '--pa-btn-fg-hover': active ? colors.accentText : colors.text,
               '--pa-btn-bg-active': active ? colors.cyanSoft : colors.surface,
               // One pixel off each edge pays for `.pa-btn`'s hairline border,
               // so the segmented control keeps the height it has today.

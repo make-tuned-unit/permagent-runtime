@@ -97,7 +97,7 @@ export function SkillEditor({ skill, onClose }: SkillEditorProps) {
           disabled={!hasChanges || !name.trim() || saving}
           style={{
             '--pa-btn-bg': colors.cyanSoft,
-            '--pa-btn-fg': colors.cyan,
+            '--pa-btn-fg': colors.accentText,
             '--pa-btn-border': 'transparent',
             '--pa-btn-bg-hover': alpha(colors.cyan, 0.302),
             '--pa-btn-border-hover': 'transparent',

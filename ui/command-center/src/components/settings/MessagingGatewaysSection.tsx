@@ -51,7 +51,7 @@ function TunnelStatusRow() {
             : 'Off. Use a tailnet (above) or start the tunnel from the CLI to reach this hub remotely.'
       }
     >
-      <span style={{ fontSize: textSize.caption, color: unreadable ? colors.danger : info?.state === 'Running' ? colors.cyan : colors.textMuted }}>
+      <span style={{ fontSize: textSize.caption, color: unreadable ? colors.danger : info?.state === 'Running' ? colors.accentText : colors.textMuted }}>
         {unreadable ? 'Unavailable' : info ? TUNNEL_LABEL[info.state] : 'Checking…'}
       </span>
     </Row>
@@ -80,7 +80,7 @@ function GatewayRow({ gateway, onChanged }: { gateway: GatewayStatusInfo; onChan
       <ListRow
         title={gatewayLabel(gateway.gateway_type)}
         status={
-          <span style={{ fontSize: textSize.caption, color: gateway.running ? colors.cyan : colors.textDim }}>
+          <span style={{ fontSize: textSize.caption, color: gateway.running ? colors.accentText : colors.textDim }}>
             {gateway.running ? 'Running' : gateway.configured ? 'Stopped' : 'Not connected'}
           </span>
         }
@@ -174,7 +174,7 @@ function ConnectTelegram({ onConnected }: { onConnected: () => void }) {
           disabled={!token.trim()}
           onClick={() => setConfirming(true)}
           style={{
-            '--pa-btn-bg': colors.cyanSoft, '--pa-btn-fg': colors.cyan, '--pa-btn-border': colors.borderHi,
+            '--pa-btn-bg': colors.cyanSoft, '--pa-btn-fg': colors.accentText, '--pa-btn-border': colors.borderHi,
             '--pa-btn-border-hover': colors.cyan, '--pa-btn-bg-hover': colors.cyanSoft,
             '--pa-btn-pad': '4px 12px', '--pa-btn-radius': `${radius.sm}px`, '--pa-btn-weight': 600,
             fontSize: textSize.caption, fontFamily: font.body,

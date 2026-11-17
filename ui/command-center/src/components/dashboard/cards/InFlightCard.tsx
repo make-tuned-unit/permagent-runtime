@@ -228,7 +228,7 @@ const GoalCard = memo(function GoalCard({ goal }: { goal: ActiveGoal }) {
               display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical',
               overflow: 'hidden', overflowWrap: 'anywhere', minWidth: 0, lineHeight: 1.3,
             }}>{goal.title}</div>
-            <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.cyan, ...oneLine }}>
+            <div style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.accentText, ...oneLine }}>
               {status}
             </div>
             {/* Was free-wrapping: a long routing note made one row several

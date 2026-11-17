@@ -284,7 +284,7 @@ export function MessageList() {
               className="shrink-0 hover:underline"
               onClick={() => void loadSessionMessages(chatSessionId)}
               style={{
-                '--pa-btn-fg': colors.cyan,
+                '--pa-btn-fg': colors.accentText,
                 '--pa-btn-bg-hover': 'transparent',
                 '--pa-btn-pad': '0',
                 '--pa-btn-weight': 600,
@@ -323,8 +323,8 @@ export function MessageList() {
                       onClick={() => void speak(persona?.voice_id, greeting)}
                       aria-label="Hear greeting"
                       style={{
-                        '--pa-btn-fg': speaking ? colors.cyan : colors.textMuted,
-                        '--pa-btn-fg-hover': colors.cyan,
+                        '--pa-btn-fg': speaking ? colors.accentText : colors.textMuted,
+                        '--pa-btn-fg-hover': colors.accentText,
                         '--pa-btn-bg-hover': 'transparent',
                         '--pa-btn-pad': '0',
                         opacity: speaking ? 1 : 0.6,
@@ -341,7 +341,7 @@ export function MessageList() {
             </div>
           ) : (
             <div className="flex flex-col items-center justify-center h-full text-xs text-center gap-2" style={{ color: colors.textMuted, fontFamily: font.body }}>
-              <FiMessageSquare size={24} style={{ opacity: 0.3, color: colors.cyan }} />
+              <FiMessageSquare size={24} style={{ opacity: 0.3, color: colors.accentText }} />
               <div>Send a message to start a conversation with your agent.</div>
             </div>
           )
@@ -361,7 +361,7 @@ export function MessageList() {
             onClick={jumpToBottom}
             style={{
               '--pa-btn-bg': colors.surface,
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-border': alpha(colors.cyan, 0.2),
               '--pa-btn-bg-hover': colors.surfaceHi,
               '--pa-btn-border-hover': colors.cyan,

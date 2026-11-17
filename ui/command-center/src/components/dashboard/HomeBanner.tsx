@@ -103,10 +103,10 @@ export function HomeBanner({
 export function bannerPrimaryBtn(colors: ReturnType<typeof useTheme>['colors']): CSSProperties {
   return {
     '--pa-btn-bg': colors.cyanSoft,
-    '--pa-btn-fg': colors.cyan,
+    '--pa-btn-fg': colors.accentText,
     '--pa-btn-border': colors.cyan,
     '--pa-btn-bg-hover': colors.cyanSoft,
-    '--pa-btn-fg-hover': colors.cyan,
+    '--pa-btn-fg-hover': colors.accentText,
     '--pa-btn-border-hover': colors.cyan,
     '--pa-btn-bg-active': colors.cyanGlow,
     '--pa-btn-pad': '7px 14px',

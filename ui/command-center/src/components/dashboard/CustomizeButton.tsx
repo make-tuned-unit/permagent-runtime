@@ -37,10 +37,10 @@ export function CustomizeButton({
         onClick={onToggle}
         style={{
           '--pa-btn-bg': editing ? colors.cyanSoft : colors.surface,
-          '--pa-btn-fg': editing ? colors.cyan : colors.textMuted,
+          '--pa-btn-fg': editing ? colors.accentText : colors.textMuted,
           '--pa-btn-border': editing ? colors.cyan : colors.border,
           '--pa-btn-bg-hover': editing ? colors.cyanSoft : colors.surfaceHi,
-          '--pa-btn-fg-hover': editing ? colors.cyan : colors.text,
+          '--pa-btn-fg-hover': editing ? colors.accentText : colors.text,
           '--pa-btn-border-hover': editing ? colors.cyan : colors.borderHi,
           '--pa-btn-bg-active': editing ? colors.cyanGlow : colors.surface,
           '--pa-btn-pad': '5px 14px',

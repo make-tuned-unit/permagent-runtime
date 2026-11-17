@@ -85,8 +85,8 @@ export function PeopleDirectory() {
    *  are ink on nothing, so hover brightens the ink rather than painting a box
    *  the label never had. */
   const linkVars = (): CSSProperties => ({
-    '--pa-btn-fg': colors.cyan,
-    '--pa-btn-fg-hover': colors.cyan,
+    '--pa-btn-fg': colors.accentText,
+    '--pa-btn-fg-hover': colors.accentText,
     '--pa-btn-bg-hover': 'transparent',
     '--pa-btn-bg-active': 'transparent',
     '--pa-btn-pad': '0',

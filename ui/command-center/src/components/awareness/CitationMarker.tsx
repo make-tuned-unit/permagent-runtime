@@ -94,11 +94,11 @@ export function CitationMarker({ probed, recalled }: Props) {
                 style={memoryRowStyle(colors)}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: space.xxs }}>
-                  <span style={{ fontSize: 10, fontFamily: font.mono, color: colors.cyan }}>
+                  <span style={{ fontSize: 10, fontFamily: font.mono, color: colors.accentText }}>
                     {m.relevance.toFixed(2)}
                   </span>
                   {m.wing && (
-                    <span style={{ padding: '0 4px', borderRadius: radius.xs, fontSize: 10, background: colors.cyanSoft, color: colors.cyan }}>
+                    <span style={{ padding: '0 4px', borderRadius: radius.xs, fontSize: 10, background: colors.cyanSoft, color: colors.accentText }}>
                       {m.wing}
                     </span>
                   )}

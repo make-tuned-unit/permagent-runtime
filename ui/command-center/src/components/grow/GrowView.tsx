@@ -345,10 +345,10 @@ export function GrowView() {
           <span style={{ display: 'flex', alignItems: 'center', gap: space.lg, flexWrap: 'wrap' }}>
             <span>Take {active ? active.name : 'your project'} to market — {agentName} drafts with the project's real context.</span>
             {active?.siteUrl && (
-              <a href={active.siteUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.cyan }}>site ↗</a>
+              <a href={active.siteUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.accentText }}>site ↗</a>
             )}
             {active?.repoUrl && (
-              <a href={active.repoUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.cyan }}>repo ↗</a>
+              <a href={active.repoUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.accentText }}>repo ↗</a>
             )}
             {active && (
               <Tooltip content={`Open ${active.name} in Projects`} placement="bottom">
@@ -358,8 +358,8 @@ export function GrowView() {
                 type="button"
                 onClick={openInProjects}
                 style={{
-                  '--pa-btn-fg': colors.cyan,
-                  '--pa-btn-fg-hover': colors.cyan,
+                  '--pa-btn-fg': colors.accentText,
+                  '--pa-btn-fg-hover': colors.accentText,
                   '--pa-btn-bg-hover': 'transparent',
                   '--pa-btn-pad': '0',
                   '--pa-btn-weight': 'inherit',

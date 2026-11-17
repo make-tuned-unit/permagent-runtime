@@ -212,7 +212,7 @@ function PillarCard({
             <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
               {saved.points.map((pt, i) => (
                 <div key={i} style={{ display: 'flex', gap: space.sm, fontSize: textSize.caption, lineHeight: 1.45 }}>
-                  <span style={{ color: colors.cyan, flexShrink: 0 }}>▸</span>
+                  <span style={{ color: colors.accentText, flexShrink: 0 }}>▸</span>
                   <span style={{ color: colors.textMuted, overflowWrap: 'break-word', minWidth: 0 }}>
                     <span style={{ color: colors.text, fontWeight: 600 }}>{pt.label}</span>
                     {' — '}{pt.detail}
@@ -235,7 +235,7 @@ function PillarCard({
                       // pairs inside the pill instead of bleeding across the grid.
                       fontSize: textSize.micro, fontFamily: font.mono, lineHeight: 1.4,
                       maxWidth: '100%', overflowWrap: 'anywhere',
-                      color: colors.cyan, background: colors.cyanSoft,
+                      color: colors.accentText, background: colors.cyanSoft,
                       border: `1px solid ${colors.borderHi}`, borderRadius: CARD_INNER_R,
                       padding: `${space.xs}px ${space.md}px`,
                     }}>

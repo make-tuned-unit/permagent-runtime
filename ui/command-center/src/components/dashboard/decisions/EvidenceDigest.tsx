@@ -44,8 +44,8 @@ function OpenTranscriptButton({ sessionId }: { sessionId: string }) {
         openChatDock();
       }}
       style={{
-        '--pa-btn-fg': colors.cyan,
-        '--pa-btn-fg-hover': colors.cyan,
+        '--pa-btn-fg': colors.accentText,
+        '--pa-btn-fg-hover': colors.accentText,
         '--pa-btn-bg-hover': colors.cyanSoft,
         '--pa-btn-bg-active': colors.cyanGlow,
         '--pa-btn-pad': '0 4px',
@@ -251,10 +251,10 @@ function DispatchEvidenceView({ ev }: { ev: DispatchEvidenceData }) {
           onClick={() => setShowDetails(o => !o)}
           style={{
             '--pa-btn-bg': 'transparent',
-            '--pa-btn-fg': showDetails ? colors.cyan : colors.textDim,
+            '--pa-btn-fg': showDetails ? colors.accentText : colors.textDim,
             '--pa-btn-border': 'transparent',
             '--pa-btn-bg-hover': 'transparent',
-            '--pa-btn-fg-hover': showDetails ? colors.cyan : colors.textMuted,
+            '--pa-btn-fg-hover': showDetails ? colors.accentText : colors.textMuted,
             '--pa-btn-bg-active': 'transparent',
             '--pa-btn-pad': '0',
             '--pa-btn-radius': '0',
@@ -364,10 +364,10 @@ function DigestView({ digest }: { digest: EvidenceDigestData }) {
           onClick={() => setShowDetails(o => !o)}
           style={{
             '--pa-btn-bg': 'transparent',
-            '--pa-btn-fg': showDetails ? colors.cyan : colors.textDim,
+            '--pa-btn-fg': showDetails ? colors.accentText : colors.textDim,
             '--pa-btn-border': 'transparent',
             '--pa-btn-bg-hover': 'transparent',
-            '--pa-btn-fg-hover': showDetails ? colors.cyan : colors.textMuted,
+            '--pa-btn-fg-hover': showDetails ? colors.accentText : colors.textMuted,
             '--pa-btn-bg-active': 'transparent',
             '--pa-btn-pad': '0',
             '--pa-btn-radius': '0',

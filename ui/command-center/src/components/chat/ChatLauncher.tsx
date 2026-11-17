@@ -474,7 +474,7 @@ export function ChatLauncher() {
       ...glass,
       background,
       border: `1px solid ${hovered ? colors.cyan : colors.borderHi}`,
-      color: colors.cyan, cursor: 'pointer',
+      color: colors.accentText, cursor: 'pointer',
       fontFamily: font.body, fontSize: textSize.small, fontWeight: 600,
       // ONE ambient shadow, the glass token's own. It was stacked with
       // `colors.cardShadow`, which is a second ambient plus a second hairline

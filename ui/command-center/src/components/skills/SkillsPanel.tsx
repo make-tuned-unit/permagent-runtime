@@ -167,7 +167,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
                 }}
                 style={{
                   '--pa-btn-bg': colors.cyanSoft,
-                  '--pa-btn-fg': colors.cyan,
+                  '--pa-btn-fg': colors.accentText,
                   '--pa-btn-border': colors.borderHi,
                   '--pa-btn-bg-hover': alpha(colors.cyan, 0.149),
                   '--pa-btn-border-hover': colors.cyan,
@@ -190,7 +190,7 @@ export function SkillsPanel({ onClose }: { onClose?: () => void } = {}) {
               className="flex flex-col items-center justify-center h-full text-xs text-center gap-2"
               style={{ fontFamily: font.mono, color: colors.textMuted }}
             >
-              <FiZap size={24} className="opacity-30" style={{ color: alpha(colors.cyan, 0.4) }} />
+              <FiZap size={24} className="opacity-30" style={{ color: alpha(colors.accentText, 0.4) }} />
               {search.trim() ? (
                 <div>No skills match "{search}"</div>
               ) : (

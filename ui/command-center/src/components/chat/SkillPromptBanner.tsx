@@ -32,7 +32,7 @@ export function SkillPromptBanner() {
       }}
     >
       <div className="flex items-start gap-3">
-        <FiZap size={16} className="shrink-0 mt-0.5" style={{ color: colors.cyan }} />
+        <FiZap size={16} className="shrink-0 mt-0.5" style={{ color: colors.accentText }} />
         <div className="flex-1 min-w-0">
           <div className="text-pa-caption mb-1" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>
             Repeated pattern detected
@@ -42,7 +42,7 @@ export function SkillPromptBanner() {
           </div>
           <div className="text-[10px] mb-2" style={{ fontFamily: font.mono, color: colors.textDim }}>
             Seen {proposal.occurrence_count} time{proposal.occurrence_count !== 1 ? 's' : ''}
-            {proposal.tool_used && <> using <span style={{ color: colors.cyan }}>{proposal.tool_used}</span></>}
+            {proposal.tool_used && <> using <span style={{ color: colors.accentText }}>{proposal.tool_used}</span></>}
           </div>
           <div className="flex items-center gap-2">
             <Button

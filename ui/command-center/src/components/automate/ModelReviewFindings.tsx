@@ -126,7 +126,7 @@ export function ModelReviewFindings() {
           Couldn&apos;t load model findings: {loadError}
           {' '}
           <Button colors={colors} variant="bare" flashSuccess={false}
-            style={{ fontSize: textSize.caption, '--pa-btn-fg': colors.cyan, '--pa-btn-pad': '0' } as CSSProperties}
+            style={{ fontSize: textSize.caption, '--pa-btn-fg': colors.accentText, '--pa-btn-pad': '0' } as CSSProperties}
             onClick={() => load()}>Retry</Button>
         </div>
       )}
@@ -186,7 +186,7 @@ export function ModelReviewFindings() {
                     <span style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.text }}>{row.finding.consumer}</span>
                     <span style={{
                       fontSize: textSize.micro, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.xs,
-                      color: colors.cyan, background: withAlpha(colors.cyan, 0.1),
+                      color: colors.accentText, background: withAlpha(colors.cyan, 0.1),
                     }}>{tierLabel(row.finding.tier)}</span>
                     {d.stale && (
                       <span style={{

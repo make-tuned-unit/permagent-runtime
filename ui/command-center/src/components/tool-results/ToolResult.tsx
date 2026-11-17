@@ -122,7 +122,7 @@ export function ToolResult({ call }: { call: ToolCall }) {
         <Tooltip content={call.name}>
           <span
             className="rounded px-1.5 py-0.5 text-[10px] shrink-0"
-            style={{ backgroundColor: alpha(colors.cyan, 0.102), color: colors.cyan }}
+            style={{ backgroundColor: alpha(colors.cyan, 0.102), color: colors.accentText }}
           >
             {toolLabel(call.name)}
           </span>

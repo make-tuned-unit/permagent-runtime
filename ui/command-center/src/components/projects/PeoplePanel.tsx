@@ -106,7 +106,7 @@ export function PeoplePanel({ project }: { project: Project }) {
           className="hover:underline"
           onClick={() => { setAssociateError(null); setPicking(v => !v); }}
           style={{
-            '--pa-btn-fg': colors.cyan,
+            '--pa-btn-fg': colors.accentText,
             '--pa-btn-bg-hover': 'transparent',
             '--pa-btn-pad': '0',
             '--pa-btn-weight': 'inherit',
@@ -142,7 +142,7 @@ export function PeoplePanel({ project }: { project: Project }) {
             className="hover:underline"
             onClick={load}
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': 'transparent',
               '--pa-btn-pad': '0',
               '--pa-btn-weight': 600,

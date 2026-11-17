@@ -16,7 +16,7 @@ export function CycleTabsButton({ pane, onCycle }: { pane: 'terminal' | 'browser
         aria-label={`Cycle ${pane} tabs`}
         style={{
           '--pa-btn-fg': colors.textMuted,
-          '--pa-btn-fg-hover': colors.cyan,
+          '--pa-btn-fg-hover': colors.accentText,
           '--pa-btn-pad': '6px 10px',
         } as CSSProperties}
       >

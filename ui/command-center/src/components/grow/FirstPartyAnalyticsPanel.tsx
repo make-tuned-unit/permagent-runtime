@@ -277,7 +277,7 @@ export function FirstPartyAnalyticsPanel({
         <div style={{ fontSize: textSize.small, fontWeight: 600, color: colors.text }}>
           Self-hosted analytics
           {receiving && (
-            <span style={{ marginLeft: space.md, fontSize: textSize.micro, color: colors.cyan, fontFamily: font.mono }}>
+            <span style={{ marginLeft: space.md, fontSize: textSize.micro, color: colors.accentText, fontFamily: font.mono }}>
               ● live{stats && stats.eventsLast5m > 0 ? ` · ${stats.eventsLast5m} events / 5m` : ''}
             </span>
           )}

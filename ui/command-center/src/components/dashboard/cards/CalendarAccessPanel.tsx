@@ -63,10 +63,10 @@ export function CalendarAccessPanel({ view, onConnect, onOpenSettings, compact }
           onClick={onClick}
           style={{
             '--pa-btn-bg': colors.cyanSoft,
-            '--pa-btn-fg': colors.cyan,
+            '--pa-btn-fg': colors.accentText,
             '--pa-btn-border': colors.borderHi,
             '--pa-btn-bg-hover': colors.cyanSoft,
-            '--pa-btn-fg-hover': colors.cyan,
+            '--pa-btn-fg-hover': colors.accentText,
             '--pa-btn-border-hover': colors.cyan,
             '--pa-btn-bg-active': colors.cyanGlow,
             '--pa-btn-pad': '6px 14px',

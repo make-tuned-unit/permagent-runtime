@@ -63,7 +63,7 @@ export function ModelFreshness({ updatedAt, onRefreshed }: { updatedAt?: string 
       disabled={busy}
       onClick={() => { void refresh(); }}
       style={{
-        '--pa-btn-fg': colors.cyan,
+        '--pa-btn-fg': colors.accentText,
         '--pa-btn-bg-hover': 'transparent',
         '--pa-btn-pad': '0',
         fontSize: 'inherit',

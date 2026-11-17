@@ -173,7 +173,7 @@ function ProjectSwitcher({ project, projects, onSwitch }: {
                 onClick={() => { setOpen(false); if (!isCurrent) onSwitch(p.id); }}
                 style={{
                   '--pa-btn-bg': isCurrent ? colors.cyanSoft : 'transparent',
-                  '--pa-btn-fg': isCurrent ? colors.cyan : colors.text,
+                  '--pa-btn-fg': isCurrent ? colors.accentText : colors.text,
                   // The row the user is already on stayed inert under the mouse
                   // before, and still does — hover is a "you can go here" signal.
                   '--pa-btn-bg-hover': isCurrent ? colors.cyanSoft : colors.fillHover,
@@ -222,11 +222,11 @@ function ViewToggle({ lens, onChange }: { lens: ProjectLens; onChange: (l: Proje
             onClick={() => onChange(t.key)}
             style={{
               '--pa-btn-bg': active ? colors.cyanSoft : 'transparent',
-              '--pa-btn-fg': active ? colors.cyan : colors.textMuted,
+              '--pa-btn-fg': active ? colors.accentText : colors.textMuted,
               // The selected tab is already where you are: hover only offers the
               // other two.
               '--pa-btn-bg-hover': active ? colors.cyanSoft : colors.fillHover,
-              '--pa-btn-fg-hover': active ? colors.cyan : colors.text,
+              '--pa-btn-fg-hover': active ? colors.accentText : colors.text,
               '--pa-btn-bg-active': active ? colors.cyanSoft : colors.fillActive,
               '--pa-btn-pad': '4px 12px',
               '--pa-btn-radius': `${radius.sm}px`,

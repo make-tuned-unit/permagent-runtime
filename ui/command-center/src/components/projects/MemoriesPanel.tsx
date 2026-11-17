@@ -116,7 +116,7 @@ export function MemoriesPanel({ project }: { project: Project }) {
             className="hover:underline"
             onClick={load}
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': 'transparent',
               '--pa-btn-pad': '0',
               '--pa-btn-weight': 600,
@@ -170,7 +170,7 @@ export function MemoriesPanel({ project }: { project: Project }) {
                     )}
                   </div>
                 </div>
-                <FiExternalLink size={12} style={{ color: colors.cyan, flexShrink: 0, marginTop: space.xxs }} />
+                <FiExternalLink size={12} style={{ color: colors.accentText, flexShrink: 0, marginTop: space.xxs }} />
               </button>
             </Tooltip>
           ))}

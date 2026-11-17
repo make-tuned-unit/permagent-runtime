@@ -60,7 +60,7 @@ export function RoleRoutingPrompt({ variant = 'banner' }: { variant?: RoleRoutin
           onClick={apply}
           disabled={applying}
           style={{
-            '--pa-btn-fg': colors.cyan,
+            '--pa-btn-fg': colors.accentText,
             '--pa-btn-bg-hover': 'transparent',
             '--pa-btn-pad': '0',
             fontFamily: font.mono,
@@ -89,7 +89,7 @@ export function RoleRoutingPrompt({ variant = 'banner' }: { variant?: RoleRoutin
       }}
     >
       <div className="flex items-start gap-3">
-        <FiZap size={16} className="shrink-0 mt-0.5" style={{ color: colors.cyan }} />
+        <FiZap size={16} className="shrink-0 mt-0.5" style={{ color: colors.accentText }} />
         <div className="flex-1 min-w-0">
           <div className="text-pa-caption mb-1" style={{ fontFamily: font.display, fontWeight: 600, color: colors.text }}>
             Cheaper per-role routing is available

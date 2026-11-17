@@ -64,7 +64,7 @@ export function MiniLayoutPreview({ layout, height = 120 }: { layout: DashboardL
               <span style={{
                 display: 'inline-block',
                 fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
-                color: colors.cyan, lineHeight: 1,
+                color: colors.accentText, lineHeight: 1,
                 whiteSpace: 'nowrap',
                 transform: 'scale(0.55)', transformOrigin: 'top left',
               }}>

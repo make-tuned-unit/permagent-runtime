@@ -173,7 +173,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
             variant="bare"
             onClick={load}
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': 'transparent',
               '--pa-btn-pad': '0',
               '--pa-btn-weight': 600,
@@ -298,7 +298,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
                       type="button"
                       onClick={() => openAgentSettings(r.id)}
                       style={{
-                        '--pa-btn-fg': colors.cyan,
+                        '--pa-btn-fg': colors.accentText,
                         '--pa-btn-border': colors.border,
                         '--pa-btn-bg-hover': colors.surfaceHi,
                         '--pa-btn-border-hover': colors.borderHi,
@@ -319,7 +319,7 @@ export function RunRoster({ schedules, onOpenSchedule, activeOnly = false }: { a
                       colors={colors}
                       onClick={() => resume(r)}
                       style={{
-                        '--pa-btn-fg': colors.cyan,
+                        '--pa-btn-fg': colors.accentText,
                         '--pa-btn-border': colors.border,
                         '--pa-btn-bg-hover': colors.surfaceHi,
                         '--pa-btn-border-hover': colors.borderHi,

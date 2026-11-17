@@ -201,7 +201,7 @@ export function StackPanel({ project }: { project: Project }) {
             className="hover:underline"
             onClick={() => { setError(null); setForm(EMPTY_FORM); }}
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': 'transparent',
               '--pa-btn-pad': '0',
               '--pa-btn-weight': 600,
@@ -303,7 +303,7 @@ export function StackPanel({ project }: { project: Project }) {
             className="hover:underline"
             onClick={load}
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': 'transparent',
               '--pa-btn-pad': '0',
               '--pa-btn-weight': 600,
@@ -354,7 +354,7 @@ export function StackPanel({ project }: { project: Project }) {
                             <span tabIndex={0} style={{ outline: 'none' }}>
                               <span
                                 style={{
-                                  fontSize: textSize.micro, color: colors.cyan, fontFamily: font.mono,
+                                  fontSize: textSize.micro, color: colors.accentText, fontFamily: font.mono,
                                   overflowWrap: 'anywhere',
                                 }}
                               >
@@ -384,7 +384,7 @@ export function StackPanel({ project }: { project: Project }) {
                             className="hover:underline"
                             onClick={() => navigate(entry.dashboard_url!)}
                             style={{
-                              '--pa-btn-fg': colors.cyan,
+                              '--pa-btn-fg': colors.accentText,
                               '--pa-btn-bg-hover': 'transparent',
                               '--pa-btn-pad': '0',
                               '--pa-btn-weight': 600,
@@ -407,7 +407,7 @@ export function StackPanel({ project }: { project: Project }) {
                         aria-label="Edit entry"
                         style={{
                           '--pa-btn-fg': colors.textDim,
-                          '--pa-btn-fg-hover': colors.cyan,
+                          '--pa-btn-fg-hover': colors.accentText,
                           '--pa-btn-bg-hover': 'transparent',
                           '--pa-btn-pad': '2px',
                           flexShrink: 0,

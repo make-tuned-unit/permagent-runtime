@@ -311,7 +311,7 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
           className="pa-btn w-full"
           onClick={() => { onUseSession(); setOpen(false); }}
           style={{
-            '--pa-btn-fg': sessionActive ? colors.cyan : colors.text,
+            '--pa-btn-fg': sessionActive ? colors.accentText : colors.text,
             '--pa-btn-bg-hover': colors.surfaceHi,
             '--pa-btn-pad': '8px 12px',
             '--pa-btn-radius': '0',
@@ -381,7 +381,7 @@ export function ProviderModelPicker({ value, onChange, onUseSession, sessionActi
                 className="pa-btn w-full"
                 onClick={() => { onChange({ provider: provider.name, model: entry.id }); setOpen(false); }}
                 style={{
-                  '--pa-btn-fg': active ? colors.cyan : colors.text,
+                  '--pa-btn-fg': active ? colors.accentText : colors.text,
                   '--pa-btn-bg-hover': colors.surfaceHi,
                   '--pa-btn-pad': `${space.sm}px ${space.xl}px ${space.sm}px ${space.huge}px`,
                   '--pa-btn-radius': '0',

@@ -322,7 +322,7 @@ function HostedPanel({ providers, onAction, onDone }: {
                 <li key={i} style={{ fontFamily: font.body, fontSize: textSize.small, color: colors.textMuted, lineHeight: 1.5 }}>
                   {part.before}
                   {part.url && (
-                    <a href={part.url} target="_blank" rel="noopener noreferrer" style={{ color: colors.cyan }}>{part.url}</a>
+                    <a href={part.url} target="_blank" rel="noopener noreferrer" style={{ color: colors.accentText }}>{part.url}</a>
                   )}
                   {part.after}
                 </li>
@@ -535,7 +535,7 @@ function LocalPanel({ onAction, onDone }: {
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: space.md, marginBottom: space.sm }}>
               <span style={{ fontFamily: font.body, fontSize: textSize.small, color: colors.text }}>Downloading {pull.model}</span>
-              <span style={{ fontFamily: font.mono, fontSize: textSize.caption, color: colors.cyan }}>{pull.percent}%</span>
+              <span style={{ fontFamily: font.mono, fontSize: textSize.caption, color: colors.accentText }}>{pull.percent}%</span>
             </div>
             <div role="progressbar" aria-label={`Downloading ${pull.model}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pull.percent}
               style={{ height: 6, borderRadius: radius.pill, background: colors.fillActive, overflow: 'hidden' }}>

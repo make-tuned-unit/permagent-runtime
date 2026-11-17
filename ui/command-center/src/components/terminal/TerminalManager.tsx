@@ -589,8 +589,8 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
             border: `2px dashed ${alpha(colors.cyan, 0.502)}`,
           }}
         >
-          <FiFilePlus size={32} className="mb-2" style={{ color: alpha(colors.cyan, 0.6) }} />
-          <span className="text-sm" style={{ fontFamily: font.mono, color: alpha(colors.cyan, 0.8) }}>
+          <FiFilePlus size={32} className="mb-2" style={{ color: alpha(colors.accentText, 0.6) }} />
+          <span className="text-sm" style={{ fontFamily: font.mono, color: alpha(colors.accentText, 0.8) }}>
             Drop to add file path to the terminal
           </span>
         </div>

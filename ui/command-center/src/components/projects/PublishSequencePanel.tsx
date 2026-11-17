@@ -114,10 +114,10 @@ export function PublishSequencePanel({ project, onProjectUpdated }: {
   // properties so `:hover` / `:active` / `:disabled` can finally reach them.
   const btn = (primary: boolean): CSSProperties => ({
     '--pa-btn-bg': primary ? colors.cyanSoft : colors.fillSubtle,
-    '--pa-btn-fg': primary ? colors.cyan : colors.textMuted,
+    '--pa-btn-fg': primary ? colors.accentText : colors.textMuted,
     '--pa-btn-border': primary ? colors.borderHi : colors.border,
     '--pa-btn-bg-hover': primary ? colors.cyanSoft : colors.surfaceHi,
-    '--pa-btn-fg-hover': primary ? colors.cyan : colors.text,
+    '--pa-btn-fg-hover': primary ? colors.accentText : colors.text,
     '--pa-btn-border-hover': primary ? colors.cyan : colors.borderHi,
     '--pa-btn-pad': '4px 12px',
     '--pa-btn-radius': `${radius.sm}px`,

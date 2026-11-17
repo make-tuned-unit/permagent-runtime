@@ -270,10 +270,10 @@ export function ManifestCard({ manifest }: Props) {
               onClick={() => setConfigOpen(true)}
               style={{
                 '--pa-btn-bg': colors.cyanSoft,
-                '--pa-btn-fg': colors.cyan,
+                '--pa-btn-fg': colors.accentText,
                 '--pa-btn-border': colors.borderHi,
                 '--pa-btn-bg-hover': colors.cyanSoft,
-                '--pa-btn-fg-hover': colors.cyan,
+                '--pa-btn-fg-hover': colors.accentText,
                 '--pa-btn-border-hover': colors.cyan,
                 '--pa-btn-bg-active': colors.cyanGlow,
                 '--pa-btn-pad': '6px 14px',
@@ -393,7 +393,7 @@ export function ManifestCard({ manifest }: Props) {
           </span>
           <span style={{
             fontFamily: font.display, fontSize: textSize.heading, fontWeight: 600, lineHeight: 1.2,
-            color: hero.accent ? colors.cyan : colors.text,
+            color: hero.accent ? colors.accentText : colors.text,
             whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0,
             fontVariantNumeric: 'tabular-nums',
           }}>
@@ -417,7 +417,7 @@ export function ManifestCard({ manifest }: Props) {
 
         <div style={{
           fontFamily: font.display, fontSize: textSize.title, fontWeight: 600, lineHeight: 1.1,
-          color: hero.accent ? colors.cyan : colors.text,
+          color: hero.accent ? colors.accentText : colors.text,
           whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           fontVariantNumeric: 'tabular-nums',
         }}>
@@ -438,7 +438,7 @@ export function ManifestCard({ manifest }: Props) {
                   >
                     <CardIcon name={c.icon} size={11} />
                     <span style={{
-                      color: c.accent ? colors.cyan : colors.textMuted, fontWeight: 500,
+                      color: c.accent ? colors.accentText : colors.textMuted, fontWeight: 500,
                       fontVariantNumeric: 'tabular-nums',
                     }}>{c.value}</span>
                   </span>
@@ -514,7 +514,7 @@ export function ManifestCard({ manifest }: Props) {
             {cells.map((c, i) => (
               <div key={i} data-card-row="" style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: space.xl }}>
                 <span style={{ fontFamily: font.body, fontSize: textSize.caption, color: colors.textDim }}>{c.label}</span>
-                <span style={{ fontFamily: font.body, fontSize: textSize.small, fontWeight: 600, color: c.accent ? colors.cyan : colors.text }}>{c.value}</span>
+                <span style={{ fontFamily: font.body, fontSize: textSize.small, fontWeight: 600, color: c.accent ? colors.accentText : colors.text }}>{c.value}</span>
               </div>
             ))}
           </div>
@@ -533,7 +533,7 @@ export function ManifestCard({ manifest }: Props) {
                   {c.sub && <div style={{ fontFamily: font.body, fontSize: textSize.micro, color: colors.textDim, marginTop: space.xxs }}>{c.sub}</div>}
                 </div>
                 {c.value !== '' && c.value != null && (
-                  <span style={{ fontFamily: font.body, fontSize: textSize.caption, color: c.accent ? colors.cyan : colors.textMuted, flexShrink: 0 }}>{c.value}</span>
+                  <span style={{ fontFamily: font.body, fontSize: textSize.caption, color: c.accent ? colors.accentText : colors.textMuted, flexShrink: 0 }}>{c.value}</span>
                 )}
               </div>
             ))}

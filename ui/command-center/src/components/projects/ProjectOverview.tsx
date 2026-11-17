@@ -333,7 +333,7 @@ export function WatcherInsightsPanel({ project }: { project: Project }) {
                         data-testid="watcher-card-chip"
                         style={{
                           '--pa-btn-bg': colors.cyanSoft,
-                          '--pa-btn-fg': colors.cyan,
+                          '--pa-btn-fg': colors.accentText,
                           '--pa-btn-bg-hover': colors.cyanSoft,
                           '--pa-btn-bg-active': colors.cyanSoft,
                           '--pa-btn-border-hover': colors.cyan,
@@ -827,7 +827,7 @@ type ThemeColors = ReturnType<typeof useTheme>['colors'];
  *  migrated in for. */
 function panelActionVars(colors: ThemeColors): CSSProperties {
   return {
-    '--pa-btn-fg': colors.cyan,
+    '--pa-btn-fg': colors.accentText,
     '--pa-btn-bg-hover': 'transparent',
     '--pa-btn-bg-active': 'transparent',
     '--pa-btn-pad': '0',

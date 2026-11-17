@@ -30,7 +30,7 @@ export function GmailSearchResult({ emails }: GmailSearchResultProps) {
           style={{ backgroundColor: email.unread ? colors.surface : 'transparent', border: `1px solid ${colors.border}` }}
         >
           <div className="mt-0.5 shrink-0">
-            <FiMail size={13} style={{ color: email.unread ? colors.cyan : colors.textMuted }} />
+            <FiMail size={13} style={{ color: email.unread ? colors.accentText : colors.textMuted }} />
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline gap-2">

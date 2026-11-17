@@ -123,7 +123,7 @@ export function DocumentsPanel({ project }: { project: Project }) {
             onClick={() => fileInput.current?.click()}
             disabled={busy}
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': 'transparent',
               '--pa-btn-pad': '0',
               '--pa-btn-weight': 'inherit',
@@ -164,7 +164,7 @@ export function DocumentsPanel({ project }: { project: Project }) {
             display: 'flex', alignItems: 'center', justifyContent: 'center', gap: space.md,
             padding: `${space.lg}px ${space.xl}px`, marginBottom: docs.length ? 8 : 0, cursor: 'pointer',
             borderRadius: radius.md, fontSize: textSize.micro,
-            color: dragging ? colors.cyan : colors.textDim,
+            color: dragging ? colors.accentText : colors.textDim,
             border: `1px dashed ${dragging ? colors.cyan : colors.border}`,
             background: dragging ? colors.cyanSoft : 'transparent',
             transition: 'all 150ms',
@@ -191,7 +191,7 @@ export function DocumentsPanel({ project }: { project: Project }) {
               className="hover:underline"
               onClick={load}
               style={{
-                '--pa-btn-fg': colors.cyan,
+                '--pa-btn-fg': colors.accentText,
                 '--pa-btn-bg-hover': 'transparent',
                 '--pa-btn-pad': '0',
                 '--pa-btn-weight': 600,
@@ -228,7 +228,7 @@ export function DocumentsPanel({ project }: { project: Project }) {
                                       style={{
                       '--pa-btn-fg': colors.text,
                       '--pa-btn-bg-hover': 'transparent',
-                      '--pa-btn-fg-hover': colors.cyan,
+                      '--pa-btn-fg-hover': colors.accentText,
                       '--pa-btn-pad': '0',
                       justifyContent: 'flex-start',
                       textAlign: 'left',

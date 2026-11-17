@@ -203,8 +203,8 @@ export function ProjectChannels({ projectId, colors }: { projectId: string; colo
                     ...growLink(colors),
                     // Muted until a key exists, so hover must not promise the
                     // accent this control does not yet earn.
-                    '--pa-btn-fg': configured ? colors.cyan : colors.textDim,
-                    '--pa-btn-fg-hover': configured ? colors.cyan : colors.text,
+                    '--pa-btn-fg': configured ? colors.accentText : colors.textDim,
+                    '--pa-btn-fg-hover': configured ? colors.accentText : colors.text,
                   } as CSSProperties}
                 >
                   {waiting ? 'Open login again' : `Connect ${n.label}`}
@@ -218,7 +218,7 @@ export function ProjectChannels({ projectId, colors }: { projectId: string; colo
       {loginUrl && (
         <div style={{ marginTop: space.sm }}>
           If a browser window did not open,{' '}
-          <a href={loginUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.cyan }}>open the {pending ? NETWORKS.find((n) => n.id === pending)?.label ?? '' : ''} login</a>.
+          <a href={loginUrl} className={LINK_CLASS} target="_blank" rel="noreferrer" style={{ color: colors.accentText }}>open the {pending ? NETWORKS.find((n) => n.id === pending)?.label ?? '' : ''} login</a>.
         </div>
       )}
       {error && <div role="alert" style={{ color: colors.danger, marginTop: space.sm }}>{error}</div>}

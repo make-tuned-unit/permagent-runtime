@@ -240,7 +240,7 @@ project, isCurrent, onLaunch, onVisit }: {
         {isCurrent && (
           <span
             data-testid="project-chip-current"
-            style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.cyan, flexShrink: 0 }}
+            style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.accentText, flexShrink: 0 }}
           >
             current
           </span>
@@ -357,7 +357,7 @@ label, disabled, tooltip, onClick }: {
         onClick={disabled ? undefined : onClick}
         style={{
           '--pa-btn-bg': disabled ? colors.border : colors.cyanSoft,
-          '--pa-btn-fg': disabled ? colors.textDim : colors.cyan,
+          '--pa-btn-fg': disabled ? colors.textDim : colors.accentText,
           '--pa-btn-border': disabled ? colors.border : colors.borderHi,
           '--pa-btn-bg-hover': disabled ? colors.border : colors.cyanGlow,
           '--pa-btn-border-hover': disabled ? colors.border : colors.cyan,

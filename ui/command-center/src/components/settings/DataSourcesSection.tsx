@@ -150,7 +150,7 @@ export function DataSourcesSection() {
               style={{
                 ...type.micro,
                 '--pa-btn-bg': 'transparent',
-                '--pa-btn-fg': on ? colors.cyan : colors.text,
+                '--pa-btn-fg': on ? colors.accentText : colors.text,
                 '--pa-btn-border': on ? colors.cyan : colors.border,
                 '--pa-btn-bg-hover': on ? colors.cyanSoft : colors.surfaceHi,
                 '--pa-btn-border-hover': on ? colors.cyan : colors.borderHi,

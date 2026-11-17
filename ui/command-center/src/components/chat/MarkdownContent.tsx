@@ -44,7 +44,7 @@ export function MarkdownContent({ content }: { content: string }) {
               rel="noopener noreferrer"
               onClick={isWeb ? (e) => { e.preventDefault(); openInBrowser(href!); } : undefined}
               className="underline transition-colors cursor-pointer"
-              style={{ color: colors.cyan }}
+              style={{ color: colors.accentText }}
               onMouseEnter={e => (e.currentTarget.style.opacity = '0.8')}
               onMouseLeave={e => (e.currentTarget.style.opacity = '1')}
             >

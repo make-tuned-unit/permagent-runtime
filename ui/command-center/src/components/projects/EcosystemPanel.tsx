@@ -124,7 +124,7 @@ export function EcosystemPanel({ project }: { project: Project }) {
           className="hover:underline"
           onClick={requestIntelligence}
           style={{
-            '--pa-btn-fg': colors.cyan,
+            '--pa-btn-fg': colors.accentText,
             '--pa-btn-bg-hover': 'transparent',
             '--pa-btn-pad': '0',
             '--pa-btn-weight': 'inherit',
@@ -196,7 +196,7 @@ export function EcosystemPanel({ project }: { project: Project }) {
                 {item.note && <div style={{ color: colors.textMuted, fontSize: textSize.micro, marginTop: space.xxs }}>{item.note}</div>}
                 <div style={{ display: 'flex', gap: space.md, alignItems: 'center', marginTop: space.xxs, fontSize: 10 }}>
                   {isSafeHttpUrl(item.source_url) ? (
-                    <a href={item.source_url} target="_blank" rel="noreferrer" style={{ color: colors.cyan }}>Source</a>
+                    <a href={item.source_url} target="_blank" rel="noreferrer" style={{ color: colors.accentText }}>Source</a>
                   ) : (
                     <span style={{ color: colors.textMuted }}>Source</span>
                   )}

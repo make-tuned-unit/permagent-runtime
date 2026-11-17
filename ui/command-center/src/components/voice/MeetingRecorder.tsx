@@ -441,11 +441,11 @@ export function MeetingRecorder({ open }: { open: boolean }) {
           aria-label="Record meeting"
           style={{
             '--pa-btn-bg': state === 'recording' ? alpha(colors.danger, 0.141) : active ? colors.cyanSoft : 'transparent',
-            '--pa-btn-fg': state === 'recording' ? colors.danger : active ? colors.cyan : colors.textMuted,
+            '--pa-btn-fg': state === 'recording' ? colors.danger : active ? colors.accentText : colors.textMuted,
             '--pa-btn-border': state === 'recording' ? colors.danger : active ? colors.borderHi : 'transparent',
             '--pa-btn-bg-hover': state === 'recording' ? alpha(colors.danger, 0.141) : active ? colors.cyanSoft : colors.borderHi,
             '--pa-btn-border-hover': state === 'recording' ? colors.danger : active ? colors.borderHi : 'transparent',
-            '--pa-btn-fg-hover': state === 'recording' ? colors.danger : colors.cyan,
+            '--pa-btn-fg-hover': state === 'recording' ? colors.danger : colors.accentText,
             '--pa-btn-bg-active': state === 'recording' ? alpha(colors.danger, 0.141) : active ? colors.cyanSoft : colors.borderHi,
             '--pa-btn-pad': open ? `0 ${space.xl}px` : '0',
             // This row IS a SidebarRow visually, so it takes the same role
@@ -710,7 +710,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                   variant="bare"
                   onClick={loadProjects}
                   style={{
-                    '--pa-btn-fg': colors.cyan,
+                    '--pa-btn-fg': colors.accentText,
                     '--pa-btn-bg-hover': 'transparent',
                     '--pa-btn-pad': '0',
                     '--pa-btn-weight': 600,
@@ -755,11 +755,11 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                     aria-pressed={selectedId === p.id}
                     style={{
                       '--pa-btn-bg': selectedId === p.id ? colors.cyanSoft : 'transparent',
-                      '--pa-btn-fg': selectedId === p.id ? colors.cyan : colors.text,
+                      '--pa-btn-fg': selectedId === p.id ? colors.accentText : colors.text,
                       '--pa-btn-border': selectedId === p.id ? colors.borderHi : colors.border,
                       '--pa-btn-bg-hover': selectedId === p.id ? colors.cyanSoft : colors.surfaceHi,
                       '--pa-btn-border-hover': selectedId === p.id ? colors.borderHi : colors.borderHi,
-                      '--pa-btn-fg-hover': selectedId === p.id ? colors.cyan : colors.text,
+                      '--pa-btn-fg-hover': selectedId === p.id ? colors.accentText : colors.text,
                       '--pa-btn-bg-active': selectedId === p.id ? colors.cyanSoft : colors.surface,
                       '--pa-btn-pad': `${space.md}px ${space.lg}px`,
                       '--pa-btn-radius': `${radius.md}px`,
@@ -805,7 +805,7 @@ export function MeetingRecorder({ open }: { open: boolean }) {
                 data-testid="meeting-start"
                 style={{
                   '--pa-btn-bg': colors.cyanSoft,
-                  '--pa-btn-fg': colors.cyan,
+                  '--pa-btn-fg': colors.accentText,
                   '--pa-btn-border': colors.borderHi,
                   '--pa-btn-bg-hover': colors.cyanSoft,
                   '--pa-btn-border-hover': colors.cyan,

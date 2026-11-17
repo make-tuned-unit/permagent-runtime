@@ -273,7 +273,7 @@ function LinkRow({ label, value, href }: { label: string; value: string; href?: 
         {value}
         {clickable && (
           <span style={{
-            color: hovered ? colors.cyan : colors.textDim,
+            color: hovered ? colors.accentText : colors.textDim,
             marginLeft: space.xs,
             fontSize: textSize.micro,
             transition: `color ${duration.snappy}ms ${ease.snappy}`,
@@ -322,7 +322,7 @@ function ActionButton({ label, disabled, onClick }: {
       onClick={onClick}
       style={{
         '--pa-btn-fg': disabled ? colors.textDim : colors.textMuted,
-        '--pa-btn-fg-hover': colors.cyan,
+        '--pa-btn-fg-hover': colors.accentText,
         '--pa-btn-bg-hover': colors.fillHover,
         '--pa-btn-bg-active': colors.fillActive,
         '--pa-btn-pad': '5px 0',

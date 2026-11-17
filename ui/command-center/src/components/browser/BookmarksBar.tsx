@@ -396,7 +396,7 @@ export function BookmarksBar({
                     } as CSSProperties}
                   >
                     <Button colors={colors} variant="bare" aria-label={`Restore tab set: ${set.name} (${set.tabs.length} tab${set.tabs.length !== 1 ? 's' : ''})`} onClick={() => handleRestore(set)} style={{ ...chromeBareVars(colors, { pad: '0', radiusPx: 0 }), gap: CHROME_GEOM.bookmarksGap, flex: 1, minWidth: 0 }}>
-                    <FiCornerUpLeft size={10} style={{ color: colors.cyan }} />
+                    <FiCornerUpLeft size={10} style={{ color: colors.accentText }} />
                     <span className="flex-1 truncate">{set.name}</span>
                     <span className="shrink-0" style={{ opacity: 0.7 }}>
                       {set.tabs.length} tab{set.tabs.length !== 1 ? 's' : ''}

@@ -297,7 +297,7 @@ export function GoalDetailModal({
   const badge = cancelledState
     ? { label: 'Cancelled', color: colors.danger, bg: alpha(colors.danger, 0.141) }
     : column
-      ? { label: stateLabel, color: colors.cyan, bg: colors.cyanSoft }
+      ? { label: stateLabel, color: colors.accentText, bg: colors.cyanSoft }
       : null;
 
   const doCancel = async () => {
@@ -491,8 +491,8 @@ export function GoalDetailModal({
                   flashSuccess={false}
                   onClick={() => openTranscript(workerSessionId)}
                   style={{
-                    '--pa-btn-fg': colors.cyan,
-                    '--pa-btn-fg-hover': colors.cyan,
+                    '--pa-btn-fg': colors.accentText,
+                    '--pa-btn-fg-hover': colors.accentText,
                     '--pa-btn-bg-hover': colors.cyanSoft,
                     '--pa-btn-bg-active': colors.cyanGlow,
                     '--pa-btn-pad': '0 4px',
@@ -586,8 +586,8 @@ export function GoalDetailModal({
                     type="button"
                     onClick={startEditDeps}
                     style={{
-                      '--pa-btn-fg': colors.cyan,
-                      '--pa-btn-fg-hover': colors.cyan,
+                      '--pa-btn-fg': colors.accentText,
+                      '--pa-btn-fg-hover': colors.accentText,
                       '--pa-btn-bg-hover': colors.cyanSoft,
                       '--pa-btn-bg-active': colors.cyanGlow,
                       '--pa-btn-pad': '0 4px',
@@ -641,8 +641,8 @@ export function GoalDetailModal({
                       disabled={savingDeps}
                       style={{
                         ...ghostVars(colors),
-                        '--pa-btn-fg': colors.cyan,
-                        '--pa-btn-fg-hover': colors.cyan,
+                        '--pa-btn-fg': colors.accentText,
+                        '--pa-btn-fg-hover': colors.accentText,
                         '--pa-btn-border': colors.cyan,
                         '--pa-btn-border-hover': colors.cyan,
                         '--pa-btn-weight': 500,

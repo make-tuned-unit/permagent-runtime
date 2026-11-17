@@ -213,10 +213,10 @@ export function TimelineCard() {
                 aria-pressed={active}
                 style={{
                   '--pa-btn-bg': active ? colors.cyanSoft : 'transparent',
-                  '--pa-btn-fg': active ? colors.cyan : colors.textDim,
+                  '--pa-btn-fg': active ? colors.accentText : colors.textDim,
                   '--pa-btn-border': active ? colors.cyan : colors.border,
                   '--pa-btn-bg-hover': active ? colors.cyanSoft : colors.surfaceHi,
-                  '--pa-btn-fg-hover': active ? colors.cyan : colors.text,
+                  '--pa-btn-fg-hover': active ? colors.accentText : colors.text,
                   '--pa-btn-border-hover': active ? colors.cyan : colors.borderHi,
                   '--pa-btn-bg-active': active ? colors.cyanGlow : colors.surface,
                   '--pa-btn-pad': '3px 9px',
@@ -239,7 +239,7 @@ export function TimelineCard() {
                 borderRadius: radius.sm,
                 border: `1px solid ${actor ? colors.cyan : colors.border}`,
                 background: 'transparent',
-                color: actor ? colors.cyan : colors.textDim,
+                color: actor ? colors.accentText : colors.textDim,
                 fontFamily: font.body, fontSize: textSize.micro,
                 cursor: 'pointer',
               }}

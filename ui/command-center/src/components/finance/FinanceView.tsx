@@ -808,7 +808,7 @@ function SummaryStrip({
                   variant="bare"
                   type="button"
                   data-testid="picker-add-hint"
-                  style={{ color: colors.cyan, textDecoration: 'underline', padding: 0 }}
+                  style={{ color: colors.accentText, textDecoration: 'underline', padding: 0 }}
                   onClick={() => setShowPickerAdd(() => true)}
                 >
                   Add ticker

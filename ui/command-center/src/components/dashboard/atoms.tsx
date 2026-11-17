@@ -62,7 +62,7 @@ export function StatCompact({ label, value, cyan, delta }: {
         <span style={{
           fontFamily: font.display, fontSize: 19, fontWeight: 600, lineHeight: 1.15,
           letterSpacing: '-0.015em', ...tabularNums,
-          color: cyan ? colors.cyan : colors.text,
+          color: cyan ? colors.accentText : colors.text,
         }}>{value}</span>
         {delta && <span style={{ fontSize: 10, fontWeight: 600, color: colors.success }}>{delta}</span>}
       </div>
@@ -81,7 +81,7 @@ export function Stat({ label, value, suffix, delta, cyan }: {
       <div style={{ display: 'flex', alignItems: 'baseline', gap: space.md }}>
         <div style={{ fontFamily: font.display, fontSize: textSize.display, fontWeight: 600,
           letterSpacing: '-0.02em', ...tabularNums,
-          color: cyan ? colors.cyan : colors.text }}>
+          color: cyan ? colors.accentText : colors.text }}>
           {value}<span style={{ fontSize: 18, color: colors.textMuted, marginLeft: space.xxs }}>{suffix || ''}</span>
         </div>
         {delta && (
@@ -99,7 +99,7 @@ export function StatusIcon({ state }: { state: string }) {
   const config: Record<string, { bg: string; color: string; icon: string }> = {
     completed: { bg: successBg, color: colors.success, icon: '✓' },
     paused: { bg: dangerBg, color: colors.danger, icon: '⏸' },
-    awaiting_input: { bg: colors.cyanSoft, color: colors.cyan, icon: '?' },
+    awaiting_input: { bg: colors.cyanSoft, color: colors.accentText, icon: '?' },
   };
   const c = config[state] || config.completed;
   return (

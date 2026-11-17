@@ -510,7 +510,7 @@ export function BrainView() {
             onClick={() => refresh()}
             style={{
               '--pa-btn-bg': colors.cyanSoft,
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-border': colors.borderHi,
               '--pa-btn-bg-hover': alpha(colors.cyan, 0.149),
               '--pa-btn-border-hover': colors.cyan,
@@ -799,7 +799,7 @@ export function BrainView() {
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: space.md }}>
               <span style={{
                 fontFamily: font.mono, fontSize: 10, fontWeight: 600,
-                color: colors.cyan, textTransform: 'uppercase', letterSpacing: '0.1em',
+                color: colors.accentText, textTransform: 'uppercase', letterSpacing: '0.1em',
               }}>
                 {selected.kind === 'memory' ? 'MEMORY' : (selected.data as GraphEntity)?.type?.toUpperCase() || selected.kind.toUpperCase()}
                 {selected.kind === 'memory' && (selected.data as GraphMemory)?.layer && (
@@ -904,12 +904,12 @@ export function BrainView() {
                         </span>
                         <span style={{ fontFamily: font.body, fontSize: textSize.caption, color: colors.text, flex: 1, overflowWrap: 'anywhere' }}>
                           {f.source_url ? (
-                            <a href={f.source_url} target="_blank" rel="noreferrer" style={{ color: colors.cyan, textDecoration: 'none' }}>{f.value}</a>
+                            <a href={f.source_url} target="_blank" rel="noreferrer" style={{ color: colors.accentText, textDecoration: 'none' }}>{f.value}</a>
                           ) : f.value}
                         </span>
                         <span style={{
                           fontFamily: font.mono, fontSize: 10, padding: `${space.xxs}px ${space.xs}px`, borderRadius: concentric(radius.sm, 3),
-                          color: f.source === 'manual' ? colors.cyan : colors.textMuted,
+                          color: f.source === 'manual' ? colors.accentText : colors.textMuted,
                           border: `1px solid ${f.source === 'manual' ? colors.cyan : colors.border}`,
                           textTransform: 'uppercase', letterSpacing: '0.08em', flexShrink: 0,
                         }}>{f.source}</span>
@@ -962,7 +962,7 @@ export function BrainView() {
                       onClick={openProjectWorkspace}
                       style={{
                         '--pa-btn-bg': colors.cyanSoft,
-                        '--pa-btn-fg': colors.cyan,
+                        '--pa-btn-fg': colors.accentText,
                         '--pa-btn-border': colors.borderHi,
                         '--pa-btn-bg-hover': colors.cyanGlow,
                         '--pa-btn-border-hover': colors.borderHi,
@@ -1012,7 +1012,7 @@ export function BrainView() {
                             onFocus={e => { if (interactive) (e.currentTarget as HTMLButtonElement).style.outline = `2px solid ${colors.cyan}`; }}
                             onBlur={e => { (e.currentTarget as HTMLButtonElement).style.outline = 'none'; }}
                           >
-                            <div style={{ fontFamily: font.display, fontSize: 18, fontWeight: 700, color: interactive ? colors.cyan : colors.text }}>{stat.value}</div>
+                            <div style={{ fontFamily: font.display, fontSize: 18, fontWeight: 700, color: interactive ? colors.accentText : colors.text }}>{stat.value}</div>
                             <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, letterSpacing: '0.08em' }}>{stat.label}</div>
                           </button>
                         </span>
@@ -1096,7 +1096,7 @@ export function BrainView() {
                                 onClick={() => selectEntity(ent)}
                                 style={{
                                   '--pa-btn-bg': colors.cyanSoft,
-                                  '--pa-btn-fg': colors.cyan,
+                                  '--pa-btn-fg': colors.accentText,
                                   '--pa-btn-border': colors.borderHi,
                                   '--pa-btn-bg-hover': colors.cyanGlow,
                                   '--pa-btn-border-hover': colors.borderHi,

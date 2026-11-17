@@ -440,7 +440,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
             variant="bare"
             onClick={handleNewSession}
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': colors.cyanSoft,
               '--pa-btn-pad': '4px 8px',
               '--pa-btn-radius': `${radius.xs}px`,
@@ -551,7 +551,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
               className="hover:underline"
               onClick={() => loadSessions()}
               style={{
-                '--pa-btn-fg': colors.cyan,
+                '--pa-btn-fg': colors.accentText,
                 '--pa-btn-bg-hover': 'transparent',
                 '--pa-btn-pad': '0',
                 '--pa-btn-weight': 600,
@@ -579,7 +579,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
               className="hover:underline"
               onClick={handleNewSession}
               style={{
-                '--pa-btn-fg': colors.cyan,
+                '--pa-btn-fg': colors.accentText,
                 '--pa-btn-bg-hover': 'transparent',
                 '--pa-btn-pad': '0',
                 fontSize: 'inherit',
@@ -749,7 +749,7 @@ export function SessionsList({ onClose }: { onClose?: () => void } = {}) {
                     data-testid="session-row-fork"
                     style={{
                       '--pa-btn-fg': colors.textMuted,
-                      '--pa-btn-fg-hover': colors.cyan,
+                      '--pa-btn-fg-hover': colors.accentText,
                       '--pa-btn-bg-hover': 'transparent',
                       '--pa-btn-pad': '4px',
                       '--pa-btn-radius': `${radius.xs}px`,
@@ -1007,7 +1007,7 @@ function SessionPreviewPane({ row, onOpen, onFork, onDelete, onRename, onOpenGoa
               disabled={forking === s.id}
               onClick={() => onFork(s.id)}
               style={{
-                '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.cyan, '--pa-btn-bg-hover': colors.cyanSoft,
+                '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.accentText, '--pa-btn-bg-hover': colors.cyanSoft,
                 '--pa-btn-border': colors.border, '--pa-btn-border-hover': colors.borderHi,
                 '--pa-btn-pad': '6px 14px', '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption,
               } as CSSProperties}
@@ -1019,7 +1019,7 @@ function SessionPreviewPane({ row, onOpen, onFork, onDelete, onRename, onOpenGoa
               variant="bare"
               onClick={onRename}
               style={{
-                '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.cyan, '--pa-btn-bg-hover': colors.cyanSoft,
+                '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.accentText, '--pa-btn-bg-hover': colors.cyanSoft,
                 '--pa-btn-border': colors.border, '--pa-btn-border-hover': colors.borderHi,
                 '--pa-btn-pad': '6px 14px', '--pa-btn-radius': `${radius.sm}px`, fontSize: textSize.caption,
               } as CSSProperties}

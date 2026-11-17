@@ -301,7 +301,7 @@ function AnalyticsConnectForm({
           disabled={!canSave || saving}
           pending={saving}
           style={{
-            '--pa-btn-fg': canSave ? colors.cyan : colors.textDim,
+            '--pa-btn-fg': canSave ? colors.accentText : colors.textDim,
             '--pa-btn-bg': canSave ? colors.cyanSoft : 'transparent',
             '--pa-btn-border': canSave ? colors.borderHi : colors.border,
             '--pa-btn-bg-hover': canSave ? colors.cyanGlow : 'transparent',

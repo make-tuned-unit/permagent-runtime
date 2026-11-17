@@ -158,8 +158,8 @@ export function GrowResults({ project, colors }: { project: Project; colors: The
           variant="bare"
           onClick={() => load(project.id)}
           style={{
-            '--pa-btn-fg': colors.cyan,
-            '--pa-btn-fg-hover': colors.cyan,
+            '--pa-btn-fg': colors.accentText,
+            '--pa-btn-fg-hover': colors.accentText,
             '--pa-btn-bg-hover': 'transparent',
             '--pa-btn-pad': '0',
             '--pa-btn-weight': 400,

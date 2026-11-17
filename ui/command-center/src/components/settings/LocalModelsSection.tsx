@@ -99,9 +99,9 @@ export function LocalModelsSection() {
               <ListRow
                 key={m.id}
                 title={m.id}
-                chip={m.recommended && <span style={{ fontSize: textSize.micro, color: colors.cyan, fontWeight: 600 }}>Recommended</span>}
+                chip={m.recommended && <span style={{ fontSize: textSize.micro, color: colors.accentText, fontWeight: 600 }}>Recommended</span>}
                 status={state ? <ModelStateBadge state={state} /> : (
-                  <span style={{ fontSize: textSize.micro, fontWeight: 600, padding: `${space.xxs}px ${space.md}px`, borderRadius: radius.pill, background: colors.cyanSoft, color: colors.cyan }}>
+                  <span style={{ fontSize: textSize.micro, fontWeight: 600, padding: `${space.xxs}px ${space.md}px`, borderRadius: radius.pill, background: colors.cyanSoft, color: colors.accentText }}>
                     {pct}%
                   </span>
                 )}
@@ -119,7 +119,7 @@ export function LocalModelsSection() {
                         disabled={busyId === m.id}
                         onClick={() => download(m)}
                         style={{
-                          '--pa-btn-bg': colors.cyanSoft, '--pa-btn-fg': colors.cyan,
+                          '--pa-btn-bg': colors.cyanSoft, '--pa-btn-fg': colors.accentText,
                           '--pa-btn-border': colors.borderHi, '--pa-btn-border-hover': colors.cyan,
                           '--pa-btn-bg-hover': colors.cyanSoft, '--pa-btn-bg-active': colors.cyanGlow,
                           '--pa-btn-pad': '3px 10px', '--pa-btn-radius': `${radius.sm}px`,

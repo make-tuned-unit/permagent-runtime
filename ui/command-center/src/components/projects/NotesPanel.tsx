@@ -286,7 +286,7 @@ export function NotesPanel({ project }: { project: Project }) {
             className="hover:underline"
             onClick={load}
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': 'transparent',
               '--pa-btn-pad': '0',
               '--pa-btn-weight': 600,
@@ -358,8 +358,8 @@ export function NotesPanel({ project }: { project: Project }) {
                       onClick={() => { copyNote(note); }}
                       aria-label="Copy note"
                       style={{
-                        '--pa-btn-fg': copiedId === note.id ? colors.cyan : colors.textDim,
-                        '--pa-btn-fg-hover': colors.cyan,
+                        '--pa-btn-fg': copiedId === note.id ? colors.accentText : colors.textDim,
+                        '--pa-btn-fg-hover': colors.accentText,
                         '--pa-btn-bg-hover': 'transparent',
                         '--pa-btn-pad': '2px',
                         flexShrink: 0,
@@ -406,7 +406,7 @@ export function NotesPanel({ project }: { project: Project }) {
                             className="hover:underline"
                             onClick={() => viewInBrain(note)}
                             style={{
-                              '--pa-btn-fg': colors.cyan,
+                              '--pa-btn-fg': colors.accentText,
                               '--pa-btn-bg-hover': 'transparent',
                               '--pa-btn-pad': '0',
                               '--pa-btn-weight': 600,

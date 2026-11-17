@@ -84,10 +84,10 @@ export function LayoutPreviewOverlay({ current, proposed, reason, comingSoon = [
             onClick={apply}
             style={{
               '--pa-btn-bg': colors.cyanSoft,
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-border': colors.cyan,
               '--pa-btn-bg-hover': colors.cyanSoft,
-              '--pa-btn-fg-hover': colors.cyan,
+              '--pa-btn-fg-hover': colors.accentText,
               '--pa-btn-pad': '6px 16px',
               '--pa-btn-radius': `${radius.md}px`,
               '--pa-btn-weight': 600,
@@ -109,7 +109,7 @@ export function LayoutPreviewOverlay({ current, proposed, reason, comingSoon = [
           <MiniLayoutPreview layout={current} height={220} />
         </div>
         <div>
-          <div style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', color: colors.cyan, marginBottom: space.sm }}>
+          <div style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', color: colors.accentText, marginBottom: space.sm }}>
             Proposed
           </div>
           <MiniLayoutPreview layout={proposed} height={220} />

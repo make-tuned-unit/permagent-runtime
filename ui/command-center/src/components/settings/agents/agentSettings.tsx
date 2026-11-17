@@ -381,7 +381,7 @@ export function LibrarianScheduleSettings() {
           disabled={runningNow || modelState(schedule.model) === 'missing'}
           style={{
             '--pa-btn-bg': colors.cyanSoft,
-            '--pa-btn-fg': runningNow ? colors.textDim : colors.cyan,
+            '--pa-btn-fg': runningNow ? colors.textDim : colors.accentText,
             '--pa-btn-border': colors.borderHi,
             '--pa-btn-border-hover': colors.cyan,
             '--pa-btn-bg-hover': colors.cyanSoft,

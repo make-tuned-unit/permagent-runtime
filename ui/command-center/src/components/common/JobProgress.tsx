@@ -101,7 +101,7 @@ export function JobProgress({ job, label, onStop, onRetry, style }: JobProgressP
               {determinate && (
                 <span
                   data-testid="job-progress-percent"
-                  style={{ fontFamily: font.mono, color: colors.cyan, fontVariantNumeric: 'tabular-nums' }}
+                  style={{ fontFamily: font.mono, color: colors.accentText, fontVariantNumeric: 'tabular-nums' }}
                 >
                   {percent}%
                 </span>
@@ -146,7 +146,7 @@ export function JobProgress({ job, label, onStop, onRetry, style }: JobProgressP
               variant="bare"
               data-testid="job-progress-retry"
               onClick={retry}
-              style={{ fontSize: textSize.micro, color: colors.cyan }}
+              style={{ fontSize: textSize.micro, color: colors.accentText }}
             >
               Try again
             </Button>

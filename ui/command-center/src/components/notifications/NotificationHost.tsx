@@ -269,7 +269,7 @@ function TrayDecisions({ itemCount }: { itemCount: number }) {
         onClick={open}
         flashSuccess={false}
         style={{
-          '--pa-btn-fg': colors.cyan,
+          '--pa-btn-fg': colors.accentText,
           '--pa-btn-bg-hover': 'transparent',
           '--pa-btn-pad': '0',
           '--pa-btn-weight': 600,

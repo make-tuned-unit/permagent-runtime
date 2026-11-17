@@ -193,7 +193,7 @@ export function InspectionPanel({ onClose }: Props) {
           flashSuccess={false}
           style={{
             '--pa-btn-bg': paused ? alpha(colors.warning, 0.122) : colors.cyanSoft,
-            '--pa-btn-fg': paused ? colors.warning : colors.cyan,
+            '--pa-btn-fg': paused ? colors.warning : colors.accentText,
             '--pa-btn-border': paused ? alpha(colors.warning, 0.302) : colors.border,
             '--pa-btn-bg-hover': paused ? alpha(colors.warning, 0.2) : colors.cyanGlow,
             '--pa-btn-border-hover': paused ? colors.warning : colors.borderHi,
@@ -246,7 +246,7 @@ export function InspectionPanel({ onClose }: Props) {
             <span style={{ color: colors.text, fontWeight: 500 }}>{status.active_project.project_name}</span>
             <span style={{
               padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.xs, fontSize: 10, fontWeight: 600,
-              background: colors.cyanSoft, color: colors.cyan,
+              background: colors.cyanSoft, color: colors.accentText,
             }}>
               {status.active_project.wing}
             </span>
@@ -265,10 +265,10 @@ export function InspectionPanel({ onClose }: Props) {
             onClick={() => toggleFilter(key)}
             style={{
               '--pa-btn-bg': active ? colors.cyanSoft : 'transparent',
-              '--pa-btn-fg': active ? colors.cyan : colors.textDim,
+              '--pa-btn-fg': active ? colors.accentText : colors.textDim,
               '--pa-btn-border': active ? colors.borderHi : colors.border,
               '--pa-btn-bg-hover': active ? colors.cyanGlow : colors.surfaceHi,
-              '--pa-btn-fg-hover': active ? colors.cyan : colors.textMuted,
+              '--pa-btn-fg-hover': active ? colors.accentText : colors.textMuted,
               '--pa-btn-border-hover': colors.borderHi,
               '--pa-btn-bg-active': active ? colors.cyanSoft : colors.surface,
               '--pa-btn-pad': '2px 8px',
@@ -370,7 +370,7 @@ export function InspectionPanel({ onClose }: Props) {
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
                   {m.wing && (
-                    <span style={{ padding: '0 4px', borderRadius: shape.mark, fontSize: 10, background: colors.cyanSoft, color: colors.cyan }}>
+                    <span style={{ padding: '0 4px', borderRadius: shape.mark, fontSize: 10, background: colors.cyanSoft, color: colors.accentText }}>
                       {m.wing}
                     </span>
                   )}
@@ -431,7 +431,7 @@ export function InspectionPanel({ onClose }: Props) {
                 <strong style={{ color: colors.textMuted }}>Probed Memories ({digest.probed_memories.length}):</strong>
                 {digest.probed_memories.map((m, i) => (
                   <div key={i} style={{ padding: '2px 0', borderBottom: `1px solid ${colors.border}` }}>
-                    <span style={{ color: colors.cyan, fontSize: 10 }}>relevance: {m.relevance?.toFixed(2)}</span>{' '}
+                    <span style={{ color: colors.accentText, fontSize: 10 }}>relevance: {m.relevance?.toFixed(2)}</span>{' '}
                     {m.content?.slice(0, 120)}
                   </div>
                 ))}

@@ -303,10 +303,10 @@ export function Dashboard() {
               onClick={retry}
               style={{
                 '--pa-btn-bg': colors.cyanSoft,
-                '--pa-btn-fg': colors.cyan,
+                '--pa-btn-fg': colors.accentText,
                 '--pa-btn-border': colors.borderHi,
                 '--pa-btn-bg-hover': colors.cyanSoft,
-                '--pa-btn-fg-hover': colors.cyan,
+                '--pa-btn-fg-hover': colors.accentText,
                 '--pa-btn-border-hover': colors.cyan,
                 '--pa-btn-bg-active': colors.cyanGlow,
                 '--pa-btn-pad': '5px 14px',
@@ -455,7 +455,7 @@ export function Dashboard() {
         <div style={{
           flexShrink: 0, padding: `${space.md}px ${space.huge}px`,
           background: colors.cyanSoft, borderBottom: `1px solid ${colors.border}`,
-          fontFamily: font.body, fontSize: textSize.caption, color: colors.cyan,
+          fontFamily: font.body, fontSize: textSize.caption, color: colors.accentText,
           display: 'flex', alignItems: 'center', gap: space.md,
         }}>
           <FiEdit2 size={12} />
@@ -659,7 +659,7 @@ export function Dashboard() {
             zIndex: 100,
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             fontFamily: font.body, fontSize: textSize.caption, fontWeight: 600,
-            color: colors.cyan,
+            color: colors.accentText,
             boxShadow: colors.elevationOverlay,
           }}>
             {entry.name}

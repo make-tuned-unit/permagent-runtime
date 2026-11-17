@@ -44,7 +44,7 @@ export function StalledPatternCard() {
                 {cluster.sentence}
               </div>
               {cluster.nextStep && (
-                <div style={{ fontFamily: font.body, fontSize: textSize.caption, color: colors.cyan, marginTop: space.xxs }}>
+                <div style={{ fontFamily: font.body, fontSize: textSize.caption, color: colors.accentText, marginTop: space.xxs }}>
                   {cluster.nextStep}
                 </div>
               )}

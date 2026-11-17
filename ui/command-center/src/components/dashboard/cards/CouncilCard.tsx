@@ -177,8 +177,8 @@ export function CouncilCard() {
               aria-controls={pastId}
               onClick={togglePast}
               style={{
-                '--pa-btn-bg': 'transparent', '--pa-btn-fg': colors.cyan, '--pa-btn-border': 'transparent',
-                '--pa-btn-bg-hover': 'transparent', '--pa-btn-fg-hover': colors.cyan, '--pa-btn-bg-active': 'transparent',
+                '--pa-btn-bg': 'transparent', '--pa-btn-fg': colors.accentText, '--pa-btn-border': 'transparent',
+                '--pa-btn-bg-hover': 'transparent', '--pa-btn-fg-hover': colors.accentText, '--pa-btn-bg-active': 'transparent',
                 '--pa-btn-pad': '0', '--pa-btn-radius': '0', '--pa-btn-weight': 400,
                 fontFamily: font.body, fontSize: textSize.micro,
               } as CSSProperties}
@@ -270,10 +270,10 @@ export function CouncilCard() {
                 onClick={() => setOpenTakes(v => !v)}
                 style={{
                   '--pa-btn-bg': 'transparent',
-                  '--pa-btn-fg': colors.cyan,
+                  '--pa-btn-fg': colors.accentText,
                   '--pa-btn-border': 'transparent',
                   '--pa-btn-bg-hover': 'transparent',
-                  '--pa-btn-fg-hover': colors.cyan,
+                  '--pa-btn-fg-hover': colors.accentText,
                   '--pa-btn-bg-active': 'transparent',
                   '--pa-btn-pad': '0',
                   '--pa-btn-radius': '0',
@@ -290,8 +290,8 @@ export function CouncilCard() {
                 className="hover:underline"
                 onClick={() => setInboxOpen(true)}
                 style={{
-                  '--pa-btn-fg': colors.cyan,
-                  '--pa-btn-fg-hover': colors.cyan,
+                  '--pa-btn-fg': colors.accentText,
+                  '--pa-btn-fg-hover': colors.accentText,
                   '--pa-btn-bg-hover': 'transparent',
                   '--pa-btn-bg-active': 'transparent',
                   '--pa-btn-pad': '0',

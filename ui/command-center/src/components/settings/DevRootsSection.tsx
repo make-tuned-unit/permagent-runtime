@@ -111,7 +111,7 @@ export function DevRootsSection() {
   // the cascade and quietly cancel the state being migrated in for. Padding
   // stays at zero — these sit hard against the right edge of their row.
   const linkStyle = {
-    '--pa-btn-fg': colors.cyan,
+    '--pa-btn-fg': colors.accentText,
     '--pa-btn-bg-hover': 'transparent',
     '--pa-btn-pad': '0',
     fontFamily: font.body, fontSize: textSize.caption, flexShrink: 0,
@@ -181,7 +181,7 @@ export function DevRootsSection() {
           // reason. This one is transient — type a path, or wait for the check.
           data-disabled-reason={busy ? 'checking-folder' : !input.trim() ? 'no-path-entered' : undefined}
           style={{
-            '--pa-btn-fg': busy || !input.trim() ? colors.textDim : colors.cyan,
+            '--pa-btn-fg': busy || !input.trim() ? colors.textDim : colors.accentText,
             '--pa-btn-border': alpha(colors.cyan, 0.4),
             '--pa-btn-border-hover': colors.cyan,
             '--pa-btn-pad': '0 14px',
@@ -198,7 +198,7 @@ export function DevRootsSection() {
           role={note.kind === 'error' ? 'alert' : 'status'}
           style={{
             fontFamily: font.body, fontSize: textSize.micro, marginTop: space.md,
-            color: note.kind === 'error' ? colors.danger : note.kind === 'warn' ? colors.warning : colors.cyan,
+            color: note.kind === 'error' ? colors.danger : note.kind === 'warn' ? colors.warning : colors.accentText,
           }}
         >{note.text}</div>
       )}

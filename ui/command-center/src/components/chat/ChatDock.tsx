@@ -549,7 +549,7 @@ function SpeakToggle() {
         colors={colors}
         onClick={() => setSpeakReplies(!speaking)}
         aria-label={label}
-        style={{ ...iconBtn(colors), '--pa-btn-fg': speaking ? colors.cyan : colors.textMuted } as CSSProperties}
+        style={{ ...iconBtn(colors), '--pa-btn-fg': speaking ? colors.accentText : colors.textMuted } as CSSProperties}
       >
         {speaking ? (
           <FiVolume2 size={14} />

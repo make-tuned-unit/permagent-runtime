@@ -131,7 +131,7 @@ function WorldLink({ agentId }: { agentId: string }) {
         className="hover:underline"
         onClick={() => setUnreachable(!useCommandCenter.getState().focusWorldAgent(worldId))}
         style={{
-          '--pa-btn-fg': colors.cyan,
+          '--pa-btn-fg': colors.accentText,
           '--pa-btn-bg-hover': 'transparent',
           '--pa-btn-pad': '0',
           '--pa-btn-weight': 600,
@@ -386,7 +386,7 @@ function GrantsEditor({
         onClick={() => save()}
         style={{
           '--pa-btn-bg': colors.surface,
-          '--pa-btn-fg': listTruncated ? colors.textDim : colors.cyan,
+          '--pa-btn-fg': listTruncated ? colors.textDim : colors.accentText,
           '--pa-btn-border': colors.border,
           '--pa-btn-border-hover': colors.borderHi,
           '--pa-btn-bg-hover': colors.surfaceHi,
@@ -658,7 +658,7 @@ function AgentDetailPane({
         className="hover:underline"
         onClick={onBack}
         style={{
-          '--pa-btn-fg': colors.cyan,
+          '--pa-btn-fg': colors.accentText,
           '--pa-btn-bg-hover': 'transparent',
           '--pa-btn-pad': '0',
           '--pa-btn-weight': 600,
@@ -906,7 +906,7 @@ export function AgentsPanel({ goto }: PanelProps) {
           className="hover:underline"
           onClick={() => { setSelectedId(null); setDetailError(null); }}
           style={{
-            '--pa-btn-fg': colors.cyan,
+            '--pa-btn-fg': colors.accentText,
             '--pa-btn-bg-hover': 'transparent',
             '--pa-btn-pad': '0',
             '--pa-btn-weight': 600,
@@ -1038,7 +1038,7 @@ function GateChip({ id, gate }: { id: string; gate: AgentGate | null }) {
       style={{
         ...type.label, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.pill,
         border: `1px solid ${gate.enabled ? colors.borderHi : colors.border}`,
-        color: gate.enabled ? colors.cyan : colors.textDim,
+        color: gate.enabled ? colors.accentText : colors.textDim,
         fontFamily: font.body,
       }}
     >
@@ -1133,7 +1133,7 @@ function CapabilityRow({
       testId={`capability-row-${capability.key}`}
       title={capability.display_name}
       status={
-        <span style={{ fontSize: textSize.micro, color: capability.enabled ? colors.cyan : colors.textDim }}>
+        <span style={{ fontSize: textSize.micro, color: capability.enabled ? colors.accentText : colors.textDim }}>
           {capability.enabled ? 'enabled' : 'disabled'}
         </span>
       }
@@ -1158,7 +1158,7 @@ function CapabilityRow({
           className="hover:underline"
           onClick={onManage}
           style={{
-            '--pa-btn-fg': colors.cyan,
+            '--pa-btn-fg': colors.accentText,
             '--pa-btn-bg-hover': 'transparent',
             '--pa-btn-pad': '0',
             '--pa-btn-weight': 600,

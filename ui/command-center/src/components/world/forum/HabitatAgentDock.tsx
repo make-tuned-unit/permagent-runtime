@@ -36,7 +36,7 @@ export function HabitatAgentDock({ selected, name, directing, following, onSelec
   const button = { colors, flashSuccess: false, style: DOCK_PAD };
   const sitStyle = {
     ...DOCK_PAD,
-    '--pa-btn-fg': colors.cyan,
+    '--pa-btn-fg': colors.accentText,
     '--pa-btn-border': colors.borderHi,
     '--pa-btn-bg-hover': colors.cyanSoft,
   } as CSSProperties;
@@ -52,8 +52,8 @@ export function HabitatAgentDock({ selected, name, directing, following, onSelec
       <Button {...button} variant="ghost" onClick={onBrief}>Give a brief</Button>
     </div>
     <div className="habitat-agent-utilities">
-      <Button {...button} variant={movementOpen ? 'ghostOn' : 'bare'} style={{ ...DOCK_PAD, '--pa-btn-fg': movementOpen ? colors.cyan : colors.textMuted } as CSSProperties} aria-expanded={movementOpen} aria-controls="habitat-movement" onClick={() => { if (directing) onDirect(); setMovement(!movementOpen); }}>Movement <span aria-hidden="true">{movementOpen ? '−' : '+'}</span></Button>
-      <Button {...button} variant={watching ? 'ghostOn' : 'bare'} style={{ ...DOCK_PAD, '--pa-btn-fg': watching ? colors.cyan : colors.textMuted } as CSSProperties} aria-expanded={watching} aria-controls="habitat-work-feed" onClick={() => setWatching(v => !v)}>Work feed <span aria-hidden="true">{watching ? '−' : '+'}</span></Button>
+      <Button {...button} variant={movementOpen ? 'ghostOn' : 'bare'} style={{ ...DOCK_PAD, '--pa-btn-fg': movementOpen ? colors.accentText : colors.textMuted } as CSSProperties} aria-expanded={movementOpen} aria-controls="habitat-movement" onClick={() => { if (directing) onDirect(); setMovement(!movementOpen); }}>Movement <span aria-hidden="true">{movementOpen ? '−' : '+'}</span></Button>
+      <Button {...button} variant={watching ? 'ghostOn' : 'bare'} style={{ ...DOCK_PAD, '--pa-btn-fg': watching ? colors.accentText : colors.textMuted } as CSSProperties} aria-expanded={watching} aria-controls="habitat-work-feed" onClick={() => setWatching(v => !v)}>Work feed <span aria-hidden="true">{watching ? '−' : '+'}</span></Button>
     </div>
     {movementOpen && <div id="habitat-movement" className="habitat-movement">
       <div className="habitat-movement-actions">

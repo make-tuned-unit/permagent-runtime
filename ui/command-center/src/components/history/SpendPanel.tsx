@@ -158,7 +158,7 @@ export function SpendPanel() {
       <Card>
         <SectionLabel>Running total — everything you have spent</SectionLabel>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: space.xxxl, marginTop: space.lg, flexWrap: 'wrap' }}>
-          <div style={{ ...type.display, fontFamily: font.display, color: colors.cyan, ...tabularNums }}>
+          <div style={{ ...type.display, fontFamily: font.display, color: colors.accentText, ...tabularNums }}>
             {formatUsd(snap.runningTotalUsd)}
           </div>
           <div style={{ fontSize: textSize.small, color: colors.textMuted, ...tabularNums }}>

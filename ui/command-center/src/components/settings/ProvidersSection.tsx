@@ -173,8 +173,8 @@ export function ProvidersSection() {
                   '--pa-btn-bg': selected ? colors.cyanSoft : 'transparent',
                   '--pa-btn-bg-hover': selected ? colors.cyanSoft : colors.surfaceHi,
                   '--pa-btn-bg-active': selected ? colors.cyanGlow : colors.surface,
-                  '--pa-btn-fg': selected ? colors.cyan : colors.textMuted,
-                  '--pa-btn-fg-hover': selected ? colors.cyan : colors.text,
+                  '--pa-btn-fg': selected ? colors.accentText : colors.textMuted,
+                  '--pa-btn-fg-hover': selected ? colors.accentText : colors.text,
                   '--pa-btn-weight': selected ? 600 : 500,
                 } as CSSProperties}
               >
@@ -251,7 +251,7 @@ export function ProvidersSection() {
             <div className="flex items-center gap-3 min-w-0">
               <div
                 className="w-8 h-8 rounded flex items-center justify-center text-xs uppercase"
-                style={{ backgroundColor: colors.cyanSoft, color: colors.cyan, fontFamily: font.display, fontWeight: 700 }}
+                style={{ backgroundColor: colors.cyanSoft, color: colors.accentText, fontFamily: font.display, fontWeight: 700 }}
               >
                 {p.displayName.slice(0, 2)}
               </div>
@@ -320,7 +320,7 @@ export function ProvidersSection() {
               {p.isDefault && (
                 <span
                   className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded"
-                  style={{ backgroundColor: colors.cyanSoft, color: colors.cyan }}
+                  style={{ backgroundColor: colors.cyanSoft, color: colors.accentText }}
                 >
                   <FiStar size={10} /> Default
                 </span>

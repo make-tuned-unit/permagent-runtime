@@ -411,7 +411,7 @@ export function BrainList({
                 onClick={() => loadPage(true)}
                 style={{
                   '--pa-btn-bg': 'transparent',
-                  '--pa-btn-fg': colors.cyan,
+                  '--pa-btn-fg': colors.accentText,
                   '--pa-btn-border': colors.borderHi,
                   '--pa-btn-bg-hover': colors.cyanSoft,
                   '--pa-btn-border-hover': colors.cyan,

@@ -43,7 +43,7 @@ export function ReasoningBlock({ thinking, hasAnswer }: { thinking: string; hasA
           letterSpacing: '0.04em',
         } as CSSProperties}
       >
-        <span style={{ color: colors.cyan, opacity: hasAnswer ? 0.65 : 1 }}>✦</span>
+        <span style={{ color: colors.accentText, opacity: hasAnswer ? 0.65 : 1 }}>✦</span>
         <span>{label}</span>
         <FiChevronRight
           size={9}

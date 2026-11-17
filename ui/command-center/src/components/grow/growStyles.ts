@@ -26,7 +26,7 @@ export const growChip = (pad = `${space.xs}px ${space.lg}px`): CSSProperties => 
 
 /** The accent action — cyan type on a cyan wash, the "do the thing" control. */
 export const growAccent = (colors: ThemeColors, pad = `${space.sm}px ${space.xl}px`): CSSProperties => ({
-  '--pa-btn-fg': colors.cyan,
+  '--pa-btn-fg': colors.accentText,
   '--pa-btn-bg': colors.cyanSoft,
   '--pa-btn-border': colors.borderHi,
   '--pa-btn-bg-hover': colors.cyanGlow,
@@ -56,7 +56,7 @@ export const growSmall = (colors: ThemeColors): CSSProperties => ({
  *  in cyan (site ↗ / repo ↗ / open project ↗), and these had no hover at all. */
 export const growLink = (colors: ThemeColors): CSSProperties => ({
   '--pa-btn-fg': colors.text,
-  '--pa-btn-fg-hover': colors.cyan,
+  '--pa-btn-fg-hover': colors.accentText,
   '--pa-btn-bg-hover': 'transparent',
   '--pa-btn-pad': '0',
   fontFamily: font.body,

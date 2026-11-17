@@ -68,7 +68,7 @@ export function GmailConnectSection() {
       sub="Lets the Concierge read your inbox (read-only) and propose reply drafts. It never sends or changes mail."
     >
       <Row label="Status" hint={unreadable ? "Couldn't read connection status." : undefined}>
-        <span style={{ fontSize: textSize.caption, color: unreadable ? colors.danger : connected ? colors.cyan : colors.textMuted }}>
+        <span style={{ fontSize: textSize.caption, color: unreadable ? colors.danger : connected ? colors.accentText : colors.textMuted }}>
           {unreadable ? 'Unavailable' : connected === null ? 'Checking…' : connected ? 'Connected' : 'Not connected'}
         </span>
       </Row>
@@ -101,7 +101,7 @@ export function GmailConnectSection() {
               disabled={!clientId.trim() || !clientSecret.trim()}
               onClick={() => setConfirmConnect(true)}
               style={{
-                '--pa-btn-bg': colors.cyanSoft, '--pa-btn-fg': colors.cyan, '--pa-btn-border': colors.borderHi,
+                '--pa-btn-bg': colors.cyanSoft, '--pa-btn-fg': colors.accentText, '--pa-btn-border': colors.borderHi,
                 '--pa-btn-border-hover': colors.cyan, '--pa-btn-bg-hover': colors.cyanSoft,
                 '--pa-btn-pad': '4px 12px', '--pa-btn-radius': `${radius.sm}px`, '--pa-btn-weight': 600,
                 fontSize: textSize.caption, fontFamily: font.body,

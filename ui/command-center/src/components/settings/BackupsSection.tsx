@@ -87,7 +87,7 @@ export function BackupsSection() {
           onClick={() => setConfirming(true)}
           style={{
             '--pa-btn-bg': colors.cyanSoft,
-            '--pa-btn-fg': colors.cyan,
+            '--pa-btn-fg': colors.accentText,
             '--pa-btn-border': colors.borderHi,
             '--pa-btn-border-hover': colors.cyan,
             '--pa-btn-bg-hover': colors.cyanSoft,

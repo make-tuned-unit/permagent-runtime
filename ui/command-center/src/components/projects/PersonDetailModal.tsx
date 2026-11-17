@@ -613,7 +613,7 @@ export function PersonDetailModal({
   };
 
   const badge = association?.project_role
-    ? { label: association.project_role, color: colors.cyan, bg: colors.cyanSoft }
+    ? { label: association.project_role, color: colors.accentText, bg: colors.cyanSoft }
     : null;
 
   // Terminal states (merging the panel, or the person just got deleted) take
@@ -1047,14 +1047,14 @@ function MeetingsSection({ colors, personName, rows, projects, status, adding, t
     {status === 'error' && <Small colors={colors}>Couldn't load meetings. <Button colors={colors} variant="bare" className="hover:underline" onClick={onRetry} style={linkVars(colors)}>Retry</Button></Small>}
     {status === 'ready' && rows.length === 0 && !adding && <Small colors={colors}>No meetings logged yet. Add one to their profile; calendar is optional.</Small>}
     {rows.map(row => <div key={row.id} style={{ display: 'flex', gap: space.md, padding: '7px 0', borderBottom: `1px solid ${colors.border}` }}>
-      <span style={{ color: colors.cyan, marginTop: space.xxs }}><FiCalendar size={12} /></span>
+      <span style={{ color: colors.accentText, marginTop: space.xxs }}><FiCalendar size={12} /></span>
       <div style={{ minWidth: 0, flex: 1 }}>
         <div style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600 }}>{row.title}</div>
         <div style={{ fontSize: textSize.micro, color: colors.textMuted }}>{fmtTime(row.starts_at)}{row.calendar_synced ? ' · Calendar' : ''}{row.calendar_uid ? ' · from iCal' : ''}</div>
         {row.notes ? <div style={{ fontSize: textSize.micro, color: colors.textDim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.notes}</div> : null}
         {row.follow_up_at && !row.follow_up_done && (
           <div style={{ display: 'flex', alignItems: 'center', gap: space.md, marginTop: space.xs }}>
-            <span style={{ fontSize: textSize.micro, color: colors.cyan }}>Follow up {fmtTime(row.follow_up_at)}{row.follow_up_note ? ` · ${row.follow_up_note}` : ''}</span>
+            <span style={{ fontSize: textSize.micro, color: colors.accentText }}>Follow up {fmtTime(row.follow_up_at)}{row.follow_up_note ? ` · ${row.follow_up_note}` : ''}</span>
             <Button colors={colors} aria-label="Mark follow-up done" onClick={() => onFollowUpDone(row)} style={miniVars(colors)}><FiCheck size={12} />Done</Button>
           </div>
         )}
@@ -1098,7 +1098,7 @@ function PersonActivityTimeline({ colors, rows, status, onRetry }: { colors: Ret
     {status === 'loading' && <Small colors={colors}>Loading activity…</Small>}
     {status === 'error' && <Small colors={colors}>Couldn't load activity. <Button colors={colors} variant="bare" className="hover:underline" onClick={onRetry} style={linkVars(colors)}>Retry</Button></Small>}
     {status === 'ready' && rows.length === 0 && <Small colors={colors}>No activity referencing this person yet.</Small>}
-    {rows.map(row => <div key={row.id} style={{ display: 'flex', gap: space.md, padding: '7px 0', borderBottom: `1px solid ${colors.border}` }}><span style={{ color: colors.cyan, marginTop: space.xxs }}>{icon(row.kind)}</span><div style={{ minWidth: 0 }}><div style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600 }}>{row.title}</div><div style={{ fontSize: textSize.micro, color: colors.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.detail}</div><div style={{ fontSize: 10, color: colors.textDim }}>{fmtTime(row.timestamp)}</div></div></div>)}
+    {rows.map(row => <div key={row.id} style={{ display: 'flex', gap: space.md, padding: '7px 0', borderBottom: `1px solid ${colors.border}` }}><span style={{ color: colors.accentText, marginTop: space.xxs }}>{icon(row.kind)}</span><div style={{ minWidth: 0 }}><div style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600 }}>{row.title}</div><div style={{ fontSize: textSize.micro, color: colors.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.detail}</div><div style={{ fontSize: 10, color: colors.textDim }}>{fmtTime(row.timestamp)}</div></div></div>)}
   </section>;
 }
 
@@ -1123,7 +1123,7 @@ function LinkButton({ colors, label, title, onClick }: {
         type="button"
         onClick={e => { e.preventDefault(); e.stopPropagation(); onClick(); }}
         style={{
-          '--pa-btn-fg': colors.cyan,
+          '--pa-btn-fg': colors.accentText,
           '--pa-btn-bg-hover': 'transparent',
           '--pa-btn-bg-active': 'transparent',
           '--pa-btn-pad': '0',
@@ -1297,7 +1297,7 @@ function iconVars(colors: Vars): CSSProperties {
 
 function linkVars(colors: Vars): CSSProperties {
   return {
-    '--pa-btn-fg': colors.cyan,
+    '--pa-btn-fg': colors.accentText,
     '--pa-btn-bg-hover': 'transparent',
     '--pa-btn-bg-active': 'transparent',
     '--pa-btn-pad': '0',
@@ -1320,8 +1320,8 @@ function ghostVars(colors: Vars): CSSProperties {
 
 function primaryVars(colors: Vars): CSSProperties {
   return {
-    '--pa-btn-fg': colors.cyan,
-    '--pa-btn-fg-hover': colors.cyan,
+    '--pa-btn-fg': colors.accentText,
+    '--pa-btn-fg-hover': colors.accentText,
     '--pa-btn-bg': colors.cyanSoft,
     '--pa-btn-bg-hover': colors.cyanSoft,
     '--pa-btn-bg-active': colors.cyanGlow,

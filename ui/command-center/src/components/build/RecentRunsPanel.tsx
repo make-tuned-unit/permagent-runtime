@@ -253,7 +253,7 @@ export function RecentRunsPanel() {
                     colors={colors} variant="bare" type="button" flashSuccess={false}
                     onClick={() => openTranscript(run.sessionId)}
                     style={{
-                      '--pa-btn-fg': colors.cyan, '--pa-btn-fg-hover': colors.cyan,
+                      '--pa-btn-fg': colors.accentText, '--pa-btn-fg-hover': colors.accentText,
                       '--pa-btn-pad': '0 4px', '--pa-btn-radius': `${radius.xs}px`,
                       fontSize: textSize.micro, fontFamily: font.body,
                     } as CSSProperties}

@@ -111,7 +111,7 @@ function FocusRow({ item, primary, onOpen }: { item: TodayFocusItem; primary?: b
         {item.reason}
       </div>
       {primary && (
-        <div style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, color: colors.cyan, marginTop: space.xxs }}>
+        <div style={{ fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, color: colors.accentText, marginTop: space.xxs }}>
           {item.kind === 'decision' ? 'Open in the Decision Inbox →' : 'Open goal detail →'}
         </div>
       )}

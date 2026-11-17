@@ -87,8 +87,8 @@ export function EventPopover({ event, anchor, onClose }: {
     </div>
   );
   const linkBtn = {
-    '--pa-btn-bg': 'transparent', '--pa-btn-fg': colors.cyan, '--pa-btn-border': colors.border,
-    '--pa-btn-bg-hover': colors.cyanSoft, '--pa-btn-fg-hover': colors.cyan, '--pa-btn-border-hover': colors.cyan,
+    '--pa-btn-bg': 'transparent', '--pa-btn-fg': colors.accentText, '--pa-btn-border': colors.border,
+    '--pa-btn-bg-hover': colors.cyanSoft, '--pa-btn-fg-hover': colors.accentText, '--pa-btn-border-hover': colors.cyan,
     '--pa-btn-bg-active': colors.cyanGlow, '--pa-btn-pad': `${space.sm}px ${space.xl}px`,
     '--pa-btn-radius': `${radius.sm}px`, fontFamily: font.body, fontSize: textSize.caption,
   } as CSSProperties;

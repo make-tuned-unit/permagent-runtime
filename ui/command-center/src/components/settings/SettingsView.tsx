@@ -362,7 +362,7 @@ export function OwnerSection() {
   const unlink = () => save({ linked_person_id: null });
 
   const ghostBtn = (): CSSProperties => ({
-    '--pa-btn-fg': colors.cyan,
+    '--pa-btn-fg': colors.accentText,
     '--pa-btn-bg-hover': 'transparent',
     '--pa-btn-border': 'transparent',
     '--pa-btn-pad': '4px 0',
@@ -702,7 +702,7 @@ export function AutonomyPanel({ goto }: { goto?: (key: string) => void }) {
                     opacity: trust === null ? 0.5 : locked && !current ? 0.55 : 1,
                   }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.sm, marginBottom: space.xs }}>
-                    <span style={{ fontSize: textSize.small, fontWeight: 600, color: current ? colors.cyan : colors.text }}>{opt.l}</span>
+                    <span style={{ fontSize: textSize.small, fontWeight: 600, color: current ? colors.accentText : colors.text }}>{opt.l}</span>
                     {locked && (
                       <span style={{ ...type.label, color: colors.textMuted, border: `1px solid ${colors.border}`, borderRadius: radius.pill, padding: `${space.xxs}px ${space.sm}px` }}>Soon</span>
                     )}
@@ -877,7 +877,7 @@ export function ToolsPanel({ goto }: PanelProps) {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(240px, 100%), 1fr))', gap: space.lg }}>
           {extensions.filter(ext => `${extensionLabel(ext)} ${ext.name} ${ext.type}`.toLowerCase().includes(query.toLowerCase().trim())).sort((a, b) => Number(b.enabled) - Number(a.enabled)).map((ext, i) => (
             <div key={ext.name || `ext-${i}`} style={{ display: 'flex', alignItems: 'center', gap: space.xxl, padding: space.xxl, borderRadius: radius.lg, background: colors.surface, border: `1px solid ${colors.border}` }}>
-              <div style={{ width: 32, height: 32, borderRadius: radius.md, background: ext.enabled ? colors.cyanSoft : colors.surfaceHi, border: `1px solid ${ext.enabled ? colors.borderHi : colors.border}`, display: 'grid', placeItems: 'center', fontFamily: font.display, fontSize: textSize.small, fontWeight: 700, color: ext.enabled ? colors.cyan : colors.textMuted, flexShrink: 0 }}>{extensionLabel(ext).charAt(0).toUpperCase() || '?'}</div>
+              <div style={{ width: 32, height: 32, borderRadius: radius.md, background: ext.enabled ? colors.cyanSoft : colors.surfaceHi, border: `1px solid ${ext.enabled ? colors.borderHi : colors.border}`, display: 'grid', placeItems: 'center', fontFamily: font.display, fontSize: textSize.small, fontWeight: 700, color: ext.enabled ? colors.accentText : colors.textMuted, flexShrink: 0 }}>{extensionLabel(ext).charAt(0).toUpperCase() || '?'}</div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: textSize.small, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{extensionLabel(ext)}</div>
                 <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xxs, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -1452,7 +1452,7 @@ export function ModelsPanel({ goto }: PanelProps) {
         {ollama?.reachable && <>
           <Row label="Connection" hint="Local Ollama service">
             <div style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: textSize.caption, color: colors.cyan }}>Connected</span>
+              <span style={{ fontSize: textSize.caption, color: colors.accentText }}>Connected</span>
               <Button type="button" colors={colors} style={ghost(colors)} flashSuccess={false} onClick={refreshOllama}>Check again</Button>
             </div>
           </Row>
@@ -1624,7 +1624,7 @@ function AppearancePanel() {
                 onBlur={e => { if (!on) e.currentTarget.style.borderColor = 'transparent'; }}
               >
                 <div style={{ height: 96, borderRadius: radius.md, background: th.g, border: `1px solid ${colors.border}` }} />
-                <div style={{ fontSize: textSize.caption, padding: `${space.md}px ${space.xs}px`, textAlign: 'center', color: on ? colors.cyan : colors.text }}>{th.l}</div>
+                <div style={{ fontSize: textSize.caption, padding: `${space.md}px ${space.xs}px`, textAlign: 'center', color: on ? colors.accentText : colors.text }}>{th.l}</div>
               </div>
             );
           })}
@@ -1908,7 +1908,7 @@ export function SovereigntyBlock() {
             flashSuccess={false}
             style={{
               '--pa-btn-bg': status?.enabled ? 'transparent' : colors.cyan,
-              '--pa-btn-fg': status?.enabled ? colors.cyan : colors.textOnCyan,
+              '--pa-btn-fg': status?.enabled ? colors.accentText : colors.textOnCyan,
               '--pa-btn-border': status?.enabled ? colors.borderHi : 'transparent',
               '--pa-btn-border-hover': status?.enabled ? colors.cyan : 'transparent',
               '--pa-btn-bg-hover': status?.enabled ? colors.cyanSoft : colors.cyan,
@@ -2302,7 +2302,7 @@ export function DevicesPanel() {
         </Row>
         <Row label="Tailnet" hint={tailnet?.running ? 'Detected — address filled in automatically.' : tailnet?.installed ? 'Tailscale is installed but not connected.' : 'Tailscale not detected on this machine.'}>
           {tailnet?.running ? (
-            <span style={{ fontSize: textSize.caption, color: colors.cyan }}>● Connected{tailnet.magic_dns_name ? ` — ${tailnet.magic_dns_name}` : ''}</span>
+            <span style={{ fontSize: textSize.caption, color: colors.accentText }}>● Connected{tailnet.magic_dns_name ? ` — ${tailnet.magic_dns_name}` : ''}</span>
           ) : (
             <Tooltip content={`Opens an editable request in Chat for ${agentName} to help with Tailscale setup.`}>
             <Button
@@ -2383,7 +2383,7 @@ export function DevicesPanel() {
                   Open Permagent on the phone and scan this. No typing.
                 </span>
                 <code style={{
-                  fontFamily: font.mono, fontSize: textSize.micro, color: colors.cyan,
+                  fontFamily: font.mono, fontSize: textSize.micro, color: colors.accentText,
                   background: colors.bgDeeper, padding: `${space.sm}px ${space.md}px`, borderRadius: radius.sm,
                   overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 320,
                 }}>{pairingUrl}</code>
@@ -2510,11 +2510,11 @@ export function SettingsView() {
                   onClick={() => setSection(it.key)}
                   style={{
                     '--pa-btn-bg': on ? colors.cyanSoft : 'transparent',
-                    '--pa-btn-fg': on ? colors.cyan : colors.textMuted,
+                    '--pa-btn-fg': on ? colors.accentText : colors.textMuted,
                     '--pa-btn-border': on ? colors.borderHi : 'transparent',
                     '--pa-btn-border-hover': on ? colors.borderHi : 'transparent',
                     '--pa-btn-bg-hover': on ? colors.cyanSoft : colors.surfaceHi,
-                    '--pa-btn-fg-hover': on ? colors.cyan : colors.text,
+                    '--pa-btn-fg-hover': on ? colors.accentText : colors.text,
                     '--pa-btn-bg-active': on ? colors.cyanGlow : colors.surface,
                     '--pa-btn-pad': '8px 10px',
                     '--pa-btn-radius': `${radius.md}px`,

@@ -243,7 +243,7 @@ function PickStep({
                     style={rowBtn(colors)}
         >
           <span style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600 }}>{other.display_name}</span>
-          <span style={{ fontSize: textSize.micro, color: colors.cyan, fontFamily: font.mono, flexShrink: 0 }}>{Math.round(score * 100)}%</span>
+          <span style={{ fontSize: textSize.micro, color: colors.accentText, fontFamily: font.mono, flexShrink: 0 }}>{Math.round(score * 100)}%</span>
           {reasons.length > 0 && (
             <span style={{ fontSize: textSize.micro, color: colors.textDim, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {reasons.join(', ')}
@@ -345,7 +345,7 @@ function PreviewStep({
                 {' — '}
                 {link.survivor_already_linked
                   ? <span style={{ color: colors.textDim }}>already there, dropped</span>
-                  : <span style={{ color: colors.cyan }}>moves to {survivor.display_name}</span>}
+                  : <span style={{ color: colors.accentText }}>moves to {survivor.display_name}</span>}
               </div>
             ))}
           </section>
@@ -504,8 +504,8 @@ function dangerBtn(colors: ReturnType<typeof useTheme>['colors']): CSSProperties
 
 function linkBtn(colors: ReturnType<typeof useTheme>['colors']): CSSProperties {
   return {
-    '--pa-btn-fg': colors.cyan,
-    '--pa-btn-fg-hover': colors.cyan,
+    '--pa-btn-fg': colors.accentText,
+    '--pa-btn-fg-hover': colors.accentText,
     '--pa-btn-bg-hover': 'transparent',
     '--pa-btn-bg-active': 'transparent',
     '--pa-btn-pad': '0',

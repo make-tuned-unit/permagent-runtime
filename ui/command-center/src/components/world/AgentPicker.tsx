@@ -136,7 +136,7 @@ export function AgentPicker({ selectedAgentId, onSelectAgent }: AgentPickerProps
                     '--pa-btn-bg': selectedRow ? colors.cyanSoft : 'transparent',
                     '--pa-btn-bg-hover': selectedRow ? colors.cyanSoft : colors.fillHover,
                     '--pa-btn-bg-active': selectedRow ? colors.cyanSoft : colors.fillActive,
-                    '--pa-btn-fg': selectedRow ? colors.cyan : colors.text,
+                    '--pa-btn-fg': selectedRow ? colors.accentText : colors.text,
                   } as CSSProperties}
                 >
                   <span style={{ display: 'flex', alignItems: 'center', gap: space.md }}>
@@ -149,7 +149,7 @@ export function AgentPicker({ selectedAgentId, onSelectAgent }: AgentPickerProps
                     }} />
                     <span style={{
                       fontWeight: selectedRow ? 600 : 400,
-                      color: selectedRow ? colors.cyan : colors.text,
+                      color: selectedRow ? colors.accentText : colors.text,
                     }}>
                       {displayName(agent.id, agent.name)}
                     </span>
@@ -172,8 +172,8 @@ export function AgentPicker({ selectedAgentId, onSelectAgent }: AgentPickerProps
             onClick={() => openAgentSettings(manageableAgentId)}
             style={{
               ...triggerVars,
-              '--pa-btn-fg': colors.cyan,
-              '--pa-btn-fg-hover': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
+              '--pa-btn-fg-hover': colors.accentText,
               fontSize: textSize.micro,
             } as CSSProperties}
           >

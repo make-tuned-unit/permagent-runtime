@@ -128,7 +128,7 @@ export function CodeIndexPanel({ project }: { project: Project }) {
                 // `display: contents` dissolves the wrapper so the key and the icon
                 // are the button's own flex children, exactly as before.
                             style={{
-                  '--pa-btn-fg': colors.cyan,
+                  '--pa-btn-fg': colors.accentText,
                   '--pa-btn-bg-hover': 'transparent',
                   '--pa-btn-pad': '0',
                   '--pa-btn-weight': 'inherit',

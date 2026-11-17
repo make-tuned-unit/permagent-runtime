@@ -35,7 +35,7 @@ export function QuickStartHint({ template, colors, onFocusAddress }: {
         style={{
           ...chromeBareVars(colors, { bg: colors.fillSubtle, pad: `${CHROME_GEOM.tabPadY}px ${CHROME_GEOM.tabPadX}px`, radiusPx: radius.sm }),
           '--pa-btn-bg-hover': colors.cyanSoft,
-          '--pa-btn-fg-hover': colors.cyan,
+          '--pa-btn-fg-hover': colors.accentText,
           '--pa-btn-bg-active': colors.cyanGlow,
           fontFamily: font.body,
           fontSize: textSize.caption,

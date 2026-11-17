@@ -209,7 +209,7 @@ export function LearnNext({ modelConfigured = true }: { modelConfigured?: boolea
       }
     >
       You haven&apos;t tried{' '}
-      <span style={{ fontWeight: 700, color: colors.cyan }}>{item.display_name}</span> yet —{' '}
+      <span style={{ fontWeight: 700, color: colors.accentText }}>{item.display_name}</span> yet —{' '}
       <span style={{ color: colors.textMuted }}>{summarize(item.what_it_does)}{summarize(item.what_it_does).endsWith('…') ? '' : '.'}</span>
     </HomeBanner>
   );

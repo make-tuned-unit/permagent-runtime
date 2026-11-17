@@ -183,10 +183,10 @@ function SidebarRow({
         // colour: the row you are pointing at should look like a preview of
         // what selecting it gives you.
         '--pa-btn-bg': active ? colors.cyanSoft : 'transparent',
-        '--pa-btn-fg': active ? colors.cyan : colors.textMuted,
+        '--pa-btn-fg': active ? colors.accentText : colors.textMuted,
         '--pa-btn-border': active ? colors.borderHi : 'transparent',
         '--pa-btn-bg-hover': active ? colors.cyanSoft : colors.borderHi,
-        '--pa-btn-fg-hover': colors.cyan,
+        '--pa-btn-fg-hover': colors.accentText,
         '--pa-btn-border-hover': active ? colors.borderHi : 'transparent',
         '--pa-btn-bg-active': active ? colors.cyanSoft : colors.borderHi,
         '--pa-btn-pad': open ? '0 12px' : '0',

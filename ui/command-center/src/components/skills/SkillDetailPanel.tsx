@@ -188,7 +188,7 @@ export function SkillDetailPanel({ skill }: SkillDetailPanelProps) {
                       <div className="min-w-0">
                         <span className="text-xs" style={{ fontFamily: font.body, color: colors.text }}>{step.action}</span>
                         {step.tool && (
-                          <span className="ml-2 text-[10px]" style={{ fontFamily: font.mono, color: colors.cyan, opacity: 0.7 }}>{step.tool}</span>
+                          <span className="ml-2 text-[10px]" style={{ fontFamily: font.mono, color: colors.accentText, opacity: 0.7 }}>{step.tool}</span>
                         )}
                         {step.description && (
                           <p className="text-[10px] mt-0.5" style={{ fontFamily: font.body, color: colors.textMuted }}>{step.description}</p>

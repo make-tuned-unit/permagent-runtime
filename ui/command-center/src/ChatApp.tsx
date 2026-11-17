@@ -304,8 +304,8 @@ export default function ChatApp() {
                 // Bare glyph (2026-07-27): the boxed version overflowed the
                 // header bar. Open state reads through the icon color alone, and
                 // so does hover — no fill, or the box comes back.
-                '--pa-btn-fg': inspectionOpen ? colors.cyan : colors.textMuted,
-                '--pa-btn-fg-hover': colors.cyan,
+                '--pa-btn-fg': inspectionOpen ? colors.accentText : colors.textMuted,
+                '--pa-btn-fg-hover': colors.accentText,
                 '--pa-btn-bg-hover': 'transparent',
                 '--pa-btn-pad': '0',
                 '--pa-btn-radius': `${radius.sm}px`,

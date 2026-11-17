@@ -87,7 +87,7 @@ export function SessionPicker() {
         onClick={() => setOpen(!open)}
         style={{
           '--pa-btn-fg': colors.text,
-          '--pa-btn-fg-hover': colors.cyan,
+          '--pa-btn-fg-hover': colors.accentText,
           '--pa-btn-bg-hover': 'transparent',
           '--pa-btn-pad': '0',
           '--pa-btn-weight': 600,
@@ -118,7 +118,7 @@ export function SessionPicker() {
             type="button"
             onClick={handleNewSession}
             style={{
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-bg-hover': colors.cyanSoft,
               '--pa-btn-pad': '8px 12px',
               '--pa-btn-radius': '0',
@@ -193,7 +193,7 @@ export function SessionPicker() {
                     out on the button itself would put the name and the message
                     count back on the same line. */}
                 <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: space.xxs }}>
-                  <span style={{ fontSize: textSize.caption, color: isCurrent ? colors.cyan : colors.text, fontFamily: font.body }}>
+                  <span style={{ fontSize: textSize.caption, color: isCurrent ? colors.accentText : colors.text, fontFamily: font.body }}>
                     {sessionDisplayLabel(labelSource(session))}
                   </span>
                   {session.updated_at && (

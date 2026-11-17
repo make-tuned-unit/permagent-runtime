@@ -515,7 +515,7 @@ export function ConfigureProviderModal({
                   className="hover:underline"
                   onClick={() => setReloadModels(n => n + 1)}
                   style={{
-                    '--pa-btn-fg': colors.cyan,
+                    '--pa-btn-fg': colors.accentText,
                     '--pa-btn-bg-hover': 'transparent',
                     '--pa-btn-pad': '0',
                     fontSize: 'inherit',

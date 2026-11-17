@@ -275,10 +275,10 @@ export function Chip({ on, onClick, children }: { on: boolean; onClick?: () => v
       onClick={onClick}
       style={{
         '--pa-btn-bg': on ? colors.cyanSoft : 'transparent',
-        '--pa-btn-fg': on ? colors.cyan : colors.textMuted,
+        '--pa-btn-fg': on ? colors.accentText : colors.textMuted,
         '--pa-btn-border': on ? colors.borderHi : colors.border,
         '--pa-btn-bg-hover': on ? colors.cyanSoft : colors.fillHover,
-        '--pa-btn-fg-hover': on ? colors.cyan : colors.text,
+        '--pa-btn-fg-hover': on ? colors.accentText : colors.text,
         '--pa-btn-border-hover': on ? colors.cyan : colors.borderHi,
         '--pa-btn-pad': '6px 12px',
         '--pa-btn-radius': `${radius.pill}px`,

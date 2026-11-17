@@ -540,7 +540,7 @@ function CalendarPostRow({
             onClick={() => approve()}
             style={{
               ...btn,
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               '--pa-btn-border': colors.borderHi,
               '--pa-btn-border-hover': colors.cyan,
               '--pa-btn-weight': 600,

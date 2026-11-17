@@ -70,7 +70,7 @@ export function AddCardPicker({ registry, currentCardTypes, onSelect, onClose }:
               display: 'flex', alignItems: 'center', justifyContent: 'center',
               flexShrink: 0,
             }}>
-              <FiPlus size={14} style={{ color: colors.cyan }} />
+              <FiPlus size={14} style={{ color: colors.accentText }} />
             </div>
             <div style={{ minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
@@ -80,7 +80,7 @@ export function AddCardPicker({ registry, currentCardTypes, onSelect, onClose }:
                 {entry.source && entry.source !== 'built-in' && (
                   <span style={{
                     fontFamily: font.body, fontSize: 10, fontWeight: 600, letterSpacing: '0.04em',
-                    textTransform: 'uppercase', color: colors.cyan, background: colors.cyanSoft,
+                    textTransform: 'uppercase', color: colors.accentText, background: colors.cyanSoft,
                     padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.pill, flexShrink: 0,
                   }}>
                     {entry.source}

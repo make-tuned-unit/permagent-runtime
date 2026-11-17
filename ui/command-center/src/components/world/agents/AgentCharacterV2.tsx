@@ -509,7 +509,7 @@ export function AgentCharacterV2({
           <div
             style={{
               ...nameplateGlass,
-              color: colors.cyan,
+              color: colors.accentText,
               padding: `${space.xs}px ${space.xl}px`,
               borderRadius: radius.sm,
               fontSize: `${textSize.small}px`,

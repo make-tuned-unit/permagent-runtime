@@ -428,7 +428,7 @@ projects, onOpenProject, onStatusChange }: {
                     {colProjects.slice(0, 4).map(p => p.name).join(' · ')}{colProjects.length > 4 ? ' · …' : ''}
                   </span>
                 )}
-                {isOver && <span style={{ fontSize: 10, color: colors.cyan, marginLeft: 'auto' }}>drop to {col.label.toLowerCase()}</span>}
+                {isOver && <span style={{ fontSize: 10, color: colors.accentText, marginLeft: 'auto' }}>drop to {col.label.toLowerCase()}</span>}
               </button>
               {isOpen && colProjects.length > 0 && (
                 <div id={shelfId} className="project-card-grid project-shelf-grid">
@@ -1342,7 +1342,7 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
             onClick={e => { e.stopPropagation(); if (onSetDueDate) setEditingDue(true); }}
             style={{
               '--pa-btn-bg': colors.cyanSoft,
-              '--pa-btn-fg': colors.cyan,
+              '--pa-btn-fg': colors.accentText,
               // Without a handler this chip is a label, not an affordance: it must
               // not light up under the mouse as if it did something.
               '--pa-btn-bg-hover': colors.cyanSoft,
@@ -1363,7 +1363,7 @@ card, onPointerDown, onOpen, isDragging, onDelete, onCancel, onSetDueDate, highl
           fontSize: textSize.micro, padding: `1px ${space.sm}px`, borderRadius: CARD_CHIP_RADIUS,
           marginTop: space.xs, display: 'inline-block',
           background: isGoal ? colors.purpleSoft : colors.cyanSoft,
-          color: isGoal ? colors.purpleBright : colors.cyan,
+          color: isGoal ? colors.purpleBright : colors.accentText,
         }}>
           {card.cardType}
         </span>
