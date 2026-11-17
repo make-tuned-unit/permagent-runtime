@@ -70,7 +70,11 @@ function useFieldIds(id: string | undefined, labels: FieldLabels, describedBy?: 
   const descId = labels.description ? `${controlId}-desc` : undefined;
   const errId = labels.error ? `${controlId}-err` : undefined;
   const ids = [describedBy, descId, errId].filter(Boolean).join(' ') || undefined;
-  return { controlId, descId, errId, describedBy: ids };
+  // R2-M5: the control carries an id only when the caller gave one or a
+  // label / description / error needs to point at it — an unused useId()
+  // value churned DOM snapshots on unrelated changes and test order.
+  const renderedId = id ?? (labels.label || labels.description || labels.error ? auto : undefined);
+  return { controlId, renderedId, descId, errId, describedBy: ids };
 }
 
 /** The label above and description/error below a control, when given. */
@@ -125,7 +129,7 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
       <FieldFrame labels={labels} ids={ids}>
         <input
           {...rest}
-          id={ids.controlId}
+          id={ids.renderedId}
           ref={ref}
           disabled={disabled}
           aria-invalid={invalid || undefined}
@@ -147,7 +151,7 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
       {prefix != null && <span className="pa-field__affix" aria-hidden="true">{prefix}</span>}
       <input
         {...rest}
-        id={ids.controlId}
+        id={ids.renderedId}
         ref={ref}
         disabled={disabled}
         aria-invalid={invalid || undefined}
@@ -189,7 +193,7 @@ export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(function 
     <FieldFrame labels={labels} ids={ids}>
       <textarea
         {...rest}
-        id={ids.controlId}
+        id={ids.renderedId}
         ref={ref}
         aria-invalid={invalid || Boolean(error) || undefined}
         aria-describedby={ids.describedBy}

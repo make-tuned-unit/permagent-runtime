@@ -28,6 +28,18 @@ vi.mock('../../hooks/useBrowserActBridge', () => ({ useBrowserActBridge: () => {
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement; let root: Root;
+/** R2-M5: React's useId values depend on test order (a filtered run renumbers
+ *  them), so the snapshot records a clone with every useId-shaped value
+ *  normalised — as forum/places/testHarness's stableHtml() does. */
+function stableIds(el: Element): Element {
+  const clone = el.cloneNode(true) as Element;
+  for (const node of [clone, ...Array.from(clone.querySelectorAll('*'))]) {
+    for (const a of Array.from(node.attributes)) {
+      if (/:r[0-9a-z]+:/.test(a.value)) node.setAttribute(a.name, a.value.replace(/:r[0-9a-z]+:/g, ':id:'));
+    }
+  }
+  return clone;
+}
 let footerTop: number;
 const original = useCommandCenter.getState();
 class Observer { observe() {} disconnect() {} unobserve() {} }
@@ -92,6 +104,6 @@ it('does not dismiss Chat through a higher dialog', async () => {
 for (const [width, height] of [[1280, 800], [1024, 640]]) for (const theme of ['dark', 'silver'] as const) for (const open of [false, true]) {
   it(`DOM Browser and Chat ${width}x${height} ${theme} dock-${open ? 'open' : 'closed'}`, async () => {
     viewport(width, height); act(() => { setTheme(theme); useCommandCenter.setState({ chatDockOpen: open }); });
-    await render(); expect(host).toMatchSnapshot();
+    await render(); expect(stableIds(host)).toMatchSnapshot();
   });
 }

@@ -139,3 +139,16 @@ it('Select: layout for its wrapper goes through wrapperStyle (C5)', () => {
   expect(select.style.fontWeight).toBe('600');
   expect(select.style.width).toBe('100%');
 });
+
+it('renders an id only when the caller gave one or a label/description/error points at it (R2-M5)', () => {
+  act(() => { root.render(<><TextField aria-label="bare" /><TextArea aria-label="bare area" /></>); });
+  expect(q('input').hasAttribute('id')).toBe(false);
+  expect(q('textarea').hasAttribute('id')).toBe(false);
+  act(() => { root.render(<TextField id="mine" aria-label="own" />); });
+  expect(q('input').id).toBe('mine');
+  act(() => { root.render(<TextField label="Name" description="Shown to others" />); });
+  const input = q<HTMLInputElement>('input');
+  expect(input.id).not.toBe('');
+  expect(q('label').getAttribute('for')).toBe(input.id);
+  expect(input.getAttribute('aria-describedby')).toBe(`${input.id}-desc`);
+});

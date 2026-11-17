@@ -247,10 +247,12 @@ function TodoRow({
 
       {/* The span is the tab stop that keeps the tip reachable while the
           button is disabled; it shows the global ring (its inline
-          outline:none is gone). `.pa-reveal`: shown while the row is hovered
-          or holds focus. */}
+          outline:none is gone). R2-M7: only THEN — while the button is
+          enabled it is the tab stop itself, so the span leaves the tab order
+          (one stop per todo, not two). `.pa-reveal`: shown while the row is
+          hovered or holds focus. */}
       <Tooltip content="Hide from this list — the card stays on its board">
-        <span tabIndex={0} className="pa-reveal" style={{ display: 'inline-flex' }}>
+        <span tabIndex={busy ? 0 : -1} className="pa-reveal" style={{ display: 'inline-flex' }}>
           <IconButton
             colors={colors}
             size="small"

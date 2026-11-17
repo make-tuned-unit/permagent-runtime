@@ -2495,17 +2495,23 @@ export function SettingsView() {
                 // Settings where pointing at a row and pressing it looked the
                 // same. `justifyContent` and the icon's own wrapper hold the
                 // left-aligned row shape the primitive would otherwise centre.
+                // R2-M6: a sidebar row, not a capsule — the selection corner
+                // (shape.selection), no cyan hairline round the selected row,
+                // and `.pa-rail-row` so the inactive-window rule desaturates
+                // the selected row as it does the main rail's.
                 <Button size="large"
                   key={it.key}
+                  className="pa-rail-row"
                   colors={colors}
                   flashSuccess={false}
                   aria-current={on ? 'page' : undefined}
                   onClick={() => setSection(it.key)}
                   style={{
+                    '--pa-btn-radius': `${shape.selection}px`,
                     '--pa-btn-bg': on ? colors.cyanSoft : 'transparent',
                     '--pa-btn-fg': on ? colors.accentText : colors.textMuted,
-                    '--pa-btn-border': on ? colors.borderHi : 'transparent',
-                    '--pa-btn-border-hover': on ? colors.borderHi : 'transparent',
+                    '--pa-btn-border': 'transparent',
+                    '--pa-btn-border-hover': 'transparent',
                     '--pa-btn-bg-hover': on ? colors.cyanSoft : colors.surfaceHi,
                     '--pa-btn-fg-hover': on ? colors.accentText : colors.text,
                     '--pa-btn-bg-active': on ? colors.cyanGlow : colors.surface,
