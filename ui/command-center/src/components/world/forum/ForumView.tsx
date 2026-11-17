@@ -119,7 +119,6 @@ import { useHudPresence } from './useHudPresence';
 import { gateApproachPoint } from './meshPortal';
 import { extendForumLoader } from './forumGltf';
 import { FORUM_VISTA } from './vistaCamera';
-import { titleCase } from '../../../lib/titleCase';
 
 const lessons = [
   ['A brief becomes a plan', 'An agent starts with your outcome, context and constraints. It chooses steps and tools. A useful brief also says what evidence would count as success.', 'Explain how you would turn my request into a plan. Identify missing context before taking action.'],
@@ -634,7 +633,7 @@ export function ForumView({ visible = true, onNavigate, onOpenGoal, onManageAgen
         }}
         onHold={hud.hold}
       />
-      {!cards.isDismissed('place') && <div className="forum-location"><DismissCard label="the place card" onDismiss={()=>cards.dismiss('place')} /><span>{agoraOpen ? 'Mesh Agora' : titleCase(district.name)}</span><p>{agoraOpen ? 'The antechamber beyond the gate' : district.subtitle}</p></div>}
+      {!cards.isDismissed('place') && <div className="forum-location"><DismissCard label="the place card" onDismiss={()=>cards.dismiss('place')} /><span>{agoraOpen ? 'Mesh Agora' : district.name}</span><p>{agoraOpen ? 'The antechamber beyond the gate' : district.subtitle}</p></div>}
       {!cards.isDismissed('feed') && <div className="forum-live"><DismissCard label="the job feed" onDismiss={()=>cards.dismiss('feed')} />{loaded ? `${goals.length} active jobs reported` : 'Job feed unavailable / connecting'}<small>Architecture preview · existing World agent feeds</small></div>}
       {/* In the left lane, not centred on its own: centred at bottom:22px it sat
           on the control hints, which span the same row. */}

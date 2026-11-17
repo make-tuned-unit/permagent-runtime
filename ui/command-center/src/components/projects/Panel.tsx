@@ -5,7 +5,6 @@
 import type { ReactNode } from 'react';
 import { useTheme } from '../../styles/useTheme';
 import { radius, space, textSize } from '../../styles/tokens';
-import { titleCaseNode } from '../../lib/titleCase';
 
 export function Panel({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   const { colors } = useTheme();
@@ -26,7 +25,7 @@ export function Panel({ title, action, children }: { title: string; action?: Rea
           fontSize: textSize.micro, fontWeight: 600, color: colors.textMuted,
           flex: 1,
         }}>
-          {titleCaseNode(title)}
+          {title}
         </span>
         {action}
       </div>

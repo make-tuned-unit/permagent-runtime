@@ -19,7 +19,6 @@ import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
 import { TextField } from '../common/Field';
 import type { DirectoryPerson, DuplicateSuggestion, MergePreview, MergeReport, Person } from '../projects/types';
-import { titleCaseNode } from '../../lib/titleCase';
 
 /** The minimal identity of "one side" of a merge — enough to label the UI and
  *  drive the request path, without needing the full Person record. */
@@ -228,7 +227,7 @@ function PickStep({
         Merge another record into <strong style={{ color: colors.text }}>{personName}</strong>. Pick who they're the same person as.
       </div>
 
-      <SectionLabel colors={colors}>Likely duplicates</SectionLabel>
+      <SectionLabel colors={colors}>Likely Duplicates</SectionLabel>
       {suggestionsStatus === 'loading' && <Small colors={colors}>Looking for likely duplicates…</Small>}
       {suggestionsStatus === 'error' && <Small colors={colors}>Couldn't load duplicate suggestions.</Small>}
       {suggestionsStatus === 'ready' && suggestions.length === 0 && (
@@ -258,7 +257,7 @@ function PickStep({
         </Button>
       ))}
 
-      <SectionLabel colors={colors}>Or search the directory</SectionLabel>
+      <SectionLabel colors={colors}>Or Search the Directory</SectionLabel>
       <TextField
         autoFocus
         value={query}
@@ -348,7 +347,7 @@ function PreviewStep({
           </div>
 
           <section>
-            <SectionLabel colors={colors}>Project links</SectionLabel>
+            <SectionLabel colors={colors}>Project Links</SectionLabel>
             {preview.project_links.length === 0 && <Small colors={colors}>No project links to move.</Small>}
             {preview.project_links.map(link => (
               <div key={link.project_id} style={{ fontSize: textSize.micro, color: colors.textMuted, padding: '3px 0' }}>
@@ -380,7 +379,7 @@ function PreviewStep({
 
           {preview.aliases.length > 0 && (
             <section>
-              <SectionLabel colors={colors}>Aliases recorded</SectionLabel>
+              <SectionLabel colors={colors}>Aliases Recorded</SectionLabel>
               <Small colors={colors}>{preview.aliases.join(', ')}</Small>
             </section>
           )}
@@ -420,7 +419,7 @@ function PreviewStep({
 // ── shared bits ────────────────────────────────────────────────────────────
 
 function SectionLabel({ colors, children }: { colors: ReturnType<typeof useTheme>['colors']; children: React.ReactNode }) {
-  return <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>{titleCaseNode(children)}</div>;
+  return <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>{children}</div>;
 }
 function Small({ colors, children }: { colors: ReturnType<typeof useTheme>['colors']; children: React.ReactNode }) {
   return <div style={{ fontSize: textSize.micro, color: colors.textDim, marginTop: space.xs }}>{children}</div>;

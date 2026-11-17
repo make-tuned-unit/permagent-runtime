@@ -9,7 +9,6 @@ import { Button } from '../common/Button';
 import { pressable } from '../common/pressable';
 
 import { Tooltip } from '../common/Tooltip';
-import { titleCase } from '../../lib/titleCase';
 // ── External link helper ─────────────────────────────────────────
 
 async function openExternal(url: string): Promise<void> {
@@ -139,7 +138,7 @@ export function HenryIdentityTab() {
             border: `1px solid ${sealedPill(colors.success).border}`,
             marginTop: space.xxs,
           }}>
-            {titleCase(id.status)}
+            {id.status}
           </div>
         </div>
       </div>
@@ -153,7 +152,7 @@ export function HenryIdentityTab() {
 
       {/* VERIFICATION */}
       <Section title="Verification" trimColor={colors.success}>
-        <StatRow label="Status" value={titleCase(id.status)} />
+        <StatRow label="Status" value={id.status} />
         <StatRow label="Soul" value={id.soulValid ? 'Valid' : 'Invalid'} />
         <StatRow label="Last verified" value={eligibility.verifiedDaysAgo != null ? `${eligibility.verifiedDaysAgo}d ago` : 'N/A'} />
         <StatRow label="Alignment" value={id.alignmentScore != null ? String(id.alignmentScore) : 'N/A'} />

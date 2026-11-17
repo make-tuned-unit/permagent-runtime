@@ -27,7 +27,9 @@ import { toast } from '../../lib/notifications';
 
 import { Tooltip } from '../common/Tooltip';
 import { CHAT_LAUNCHER_MARGIN } from '../chat/ChatLauncher';
-import { titleCase, titleCaseNode } from '../../lib/titleCase';
+
+/** H1: the view-mode enum's labels. */
+const VIEW_MODE_LABEL: Record<ViewMode, string> = { graph: 'Graph', list: 'List' };
 const TOP_FILTERS: { key: keyof TypeFilters; label: string; shape: string }[] = [
   { key: 'person', label: 'people', shape: '●' },
   { key: 'project', label: 'projects', shape: '■' },
@@ -739,7 +741,7 @@ export function BrainView() {
                 fontFamily: font.mono,
               } as CSSProperties}
             >
-              {titleCaseNode(mode)}
+              {VIEW_MODE_LABEL[mode]}
             </Button>
           ))}
         </div>
@@ -806,13 +808,13 @@ export function BrainView() {
                 fontFamily: font.mono, fontSize: textSize.micro, fontWeight: 600,
                 color: colors.accentText,
               }}>
-                {selected.kind === 'memory' ? 'Memory' : titleCase((selected.data as GraphEntity)?.type || selected.kind)}
+                {selected.kind === 'memory' ? 'Memory' : (selected.data as GraphEntity)?.type || selected.kind}
                 {selected.kind === 'memory' && (selected.data as GraphMemory)?.layer && (
                   <span style={{
                     fontFamily: font.mono, fontSize: textSize.micro, fontWeight: 500,
                     color: colors.textMuted,
                     border: `1px solid ${colors.border}`, borderRadius: radius.pill, padding: `${space.xxs}px ${space.sm}px`,
-                  }}>{titleCaseNode((selected.data as GraphMemory).layer)}</span>
+                  }}>{(selected.data as GraphMemory).layer}</span>
                 )}
               </span>
               {selected.kind === 'memory' && selected.preview && (
@@ -901,7 +903,7 @@ export function BrainView() {
                     {fields.map(f => (
                       <div key={f.field_name} style={{ display: 'flex', alignItems: 'baseline', gap: space.md, padding: '5px 0', borderBottom: `1px solid ${colors.border}` }}>
                         <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color: colors.textDim, minWidth: 84 }}>
-                          {titleCaseNode(f.field_name.replace(/_/g, ' '))}
+                          {f.field_name.replace(/_/g, ' ')}
                         </span>
                         <span style={{ fontFamily: font.body, fontSize: textSize.caption, color: colors.text, flex: 1, overflowWrap: 'anywhere' }}>
                           {f.source_url ? (
@@ -913,7 +915,7 @@ export function BrainView() {
                           color: f.source === 'manual' ? colors.accentText : colors.textMuted,
                           border: `1px solid ${f.source === 'manual' ? colors.cyan : colors.border}`,
                           flexShrink: 0,
-                        }}>{titleCaseNode(f.source)}</span>
+                        }}>{f.source}</span>
                       </div>
                     ))}
                   </div>

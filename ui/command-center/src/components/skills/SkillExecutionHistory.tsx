@@ -3,7 +3,9 @@ import { FiCheckCircle, FiXCircle, FiClock } from 'react-icons/fi';
 import { api } from '../../lib/api';
 import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
-import { titleCaseNode } from '../../lib/titleCase';
+
+/** H1: the execution status enum's display labels; anything else shows as sent. */
+const EXEC_STATUS_LABEL: Record<string, string> = { completed: 'Completed', failed: 'Failed', running: 'Running', pending: 'Pending', cancelled: 'Cancelled' };
 
 interface Execution {
   id: string;
@@ -103,7 +105,7 @@ export function SkillExecutionHistory({ skillId }: SkillExecutionHistoryProps) {
                       exec.status === 'completed' ? 'text-emerald-400' :
                       exec.status === 'failed' ? 'text-red-400' : 'text-amber-400'
                     }`}>
-                      {titleCaseNode(exec.status)}
+                      {EXEC_STATUS_LABEL[exec.status] ?? exec.status}
                     </span>
                   </div>
                   {exec.error_message && (

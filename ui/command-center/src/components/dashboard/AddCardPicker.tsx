@@ -14,7 +14,6 @@ import { useTheme } from '../../styles/useTheme';
 import { DetailModal } from '../common/DetailModal';
 import { ListRow } from '../common/ListRow';
 import type { CardRegistryEntry } from './cards/registry';
-import { titleCaseNode } from '../../lib/titleCase';
 
 interface Props {
   registry: Record<string, CardRegistryEntry>;
@@ -80,7 +79,7 @@ export function AddCardPicker({ registry, currentCardTypes, onSelect, onClose }:
                     color: colors.accentText, background: colors.cyanSoft,
                     padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.pill, flexShrink: 0,
                   }}>
-                    {titleCaseNode(entry.source)}
+                    {entry.source}
                   </span>
                 )}
               </div>

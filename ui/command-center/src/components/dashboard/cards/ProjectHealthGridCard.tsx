@@ -15,7 +15,6 @@ import { useCommandCenter, navigateToTool } from '../../../lib/store';
 import { useDashboardInsights, type ProjectHealthRow } from './useDashboardInsights';
 
 import { cardSurface } from '../../common/Card';
-import { titleCaseNode } from '../../../lib/titleCase';
 const STATUS_LABEL: Record<ProjectHealthRow['status'], string> = {
   active: 'Active',
   stalled: 'Stalled',
@@ -125,6 +124,6 @@ function StatusChip({ status }: { status: ProjectHealthRow['status'] }) {
     <span style={{
       fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
       color, flexShrink: 0,
-    }}>{titleCaseNode(STATUS_LABEL[status])}</span>
+    }}>{STATUS_LABEL[status]}</span>
   );
 }

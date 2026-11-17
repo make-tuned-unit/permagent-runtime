@@ -22,7 +22,6 @@ import './projectsCollection.css';
 
 
 import { Tooltip } from '../common/Tooltip';
-import { titleCaseNode } from '../../lib/titleCase';
 function isProject(value: unknown): value is Project {
   if (!value || typeof value !== 'object') return false;
   const project = value as Record<string, unknown>;
@@ -969,7 +968,7 @@ export function ProjectKanban({ project }: { project: Project }) {
                 transition: reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.out}`,
               }}>
                 <span style={{ fontSize: textSize.caption, fontWeight: 600, color: colors.textMuted, flex: 1 }}>
-                  {titleCaseNode(col.name)}
+                  {col.name}
                 </span>
                 <span style={{
                   fontSize: textSize.micro, color: colors.textDim, background: colors.fillHover,

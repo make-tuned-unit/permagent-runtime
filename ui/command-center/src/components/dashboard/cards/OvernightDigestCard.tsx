@@ -16,7 +16,6 @@ import { useDashboardInsights, type DigestItem } from './useDashboardInsights';
 import { useCallback, useState } from 'react';
 
 import { cardSurface } from '../../common/Card';
-import { titleCaseNode } from '../../../lib/titleCase';
 export function OvernightDigestCard() {
   const { colors } = useTheme();
   const { data, loading, error, refresh } = useDashboardInsights();
@@ -50,8 +49,8 @@ export function OvernightDigestCard() {
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
           <DigestGroup label="Finished" items={digest.finished} colors={colors} onOpen={i => openSession(i.id)} />
-          <DigestGroup label="Newly stalled" items={digest.stalledNew} colors={colors} onOpen={i => i.projectId && openGoalDetail(i.projectId, i.id)} />
-          <DigestGroup label="New decisions" items={digest.newDecisions} colors={colors} onOpen={() => setShowInbox(true)} />
+          <DigestGroup label="Newly Stalled" items={digest.stalledNew} colors={colors} onOpen={i => i.projectId && openGoalDetail(i.projectId, i.id)} />
+          <DigestGroup label="New Decisions" items={digest.newDecisions} colors={colors} onOpen={() => setShowInbox(true)} />
         </div>
       )}
       {showInbox && <DecisionInbox inbox={inbox} onClose={() => { setShowInbox(false); refresh(); }} />}
@@ -71,7 +70,7 @@ function DigestGroup({ label, items, colors, onOpen }: {
         fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
         color: colors.textDim, marginBottom: space.xs,
       }}>
-        {titleCaseNode(label)} · {items.length}
+        {label} · {items.length}
       </div>
       {shown.map(item => (
         <button

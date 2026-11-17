@@ -17,7 +17,6 @@ import { scheduleForget, type PendingForget } from './brainForget';
 import { toast } from '../../lib/notifications';
 
 import { Tooltip } from '../common/Tooltip';
-import { titleCaseNode } from '../../lib/titleCase';
 // ── Date formatting ──────────────────────────────────────────────────
 
 export function formatMemoryDate(ts: string, nowMs = Date.now()): string {
@@ -514,7 +513,7 @@ function MemoryRow({ memory, selected, highlightTerms, onClick, onForget }: {
             <span style={{
               marginLeft: space.md, fontFamily: font.mono, fontSize: textSize.micro, fontWeight: 500,
               color: `var(--pa-row-dim, ${colors.textDim})`,
-            }}>{titleCaseNode(memory.layer)}</span>
+            }}>{memory.layer}</span>
           )}
         </div>
         <span style={{ fontFamily: font.mono, fontSize: textSize.micro, color: `var(--pa-row-dim, ${colors.textDim})`, flexShrink: 0 }}>
@@ -668,7 +667,7 @@ function EntityRow({ entity, stats, selected, onClick }: {
           color: `var(--pa-row-muted, ${colors.textMuted})`,
           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         }}>
-          {titleCaseNode(entity.type)}
+          {entity.type}
         </span>
       </span>
       <span data-testid="brain-entity-description" style={{

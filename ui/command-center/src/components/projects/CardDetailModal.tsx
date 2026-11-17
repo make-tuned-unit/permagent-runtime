@@ -32,7 +32,6 @@ import { TextArea, TextField } from '../common/Field';
 import { DetailModal } from '../common/DetailModal';
 import type { BoardColumn, Card } from './types';
 import { MeetingCardSource } from './MeetingCardSource';
-import { titleCaseNode } from '../../lib/titleCase';
 
 function fmtTime(iso: string): string {
   const t = Date.parse(iso);
@@ -230,7 +229,7 @@ export function CardDetailModal({
                   style={{ width: '100%' }}
                 />
               </Field>
-              <Field label="Due date">
+              <Field label="Due Date">
                 <TextField
                   type="date"
                   aria-label="Card due date"
@@ -301,7 +300,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
         fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono,
         marginBottom: space.sm,
       }}>
-        {titleCaseNode(label)}
+        {label}
       </div>
       {children}
     </div>

@@ -22,7 +22,6 @@ import { usePersona } from '../settings/useSettings';
 import { Chip } from '../common/Chip';
 
 import { Tooltip } from '../common/Tooltip';
-import { titleCaseNode } from '../../lib/titleCase';
 // Overview keeps current work and exceptions visible; records live in Details.
 
 export function ProjectOverview({ project, onProjectUpdated }: {
@@ -296,7 +295,7 @@ export function WatcherInsightsPanel({ project }: { project: Project }) {
   const unavailable = check?.status === 'failed' || check?.status === 'unavailable';
   if (insights.length === 0 && !unavailable) return null;
   return (
-    <Panel title="Changes to review">
+    <Panel title="Changes to Review">
       {unavailable && <div role="status" style={{ color: colors.textMuted, fontSize: textSize.caption, marginBottom: space.md }}>
         Watcher couldn't complete its latest check. Earlier observations may be out of date.
       </div>}
@@ -380,7 +379,7 @@ export function KeyFactsPanel({ project }: { project: Project }) {
   ];
 
   return (
-    <Panel title="Key facts">
+    <Panel title="Key Facts">
       <div style={{ display: 'flex', flexDirection: 'column', gap: space.md }}>
         {facts.map(f => (
           <div key={f.label} style={{ display: 'flex', alignItems: 'baseline', gap: space.lg }}>
@@ -731,7 +730,7 @@ export function TasksPanel({ columns, cards, loading, error, onRetry, onOpenGoal
               <div key={col.id}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: space.xs }}>
                   <span style={{ fontSize: textSize.micro, fontWeight: 600, color: colors.textMuted }}>
-                    {titleCaseNode(col.name)}
+                    {col.name}
                   </span>
                   <span style={{ fontSize: textSize.caption1, color: colors.textDim, background: chipVeil, padding: '0 5px', borderRadius: radius.md }}>
                     {previewLimit && cards.filter(c => c.columnId === col.id && !c.archivedAt).length > colCards.length ? `${colCards.length} of ${cards.filter(c => c.columnId === col.id && !c.archivedAt).length}` : colCards.length}

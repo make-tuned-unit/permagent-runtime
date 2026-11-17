@@ -60,7 +60,6 @@ import { PersonFace } from '../people/PersonFace';
 import { MergePersonPanel } from '../people/MergePersonPanel';
 
 import { Tooltip } from '../common/Tooltip';
-import { titleCaseNode } from '../../lib/titleCase';
 /**
  * The relationships people actually record, offered by name. The graph stores
  * a free-form predicate and will take anything, so this is a set of
@@ -996,7 +995,7 @@ function RelatedPeople({ colors, rows, people, status, adding, targetId, predica
 }) {
   return <section>
     <div style={{ display: 'flex', alignItems: 'center', marginBottom: space.sm }}>
-      <SectionLabel colors={colors}>Related people</SectionLabel><span style={{ flex: 1 }} />
+      <SectionLabel colors={colors}>Related People</SectionLabel><span style={{ flex: 1 }} />
       {!adding && <Button size="regular" colors={colors} aria-label="Add related person" onClick={onStart} style={miniVars(colors)}><FiPlus size={12} />Add</Button>}
     </div>
     {status === 'loading' && <Small colors={colors}>Loading relationships…</Small>}
@@ -1097,7 +1096,7 @@ function MeetingsSection({ colors, personName, rows, projects, status, adding, t
 
 function PersonActivityTimeline({ colors, rows, status, onRetry }: { colors: ReturnType<typeof useTheme>['colors']; rows: PersonActivity[]; status: 'loading'|'ready'|'error'; onRetry: () => void }) {
   const icon = (kind: PersonActivity['kind']) => kind === 'memory' ? <FiBookOpen size={12} /> : kind === 'note' ? <FiFileText size={12} /> : kind === 'meeting' ? <FiCalendar size={12} /> : <FiCheckSquare size={12} />;
-  return <section><SectionLabel colors={colors}>Recent activity</SectionLabel>
+  return <section><SectionLabel colors={colors}>Recent Activity</SectionLabel>
     {status === 'loading' && <Small colors={colors}>Loading activity…</Small>}
     {status === 'error' && <Small colors={colors}>Couldn't load activity. <Button size="legacy" colors={colors} variant="bare" className="hover:underline" onClick={onRetry} style={linkVars(colors)}>Retry</Button></Small>}
     {status === 'ready' && rows.length === 0 && <Small colors={colors}>No activity referencing this person yet.</Small>}
@@ -1105,7 +1104,7 @@ function PersonActivityTimeline({ colors, rows, status, onRetry }: { colors: Ret
   </section>;
 }
 
-function SectionLabel({ colors, children }: { colors: ReturnType<typeof useTheme>['colors']; children: ReactNode }) { return <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>{titleCaseNode(children)}</div>; }
+function SectionLabel({ colors, children }: { colors: ReturnType<typeof useTheme>['colors']; children: ReactNode }) { return <div style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono }}>{children}</div>; }
 function Small({ colors, children }: { colors: ReturnType<typeof useTheme>['colors']; children: ReactNode }) { return <div style={{ fontSize: textSize.micro, color: colors.textDim, marginTop: space.sm }}>{children}</div>; }
 
 /** A profile link rendered as a button: clicking navigates the in-app browser

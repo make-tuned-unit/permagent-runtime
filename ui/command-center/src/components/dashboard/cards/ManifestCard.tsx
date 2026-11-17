@@ -15,7 +15,6 @@ import { TextField } from '../../common/Field';
 
 import { Tooltip } from '../../common/Tooltip';
 import { cardSurface } from '../../common/Card';
-import { titleCaseNode } from '../../../lib/titleCase';
 /**
  * How long a fetch-once card's reading stays plain before its age becomes part
  * of what it says. Five minutes: long enough that opening the dashboard and
@@ -383,7 +382,7 @@ export function ManifestCard({ manifest }: Props) {
             color: colors.textDim, flexShrink: 0,
             whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           }}>
-            {titleCaseNode(hero.label || manifest.name)}
+            {hero.label || manifest.name}
           </span>
           <span style={{
             fontFamily: font.display, fontSize: textSize.heading, fontWeight: 600, lineHeight: 1.2,
@@ -404,7 +403,7 @@ export function ManifestCard({ manifest }: Props) {
             fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600,
             whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
           }}>
-            {titleCaseNode(hero.label || manifest.name)}
+            {hero.label || manifest.name}
           </span>
         </div>
 
@@ -464,7 +463,7 @@ export function ManifestCard({ manifest }: Props) {
                     <span style={{
                       fontSize: textSize.micro, fontWeight: 600,
                       color: colors.textDim,
-                    }}>{titleCaseNode(c.label)}</span>
+                    }}>{c.label}</span>
                     <CardIcon name={c.icon} size={13} />
                     <span style={{
                       fontSize: 10.5, color: colors.textMuted, fontVariantNumeric: 'tabular-nums',

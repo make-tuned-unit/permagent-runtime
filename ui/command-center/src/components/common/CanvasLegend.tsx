@@ -39,7 +39,6 @@ import { useTheme } from '../../styles/useTheme';
 import { useGlass } from './Glass';
 import { Button } from './Button';
 import { readLegendOpen, rememberLegendOpen } from './legendMemory';
-import { titleCaseNode } from '../../lib/titleCase';
 
 export interface LegendRow {
   /** An optional swatch or glyph — for a vocabulary the scene draws rather than names. */
@@ -241,7 +240,7 @@ export function CanvasLegend({
           fontFamily: font.mono,
           fontSize: textSize.micro,
           color: pal.dim,
-        }}>{titleCaseNode(title)}</span>
+        }}>{title}</span>
         <span style={{ flex: 1 }} />
         <Button size="legacy"
           colors={colors}
@@ -271,7 +270,7 @@ function Section({ label, palette, children }: { label: string; palette: LegendP
         fontSize: textSize.micro,
         color: palette.dim,
         opacity: 0.75,
-      }}>{titleCaseNode(label)}</span>
+      }}>{label}</span>
       {children}
     </div>
   );

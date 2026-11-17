@@ -69,7 +69,7 @@ describe('ManifestCard — data + layout', () => {
   it('fetches the manifest endpoint and renders stat-grid cells', async () => {
     apiFetch.mockResolvedValueOnce({
       cells: [
-        { label: 'CPU Load', value: '42%', accent: true },
+        { label: 'CPU load', value: '42%', accent: true },
         { label: 'Memory', value: '8.5 / 16 GB' },
       ],
     });
@@ -77,7 +77,7 @@ describe('ManifestCard — data + layout', () => {
     await flush();
 
     expect(apiFetch).toHaveBeenCalledWith('/api/dashboard/system-stats');
-    expect(container.textContent).toContain('CPU Load');
+    expect(container.textContent).toContain('CPU load');
     expect(container.textContent).toContain('42%');
     expect(container.textContent).toContain('8.5 / 16 GB');
   });
@@ -143,7 +143,7 @@ describe('ManifestCard — compact tile grouping', () => {
   it('has no forecast strip when nothing is grouped', async () => {
     apiFetch.mockResolvedValueOnce({
       cells: [
-        { label: 'CPU Load', value: '1231%', accent: true, icon: 'cpu' },
+        { label: 'CPU load', value: '1231%', accent: true, icon: 'cpu' },
         { label: 'Disk', value: '31.4 GB free · 93% used', icon: 'disk' },
       ],
     });

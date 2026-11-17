@@ -169,7 +169,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
 
   if (status === 'loading') {
     return (
-      <Panel title="Verification approval">
+      <Panel title="Verification Approval">
         <div style={{ fontSize: textSize.micro, color: colors.textDim }}>Loading…</div>
       </Panel>
     );
@@ -177,7 +177,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
 
   if (status === 'error' || !data) {
     return (
-      <Panel title="Verification approval">
+      <Panel title="Verification Approval">
         <div style={{ display: 'flex', alignItems: 'center', gap: space.lg }}>
           <span style={{ fontSize: textSize.micro, color: colors.danger }}>
             Couldn't load verification approval settings{error ? `: ${error}` : '.'}
@@ -210,7 +210,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
 
   return (
     <Panel
-      title="Verification approval"
+      title="Verification Approval"
       action={
         <Button size="legacy"
           colors={colors}

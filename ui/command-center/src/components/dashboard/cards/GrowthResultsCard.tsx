@@ -101,7 +101,7 @@ export const GrowthResultsCard = memo(function GrowthResultsCard() {
           }}>
             <StatCompact label="Helped" value={fleet.helped} cyan={fleet.helped > 0} />
             <StatCompact label="Hindered" value={fleet.hindered} />
-            <StatCompact label="No change" value={fleet.noEffect} />
+            <StatCompact label="No Change" value={fleet.noEffect} />
             <StatCompact label="Inconclusive" value={fleet.inconclusive} />
           </div>
 

@@ -143,7 +143,7 @@ export function PublishSequencePanel({ project, onProjectUpdated }: {
 
   return (
     <Panel
-      title="Publish sequence"
+      title="Publish Sequence"
       action={!editing ? (
         <Button colors={colors} size="regular" onClick={startEditing} style={btn(false)}>
           {steps.length > 0 ? 'Edit' : 'Add'}

@@ -11,7 +11,9 @@ import { HenryIdentityTab } from './HenryIdentityTab';
 import { useOrchestratorName } from './shared/useOrchestratorName';
 
 import { Tooltip } from '../common/Tooltip';
-import { titleCase } from '../../lib/titleCase';
+
+/** H1: the briefing severity enum's labels; anything else shows as sent. */
+const BRIEFING_SEVERITY_LABEL: Record<string, string> = { 'action required': 'Action Required', info: 'Info', notice: 'Notice', warning: 'Warning' };
 // ── Types ────────────────────────────────────────────────────────────
 
 type HenryState = 'idle' | 'in_conversation' | 'tool_call';
@@ -232,7 +234,7 @@ function HenryStatusBody({ status }: { status: HenryStatus | null }) {
                     opacity: b.severity === 'info' ? 0.7 : 1,
                   }}
                 >
-                  {titleCase(b.severity)}
+                  {BRIEFING_SEVERITY_LABEL[b.severity] ?? b.severity}
                 </span>
                 <span style={briefingFromStyle}>{b.from}</span>
                 {/* Ack = "seen", never approval (briefings.rs contract).

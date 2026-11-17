@@ -29,11 +29,11 @@ export function StatsCard({ stats }: Props) {
         display: 'grid', gridTemplateColumns: '1fr 1fr',
         gap: `${space.xl}px ${space.xxl}px`, alignContent: 'start',
       }}>
-        <StatCompact label="Sessions today" value={stats.sessions_today} />
-        <StatCompact label="Total sessions" value={stats.sessions_total} />
-        <StatCompact label="Memory nodes" value={stats.memory_count} />
+        <StatCompact label="Sessions Today" value={stats.sessions_today} />
+        <StatCompact label="Total Sessions" value={stats.sessions_total} />
+        <StatCompact label="Memory Nodes" value={stats.memory_count} />
         <StatCompact
-          label="New today"
+          label="New Today"
           value={stats.memory_delta_today}
           delta={stats.memory_delta_today > 0 ? `+${stats.memory_delta_today}` : undefined}
           cyan

@@ -3,7 +3,9 @@ import { FiZap, FiClock } from 'react-icons/fi';
 import type { SkillState } from '../../lib/store';
 import { font, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
-import { titleCaseNode } from '../../lib/titleCase';
+
+/** H1: the skill status enum's display labels; anything else shows as sent. */
+const SKILL_STATUS_LABEL: Record<string, string> = { active: 'Active', paused: 'Paused', draft: 'Draft', archived: 'Archived', disabled: 'Disabled' };
 
 interface SkillCardProps {
   skill: SkillState;
@@ -71,7 +73,7 @@ export function SkillCard({ skill, isSelected, onSelect }: SkillCardProps) {
             skill.status === 'paused' ? 'bg-amber-400/10 text-amber-400' :
             'bg-slate-400/10 text-slate-400'
           }`}>
-            {titleCaseNode(skill.status)}
+            {SKILL_STATUS_LABEL[skill.status] ?? skill.status}
           </span>
         )}
       </div>

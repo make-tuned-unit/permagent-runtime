@@ -59,7 +59,6 @@ import { summarizeHealth, type JobHealthDigest } from './jobHealthModel';
 import { SECTION_NAV_OFFSET } from './SectionNav';
 import { Chip } from '../common/Chip';
 import { StateBlock } from '../common/StateBlock';
-import { titleCaseNode } from '../../lib/titleCase';
 // ── Types ────────────────────────────────────────────────────────────
 
 
@@ -1218,7 +1217,7 @@ function Section({ id, title, count, accentColor, collapsed, children }: {
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: space.md, marginBottom: space.xl }}>
         <div style={{ fontSize: textSize.micro, fontWeight: 700, fontFamily: font.mono, color: accentColor || colors.textDim }}>
-          {titleCaseNode(title)}
+          {title}
         </div>
         {/* R6: the one count-chip style, via the shared primitive. */}
         {!collapsed && count > 0 && <Chip kind="count">{count}</Chip>}
@@ -2061,7 +2060,7 @@ function MetaField({ label, value, mono, hint }: { label: string; value: string;
   const body = <div style={{ fontSize: textSize.caption, color: colors.textMuted, fontFamily: mono ? font.mono : font.body }}>{value}</div>;
   return (
     <div>
-      <div style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.textDim, marginBottom: space.xxs }}>{titleCaseNode(label)}</div>
+      <div style={{ fontSize: textSize.micro, fontFamily: font.mono, color: colors.textDim, marginBottom: space.xxs }}>{label}</div>
       {/* A2: the human summary is what's shown; the raw cron (when there is
           one) is one hover/focus away, never printed alongside it. */}
       {hint ? <Tooltip content={hint}><span tabIndex={0} style={{ display: 'block' }}>{body}</span></Tooltip> : body}

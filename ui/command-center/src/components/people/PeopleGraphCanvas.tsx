@@ -24,7 +24,6 @@ import { PersonFace } from './PersonFace';
 import { shouldShowLabel } from './peopleFace';
 import { isQuiet } from './contactAge';
 import { fitPeopleGraph, GRAPH_FOV, insetsAvoiding, LABEL_LIFT, YOU_MARKER_SIZE_PX, type CameraPose, type Insets, type Rect, type Viewport } from './graphFit';
-import { titleCaseNode } from '../../lib/titleCase';
 
 /** Chrome over the canvas the graph must stay clear of: the filter field at
  *  the top (placed at `space.xl`, ~30px tall, plus a gap). The Key — chip or
@@ -267,7 +266,7 @@ export function PeopleGraph() {
                 background: colors.surface,
                 border: `1px solid ${colors.border}`,
               }}>
-                {titleCaseNode(cluster.name)}
+                {cluster.name}
               </div>
             </Html>
           ))}

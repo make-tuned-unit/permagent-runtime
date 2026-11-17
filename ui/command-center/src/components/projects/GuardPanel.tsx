@@ -18,7 +18,10 @@ import type { Project } from './types';
 import { guardFixDirective } from '../grow/guardFixDirective';
 import { CODING_AGENTS, codingAgentById, codingAgentSelectLabel } from '../grow/codingAgents';
 import { rememberedAgent } from '../grow/ActionCard';
-import { titleCaseNode } from '../../lib/titleCase';
+
+/** C4/H1: the severity enum's display labels. A value outside the table is
+ *  shown exactly as the server sent it — data is never re-cased. */
+const SEVERITY_LABEL: Record<string, string> = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', info: 'Info' };
 
 // The Guard's findings for one project, on GET /api/projects/{id}/guard.
 // The Guard never edits code: a finding goes to a coding agent, the Guard
@@ -291,7 +294,7 @@ export function GuardPanel({ project, compact = false }: { project: Project; com
           color: severityColor(f.severity),
           lineHeight: '18px', width: 64,
         }}>
-          {titleCaseNode(f.severity)}
+          {SEVERITY_LABEL[f.severity] ?? f.severity}
         </span>
         <div style={{ minWidth: 0, flex: 1 }}>
           <div style={{ fontSize: textSize.caption, color: colors.text, lineHeight: 1.5, ...clampLines(2) }}>

@@ -80,7 +80,7 @@ export function ActivityPanel({ project, previewLimit = 12 }: { project: Project
     : kind === 'note' ? <FiFileText size={13} /> : <FiCheckSquare size={13} />;
 
   return (
-    <Panel title="Recent activity" action={status === 'ready' ? (
+    <Panel title="Recent Activity" action={status === 'ready' ? (
       <Tooltip content="Refresh">
         <Button size="legacy"
           colors={colors}

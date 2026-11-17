@@ -31,7 +31,6 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { titleCase } from '../lib/titleCase';
 
 const SRC = fileURLToPath(new URL('..', import.meta.url));
 
@@ -143,17 +142,30 @@ describe('section labels: no caps, no tracking (C4)', () => {
   });
 });
 
-describe('titleCase (Apple title style)', () => {
-  it.each([
-    ['recent activity', 'Recent Activity'],
-    ['pageviews by day', 'Pageviews by Day'],
-    ['start with a question', 'Start with a Question'],
-    ['in_progress', 'In Progress'],
-    ['read-only', 'Read-Only'],
-    ['CPU load', 'CPU Load'],
-    ['iOS build', 'iOS Build'],
-    ['what to look for', 'What to Look For'],
-  ])('%s -> %s', (input, out) => {
-    expect(titleCase(input)).toBe(out);
+/**
+ * H1 (review): data renders EXACTLY as written. Title case is how a label is
+ * WRITTEN in the source — never something done to a value at run time: a
+ * runtime re-caser turned 'npm' into 'Npm', 'gpt-4o' into 'Gpt-4o', ate
+ * underscores and recased people's own column and cluster names. An enum is
+ * shown through an explicit label table instead (SEVERITY_LABEL, …), with the
+ * raw value as the fallback. So: no title-casing helper exists, and nothing
+ * reintroduces one.
+ */
+describe('no run-time re-casing of displayed values (H1)', () => {
+  /** file -> why its helper is not a display re-caser of app data. */
+  const ALLOWED: Record<string, string> = {
+    'components/settings/modelCatalog.ts': 'pre-existing: builds a model\'s display name from its own id parts (with an acronym list), not used on user or server text elsewhere',
+  };
+  it('defines and imports no titleCase / sentenceCase helper outside the allow-list', () => {
+    const bad: string[] = [];
+    for (const file of files(SRC, /\.tsx?$/)) {
+      const r = rel(file);
+      if (r in ALLOWED) continue;
+      const s = blankComments(readFileSync(file, 'utf8'));
+      for (const m of s.matchAll(/\b(?:function|const)\s+(titleCase\w*)\b|import\s*\{[^}]*\btitleCase\w*[^}]*\}/g)) {
+        bad.push(`${r}:${lineAt(s, m.index!)}  ${m[0].slice(0, 60)}`);
+      }
+    }
+    expect(bad, 'write the label in title case in the source; map enums through a label table').toEqual([]);
   });
 });

@@ -9,7 +9,6 @@ import { SkillEditor } from './SkillEditor';
 import { SkillExecutionHistory } from './SkillExecutionHistory';
 
 import { Tooltip } from '../common/Tooltip';
-import { titleCaseNode } from '../../lib/titleCase';
 interface SkillDetailPanelProps {
   skill: SkillState;
 }
@@ -257,7 +256,7 @@ function MetaField({ label, value }: { label: string; value: string }) {
         className="block text-pa-micro mb-0.5"
         style={{ fontFamily: font.display, fontWeight: 600, color: colors.textMuted }}
       >
-        {titleCaseNode(label)}
+        {label}
       </label>
       <span className="text-xs" style={{ fontFamily: font.mono, color: colors.text, opacity: 0.8 }}>{value}</span>
     </div>

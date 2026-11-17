@@ -58,7 +58,6 @@ import {
 
 import { Tooltip } from '../common/Tooltip';
 import { classifyQuoteError, unknownSymbolHint } from './quoteError';
-import { titleCaseNode } from '../../lib/titleCase';
 
 /** Keep each selected area readable at the width left by docked panels. */
 const FINANCE_CSS = `
@@ -2392,7 +2391,7 @@ function SectionTitle({ children, colors }: { children: string; colors: ThemeCol
       margin: 0,
     }}
     >
-      {titleCaseNode(children)}
+      {children}
     </h2>
   );
 }
