@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, useCallback, type CSSProperties } from 're
 import { FiArrowLeft, FiEye } from 'react-icons/fi';
 import { font, radius, space } from './styles/tokens';
 import { useTheme } from './styles/useTheme';
+import { initReduceTransparencyBridge } from './styles/reduceTransparency';
 import { Button } from './components/common/Button';
 import { Tooltip } from './components/common/Tooltip';
 import { Mobius } from './components/mobius/Mobius';
@@ -35,7 +36,7 @@ import { CHAT_SETUP_INTENT_EVENT, lastSeenChatSetupIntentId, peekChatSetupIntent
 // VoiceButton moved to ChatInput row (beside send button)
 
 export default function ChatApp() {
-  const { gradient, colors, theme } = useTheme();
+  const { gradient, colors, theme, themePref } = useTheme();
   const setAgentName = useCommandCenter(s => s.setAgentName);
   const providers = useCommandCenter(s => s.providers);
   const providersError = useCommandCenter(s => s.providersError);
@@ -77,18 +78,31 @@ export default function ChatApp() {
   // Same as the main window: clear the inline page paint so the material shows.
   useEffect(() => clearPageBackgroundForVibrancy(), []);
 
-  // Sync native window titlebar appearance with theme
+  // Reduce Transparency bridge — started with the window, as in App.tsx.
+  useEffect(() => { initReduceTransparencyBridge(); }, []);
+
+  // Sync native window titlebar appearance with theme. `null` under the
+  // System preference hands the decision back to macOS, exactly as App.tsx
+  // does: tao's set_theme is application-wide, so pinning a concrete value
+  // here would fight the OS (and the main window) on every light/dark flip.
+  //
+  // KNOWN DISCREPANCY, left as found: this window is created `transparent`
+  // with the sidebar material (lib/chatWindow.ts) and its root paints
+  // `transparent` below, yet `setBackgroundColor(gradient.shell)` still fills
+  // the NSWindow unconditionally, where App.tsx guards the same call behind
+  // `NATIVE_WINDOW_IS_OPAQUE`. Which one is intended needs a look at the real
+  // chat window, so it is not changed blind here.
   useEffect(() => {
     if (!('__TAURI_INTERNALS__' in window)) return;
     (async () => {
       try {
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
         const win = getCurrentWindow();
-        await win.setTheme(theme === 'silver' ? 'light' : 'dark');
+        await win.setTheme(themePref === 'system' ? null : theme === 'silver' ? 'light' : 'dark');
         await win.setBackgroundColor(gradient.shell);
       } catch { /* ignore */ }
     })();
-  }, [theme]);
+  }, [theme, themePref]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // NOTE: nothing here (or anywhere) may register `onCloseRequested` on this
   // window. Tauri core does:

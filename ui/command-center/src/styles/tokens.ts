@@ -725,9 +725,9 @@ export function glassSeamShadow(theme: ThemeId, variant: keyof ThemeGlass, seam:
 }
 
 /**
- * The sidebar rail's tint for the day the window is TRANSPARENT and macOS's
+ * The sidebar rail's tint now that the main window is TRANSPARENT and macOS's
  * own `sidebar` material (NSVisualEffectView, via Tauri `windowEffects`) is
- * what sits behind it. Not used while `NATIVE_WINDOW_IS_OPAQUE` is true.
+ * what sits behind it (since 2026-09-19; `NATIVE_WINDOW_IS_OPAQUE` is false).
  *
  * Why a separate token and not `glassHi`: glassHi is 90% opaque because it has
  * to carry legibility on its own over web content. Over the native material
@@ -736,8 +736,10 @@ export function glassSeamShadow(theme: ThemeId, variant: keyof ThemeGlass, seam:
  * `gradient.sidebar` was 60%). The native material already blurs and dims the
  * wallpaper, so the rail only needs enough of the theme's own surface to keep
  * the theme's identity — and to keep dark labels readable when the app theme
- * and the SYSTEM appearance disagree (the native material follows the system,
- * not our theme picker), which is why the pearl theme keeps more.
+ * and the native appearance disagree. The material follows `NSApp.appearance`,
+ * which App.tsx sets from the theme (`setTheme`; `null` under System), so they
+ * agree in normal use; the pearl theme keeps more for the moments they do not
+ * (an external appearance flip before the app re-applies its own).
  *
  * Provisional numbers, to be confirmed by eye on the real window alongside the
  * GPU re-measurement that gates the transparent window itself.

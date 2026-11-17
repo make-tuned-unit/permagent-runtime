@@ -32,7 +32,9 @@ import { shell } from '../styles/tokens';
  * clear (`native-vibrancy` on <html>), and the Sidebar thins its fill to
  * `RAIL_FILL_OVER_VIBRANCY` so the material is not buried. The content column
  * stays opaque (glass on the control layer only, never under content).
- * Runtime windows (chat, detached panes) are opaque and never read this.
+ * Runtime windows: the chat window is ALSO created transparent with the
+ * sidebar material (lib/chatWindow.ts) and its root reads this flag; detached
+ * panes stay opaque and do not read it.
  */
 export const NATIVE_WINDOW_IS_OPAQUE = false;
 

@@ -238,17 +238,16 @@ export function Sidebar() {
   // `backdrop-filter` here would sample the shell's flat colour and blur it
   // into itself — the inert, full-price compositing pass Glass.tsx was written
   // to stamp out. The blur behind a sidebar is the window's job (macOS's
-  // NSVisualEffectView via Tauri `windowEffects`), and the window is opaque ON
-  // PURPOSE today: chrome.rs and styles/shell.test.ts record the measured
-  // cost of `transparent: true` (idle whole-GPU 0.12% -> 6.1% on the M4, for
-  // an always-on agent). Until that decision is re-measured and signed off,
-  // this rail reads as glass through its rim and depth, not through wallpaper.
+  // NSVisualEffectView via Tauri `windowEffects`). Since 2026-09-19 the main
+  // window IS transparent (lib/windowChrome.ts), at the measured cost recorded
+  // there and in chrome.rs (idle whole-GPU 0.12% -> 6.1% on the M4), so the
+  // native material is what shows through this rail.
   //
-  // The rail is already wired for the day that flips. With the window
-  // transparent, glassHi's 90% fill would bury the native material the GPU is
-  // paying for, so the fill thins to `RAIL_FILL_OVER_VIBRANCY` — keyed off the
-  // same `NATIVE_WINDOW_IS_OPAQUE` flag App.tsx reads, so the rail and the
-  // window cannot disagree. Reduce Transparency still wins: flat surface.
+  // With the window transparent, glassHi's fill would bury the native
+  // material the GPU is paying for, so the fill thins to
+  // `RAIL_FILL_OVER_VIBRANCY` — keyed off the same `NATIVE_WINDOW_IS_OPAQUE`
+  // flag App.tsx reads, so the rail and the window cannot disagree. Reduce
+  // Transparency still wins: flat surface.
   const { colors, theme, reduceTransparency } = useTheme();
   const railGlass = useGlass('glassHi');
   const railFill = NATIVE_WINDOW_IS_OPAQUE || reduceTransparency
