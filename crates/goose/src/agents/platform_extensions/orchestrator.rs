@@ -42888,7 +42888,13 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
     {
         Ok(NativeShownDiff::Shown(diff)) => diff,
         Ok(NativeShownDiff::Refused(reason)) => {
-            return GoalReviewRun::single(ReviewerGateOutcome::Refused { reason })
+            // The reason is also the finding, so the park (and a send-back or
+            // a retry) says which files to drop instead of a bare refusal.
+            let mut run = GoalReviewRun::single(ReviewerGateOutcome::Refused {
+                reason: reason.clone(),
+            });
+            run.findings = vec![reason];
+            return run;
         }
         Err(error) => {
             return GoalReviewRun::single(ReviewerGateOutcome::Refused {
@@ -47684,22 +47690,102 @@ enum NativeShownDiff {
     Refused(String),
 }
 
-/// Cap on the total size (added + deleted lines) of what a native review does
-/// not show; above it the review is refused rather than read.
+/// Cap on the total size of what a native review does not show, in lines
+/// (added + deleted). A binary file counts one line per
+/// [`NATIVE_REVIEW_BINARY_BYTES_PER_LINE`] bytes of its size at the candidate
+/// head, rounded up. Above the cap the review is refused rather than read.
 const NATIVE_REVIEW_UNSHOWN_MAX_LINES: u64 = 20_000;
 
-/// The diff a NATIVE review is shown for `trunk..head` in `worktree`, whose
-/// APPROVE is the landing authority, so nothing code-bearing may be hidden:
-/// - refused when the candidate adds or modifies a file under the review
-///   exclusion list (`goal_engine::is_review_excluded_artefact_path`) that is
-///   not a lockfile and was not tracked at `trunk` (a committed `.pyc`,
-///   anything new under `node_modules/` or `*.egg-info/`): it would land
-///   unseen. Renames count as delete + add (`--no-renames`);
-/// - refused when the unshown files total more than
-///   [`NATIVE_REVIEW_UNSHOWN_MAX_LINES`];
-/// - otherwise [`review_diff_excluding_artefacts`] (the excluded files named
-///   in the "not shown" trailer) plus a compact summary of every lockfile
-///   change ([`lockfile_change_summary`]).
+/// See [`NATIVE_REVIEW_UNSHOWN_MAX_LINES`].
+const NATIVE_REVIEW_BINARY_BYTES_PER_LINE: u64 = 40;
+
+/// One `git diff --numstat -z` entry: `(added, deleted, path)`, the counts
+/// `None` for a binary file.
+type NumstatEntry = (Option<u64>, Option<u64>, String);
+
+/// Pure: the entries of `git diff --no-renames --numstat -z` output.
+fn numstat_z_entries(raw: &str) -> Vec<NumstatEntry> {
+    raw.split('\0')
+        .filter_map(|record| {
+            let mut fields = record.splitn(3, '\t');
+            let added = fields.next()?.trim();
+            let deleted = fields.next()?;
+            let path = fields.next()?;
+            (!path.is_empty()).then(|| {
+                (
+                    added.parse().ok(),
+                    deleted.trim().parse().ok(),
+                    path.to_string(),
+                )
+            })
+        })
+        .collect()
+}
+
+/// One `git diff --raw -z` entry: `(old mode, new mode, status letter, path)`.
+type RawEntry = (String, String, char, String);
+
+/// Pure: the entries of `git diff --no-renames --raw -z` output: a
+/// `:<old mode> <new mode> <old sha> <new sha> <status>` record, then the
+/// path as its own record.
+fn raw_z_entries(raw: &str) -> Vec<RawEntry> {
+    let mut entries = Vec::new();
+    let mut records = raw.split('\0');
+    while let Some(record) = records.next() {
+        let Some(meta) = record.strip_prefix(':') else {
+            continue;
+        };
+        let mut fields = meta.split(' ');
+        let (Some(old_mode), Some(new_mode), Some(_), Some(_), Some(status)) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            continue;
+        };
+        let Some(path) = records.next() else {
+            break;
+        };
+        entries.push((
+            old_mode.to_string(),
+            new_mode.to_string(),
+            status.chars().next().unwrap_or('?'),
+            path.to_string(),
+        ));
+    }
+    entries
+}
+
+/// Whether a changed, review-excluded, non-lockfile path would land code the
+/// native reviewer does not see. Added, type-changed and gitlink (submodule)
+/// entries always would. A modification of an already-tracked file is
+/// accepted only for a pure data cache that no program loads as code
+/// (`.pytest_cache/`); anything else (vendored `node_modules` JS, tracked
+/// `.pyc` bytecode, `*.egg-info` entry points) is refused. Deletions are fine.
+fn native_review_hides_code(old_mode: &str, new_mode: &str, status: char, path: &str) -> bool {
+    if old_mode == "160000" || new_mode == "160000" {
+        return true;
+    }
+    match status {
+        'D' => false,
+        'M' => !path.split('/').any(|segment| segment == ".pytest_cache"),
+        _ => true,
+    }
+}
+
+/// The diff a NATIVE review is shown for `trunk..head` in `worktree`. The
+/// review's APPROVE is the landing authority, so nothing code-bearing may be
+/// hidden. In order:
+/// 1. one `--numstat -z`: refused when the review-excluded files total more
+///    than [`NATIVE_REVIEW_UNSHOWN_MAX_LINES`] (binary files by size);
+/// 2. one `--raw -z`: refused, naming the paths, when an excluded path that
+///    is not a lockfile is added, type-changed, a gitlink, or modified
+///    ([`native_review_hides_code`]). Renames count as delete + add;
+/// 3. otherwise [`review_diff_excluding_artefacts`] (the excluded files named
+///    in the "not shown" trailer) plus a summary of each lockfile change
+///    ([`lockfile_change_summary`]; a binary lockfile by size).
 async fn native_review_diff(
     worktree: &std::path::Path,
     trunk: &str,
@@ -47708,75 +47794,119 @@ async fn native_review_diff(
     let range = format!("{trunk}..{head}");
     let numstat = git_in_worktree(
         worktree,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "--no-renames",
-            "--numstat",
-            &range,
-        ],
+        &["diff", "--no-renames", "--numstat", "-z", &range],
     )
     .await?;
-    let excluded = excluded_review_artefacts(&numstat);
-    let mut introduced = Vec::new();
+    let excluded: Vec<NumstatEntry> = numstat_z_entries(&numstat)
+        .into_iter()
+        .filter(|(_, _, path)| goal_engine::is_review_excluded_artefact_path(path))
+        .collect();
+    let binary: Vec<&str> = excluded
+        .iter()
+        .filter(|(added, deleted, _)| added.is_none() || deleted.is_none())
+        .map(|(_, _, path)| path.as_str())
+        .collect();
+    let sizes = blob_sizes_at(worktree, head, &binary).await?;
     let mut unshown_lines: u64 = 0;
-    for artefact in &excluded {
-        unshown_lines += artefact.added.unwrap_or(0) + artefact.deleted.unwrap_or(0);
-        if goal_engine::is_lockfile_path(&artefact.path) {
-            continue;
-        }
-        let at = |rev: &str| format!("{rev}:{}", artefact.path);
-        let at_head = git_in_worktree(worktree, &["cat-file", "-e", &at(head)])
-            .await
-            .is_ok();
-        let at_trunk = git_in_worktree(worktree, &["cat-file", "-e", &at(trunk)])
-            .await
-            .is_ok();
-        if at_head && !at_trunk {
-            introduced.push(artefact.path.clone());
-        }
-    }
-    if !introduced.is_empty() {
-        return Ok(NativeShownDiff::Refused(format!(
-            "the candidate adds generated or vendored files a review does not show ({}); \
-             commit only source, or have the owner review it",
-            introduced.join(", ")
-        )));
+    for (added, deleted, path) in &excluded {
+        unshown_lines += match (added, deleted) {
+            (Some(added), Some(deleted)) => added + deleted,
+            _ => sizes
+                .get(path.as_str())
+                .copied()
+                .unwrap_or(0)
+                .div_ceil(NATIVE_REVIEW_BINARY_BYTES_PER_LINE),
+        };
     }
     if unshown_lines > NATIVE_REVIEW_UNSHOWN_MAX_LINES {
         return Ok(NativeShownDiff::Refused(format!(
-            "the candidate's unshown lockfile and vendored changes total {unshown_lines} lines, \
-             over the {NATIVE_REVIEW_UNSHOWN_MAX_LINES}-line limit for a review that cannot \
-             show them"
+            "the candidate's unshown lockfile, generated and vendored changes total \
+             {unshown_lines} lines, over the {NATIVE_REVIEW_UNSHOWN_MAX_LINES}-line limit for a \
+             review that cannot show them; commit only source"
+        )));
+    }
+    let raw = git_in_worktree(worktree, &["diff", "--no-renames", "--raw", "-z", &range]).await?;
+    let hidden: Vec<String> = raw_z_entries(&raw)
+        .into_iter()
+        .filter(|(old_mode, new_mode, status, path)| {
+            goal_engine::is_review_excluded_artefact_path(path)
+                && !goal_engine::is_lockfile_path(path)
+                && native_review_hides_code(old_mode, new_mode, *status, path)
+        })
+        .map(|(_, _, _, path)| path)
+        .collect();
+    if !hidden.is_empty() {
+        return Ok(NativeShownDiff::Refused(format!(
+            "candidate adds unreviewable files under {}; commit only source",
+            hidden.join(", ")
         )));
     }
     let mut diff = review_diff_excluding_artefacts(worktree, &range).await?;
-    for artefact in &excluded {
-        if goal_engine::is_lockfile_path(&artefact.path) {
-            let pathspec = format!(":(top,literal){}", artefact.path);
+    for (added, deleted, path) in &excluded {
+        if !goal_engine::is_lockfile_path(path) {
+            continue;
+        }
+        let summary = if added.is_none() || deleted.is_none() {
+            match sizes.get(path.as_str()) {
+                Some(bytes) => format!(
+                    "# lockfile {path} (not shown): binary lockfile changed, {bytes} bytes"
+                ),
+                None => format!("# lockfile {path} (not shown): binary lockfile removed"),
+            }
+        } else {
+            let pathspec = format!(":(top,literal){path}");
             let text = git_in_worktree(
                 worktree,
                 &["diff", "--no-renames", &range, "--", pathspec.as_str()],
             )
             .await?;
-            diff.push_str(&format!(
-                "\n{}",
-                lockfile_change_summary(&artefact.path, &text)
-            ));
-        }
+            lockfile_change_summary(path, &text)
+        };
+        diff.push_str(&format!("\n{summary}"));
     }
     Ok(NativeShownDiff::Shown(diff))
 }
 
+/// The size in bytes, at `rev`, of each of `paths` that exists there (one
+/// `git ls-tree -l -z` call; nothing for an empty list).
+async fn blob_sizes_at(
+    worktree: &std::path::Path,
+    rev: &str,
+    paths: &[&str],
+) -> Result<HashMap<String, u64>, String> {
+    let mut sizes = HashMap::new();
+    if paths.is_empty() {
+        return Ok(sizes);
+    }
+    let mut args: Vec<String> = vec![
+        "ls-tree".to_string(),
+        "-l".to_string(),
+        "-z".to_string(),
+        rev.to_string(),
+        "--".to_string(),
+    ];
+    args.extend(paths.iter().map(|path| format!(":(top,literal){path}")));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let listing = git_in_worktree(worktree, &args).await?;
+    for record in listing.split('\0') {
+        let Some((meta, path)) = record.split_once('\t') else {
+            continue;
+        };
+        if let Some(size) = meta.split_whitespace().nth(3).and_then(|s| s.parse().ok()) {
+            sizes.insert(path.to_string(), size);
+        }
+    }
+    Ok(sizes)
+}
+
 /// Pure: one comment line summarising a lockfile's diff for a reviewer who is
 /// not shown it: lines added/removed, version entries added/removed, changed
-/// `resolved`/source/registry lines and the hosts the added ones point at, and
-/// changed integrity/checksum lines.
+/// integrity/checksum lines, and the host of every URL on a changed line
+/// (npm `resolved`, pnpm `tarball:`/`resolution:`, poetry/uv `url =` alike).
 fn lockfile_change_summary(path: &str, diff: &str) -> String {
     let (mut added, mut removed) = (0usize, 0usize);
     let (mut versions_added, mut versions_removed) = (0usize, 0usize);
-    let (mut sources, mut integrity) = (0usize, 0usize);
+    let mut integrity = 0usize;
     let mut hosts = std::collections::BTreeSet::new();
     for line in diff.lines() {
         let (sign, body) = if let Some(body) = line
@@ -47806,36 +47936,31 @@ fn lockfile_change_summary(path: &str, diff: &str) -> String {
                 versions_removed += 1;
             }
         }
-        if key.starts_with("resolved") || key.starts_with("source") || key.starts_with("registry") {
-            sources += 1;
-            if sign == '+' {
-                if let Some(rest) = lower.split("://").nth(1) {
-                    let host: String = rest
-                        .chars()
-                        .take_while(|&c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
-                        .collect();
-                    if !host.is_empty() {
-                        hosts.insert(host);
-                    }
-                }
-            }
-        }
         if key.starts_with("integrity") || key.starts_with("checksum") {
             integrity += 1;
         }
+        for after in lower.split("://").skip(1) {
+            let host: String = after
+                .chars()
+                .take_while(|&c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+                .collect();
+            if !host.is_empty() {
+                hosts.insert(host);
+            }
+        }
     }
     let hosts = if hosts.is_empty() {
-        String::new()
+        "no URL on changed lines".to_string()
     } else {
         format!(
-            " (added lines point at: {})",
+            "hosts on changed lines: {}",
             hosts.into_iter().collect::<Vec<_>>().join(", ")
         )
     };
     format!(
         "# lockfile {path} (not shown): +{added}/-{removed} lines; version entries \
-         +{versions_added}/-{versions_removed}; resolved/source lines changed: {sources}{hosts}; \
-         integrity/checksum lines changed: {integrity}"
+         +{versions_added}/-{versions_removed}; integrity/checksum lines changed: {integrity}; \
+         {hosts}"
     )
 }
 
@@ -92269,6 +92394,140 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         }
     }
 
+    /// A base commit on `main` in a fresh repo, then the candidate commit made
+    /// by `change`. Returns (repo, base, candidate).
+    fn native_review_fixture(
+        base: impl Fn(&std::path::Path),
+        change: impl Fn(&std::path::Path),
+    ) -> (tempfile::TempDir, String, String) {
+        let dir = review_fix_repo();
+        let root = dir.path();
+        std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
+        base(root);
+        review_fix_git(root, &["add", "-A", "--force"]);
+        review_fix_git(root, &["commit", "-q", "-m", "base"]);
+        let trunk = review_fix_git(root, &["rev-parse", "HEAD"]);
+        change(root);
+        review_fix_git(root, &["add", "-A", "--force"]);
+        review_fix_git(root, &["commit", "-q", "-m", "candidate"]);
+        let head = review_fix_git(root, &["rev-parse", "HEAD"]);
+        (dir, trunk, head)
+    }
+
+    fn write_file(root: &std::path::Path, path: &str, text: &str) {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    async fn refused(dir: &tempfile::TempDir, trunk: &str, head: &str) -> String {
+        match native_review_diff(dir.path(), trunk, head).await.unwrap() {
+            NativeShownDiff::Refused(reason) => reason,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    /// A gitlink (submodule) added under `node_modules/` is refused.
+    #[tokio::test]
+    async fn native_review_refuses_a_new_submodule_under_node_modules() {
+        let (dir, trunk, head) = native_review_fixture(
+            |_| {},
+            |root| {
+                // An embedded repository is added as a gitlink (mode 160000).
+                let sub = root.join("node_modules/sub");
+                std::fs::create_dir_all(&sub).unwrap();
+                review_fix_git(&sub, &["init", "-q"]);
+                review_fix_git(&sub, &["config", "user.email", "test@example.com"]);
+                review_fix_git(&sub, &["config", "user.name", "Test"]);
+                review_fix_git(&sub, &["config", "commit.gpgsign", "false"]);
+                std::fs::write(sub.join("index.js"), "module.exports = 1;\n").unwrap();
+                review_fix_git(&sub, &["add", "-A"]);
+                review_fix_git(&sub, &["commit", "-q", "-m", "sub"]);
+            },
+        );
+        let reason = refused(&dir, &trunk, &head).await;
+        assert!(reason.contains("node_modules/sub"), "{reason}");
+    }
+
+    /// A modification of an already-tracked vendored file is refused too.
+    #[tokio::test]
+    async fn native_review_refuses_a_modified_tracked_node_modules_file() {
+        let (dir, trunk, head) = native_review_fixture(
+            |root| write_file(root, "node_modules/x.js", "module.exports = 1;\n"),
+            |root| write_file(root, "node_modules/x.js", "module.exports = 2;\n"),
+        );
+        let reason = refused(&dir, &trunk, &head).await;
+        assert!(reason.contains("node_modules/x.js"), "{reason}");
+        assert!(reason.contains("commit only source"), "{reason}");
+    }
+
+    /// A path git would quote in text output is read whole from `-z` output.
+    #[tokio::test]
+    async fn native_review_names_a_quoted_path() {
+        let (dir, trunk, head) = native_review_fixture(
+            |_| {},
+            |root| write_file(root, "node_modules/na\u{ef}ve \"pkg\"/index.js", "x\n"),
+        );
+        let reason = refused(&dir, &trunk, &head).await;
+        assert!(reason.contains("node_modules/na\u{ef}ve \"pkg\"/index.js"), "{reason}");
+    }
+
+    /// The cap is checked before any per-path classification: a candidate
+    /// that is both over the cap and adds hidden code reports the cap.
+    #[tokio::test]
+    async fn native_review_checks_the_unshown_cap_first() {
+        let (dir, trunk, head) = native_review_fixture(
+            |_| {},
+            |root| {
+                let big: String = (0..20_001).map(|i| format!("dep{i}\n")).collect();
+                write_file(root, "yarn.lock", &big);
+                write_file(root, "node_modules/x/index.js", "module.exports = 1;\n");
+            },
+        );
+        let reason = refused(&dir, &trunk, &head).await;
+        assert!(reason.contains("20000-line limit"), "{reason}");
+        assert!(!reason.contains("unreviewable files"), "{reason}");
+    }
+
+    /// A binary lockfile is summarised by size, and a pnpm `tarball:` URL's
+    /// host is named.
+    #[tokio::test]
+    async fn native_review_summarises_binary_and_pnpm_lockfiles() {
+        let (dir, trunk, head) = native_review_fixture(
+            |root| {
+                std::fs::write(root.join("bun.lockb"), [0u8, 1, 2, 3]).unwrap();
+                write_file(
+                    root,
+                    "pnpm-lock.yaml",
+                    "packages:\n  /a@1.0.0:\n    resolution: {integrity: sha512-a}\n",
+                );
+            },
+            |root| {
+                std::fs::write(root.join("bun.lockb"), [0u8, 1, 2, 3, 4, 5, 6, 7]).unwrap();
+                write_file(
+                    root,
+                    "pnpm-lock.yaml",
+                    concat!(
+                        "packages:\n  /a@1.0.0:\n",
+                        "    resolution: {tarball: https://pkgs.example.test/a.tgz}\n"
+                    ),
+                );
+            },
+        );
+        let shown = match native_review_diff(dir.path(), &trunk, &head).await.unwrap() {
+            NativeShownDiff::Shown(diff) => diff,
+            other => panic!("expected the summary, got {other:?}"),
+        };
+        assert!(
+            shown.contains("# lockfile bun.lockb (not shown): binary lockfile changed, 8 bytes"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("hosts on changed lines: pkgs.example.test"),
+            "{shown}"
+        );
+    }
+
     /// A lockfile-only version bump is not shown as text: the reviewer gets
     /// its "not shown" entry and a compact summary (versions, resolved hosts,
     /// integrity changes), and the review fits the window.
@@ -92303,8 +92562,7 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         assert!(
             shown.contains(
                 "# lockfile package-lock.json (not shown): +3/-3 lines; version entries +1/-1; \
-                 resolved/source lines changed: 2 (added lines point at: registry.npmjs.org); \
-                 integrity/checksum lines changed: 2"
+                 integrity/checksum lines changed: 2; hosts on changed lines: registry.npmjs.org"
             ),
             "{shown}"
         );
