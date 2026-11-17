@@ -8,7 +8,7 @@
  * to the gallery.
  */
 import { useState, type CSSProperties } from 'react';
-import { font, radius, space, textSize } from '../../styles/tokens';
+import { font, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { DetailModal } from '../common/DetailModal';
 import { Button } from '../common/Button';
@@ -43,7 +43,7 @@ export function LayoutPreviewOverlay({ current, proposed, reason, comingSoon = [
       width="min(760px, 94vw)"
       footer={
         <div style={{ display: 'flex', gap: space.md, justifyContent: 'flex-end', width: '100%' }}>
-          <Button
+          <Button size="medium"
             colors={colors}
             type="button"
             onClick={onKeepCurrent}
@@ -53,14 +53,12 @@ export function LayoutPreviewOverlay({ current, proposed, reason, comingSoon = [
               '--pa-btn-border': colors.border,
               '--pa-btn-bg-hover': colors.surfaceHi,
               '--pa-btn-fg-hover': colors.text,
-              '--pa-btn-pad': '6px 14px',
-              '--pa-btn-radius': `${radius.md}px`,
             } as CSSProperties}
           >
             Keep current
           </Button>
           {onTryAnother && (
-            <Button
+            <Button size="medium"
               colors={colors}
               type="button"
               onClick={onTryAnother}
@@ -70,14 +68,12 @@ export function LayoutPreviewOverlay({ current, proposed, reason, comingSoon = [
                 '--pa-btn-border': colors.border,
                 '--pa-btn-bg-hover': colors.surfaceHi,
                 '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-pad': '6px 14px',
-                '--pa-btn-radius': `${radius.md}px`,
               } as CSSProperties}
             >
               Try another
             </Button>
           )}
-          <Button
+          <Button size="medium"
             colors={colors}
             type="button"
             disabled={applying}
@@ -88,8 +84,6 @@ export function LayoutPreviewOverlay({ current, proposed, reason, comingSoon = [
               '--pa-btn-border': colors.cyan,
               '--pa-btn-bg-hover': colors.cyanSoft,
               '--pa-btn-fg-hover': colors.accentText,
-              '--pa-btn-pad': '6px 16px',
-              '--pa-btn-radius': `${radius.md}px`,
               '--pa-btn-weight': 600,
             } as CSSProperties}
           >

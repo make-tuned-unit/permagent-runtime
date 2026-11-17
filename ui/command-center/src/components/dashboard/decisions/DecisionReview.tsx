@@ -577,7 +577,7 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
             {kindLabel(d)}
             {' · '}
             <Tooltip content={absoluteTime(d.created_at)}>
-              <span tabIndex={0} style={{ outline: 'none' }}>{ageLabel(d.created_at)}</span>
+              <span tabIndex={0}>{ageLabel(d.created_at)}</span>
             </Tooltip>
           </SectionLabel>
           {suggestion && (

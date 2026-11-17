@@ -14,6 +14,7 @@ import { useEffect, useState, type CSSProperties } from 'react';
 import { apiFetch } from '../../lib/api';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { IconButton } from '../common/IconButton';
 import { HomeBanner, bannerGhostBtn, bannerPrimaryBtn } from './HomeBanner';
 import { useBannerSlot } from './bannerSlot';
 import { useCommandCenter } from '../../lib/store';
@@ -191,18 +192,19 @@ export function LearnNext({ modelConfigured = true }: { modelConfigured?: boolea
         <>
           {items.length > 1 && (
             <Tooltip content="Next tip">
-              <Button
+              <IconButton
+                size="large"
                 colors={colors}
                 type="button"
                 onClick={nextTip}
-                aria-label="Show a different capability"
-                style={{ ...bannerGhostBtn(colors), '--pa-btn-pad': '7px 10px', '--pa-btn-weight': 400 } as CSSProperties}
+                label="Show a different capability"
+                style={{ ...bannerGhostBtn(colors), '--pa-btn-weight': 400 } as CSSProperties}
               >
                 ›
-              </Button>
+              </IconButton>
             </Tooltip>
           )}
-          <Button colors={colors} type="button" onClick={showMe} style={bannerPrimaryBtn(colors)}>
+          <Button colors={colors} type="button" size="large" onClick={showMe} style={bannerPrimaryBtn(colors)}>
             Show me
           </Button>
         </>

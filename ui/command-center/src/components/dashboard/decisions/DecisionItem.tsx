@@ -19,6 +19,7 @@ import type { CSSProperties, ReactNode, RefObject } from 'react';
 import { font, radius, space, type } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { Button } from '../../common/Button';
+import { FieldGroup } from '../../common/Field';
 import { Tooltip } from '../../common/Tooltip';
 import { returnTarget, type DecisionPlan, type VerdictAction } from './decisionEffects';
 import { SHORTCUT_ROWS } from './DecisionReview.keymap';
@@ -141,10 +142,12 @@ export function DecisionActionBar({
           {fieldWarning && (
             <div role="alert" style={{ ...type.small, color: colors.warning }}>{fieldWarning}</div>
           )}
-          <div style={{
-            display: 'flex', alignItems: 'flex-end', gap: space.md,
+          {/* C2: a FieldGroup — the field recipe around the textarea and its
+              Cancel; the group draws the focus ring (the textarea's own was
+              suppressed inline, and a static borderHi border stood in). */}
+          <FieldGroup style={{
+            gap: space.md,
             padding: `${space.sm}px ${space.sm}px ${space.sm}px ${space.xl}px`,
-            background: colors.inputBg, border: `1px solid ${colors.borderHi}`, borderRadius: radius.md,
           }}>
             <label htmlFor={`field-${fieldAction.id}`} className="sr-only">{fieldAction.fieldPlaceholder ?? fieldAction.label}</label>
             <textarea
@@ -161,11 +164,8 @@ export function DecisionActionBar({
                   if (canSubmitField) onSubmitField();
                 }
               }}
-              style={{
-                flex: 1, minWidth: 0, boxSizing: 'border-box', resize: 'none', border: 'none', outline: 'none',
-                background: 'transparent', color: colors.text, fontFamily: font.body, ...type.body,
-                padding: `${space.xs}px 0`,
-              }}
+              className="pa-field__input"
+              style={{ boxSizing: 'border-box', fontFamily: font.body, ...type.body, padding: `${space.xs}px 0` }}
             />
             <Button
               colors={colors}
@@ -176,7 +176,7 @@ export function DecisionActionBar({
             >
               Cancel <Kbd>esc</Kbd>
             </Button>
-          </div>
+          </FieldGroup>
         </div>
       )}
       <div role="toolbar" aria-label="Answer this decision" style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap', minWidth: 0 }}>

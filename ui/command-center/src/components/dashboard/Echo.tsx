@@ -227,10 +227,10 @@ export function Echo() {
       dismissLabel="Dismiss this echo"
       actions={
         <>
-          <Button colors={colors} type="button" onClick={ask} style={bannerPrimaryBtn(colors)}>
+          <Button colors={colors} type="button" size="large" onClick={ask} style={bannerPrimaryBtn(colors)}>
             Pick it back up
           </Button>
-          <Button colors={colors} type="button" onClick={explore} style={bannerGhostBtn(colors)}>
+          <Button colors={colors} type="button" size="large" onClick={explore} style={bannerGhostBtn(colors)}>
             Explore
           </Button>
         </>

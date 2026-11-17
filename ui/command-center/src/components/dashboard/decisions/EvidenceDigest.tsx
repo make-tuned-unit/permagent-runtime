@@ -12,7 +12,7 @@
  */
 
 import { useEffect, useId, useState, type CSSProperties } from 'react';
-import { font, radius, space, tabularNums, textSize, type } from '../../../styles/tokens';
+import { control, font, radius, space, tabularNums, textSize, type } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { useCommandCenter } from '../../../lib/store';
 import { Button } from '../../common/Button';
@@ -34,7 +34,7 @@ function OpenTranscriptButton({ sessionId }: { sessionId: string }) {
   const switchToSession = useCommandCenter(s => s.switchToSession);
   const openChatDock = useCommandCenter(s => s.openChatDock);
   return (
-    <Button
+    <Button size="small"
       colors={colors}
       variant="bare"
       type="button"
@@ -48,12 +48,10 @@ function OpenTranscriptButton({ sessionId }: { sessionId: string }) {
         '--pa-btn-fg-hover': colors.accentText,
         '--pa-btn-bg-hover': colors.cyanSoft,
         '--pa-btn-bg-active': colors.cyanGlow,
-        '--pa-btn-pad': '0 4px',
-        '--pa-btn-radius': `${radius.xs}px`,
-        marginLeft: -4,
+        // The label lines up with the text above: pull back by the pad.
+        marginLeft: -control.small.padX,
         alignSelf: 'flex-start',
         fontFamily: font.body,
-        fontSize: textSize.micro,
       } as CSSProperties}
     >
       Open transcript

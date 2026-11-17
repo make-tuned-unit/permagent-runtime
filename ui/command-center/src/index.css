@@ -496,6 +496,12 @@ textarea.pa-field { height: auto; min-height: var(--pa-field-h, 24px); padding: 
 .pa-field--group > .pa-field__input:focus-visible { outline-color: transparent; }
 .pa-field--group > .pa-field__input::placeholder { color: var(--pa-field-placeholder, inherit); opacity: 1; }
 .pa-field__affix { display: inline-flex; align-items: center; flex: none; color: var(--pa-field-placeholder, inherit); }
+/* FieldGroup (C2): the multi-line group — a composer's textarea plus its
+   buttons. It grows with the text instead of holding the field height; the
+   textarea inside never resizes by hand and keeps any inline (auto-grow)
+   height. Focus: the group's :focus-within ring above. */
+.pa-field--multiline { display: flex; height: auto; min-height: var(--pa-field-h, 24px); align-items: flex-end; }
+.pa-field--group > textarea.pa-field__input { height: auto; resize: none; }
 .pa-field--select { appearance: none; -webkit-appearance: none; padding-right: calc(var(--pa-space-md, 8px) + 16px); cursor: pointer; }
 .pa-field__chevron { position: absolute; right: var(--pa-space-sm, 6px); top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--pa-field-placeholder, inherit); display: inline-flex; }
 

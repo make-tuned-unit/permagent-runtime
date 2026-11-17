@@ -24,7 +24,7 @@
 
 import { forwardRef, useId } from 'react';
 import type {
-  CSSProperties, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes,
+  CSSProperties, HTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes,
 } from 'react';
 import { FiAlertCircle, FiChevronDown, FiSearch } from 'react-icons/fi';
 
@@ -227,3 +227,36 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
     </span>
   );
 });
+
+export interface FieldGroupProps extends HTMLAttributes<HTMLElement> {
+  size?: FieldSize;
+  invalid?: boolean;
+  disabled?: boolean;
+  /** `form` when the group IS the composer's form (Enter submits it). */
+  as?: 'div' | 'form';
+}
+
+/**
+ * A multi-line field that holds its own controls — a composer (C2): the
+ * field recipe (fill, 0.5px rim, hover rim, invalid rim, Increase Contrast
+ * rim) around a bare `<textarea className="pa-field__input">` and its
+ * buttons, growing with its content. The GROUP draws the focus ring
+ * (:focus-within), so the textarea's own ring is made transparent by the
+ * recipe — the replacement for the inline outline suppression composers used
+ * to write, which left them with no ring at all. The textarea keeps its own
+ * auto-grow (an inline height wins over the recipe's `height: auto`).
+ */
+export function FieldGroup({ size = 'medium', invalid, disabled, as: Tag = 'div', className, style, children, ...rest }: FieldGroupProps) {
+  const { colors } = useTheme();
+  return (
+    <Tag
+      {...rest}
+      className={['pa-field--group', 'pa-field--multiline', className].filter(Boolean).join(' ')}
+      data-invalid={invalid ? 'true' : undefined}
+      data-disabled={disabled ? 'true' : undefined}
+      style={{ ...fieldVars(colors, size), ...style }}
+    >
+      {children}
+    </Tag>
+  );
+}

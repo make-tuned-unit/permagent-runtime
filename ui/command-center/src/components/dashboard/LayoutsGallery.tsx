@@ -110,7 +110,7 @@ function TemplateTile({ template, current, onTry }: { template: DashboardTemplat
           Coming soon: {soon.map(cardDisplayName).join(', ')}
         </div>
       )}
-      <Button
+      <Button size="medium"
         colors={colors}
         type="button"
         onClick={onTry}
@@ -120,8 +120,6 @@ function TemplateTile({ template, current, onTry }: { template: DashboardTemplat
           '--pa-btn-border': colors.cyan,
           '--pa-btn-bg-hover': colors.cyanSoft,
           '--pa-btn-fg-hover': colors.accentText,
-          '--pa-btn-pad': '6px 14px',
-          '--pa-btn-radius': `${radius.md}px`,
           '--pa-btn-weight': 600,
           alignSelf: 'flex-start',
         } as CSSProperties}

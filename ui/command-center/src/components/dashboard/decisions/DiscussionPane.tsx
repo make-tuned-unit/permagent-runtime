@@ -14,9 +14,10 @@
 import { useEffect, useId, useLayoutEffect, useRef } from 'react';
 import type { CSSProperties, KeyboardEvent, RefObject } from 'react';
 import { useDecisionDiscussion } from '../../../lib/decisionDiscussion';
-import { duration, ease, font, radius, space, textSize, type } from '../../../styles/tokens';
+import { font, radius, space, type } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { Button } from '../../common/Button';
+import { FieldGroup } from '../../common/Field';
 
 /** Grow to fit, up to about six lines, then scroll. */
 const MAX_COMPOSER_PX = type.body.fontSize * 1.5 * 6;
@@ -29,7 +30,7 @@ export function DiscussionPane({ decisionId, headline, agentName, inputRef }: {
   inputRef?: RefObject<HTMLTextAreaElement>;
 }) {
   const discussion = useDecisionDiscussion(decisionId, headline);
-  const { colors, reduceMotion } = useTheme();
+  const { colors } = useTheme();
   const inputId = useId();
   const list = useRef<HTMLDivElement>(null);
   const ownRef = useRef<HTMLTextAreaElement>(null);
@@ -85,13 +86,16 @@ export function DiscussionPane({ decisionId, headline, agentName, inputRef }: {
           <Button colors={colors} variant="ghost" flashSuccess={false} onClick={() => { void discussion.retry(); }}>Retry</Button>
         </div>
       )}
-      <form
+      {/* C2: the composer is a FieldGroup (the field recipe around the
+          textarea and its send button): the group draws the focus ring and
+          the hover rim in CSS. It was a 1px border recoloured by JS on
+          focus/blur, with the textarea's own ring suppressed inline. */}
+      <FieldGroup
+        as="form"
         onSubmit={event => { event.preventDefault(); if (!busy) void discussion.send(); }}
         style={{
-          display: 'flex', alignItems: 'flex-end', gap: space.md,
+          gap: space.md,
           padding: `${space.sm}px ${space.sm}px ${space.sm}px ${space.xl}px`,
-          background: colors.inputBg, border: `1px solid ${colors.border}`, borderRadius: radius.md,
-          transition: reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.out}`,
         }}
       >
         <label htmlFor={inputId} className="sr-only">Message about this decision</label>
@@ -103,8 +107,6 @@ export function DiscussionPane({ decisionId, headline, agentName, inputRef }: {
           disabled={busy}
           placeholder={`Ask ${agentName} about this…`}
           onChange={event => discussion.setDraft(event.target.value)}
-          onFocus={event => { (event.currentTarget.parentElement as HTMLElement).style.borderColor = colors.borderHi; }}
-          onBlur={event => { (event.currentTarget.parentElement as HTMLElement).style.borderColor = colors.border; }}
           onKeyDown={event => {
             containNavigation(event);
             if (event.key === 'Enter') {
@@ -115,13 +117,13 @@ export function DiscussionPane({ decisionId, headline, agentName, inputRef }: {
               }
             }
           }}
+          className="pa-field__input"
           style={{
-            flex: 1, boxSizing: 'border-box', minWidth: 0, resize: 'none', border: 'none', outline: 'none',
-            background: 'transparent', color: colors.text, fontFamily: font.body, ...type.body,
+            boxSizing: 'border-box', fontFamily: font.body, ...type.body,
             padding: `${space.xs}px 0`, maxHeight: MAX_COMPOSER_PX, overflowY: 'auto',
           }}
         />
-        <Button
+        <Button size="medium"
           colors={colors}
           variant="bare"
           type="submit"
@@ -129,17 +131,15 @@ export function DiscussionPane({ decisionId, headline, agentName, inputRef }: {
           disabled={busy || !discussion.draft.trim()}
           flashSuccess={false}
           style={{
-            '--pa-btn-pad': `${space.xs}px ${space.md}px`,
             '--pa-btn-fg': colors.textMuted,
             '--pa-btn-fg-hover': colors.text,
             '--pa-btn-bg-hover': colors.fillHover,
             '--pa-btn-bg-active': colors.fillActive,
-            fontFamily: font.mono, fontSize: textSize.caption,
-          } as CSSProperties}
+            fontFamily: font.mono, } as CSSProperties}
         >
           {discussion.status === 'creating' ? 'Connecting…' : '↩'}
         </Button>
-      </form>
+      </FieldGroup>
     </section>
   );
 }

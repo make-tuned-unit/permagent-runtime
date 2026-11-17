@@ -11,7 +11,7 @@ import { resolve } from 'node:path';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 
-import { SearchField, Select, TextArea, TextField } from './Field';
+import { FieldGroup, SearchField, Select, TextArea, TextField } from './Field';
 import { getThemedColors, metrics } from '../../styles/tokens';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -96,4 +96,28 @@ it('keeps the invalid rim through hover, and strengthens the rim under Increase 
   const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
   expect(css).toContain(".pa-field:hover:not(:disabled):not(:focus):not([aria-invalid='true'])");
   expect(css).toMatch(/:root\[data-increase-contrast='true'\] \.pa-field:not\(\[aria-invalid='true'\]\)/);
+});
+
+it('FieldGroup: a multi-line field that draws the ring for the textarea it holds (C2)', () => {
+  act(() => {
+    root.render(
+      <FieldGroup invalid style={{ padding: 6 }}>
+        <textarea className="pa-field__input" aria-label="Message" style={{ height: 60 }} />
+        <button type="button">Send</button>
+      </FieldGroup>,
+    );
+  });
+  const group = q<HTMLDivElement>('.pa-field--group');
+  expect(group.classList.contains('pa-field--multiline')).toBe(true);
+  expect(group.dataset.invalid).toBe('true');
+  expect(group.style.getPropertyValue('--pa-field-bg')).toBe(colors.inputBg);
+  // The caller's auto-grow height stays inline, where it beats the recipe.
+  expect(q<HTMLTextAreaElement>('textarea').style.height).toBe('60px');
+  const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+  // Grows with its text rather than holding the 24px field height…
+  expect(css).toMatch(/\.pa-field--multiline\s*{[^}]*height:\s*auto/);
+  // …and the ring is the group's (:focus-within); the inner one is made
+  // transparent, never removed.
+  expect(css).toMatch(/\.pa-field--group:focus-within\s*{[^}]*outline:/);
+  expect(css).toMatch(/\.pa-field--group > \.pa-field__input:focus-visible\s*{\s*outline-color:\s*transparent/);
 });
