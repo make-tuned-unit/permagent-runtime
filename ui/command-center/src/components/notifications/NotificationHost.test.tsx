@@ -26,7 +26,7 @@ vi.mock('../dashboard/decisions/useDecisions', () => ({
 
 import { NotificationHost } from './NotificationHost';
 import { setTrayOpen, toast, markAllRead, markRead, useNotifications } from '../../lib/notifications';
-import { radius, setReduceMotion, shape } from '../../styles/tokens';
+import { setReduceMotion, shape } from '../../styles/tokens';
 import { useCommandCenter } from '../../lib/store';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -138,13 +138,16 @@ describe('NotificationHost — browser overlay push', () => {
 });
 
 describe('NotificationHost — floating-glass radius (D4)', () => {
-  it('the tray takes the outermost floating-glass step, not an uncoordinated radius', async () => {
+  it('the tray takes the toast\'s popover corner, with no border over the glass rim (X1)', async () => {
     setTrayOpen(true);
     await act(async () => {
       root.render(<NotificationHost />);
     });
     const tray = container.querySelector<HTMLElement>('[data-notifications-ui]')!;
-    expect(tray.style.borderRadius).toBe(`${radius.glass}px`);
+    expect(tray.style.borderRadius).toBe(`${shape.popover}px`);
+    // The tier's own rim is the edge: the 1px border stays (same box) but
+    // draws nothing — never the cyan borderHi it used to wear.
+    expect(tray.style.borderColor).toBe('transparent');
   });
 
   it('a toast\'s outer surface takes the popover corner (R1-D2)', async () => {
@@ -180,7 +183,8 @@ describe('notification acknowledgement is scoped to intent', () => {
     await act(async () => document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
     expect(container.querySelector('output')!.getAttribute('data-count')).toBe('2');
     await act(async () => setTrayOpen(true));
-    const row = [...container.querySelectorAll('[data-notifications-ui] button')].find(b => b.textContent?.includes('Selected event'))!;
+    // X1: tray rows are ListRows (role=button rows with their own body).
+    const row = [...container.querySelectorAll('[data-notifications-ui] [role="button"]')].find(b => b.textContent?.includes('Selected event'))!;
     await act(async () => row.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     expect(open).toHaveBeenCalledTimes(1);
     expect(container.querySelector('output')!.textContent).toBe('Unread sibling');

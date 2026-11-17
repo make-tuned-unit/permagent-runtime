@@ -69,7 +69,8 @@ async function render() {
   await act(async () => { root.render(<NotificationHost />); });
 }
 async function activateRow() {
-  const row = host.querySelector<HTMLButtonElement>('[data-notifications-ui] button:not(.pa-btn)')!;
+  // X1: a tray row is a ListRow (a role=button row with its own body).
+  const row = host.querySelector<HTMLElement>('[data-notifications-ui] .pa-row[role="button"]')!;
   await act(async () => { row.click(); });
 }
 

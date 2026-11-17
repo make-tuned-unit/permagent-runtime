@@ -221,7 +221,7 @@ const BUDGET = {
     'components/history': 1,
     'components/inbox': 2,
     'components/inspection': 4,
-    'components/notifications': 4,
+    'components/notifications': 3,
     'components/people': 15,
     'components/projects': 47,
     'components/sessions': 6,

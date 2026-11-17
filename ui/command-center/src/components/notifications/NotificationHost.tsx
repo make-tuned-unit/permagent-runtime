@@ -13,9 +13,10 @@ import {
   type AppNotification,
 } from '../../lib/notifications';
 import { useCommandCenter } from '../../lib/store';
-import { font, radius, space, textSize, type, z } from '../../styles/tokens';
+import { font, radius, shape, space, textSize, type, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
-import { useGlass } from '../common/Glass';
+import { ShapeInsetContext, useConcentricRadius, useGlass } from '../common/Glass';
+import { ListRow } from '../common/ListRow';
 import { Button } from '../common/Button';
 import { ToastCard } from './Toast';
 import { useDecisions } from '../dashboard/decisions/useDecisions';
@@ -146,53 +147,54 @@ export function NotificationHost() {
           position: 'fixed', bottom: 96, left: trayLeft, zIndex: z.tray, width: 320,
           maxHeight: '60vh', overflowY: 'auto',
           ...glass,
-          // D4: the tray is the same floating-glass class as a toast, so it
-          // takes the same outer step — not the old, uncoordinated `radius.lg`.
-          border: `1px solid ${colors.borderHi}`, borderRadius: radius.glass,
-          // The material's own shadow is a specular rim plus a close ambient;
-          // the tray's existing float height is kept by composing the theme's
-          // elevation on top of it rather than replacing it.
-          boxShadow: `${glass.boxShadow}, ${colors.elevationFloating}`,
+          // X1: the tray is the same floating-glass class as a toast and takes
+          // the toast's treatment (R1-D2, C0, R1-L5): the popover corner
+          // (a small text-bearing floating panel), no cyan border drawn over
+          // the tier's own rim (transparent, so the box keeps its 1px), and
+          // the tier's one shadow — elevationFloating stacked under it was a
+          // second ambient doing the same job.
+          border: '1px solid transparent', borderRadius: shape.popover,
+          boxShadow: glass.boxShadow,
           padding: space.md,
         }}>
+          <ShapeInsetContext.Provider value={{ radius: shape.popover, padding: space.md }}>
           <div style={{
-            ...type.label, color: colors.textDim,
+            ...type.label, color: colors.textMutedOnGlass,
             padding: `${space.xs}px ${space.lg}px ${space.md}px`,
           }}>Notifications</div>
           {items.some(n => !n.read) && (
-            <Button colors={colors} variant="ghost" onClick={markAllRead}>Mark all read</Button>
+            <Button colors={colors} variant="ghost" size="medium" onClick={markAllRead}>Mark all read</Button>
           )}
           {/* The Decision Inbox's own count. The rows below are only the live
               pings since launch, so they alone can't say "nothing needs you"
               (QA 2026-09-24: "all quiet" over 23 pending decisions). */}
           <TrayDecisions itemCount={items.length} />
           {items.map((n) => (
-            /* Left as a raw <button> on purpose: this row IS the card — three
-               stacked blocks (title, body, timestamp) laid out by the button
-               itself. `.pa-btn`'s inline-flex + centring would turn them into
-               one centred row.
-               `radius.md`, NOT a `concentric()` derivation off the tray's own
-               radius: a scrolling list of independent rows is content sitting
-               INSIDE the glass shell (D1 — "list rows are content"), the same
-               way a card is content inside a glass sidebar. Concentricity is
-               for chrome nested directly against the glass edge (the toast's
-               dismiss button below); it isn't owed to everything a glass
-               container happens to contain. */
-            <button key={n.id} onClick={() => activate(n)} style={{
-              display: 'block', width: '100%', textAlign: 'left', cursor: 'pointer',
-              padding: `${space.md}px ${space.lg}px`, borderRadius: radius.md, marginBottom: space.xxs,
-              background: n.read ? 'transparent' : colors.cyanSoft,
-              border: 'none', color: colors.text,
-            }}>
+            /* X1: a ListRow with its own three-line body (title, body,
+               timestamp): the row recipe's instant hover over the unread
+               wash, its press fill and inset ring. The corner reads the
+               tray's (16 − 8 = 8, the radius.md it was drawn with). Text on
+               the glass in the on-glass inks. */
+            <ListRow
+              key={n.id}
+              variant="plain"
+              onOpen={() => activate(n)}
+              style={{
+                '--pa-row-bg': n.read ? 'transparent' : colors.cyanSoft,
+                padding: `${space.md}px ${space.lg}px`, marginBottom: space.xxs,
+                color: colors.text,
+              } as CSSProperties}
+            >
               <div style={{ fontFamily: font.body, fontSize: textSize.caption, fontWeight: 600 }}>{n.title}</div>
               {n.body && (
-                <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xxs, lineHeight: 1.4 }}>{n.body}</div>
+                <div style={{ fontSize: textSize.micro, color: colors.textMutedOnGlass, marginTop: space.xxs, lineHeight: 1.4 }}>{n.body}</div>
               )}
-              <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, marginTop: space.xxs }}>
+              <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textMutedOnGlass, marginTop: space.xxs }}>
                 {new Date(n.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
               </div>
-            </button>
+            </ListRow>
           ))}
+          </ShapeInsetContext.Provider>
         </div>
       )}
 
@@ -221,6 +223,7 @@ export function NotificationHost() {
  */
 function TrayDecisions({ itemCount }: { itemCount: number }) {
   const { colors } = useTheme();
+  const rowRadius = useConcentricRadius(radius.md);
   const inbox = useDecisions();
   const agentName = useCommandCenter((s) => s.agentName);
   const openDecisionInbox = useCommandCenter((s) => s.openDecisionInbox);
@@ -228,7 +231,7 @@ function TrayDecisions({ itemCount }: { itemCount: number }) {
   const state: TrayDecisionState = trayDecisionState(summarizeDecisions(inbox.data, agentName), inbox.error);
 
   const note = (text: string) => (
-    <div style={{ padding: `${space.lg}px ${space.lg}px ${space.xl}px`, fontSize: textSize.caption, color: colors.textDim }}>
+    <div style={{ padding: `${space.lg}px ${space.lg}px ${space.xl}px`, fontSize: textSize.caption, color: colors.textMutedOnGlass }}>
       {text}
     </div>
   );
@@ -253,13 +256,13 @@ function TrayDecisions({ itemCount }: { itemCount: number }) {
   return (
     <div data-testid="tray-decisions" style={{
       padding: `${space.md}px ${space.lg}px`, marginBottom: space.xs,
-      borderRadius: radius.md, background: colors.cyanSoft,
+      borderRadius: rowRadius, background: colors.cyanSoft,
     }}>
       <div style={{ fontFamily: font.body, fontSize: textSize.caption, fontWeight: 600, color: colors.text }}>
         {state.headline}
       </div>
       {state.detail && (
-        <div style={{ fontSize: textSize.micro, color: colors.textMuted, marginTop: space.xxs, lineHeight: 1.4 }}>
+        <div style={{ fontSize: textSize.micro, color: colors.textMutedOnGlass, marginTop: space.xxs, lineHeight: 1.4 }}>
           {state.detail}
         </div>
       )}
@@ -281,7 +284,7 @@ function TrayDecisions({ itemCount }: { itemCount: number }) {
         Open Decisions on Home →
       </Button>
       {linkNote && (
-        <div style={{ fontSize: textSize.micro, color: colors.danger, marginTop: space.xs }}>{linkNote}</div>
+        <div style={{ fontSize: textSize.micro, color: colors.dangerOnGlass, marginTop: space.xs }}>{linkNote}</div>
       )}
     </div>
   );
