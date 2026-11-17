@@ -225,7 +225,7 @@ select:focus-visible {
 .pa-btn.pa-btn--primary {
   /* Same list as .pa-btn (background, border, colour, box-shadow, opacity,
      transform), box-shadow at 0s: the halo appears and goes with the ring. */
-  transition-duration: var(--pa-dur-fast, 120ms), var(--pa-dur-fast, 120ms), var(--pa-dur-fast, 120ms), 0s, var(--pa-dur-fast, 120ms), var(--pa-dur-snappy, 462ms);
+  transition-duration: var(--pa-dur-fast, 120ms), var(--pa-dur-fast, 120ms), var(--pa-dur-fast, 120ms), 0s, var(--pa-dur-fast, 120ms), var(--pa-dur-press, 100ms);
 }
 /* A8 (Liquid Glass spec §6.2, §2.6): one ring for everything — 3px, offset
    1px, in `colors.focusRing` (the accent at 50% on the dark themes, the
@@ -307,8 +307,78 @@ select:focus-visible {
   transform: none !important;
 }
 
+/* C6 — Reduce Motion REDUCES, it does not remove (validation report T9; HIG
+   Accessibility: "tightening animation springs", "replacing transitions in
+   x-, y-, and z-axes with fades"; HIG Progress: "keep progress indicators
+   moving"). The collapse above still catches every transition and keyframe
+   it has no better answer for. These, more specific and also !important,
+   put back what Reduce Motion should keep:
+     - colour feedback on a press or hover, as a short fade (no transform);
+     - every entrance and exit, as a 150ms fade in place of the scale/slide;
+     - progress: the spinner keeps turning, and the bars and loading shapes
+       that travel become an opacity pulse instead of freezing. */
+@media (prefers-reduced-motion: reduce) {
+  .pa-btn, .pa-reveal, .pa-toggle {
+    transition-property: background-color, border-color, color, box-shadow, opacity !important;
+    transition-duration: var(--pa-dur-fast, 120ms) !important;
+  }
+  .pa-enter, .pa-modal-in, .pa-popover-in, .pa-toast-in, .pa-scrim-in {
+    animation-name: pa-fade-in !important;
+    animation-duration: var(--pa-dur-fade, 150ms) !important;
+  }
+  .pa-modal-out, .pa-popover-out, .pa-toast-out, .pa-scrim-out {
+    animation-name: pa-fade-out !important;
+    animation-duration: var(--pa-dur-fade, 150ms) !important;
+  }
+  .pa-spin, .animate-spin {
+    animation-duration: 0.8s !important;
+    animation-iteration-count: infinite !important;
+  }
+  .pa-job-sweep, .pa-skeleton, .pa-agent-pulse {
+    animation-name: pa-agent-pulse !important;
+    animation-duration: 1.6s !important;
+    animation-iteration-count: infinite !important;
+  }
+  .pa-job-sweep { transform: none !important; }
+}
+:root[data-reduce-motion='true'] .pa-btn,
+:root[data-reduce-motion='true'] .pa-reveal,
+:root[data-reduce-motion='true'] .pa-toggle {
+  transition-property: background-color, border-color, color, box-shadow, opacity !important;
+  transition-duration: var(--pa-dur-fast, 120ms) !important;
+}
+:root[data-reduce-motion='true'] .pa-enter,
+:root[data-reduce-motion='true'] .pa-modal-in,
+:root[data-reduce-motion='true'] .pa-popover-in,
+:root[data-reduce-motion='true'] .pa-toast-in,
+:root[data-reduce-motion='true'] .pa-scrim-in {
+  animation-name: pa-fade-in !important;
+  animation-duration: var(--pa-dur-fade, 150ms) !important;
+}
+:root[data-reduce-motion='true'] .pa-modal-out,
+:root[data-reduce-motion='true'] .pa-popover-out,
+:root[data-reduce-motion='true'] .pa-toast-out,
+:root[data-reduce-motion='true'] .pa-scrim-out {
+  animation-name: pa-fade-out !important;
+  animation-duration: var(--pa-dur-fade, 150ms) !important;
+}
+:root[data-reduce-motion='true'] .pa-spin,
+:root[data-reduce-motion='true'] .animate-spin {
+  animation-duration: 0.8s !important;
+  animation-iteration-count: infinite !important;
+}
+:root[data-reduce-motion='true'] .pa-job-sweep,
+:root[data-reduce-motion='true'] .pa-skeleton,
+:root[data-reduce-motion='true'] .pa-agent-pulse {
+  animation-name: pa-agent-pulse !important;
+  animation-duration: 1.6s !important;
+  animation-iteration-count: infinite !important;
+}
+:root[data-reduce-motion='true'] .pa-job-sweep { transform: none !important; }
+@keyframes pa-fade-out { from { opacity: 1; } to { opacity: 0; } }
+
 /* Spinner utility — used for in-progress affordances (e.g. dictation
-   transcribing). Honors prefers-reduced-motion via the block above. */
+   transcribing). Keeps turning under Reduce Motion (C6, above). */
 @keyframes pa-spin {
   to { transform: rotate(360deg); }
 }
@@ -371,10 +441,10 @@ select:focus-visible {
     color var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
     box-shadow var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
     opacity var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
-    /* Governs the RELEASE (the spring back to rest). The press-IN overrides
-       this to --pa-dur-press on `:active` below, so going down is near-
-       instant and coming back up is the felt spring — see R8. */
-    transform var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy);
+    /* Governs the RELEASE, back to rest. C6 (validation report T9): press
+       feedback is ~100ms both ways and routine UI has no bounce, so the
+       release is the press duration on an ease-out, not a 462ms spring. */
+    transform var(--pa-dur-press, 100ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
 }
 /* Text color is part of hover, not just fill: the commonest resting pattern in
    this app is a muted icon that comes up to full on hover, and expressing that
@@ -402,7 +472,7 @@ select:focus-visible {
   /* Fast in. The base rule's snappy spring still governs the RELEASE,
      because removing `:active` reverts to it — only the press-in itself
      needs to be quicker than a spring can read (spec §4.2: 60ms). */
-  transition-duration: var(--pa-dur-press, 60ms);
+  transition-duration: var(--pa-dur-press, 100ms);
   transition-timing-function: var(--pa-ease-press, cubic-bezier(0.3, 0, 0.5, 1));
 }
 .pa-btn--primary:active:not(:disabled) {
@@ -591,7 +661,7 @@ button,
 summary,
 a[href],
 .pa-pressable {
-  transition: transform var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy);
+  transition: transform var(--pa-dur-press, 100ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
 }
 button:active:not(:disabled),
 [role='button']:active,
@@ -602,7 +672,7 @@ summary:active,
 a[href]:active,
 .pa-pressable:active {
   transform: scale(0.97);
-  transition-duration: var(--pa-dur-press, 60ms);
+  transition-duration: var(--pa-dur-press, 100ms);
   transition-timing-function: var(--pa-ease-press, cubic-bezier(0.3, 0, 0.5, 1));
 }
 /* Row/card affordance (D13: no shadow-elevation, anti-slop #8: no glow as
@@ -784,7 +854,7 @@ a[href]:active,
   to   { opacity: 1; transform: translateY(0); }
 }
 .pa-enter {
-  animation: pa-enter var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy) both;
+  animation: pa-enter var(--pa-dur-enter, 250ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
   animation-delay: var(--pa-enter-delay, 0ms);
 }
 
@@ -809,7 +879,8 @@ a[href]:active,
 }
 
 /* ── Modal / popover entrance (R8 item 6) ──────────────────────────────────
-   Scale-from-origin + fade in, faster out. `transform-origin` stays at the
+   Scale-from-origin + fade in over 250ms (C6: menus, popovers and sheets
+   200-300ms, validation report T9), faster out. `transform-origin` stays at the
    caller's default (center for a centered dialog; a popover sets its own via
    `--pa-pop-origin`). */
 @keyframes pa-modal-in {
@@ -817,7 +888,7 @@ a[href]:active,
   to   { opacity: 1; transform: scale(1); }
 }
 .pa-modal-in {
-  animation: pa-modal-in var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth) both;
+  animation: pa-modal-in var(--pa-dur-enter, 250ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 /* Exits (step A6/B8). Faster than the entrance and on an ease-in, the way
    Apple's sheets and menus leave (spec §4.2: sheet out 200ms, menu 150ms). */
@@ -834,7 +905,7 @@ a[href]:active,
 }
 .pa-popover-in {
   transform-origin: var(--pa-pop-origin, top center);
-  animation: pa-popover-in var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy) both;
+  animation: pa-popover-in var(--pa-dur-enter, 250ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 @keyframes pa-popover-out {
   from { opacity: 1; transform: scale(1); }
@@ -849,7 +920,7 @@ a[href]:active,
   to   { opacity: 1; }
 }
 .pa-scrim-in {
-  animation: pa-scrim-in var(--pa-dur-smooth, 400ms) var(--pa-ease-smooth) both;
+  animation: pa-scrim-in var(--pa-dur-enter, 250ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 @keyframes pa-scrim-out {
   from { opacity: 1; }
@@ -871,7 +942,7 @@ a[href]:active,
   animation: pa-agent-pulse 1.8s ease-in-out infinite;
 }
 
-/* Toast (components/common/Toast.tsx) enter/exit springs. */
+/* Toast (components/common/Toast.tsx) enter/exit: 250ms in, 150ms out (C6). */
 @keyframes pa-toast-in {
   from { opacity: 0; transform: translateY(8px); }
   to   { opacity: 1; transform: translateY(0); }
@@ -881,7 +952,7 @@ a[href]:active,
   to   { opacity: 0; transform: translateY(4px); }
 }
 .pa-toast-in {
-  animation: pa-toast-in var(--pa-dur-snappy, 462ms) var(--pa-ease-snappy) both;
+  animation: pa-toast-in var(--pa-dur-enter, 250ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 .pa-toast-out {
   animation: pa-toast-out var(--pa-dur-exit, 150ms) var(--pa-ease-in, cubic-bezier(0.4, 0, 1, 1)) both;

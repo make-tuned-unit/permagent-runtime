@@ -4,6 +4,7 @@ import { radius, space, textSize } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { useForumActivity } from './ForumActivity';
 import type { ForumLightingPreference } from './useForumLighting';
+import { listenOutsideClick } from '../../../lib/outsideClick';
 
 /** A one-click HUD control, independent of the Agent desk and its scroll. */
 export function WorldAppearance({ lighting, onLighting, status, failed, pending, onRetry, compact, onLayout }: {
@@ -22,9 +23,8 @@ export function WorldAppearance({ lighting, onLighting, status, failed, pending,
   useEffect(() => {
     if (!open) return;
     select.current?.focus({ preventScroll: true });
-    const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false); };
-    document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
+    // On the click, not the press (C6, WCAG 2.5.2).
+    return listenOutsideClick(t => Boolean(root.current?.contains(t)), () => setOpen(false));
   }, [open]);
   const close = () => { setOpen(false); trigger.current?.focus({ preventScroll: true }); };
   return <div ref={root} className="forum-appearance-control">

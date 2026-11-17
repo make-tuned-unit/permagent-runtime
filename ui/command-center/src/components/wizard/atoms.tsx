@@ -5,6 +5,7 @@ import { useTheme } from '../../styles/useTheme';
 import { Button, sizeVars } from '../common/Button';
 import { TextArea as FieldTextArea, TextField } from '../common/Field';
 import { useForumReducedMotion } from '../world/forum/useForumReducedMotion';
+import { listenOutsideClick } from '../../lib/outsideClick';
 
 // ── WizardHeading / WizardSubhead ──────────────────────────────────────
 // One heading scale for every step, so the flow reads as one designed object.
@@ -230,9 +231,8 @@ export function Select({
   const optionRefs = useRef<Array<HTMLDivElement | null>>([]);
   const listId = useId();
   useEffect(() => {
-    const onDoc = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener('mousedown', onDoc);
-    return () => document.removeEventListener('mousedown', onDoc);
+    // On the click, not the press (C6, WCAG 2.5.2).
+    return listenOutsideClick(t => !ref.current || ref.current.contains(t), () => setOpen(false));
   }, []);
   const current = options.find(o => o.value === value);
   const selectedIndex = Math.max(0, options.findIndex(o => o.value === value));

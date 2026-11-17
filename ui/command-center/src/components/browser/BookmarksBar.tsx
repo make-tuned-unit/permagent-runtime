@@ -22,6 +22,7 @@ import {
 } from './browserChrome';
 
 import { Tooltip } from '../common/Tooltip';
+import { listenOutsideClick } from '../../lib/outsideClick';
 /** The bar's one label size — was 10px. Every use is a bookmark button, the
  *  add field or its prompt, i.e. a control's label, and 10pt is a metadata
  *  size only (C2.2): it is `micro`, 11px. The row grows by about a pixel and
@@ -94,14 +95,11 @@ export function BookmarksBar({
   // ── Close the sets menu on outside click ──
   useEffect(() => {
     if (!setsOpen) return;
-    const onMouseDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setSetsOpen(false);
-        setArmedDelete(null);
-      }
-    };
-    document.addEventListener('mousedown', onMouseDown);
-    return () => document.removeEventListener('mousedown', onMouseDown);
+    // On the click, not the press (C6, WCAG 2.5.2).
+    return listenOutsideClick(
+      t => !menuRef.current || menuRef.current.contains(t),
+      () => { setSetsOpen(false); setArmedDelete(null); },
+    );
   }, [setsOpen]);
 
   /** Optimistic update + daemon persist; revert on failure so the row never

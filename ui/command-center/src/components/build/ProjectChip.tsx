@@ -9,6 +9,7 @@ import { launchTooltip, SUBSCRIPTION_FIRST_HINT } from '../grow/codingAgents';
 import { harnessLaunchDetail, harnessLaunchLine, useHarnessLaunchRoute } from './harnessRoute';
 
 import { Tooltip } from '../common/Tooltip';
+import { listenOutsideClick } from '../../lib/outsideClick';
 const PERSONAL_ID = '00000000-0000-0000-0000-000000000001';
 
 interface Props {
@@ -42,11 +43,8 @@ export function ProjectChip({ onLaunch, onVisitSite }: Props) {
   // Close dropdown on outside click
   useEffect(() => {
     if (!open) return;
-    const handler = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
+    // On the click, not the press (C6, WCAG 2.5.2).
+    return listenOutsideClick(t => !ref.current || ref.current.contains(t), () => setOpen(false));
   }, [open]);
 
   const sorted = [...projects].sort((a, b) => {

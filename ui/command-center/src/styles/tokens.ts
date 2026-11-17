@@ -237,7 +237,7 @@ export const ease = {
   spring: 'cubic-bezier(0.34, 1.56, 0.64, 1)',
   /** Exits (spec §4.2: menus close 150ms ease-in, sheets 200ms, toasts 180ms). */
   in: 'cubic-bezier(0.4, 0, 1, 1)',
-  /** The press-in of a button (spec §4.2: 60ms). */
+  /** The press-in of a button (C6: ~100ms, NN/g's figure for small feedback). */
   press: 'cubic-bezier(0.3, 0, 0.5, 1)',
   /** Spring, no overshoot. Pair with `duration.smooth` (400ms). */
   smooth: 'var(--pa-ease-smooth, cubic-bezier(0.22, 1, 0.36, 1))',
@@ -253,15 +253,21 @@ export const ease = {
  *
  *   fast    120  hover and focus feedback (spec §4.2: hover 120ms ease-out;
  *                was 160). Row and menu hover should be instant — no motion.
- *   base    200  element state changes; the Reduce Motion fade ceiling.
+ *   base    200  element state changes.
  *   slow    320  view crossfades, the failure shake.
- *   press    60  the press-in, so going down is near-instant (spec §4.2).
- *   exit    150  menus/popovers/toasts leaving — faster than they arrive.
+ *   press   100  press feedback, in AND back out (C6, validation report T9:
+ *                NN/g puts small feedback at "roughly 100 ms"; was a 60ms
+ *                press-in with a 462ms spring release).
+ *   enter   250  a menu, popover, sheet or toast arriving (T9: NN/g 200-300ms
+ *                for these; was the 462ms snappy / 400ms smooth settle).
+ *   exit    150  ... and leaving, faster than it arrived.
+ *   fade    150  what Reduce Motion puts in place of movement: a short fade
+ *                (HIG: "replacing transitions in x-, y-, and z-axes with fades").
  *   smooth / snappy / bouncy — the settle times of the springs above, and
  *   only correct with that spring.
  */
 export const duration = {
-  fast: 120, base: 200, slow: 320, press: 60, exit: 150,
+  fast: 120, base: 200, slow: 320, press: 100, enter: 250, exit: 150, fade: 150,
   smooth: 400, snappy: 462, bouncy: 785,
 } as const;
 
@@ -271,9 +277,9 @@ export type MotionKind = 'hover' | 'press' | 'release' | 'selection' | 'enter' |
 const MOTION: Record<MotionKind, readonly [ms: number, curve: string]> = {
   hover: [duration.fast, ease.out],          // background / colour on hover
   press: [duration.press, ease.press],       // the press-in
-  release: [duration.snappy, ease.snappy],   // the spring back after a press
+  release: [duration.press, ease.out],       // back out of a press (C6: ~100ms, no bounce)
   selection: [duration.smooth, ease.smooth], // a selection indicator moving
-  enter: [duration.snappy, ease.snappy],     // a menu/popover/toast arriving
+  enter: [duration.enter, ease.out],         // a menu/popover/sheet/toast arriving (C6: 250ms)
   exit: [duration.exit, ease.in],            // ... and leaving
   bounce: [duration.bouncy, ease.bouncy],    // interactive-glass release only
 };

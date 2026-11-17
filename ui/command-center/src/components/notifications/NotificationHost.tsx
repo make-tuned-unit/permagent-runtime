@@ -22,6 +22,7 @@ import { ToastCard } from './Toast';
 import { useDecisions } from '../dashboard/decisions/useDecisions';
 import { summarizeDecisions } from '../dashboard/decisions/summary';
 import { trayDecisionState, trayIsQuiet, type TrayDecisionState } from './trayAttention';
+import { listenOutsideClick } from '../../lib/outsideClick';
 
 const TOAST_MS = 6000;
 /** Never more than this many stacked at once — a wall of toasts is its own
@@ -104,19 +105,15 @@ export function NotificationHost() {
     return true;
   };
 
-  // Click-away dismissal: any press outside the tray (and outside the bell
+  // Click-away dismissal: a click outside the tray (and outside the bell
   // row, whose own toggle handles those clicks) closes without acknowledging
-  // unseen items. Capture phase so it wins even when
-  // the clicked surface stops propagation.
+  // unseen items. On the click, not the press (C6, WCAG 2.5.2).
   useEffect(() => {
     if (!open) return;
-    const onPress = (e: MouseEvent) => {
-      const el = e.target as Element | null;
-      if (el?.closest('[data-notifications-ui]')) return;
-      setTrayOpen(false);
-    };
-    document.addEventListener('mousedown', onPress, true);
-    return () => document.removeEventListener('mousedown', onPress, true);
+    return listenOutsideClick(
+      t => Boolean((t instanceof Element ? t : t.parentElement)?.closest('[data-notifications-ui]')),
+      () => setTrayOpen(false),
+    );
   }, [open]);
 
   // The tray hangs off the sidebar rail's real right edge. It used to be a

@@ -510,7 +510,8 @@ export function MeetingRecorder({ open }: { open: boolean }) {
       {/* Confirm-first project picker. */}
       {pickerOpen && createPortal(
         <div
-          onMouseDown={e => {
+          // C6 (WCAG 2.5.2): on the click, not the press.
+          onClick={e => {
             if (e.target !== e.currentTarget) return;
             // The scrim covers the rail too, so a click on a nav row used to
             // only dismiss the modal and leave the nav highlighting a view the
