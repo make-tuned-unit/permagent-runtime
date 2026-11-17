@@ -37,7 +37,7 @@ import { DecisionActionBar } from './DecisionItem';
 import { DiscussionPane } from './DiscussionPane';
 import { EvidenceDigest, type LeadFacts } from './EvidenceDigest';
 import {
-  decisionPlan, effectRows, planForReview, pushedRejectWarning, recommendedLabel, returnTarget, stagedCommit, toolArgumentsText,
+  approveHiddenByReview, decisionPlan, effectRows, planForReview, pushedRejectWarning, recommendedLabel, returnTarget, stagedCommit, toolArgumentsText,
   type VerdictAction,
 } from './decisionEffects';
 import {
@@ -51,7 +51,7 @@ import { UNDO_MS, useHeldAnswers } from './DecisionReview.undo';
 import { useDecisionQueue } from './useDecisionQueue';
 import type { useDecisions } from './useDecisions';
 import type { AnswerBody, Decision } from './types';
-import { checkApprovalOf, draftText, reviewIsActive, stagedSummary } from './types';
+import { approveStartsReview, checkApprovalOf, draftText, reviewIsActive, stagedSummary } from './types';
 import { OwnerReviewPanel, ApprovalNote } from './OwnerReviewPanel';
 
 /** Horizontal body padding; the technical block's corner is concentric with it. */
@@ -212,11 +212,13 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
 
   const hold = (target: Decision, action: VerdictAction, body: AnswerBody) => {
     if (refusal?.id === target.id) setRefusal(null);
-    held.hold(target.id, body, action.doneLabel, decisionTitle(target), target.kind === 'approve_review' && body.answer === 'approve');
+    // Only an approval the server says starts the paid review is worded and
+    // held as one (and discarded, not flushed, when the page closes).
+    const startsReview = approveStartsReview(target) && body.answer === 'approve';
+    held.hold(target.id, body, action.doneLabel, decisionTitle(target), startsReview);
     setField(null);
     setShortcutsOpen(false);
-    setAnnouncement((target.kind === 'approve_review' && body.answer === 'approve') ? `Starting independent review in ${UNDO_MS / 1000} seconds. Press Z to undo.` : `${action.doneLabel}. Press Z to undo.`);
-    const startsReview = target.kind === 'approve_review' && body.answer === 'approve';
+    setAnnouncement(startsReview ? `Starting independent review in ${UNDO_MS / 1000} seconds. Press Z to undo.` : `${action.doneLabel}. Press Z to undo.`);
     const toastId = toast(startsReview ? `Starting independent review in ${UNDO_MS / 1000} s` : action.doneLabel, decisionTitle(target), undefined, {
       force: true,
       // The toast closes itself after firing this, so its entry goes first.
@@ -231,7 +233,9 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
     if (action.id === 'cancel_goal') { setConfirm({ decision: d, action, body: null }); return; }
     // Approve & Land goes through the same Undo hold as every answer: an
     // accidental click must not start a paid review at once.
-    if (d.kind === 'approve_review' && action.body?.answer === 'approve' && reviewIsActive(review)) return;
+    // The same test hides it from the bar, so this also stops a staged
+    // (spoken) approval's commit and any key from approving past a review.
+    if (d.kind === 'approve_review' && action.body?.answer === 'approve' && approveHiddenByReview(review)) return;
     if (action.field && text === undefined) {
       setField({ decisionId: d.id, actionId: action.id, text: action.field === 'edit' ? draftText(d) ?? '' : '' });
       return;
@@ -616,7 +620,10 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
   const toolArgs = toolArgumentsText(d);
   const technical = technicalDetails(d);
   const staged = d.staged_answer ?? null;
-  const commit = stagedCommit(d, plan);
+  // A spoken "approve" is not offered for commit while the review rules
+  // approving out (the bar hides Approve for the same reason).
+  const commit = d.kind === 'approve_review' && d.staged_answer?.answer === 'approve' && approveHiddenByReview(state.review)
+    ? null : stagedCommit(d, plan);
   const intelItems = d.kind === 'project_intel_proposal' && Array.isArray(d.payload?.items)
     ? (d.payload!.items as unknown[]).filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
     : [];
@@ -690,7 +697,7 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
         </div>
       )}
 
-      {d.kind === 'approve_review' && <ApprovalNote />}
+      {approveStartsReview(d) && <ApprovalNote />}
       {d.kind === 'approve_review' && (
         <OwnerReviewPanel review={state.review} />
       )}

@@ -56,6 +56,7 @@ const PENDING: Decision[] = [
   openDecision({
     id: 'dec-001',
     kind: 'approve_review',
+    approveStartsReview: true,
     goal_id: 'goal-queue-saving',
     project_id: 'proj-permagent',
     goal_title: 'Decision queue saving',
@@ -194,6 +195,7 @@ const PENDING: Decision[] = [
     openDecision({
       id: id as string,
       kind: 'approve_review',
+      approveStartsReview: true,
       goal_id: `goal-${id}`,
       project_id: 'proj-permagent',
       headline: headline as string,
@@ -384,7 +386,7 @@ function mockReview(decisionId: string, goalId: string | null): OwnerReviewView 
     reason: null, findings: [], candidateHead: 'a1b2c3d', trunkHead: '9f8e7d6', createdAt: now, startedAt: now,
     finishedAt: null, elapsedSecs: 0, timeLimitSecs: 600, currentReviewer: 'Independent reviewer (mock)',
     spentUsd: 0, heldUsd: 0.05, commitSpentUsd: 0, reviewsOfThisCommit: 1, maxReviewsPerCommit: 3,
-    canReviewAgain: false, cancelNote: 'Sending back stops the review. Money already spent on it is not refunded.',
+    canReviewAgain: false, reviewAgainBlocked: null, cancelNote: 'Sending back stops the review. Money already spent on it is not refunded.',
   };
 }
 function advance(r: OwnerReviewView): OwnerReviewView {
@@ -428,7 +430,7 @@ export const mockDecisionsClient: DecisionsClient = {
     // Approve-then-review: approving a goal first starts (or finds running)
     // an independent review — 202, the decision stays open. Once that review
     // has approved, the next approve lands it (200, below).
-    if (pending[idx].kind === 'approve_review' && body.answer === 'approve') {
+    if (pending[idx].kind === 'approve_review' && pending[idx].approveStartsReview === true && body.answer === 'approve') {
       const existing = reviews.get(id);
       const current = existing ? advance(existing) : null;
       if (!current || (current.state !== 'approved')) {

@@ -27,6 +27,15 @@ export function reviewUsd(usd: number): string {
   return usd > 0 && usd < 0.01 ? `$${usd.toFixed(3)}` : `$${usd.toFixed(2)}`;
 }
 
+/** Why "Approve & Land" is not offered again for this change. */
+export function blockedLine(review: OwnerReviewView): string {
+  if (review.reviewAgainBlocked === 'changes_requested') return 'The reviewer asked for changes — send the work back.';
+  if (review.reviewAgainBlocked === 'cap_reached') {
+    return `This commit has been reviewed ${review.reviewsOfThisCommit} times — send the work back.`;
+  }
+  return 'Another review isn\'t available for this change. Send it back with your reason.';
+}
+
 /** The first time the user meets a goal approval: what approving does and costs. */
 export function ApprovalNote() {
   const { colors } = useTheme();
@@ -134,7 +143,7 @@ export function OwnerReviewPanel({ review, starting = false }: { review: OwnerRe
       )}
       {(count || spentLine) && <span style={{ color: colors.textMuted }}>{[count, spentLine].filter(Boolean).join(' ')}</span>}
       {reviewDidNotApprove(review) && !review.canReviewAgain && (
-        <span style={{ color: colors.textMuted }}>Another review isn&apos;t available for this change. Send it back with your reason.</span>
+        <span data-testid="owner-review-blocked" style={{ color: colors.textMuted }}>{blockedLine(review)}</span>
       )}
     </div>
   );

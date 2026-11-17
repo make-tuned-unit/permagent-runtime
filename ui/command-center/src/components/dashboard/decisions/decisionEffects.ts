@@ -15,7 +15,7 @@
  * are `danger` (leading edge, ellipsis, ConfirmDialog, no key, never default).
  */
 import type { AnswerBody, Decision, OwnerReviewView } from './types';
-import { checkApprovalOf, choiceOptions, draftText, recommendedChoiceId, reviewDidNotApprove } from './types';
+import { approveStartsReview, checkApprovalOf, choiceOptions, draftText, recommendedChoiceId, reviewDidNotApprove } from './types';
 import { scheduledJobId } from './decisionEvidence';
 
 export type ActionRole = 'primary' | 'ghost' | 'danger';
@@ -104,10 +104,13 @@ function localActions(d: Decision, agentName: string, canCancelGoal: boolean): D
   switch (d.kind) {
     case 'approve_review':
       return [
-        // Approve-then-review (T11): label the OUTCOME. Approving runs a paid
-        // independent review of the change first; the goal lands only if
-        // that review approves.
-        primary('approve', 'Approve & Land', 'Runs an independent review of the change first; lands it only if the review approves.', APPROVE, { doneLabel: 'Approved' }),
+        // Approve-then-review (T11): label the OUTCOME. Where the server
+        // says approving starts the paid independent review, say so; the goal
+        // lands only if that review approves. Any other goal approval is the
+        // plain answer it always was.
+        approveStartsReview(d)
+          ? primary('approve', 'Approve & Land', 'Runs an independent review of the change first; lands it only if the review approves.', APPROVE, { doneLabel: 'Approved' })
+          : primary('approve', 'Accept work', 'Marks the goal done and lands or hands off the work.', APPROVE, { doneLabel: 'Accepted' }),
         ghost('reject', 'Send back', 'Sends the work back for another attempt with your reason.', '3', REJECT, {
           field: 'reason', fieldSubmitLabel: 'Send back', fieldPlaceholder: 'Why? (optional — the worker sees this)', doneLabel: 'Sent back',
         }),
@@ -439,6 +442,13 @@ export function pushedRejectWarning(
 export function planForReview(plan: DecisionPlan, review: OwnerReviewView | null | undefined): DecisionPlan {
   const isLand = (a: VerdictAction) => a.id === 'approve' && a.body?.answer === 'approve';
   if (!plan.actions.some(isLand)) return plan;
-  const offered = !review || (reviewDidNotApprove(review) && review.canReviewAgain === true);
-  return offered ? plan : { ...plan, actions: plan.actions.filter(a => !isLand(a)) };
+  return approveHiddenByReview(review) ? { ...plan, actions: plan.actions.filter(a => !isLand(a)) } : plan;
+}
+
+/** Whether this decision's review rules out approving it now: one is running
+ *  or landing, ended in a state this client does not know, or the server says
+ *  another review of the commit is not available. The single test behind the
+ *  bar, the keys and a staged (spoken) approval's commit. */
+export function approveHiddenByReview(review: OwnerReviewView | null | undefined): boolean {
+  return !!review && !(reviewDidNotApprove(review) && review.canReviewAgain === true);
 }

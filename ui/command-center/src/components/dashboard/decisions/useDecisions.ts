@@ -83,6 +83,8 @@ export function useDecisions() {
     // An older job's late answer must not replace a newer job's state.
     if (prev && prev.jobId !== review.jobId && prev.createdAt && review.createdAt
       && Date.parse(review.createdAt) < Date.parse(prev.createdAt)) return;
+    // A read that left before the job finished must not move it back to running.
+    if (prev && prev.jobId === review.jobId && !reviewIsActive(prev) && reviewIsActive(review)) return;
     if (prev && reviewIsActive(prev) && !reviewIsActive(review) && prev.jobId === review.jobId) {
       notifyReviewFinished(review, headlines.current.get(review.decisionId) ?? null);
     }
@@ -122,6 +124,15 @@ export function useDecisions() {
         const at = startedHere.current.get(d.id);
         if (at !== undefined && Date.now() - at < 30_000) continue;
         dropReview(d.id);
+      }
+      // A decision that left the list keeps nothing here once its review is
+      // over (a running one is still watched until it ends).
+      const open = new Set(result.decisions.map(d => d.id));
+      for (const [id, review] of Object.entries(reviewsRef.current)) {
+        if (!open.has(id) && !reviewIsActive(review)) { dropReview(id); startedHere.current.delete(id); }
+      }
+      for (const id of [...startedHere.current.keys()]) {
+        if (!open.has(id) && !(id in reviewsRef.current)) startedHere.current.delete(id);
       }
     } catch {
       if (generation !== requestGeneration.current) return;

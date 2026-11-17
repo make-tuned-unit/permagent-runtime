@@ -77,6 +77,9 @@ export interface Decision {
   rank: number | null;
   /** 'open' | 'answered' | ... */
   status: string;
+  /** List items only: approving this starts an independent review (202)
+   *  instead of answering. Absent or false: a plain approval. */
+  approveStartsReview?: boolean;
   answer: string | null;
   answer_note: string | null;
   answer_choice_id: string | null;
@@ -256,11 +259,23 @@ export interface OwnerReviewView {
   reviewsOfThisCommit: number;
   maxReviewsPerCommit: number;
   canReviewAgain: boolean;
+  /** Why another review of this commit is ruled out, when the commit itself
+   *  rules it out (the server refuses one): the reviewer asked for changes,
+   *  or the commit is at its review cap. */
+  reviewAgainBlocked: 'changes_requested' | 'cap_reached' | null;
   /** What stopping it means (e.g. money already spent is not refunded). */
   cancelNote: string | null;
 }
 
 /** pending/running: the review is still working. */
+/** Whether approving THIS decision starts the paid independent review (the
+ *  server says so per list item: an open approval of a native goal). Any
+ *  other approval, including a goal the server lands directly, is a plain
+ *  answer. */
+export function approveStartsReview(d: Pick<Decision, 'kind' | 'approveStartsReview'> | null | undefined): boolean {
+  return !!d && d.kind === 'approve_review' && d.approveStartsReview === true;
+}
+
 export function reviewIsActive(r: OwnerReviewView | null | undefined): boolean {
   return !!r && (r.state === 'pending' || r.state === 'running');
 }

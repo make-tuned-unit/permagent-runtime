@@ -102,8 +102,18 @@ async function decisionsRequest<T>(endpoint: string, options?: RequestInit, hand
     throw new DecisionConflictError(conflictReasonFrom(body));
   }
   if (!response.ok && !(handled as readonly number[]).includes(response.status)) {
-    const error = await response.json().catch(() => ({ message: 'Unknown error' }));
-    throw new Error(error.message || error.error || `HTTP ${response.status}`);
+    // The daemon's errors are mostly text/plain; say what it said (bounded,
+    // plain text) instead of "Unknown error".
+    const raw = await response.text().catch(() => '');
+    let message: string | null = null;
+    try {
+      const parsed = JSON.parse(raw) as { message?: unknown; error?: unknown } | null;
+      const named = parsed && typeof parsed === 'object' ? (parsed.message ?? parsed.error) : null;
+      if (typeof named === 'string') message = plainReason(named, 280);
+    } catch {
+      if (!/^\s*</.test(raw)) message = plainReason(raw, 280);
+    }
+    throw new Error(message || `HTTP ${response.status}`);
   }
   // Some mutation routes return a bare 2xx with an empty body; response.json()
   // rejects on empty input, turning those successes into client-side
@@ -167,6 +177,8 @@ export function normalizeReview(raw: OwnerReviewView): OwnerReviewView {
     reviewsOfThisCommit: num(r.reviewsOfThisCommit) ?? 0,
     maxReviewsPerCommit: num(r.maxReviewsPerCommit) ?? 0,
     canReviewAgain: r.canReviewAgain === true,
+    reviewAgainBlocked: r.reviewAgainBlocked === 'changes_requested' || r.reviewAgainBlocked === 'cap_reached'
+      ? r.reviewAgainBlocked : null,
     cancelNote: str(r.cancelNote, 600),
   };
 }

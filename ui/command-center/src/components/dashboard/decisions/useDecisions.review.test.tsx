@@ -39,7 +39,7 @@ const review = (patch: Partial<OwnerReviewView> = {}): OwnerReviewView => ({
   jobId: 'job-1', decisionId: 'dec-001', goalId: 'goal-queue-saving', state: 'running', outcome: null, reason: null,
   findings: [], candidateHead: null, trunkHead: null, createdAt: null, startedAt: null, finishedAt: null, elapsedSecs: 5,
   timeLimitSecs: 600, currentReviewer: null, spentUsd: 0, heldUsd: 0, commitSpentUsd: 0, reviewsOfThisCommit: 1,
-  maxReviewsPerCommit: 3, canReviewAgain: false, cancelNote: null, ...patch,
+  maxReviewsPerCommit: 3, canReviewAgain: false, reviewAgainBlocked: null, cancelNote: null, ...patch,
 });
 const listing = (owner_reviews?: OwnerReviewView[]) => ({
   decisions: [decision()], total_pending: 1, handled_count: 0, goals_in_flight: 0, goals_needing_attention: 0,
@@ -238,3 +238,36 @@ it('a double submit shares one request', async () => {
   expect(mocks.answer).toHaveBeenCalledTimes(1);
   await act(async () => { release({ kind: 'refused', decision: null, reason: 'x' }); await Promise.all([a, b]); });
 });
+
+it('a stale read never moves a finished review of the same job back to running', async () => {
+  mocks.list.mockResolvedValue(listing([review()]));
+  await mount();
+  mocks.review.mockResolvedValue(review({ state: 'not_approved', reason: 'Needs tests.' }));
+  await act(async () => { await api.refreshReview('dec-001'); });
+  expect(api.reviews['dec-001']?.state).toBe('not_approved');
+  // A list response that left the daemon before the job finished arrives late.
+  mocks.list.mockResolvedValue(listing([review()]));
+  await act(async () => { await api.refresh(); });
+  expect(api.reviews['dec-001']?.state).toBe('not_approved');
+  // A NEW job for the same decision is still taken.
+  mocks.list.mockResolvedValue(listing([review({ jobId: 'job-2' })]));
+  await act(async () => { await api.refresh(); });
+  expect(api.reviews['dec-001']).toMatchObject({ jobId: 'job-2', state: 'running' });
+});
+
+it('a finished review is pruned once its decision leaves the list; a running one is kept', async () => {
+  mocks.list.mockResolvedValue(listing([review({ state: 'approved', outcome: 'approved' })]));
+  await mount();
+  expect(api.reviews['dec-001']?.state).toBe('approved');
+  const gone = { ...listing(), decisions: [], total_pending: 0 };
+  mocks.list.mockResolvedValue(gone);
+  await act(async () => { await api.refresh(); });
+  expect(api.reviews['dec-001']).toBeUndefined();
+
+  mocks.list.mockResolvedValue(listing([review({ jobId: 'job-3' })]));
+  await act(async () => { await api.refresh(); });
+  mocks.list.mockResolvedValue(gone);
+  await act(async () => { await api.refresh(); });
+  expect(api.reviews['dec-001']).toMatchObject({ jobId: 'job-3', state: 'running' });
+});
+

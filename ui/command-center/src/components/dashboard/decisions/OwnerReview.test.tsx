@@ -42,7 +42,7 @@ function review(patch: Partial<OwnerReviewView> = {}): OwnerReviewView {
     jobId: 'job-1', decisionId: 'dec-001', goalId: 'goal-queue-saving', state: 'running', outcome: null, reason: null,
     findings: [], candidateHead: 'abc', trunkHead: 'def', createdAt: null, startedAt: null, finishedAt: null,
     elapsedSecs: 75, timeLimitSecs: 600, currentReviewer: 'acme/reviewer-1', spentUsd: 0.034, heldUsd: 0.1,
-    commitSpentUsd: 0.034, reviewsOfThisCommit: 1, maxReviewsPerCommit: 3, canReviewAgain: false,
+    commitSpentUsd: 0.034, reviewsOfThisCommit: 1, maxReviewsPerCommit: 3, canReviewAgain: false, reviewAgainBlocked: null,
     cancelNote: 'Spend already made on this review is not refunded.', ...patch,
   };
 }
@@ -339,3 +339,84 @@ describe('the one-time note', () => {
     get.mockRestore(); set.mockRestore();
   });
 });
+
+describe('a goal approval the server does not review (approveStartsReview false)', () => {
+  const plain = () => ({ ...goal(), approveStartsReview: false });
+  const stored = () => JSON.parse(localStorage.getItem(HELD_STORE_KEY) ?? '[]') as { id: string; startsReview?: boolean }[];
+
+  it('keeps the plain label and toast, and shows no paid-review note', async () => {
+    render([plain()]);
+    expect(find('Accept work')).toBeTruthy();
+    expect(find('Approve & Land')).toBeUndefined();
+    expect(document.body.querySelector('[data-testid="approval-review-note"]')).toBeNull();
+    await click('Accept work');
+    expect(mocks.toast).toHaveBeenCalledWith('Accepted', expect.any(String), undefined, expect.anything());
+    expect(mocks.toast.mock.calls.some(c => String(c[0]).startsWith('Starting independent review'))).toBe(false);
+    expect(stored()[0].startsReview).toBeUndefined();
+  });
+
+  it('is flushed on close like any other held answer', async () => {
+    render([plain()]);
+    await click('Accept work');
+    act(() => root.unmount());
+    expect(mocks.answer).toHaveBeenCalledWith('dec-001', { answer: 'approve' });
+    root = createRoot(container);
+  });
+
+  it('an absent flag reads as a plain approval', () => {
+    const { approveStartsReview: _flag, ...unflagged } = goal();
+    render([unflagged as Decision]);
+    expect(find('Accept work')).toBeTruthy();
+  });
+});
+
+describe('why another review is not offered', () => {
+  const ended = (patch: Partial<OwnerReviewView>) => review({ state: 'not_approved', outcome: 'request_changes', canReviewAgain: false, ...patch });
+  const line = () => document.body.querySelector('[data-testid="owner-review-blocked"]')?.textContent;
+
+  it('says the reviewer asked for changes', () => {
+    render([goal()], { 'dec-001': ended({ reviewAgainBlocked: 'changes_requested' }) });
+    expect(line()).toBe('The reviewer asked for changes — send the work back.');
+    expect(find('Approve & Land')).toBeUndefined();
+  });
+
+  it('says how many times the commit was reviewed at the cap', () => {
+    render([goal()], { 'dec-001': ended({ state: 'uncertain', reviewAgainBlocked: 'cap_reached', reviewsOfThisCommit: 3 }) });
+    expect(line()).toBe('This commit has been reviewed 3 times — send the work back.');
+  });
+
+  it('falls back to the neutral line when the server gives no reason', () => {
+    render([goal()], { 'dec-001': ended({ state: 'failed', reviewAgainBlocked: null }) });
+    expect(line()).toContain('Another review isn');
+  });
+});
+
+describe('approving past a review is not possible by key or by a staged verdict', () => {
+  const spoken = (): Decision => ({ ...goal(), staged_answer: { answer: 'approve', note: null, staged_at: new Date().toISOString(), staged_via: 'voice' } });
+
+  it('Return does nothing while Approve & Land is hidden', async () => {
+    render([goal()], { 'dec-001': review() });
+    enter();
+    await elapse(UNDO_MS + 500);
+    expect(mocks.answer).not.toHaveBeenCalled();
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['running', review()],
+    ['landing', review({ state: 'approved', outcome: 'approved' })],
+    ['changes requested', review({ state: 'not_approved', outcome: 'request_changes', canReviewAgain: false, reviewAgainBlocked: 'changes_requested' })],
+  ] as const)('a spoken approve is not offered for commit while the review is %s', (_name, r) => {
+    render([spoken()], { 'dec-001': r });
+    expect(document.body.querySelector('[data-testid="staged-dec-001"]')).toBeNull();
+  });
+
+  it('a spoken approve commits through the same hold and wording when approving is open', async () => {
+    render([spoken()]);
+    expect(document.body.querySelector('[data-testid="staged-dec-001"]')).toBeTruthy();
+    await click('Approve & Land');
+    expect(mocks.answer).not.toHaveBeenCalled();
+    expect(mocks.toast).toHaveBeenCalledWith(`Starting independent review in ${UNDO_MS / 1000} s`, expect.any(String), undefined, expect.anything());
+  });
+});
+
