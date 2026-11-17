@@ -97,6 +97,35 @@ describe('ToolResult images', () => {
     expect(container.textContent).toContain('Image too large to show here');
   });
 
+  it('refuses to show an attachment the route served as SVG', async () => {
+    fetchAttachmentBlob.mockResolvedValue(new Blob(['<svg/>'], { type: 'image/svg+xml' }));
+    render({
+      name: 'generate_image', arguments: {}, result: 'Saved.', success: true,
+      images: [{ mimeType: 'image/png', attachment: { sessionId: 'sess-1', attachmentId: 'att-svg' } }],
+    });
+    await flush();
+    expect(container.querySelector('img')).toBeNull();
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Image unavailable');
+  });
+
+  it('switches to the new attachment without showing the revoked URL', async () => {
+    fetchAttachmentBlob.mockResolvedValue(new Blob(['png-bytes'], { type: 'image/png' }));
+    const call = (attachmentId: string): ToolCall => ({
+      name: 'generate_image', arguments: {}, result: 'Saved.', success: true,
+      images: [{ mimeType: 'image/png', attachment: { sessionId: 'sess-1', attachmentId } }],
+    });
+    render(call('att-1'));
+    await flush();
+    expect(container.querySelector('img')?.getAttribute('src')).toBe('blob:attachment-1');
+    fetchAttachmentBlob.mockReturnValue(new Promise(() => {}));
+    render(call('att-2'));
+    await flush();
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:attachment-1');
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.textContent).toContain('Loading image');
+  });
+
   it('renders no image strip for a text-only result', () => {
     render({ name: 'shell', arguments: {}, result: 'ok', success: true });
     expect(container.querySelector('img')).toBeNull();

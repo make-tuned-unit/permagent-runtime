@@ -113,6 +113,7 @@ describe('tool-result images in the store', () => {
     const card = await loadCard([
       { type: 'image', data: huge, mimeType: 'image/png' },
       { type: 'image', data: 'PGh0bWw+', mimeType: 'text/html' },
+      { type: 'image', data: 'PHN2Zy8+', mimeType: 'image/svg+xml' },
     ]);
     expect(card?.images).toEqual([{ mimeType: 'image/png', tooLarge: true }]);
   });

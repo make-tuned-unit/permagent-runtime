@@ -845,9 +845,13 @@ export const TOOL_IMAGE_ATTACHMENT_META = 'permagent/attachment';
 /** Inline base64 above this (~12 MB of image) is not kept in the store. */
 export const MAX_INLINE_TOOL_IMAGE_CHARS = 16 * 1024 * 1024;
 
-/** Only raster/vector image types become `data:` URLs — never a `text/html`
- *  that a tool happened to label an image part. */
-const IMAGE_MIME = /^image\/[a-z0-9.+-]+$/i;
+/** Raster image types only: never a `text/html` a tool labelled an image, and
+ *  not `image/svg+xml` (a document that can carry script, not a picture). */
+const DISPLAYABLE_IMAGE_MIME = /^image\/(png|jpeg|gif|webp|avif|bmp)$/i;
+
+export function isDisplayableImageMime(mime: string): boolean {
+  return DISPLAYABLE_IMAGE_MIME.test(mime.trim());
+}
 
 type ToolResultView = { result: string; success: boolean; images?: ToolResultImage[] };
 
@@ -861,7 +865,7 @@ function readToolImage(part: unknown): ToolResultImage | null {
     meta?: Record<string, unknown> | null;
   } | null;
   if (!img || img.type !== 'image' || typeof img.mimeType !== 'string') return null;
-  if (!IMAGE_MIME.test(img.mimeType)) return null;
+  if (!isDisplayableImageMime(img.mimeType)) return null;
   const audience = img.annotations?.audience;
   if (Array.isArray(audience) && audience.length > 0 && !audience.includes('user')) return null;
   const ref = (img._meta ?? img.meta)?.[TOOL_IMAGE_ATTACHMENT_META] as

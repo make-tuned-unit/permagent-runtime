@@ -15,6 +15,10 @@ describe('isChatSelectableModel', () => {
       'gemini-2.5-flash-native-audio-preview-09-2025',
       'whisper-1', 'gpt-4o-transcribe', 'text-embedding-3-small', 'nomic-embed-text',
       'omni-moderation-latest', 'sora-2', 'veo-3.0-generate-preview',
+      'gpt-realtime', 'gpt-realtime-mini', 'gpt-4o-realtime-preview', 'gpt-4o-mini-realtime-preview',
+      'amazon.nova-canvas-v1:0', 'amazon.nova-reel-v1:1', 'nova-canvas-v1', 'sd3-large', 'sd3.5-medium',
+      'mistral-ocr-latest', 'wan2.1-t2v-turbo', 'wan-2.2-i2v', 'kling-v2.1', 'seedance-1-pro',
+      'hunyuan-video', 'fal-ai/hunyuan-video', 'gpt-4o-mini-tts',
     ]) {
       expect(isChatSelectableModel(id), id).toBe(false);
     }
@@ -25,6 +29,7 @@ describe('isChatSelectableModel', () => {
       'gpt-5.6-sol', 'gpt-4o', 'gpt-4o-audio-preview', 'claude-opus-5-5', 'claude-haiku-4-5-20251001',
       'gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3-pro-preview', 'deepseek-flash',
       'llama-3.2-11b-vision-instruct', 'qwen2.5:7b', 'openrouter/anthropic/claude-sonnet-5',
+      'gpt-5-image', 'gpt-5-image-mini', 'gpt-5.4-image-2', 'openai/gpt-5-image',
     ]) {
       expect(isChatSelectableModel(id), id).toBe(true);
     }

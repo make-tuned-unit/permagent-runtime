@@ -18,7 +18,7 @@
 
 import { useEffect, useState } from 'react';
 import { FiImage } from 'react-icons/fi';
-import type { ToolResultImage } from '../../lib/store';
+import { isDisplayableImageMime, type ToolResultImage } from '../../lib/store';
 import { api } from '../../lib/api';
 import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
@@ -45,7 +45,14 @@ function useAttachmentUrls(images: ToolResultImage[]): Record<string, string | '
       api.fetchAttachmentBlob(ref.sessionId, ref.attachmentId)
         .then((blob) => {
           if (!live) return;
-          const typed = blob.type ? blob : new Blob([blob], { type: img.mimeType });
+          // The served type decides, and it must be a raster image: never
+          // turn whatever the route returned (svg, html) into an image URL.
+          const type = blob.type || img.mimeType;
+          if (!isDisplayableImageMime(type)) {
+            setUrls(prev => ({ ...prev, [k]: 'failed' }));
+            return;
+          }
+          const typed = blob.type ? blob : new Blob([blob], { type });
           const url = URL.createObjectURL(typed);
           created.push(url);
           setUrls(prev => ({ ...prev, [k]: url }));
@@ -55,6 +62,8 @@ function useAttachmentUrls(images: ToolResultImage[]): Record<string, string | '
     return () => {
       live = false;
       for (const url of created) URL.revokeObjectURL(url);
+      // Never render a URL that was just revoked while the next set loads.
+      setUrls({});
     };
     // `images` is read through `key`: only a change of attachments refetches.
     // eslint-disable-next-line react-hooks/exhaustive-deps
