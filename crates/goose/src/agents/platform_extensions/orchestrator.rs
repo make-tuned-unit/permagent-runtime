@@ -57517,7 +57517,15 @@ mod tests {
         )
         .await
         .unwrap();
-        let session_id = format!("r20b-worker-{}", uuid::Uuid::new_v4());
+        // Both engines name a goal worktree after its worker session, and a
+        // checkpoint commits only in the worktree that names its session
+        // (8523bd913): the worker session is named after this worktree.
+        let session_id = dir
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         sqlx::query("INSERT INTO sessions (id, working_dir) VALUES (?, ?)")
             .bind(&session_id)
             .bind(dir.path().to_string_lossy().as_ref())
@@ -87854,15 +87862,13 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let pool = test_pool().await;
         let (card, dir, _head) =
             r20b_setup_goal_with_committed_work(&pool, "g4-stop-first", None).await;
-        // Both engines name the owned worktree after the worker session.
-        // Keep this stop/checkpoint fixture on that same ownership contract.
-        let worker_session = dir.path().file_name().unwrap().to_str().unwrap().to_string();
-        sqlx::query("INSERT INTO sessions(id,working_dir) VALUES(?,?)")
-            .bind(&worker_session).bind(dir.path().to_str().unwrap())
-            .execute(&pool).await.unwrap();
-        persist_card_meta(&pool, &card.id, |meta| {
-            meta.insert("worker_session_id".into(), serde_json::json!(worker_session));
-        }).await.unwrap();
+        // The fixture names the worker session after its worktree, as both
+        // engines do; the checkpoint below relies on that ownership.
+        let worker_session = g3_worker_session(&card);
+        assert_eq!(
+            Some(worker_session.as_str()),
+            dir.path().file_name().and_then(|name| name.to_str())
+        );
         let token = CancellationToken::new();
         register_goal_worker(
             &card.id,
