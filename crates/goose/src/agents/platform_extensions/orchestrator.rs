@@ -23650,6 +23650,29 @@ async fn finish_headless_auto_land_with(
                 return;
             }
         };
+    // The auto-answer enqueued this effect on the outbox. Claim it so a daemon
+    // drain on the same database never replays it, and settle it with the
+    // inline result below; if the drain claimed it first, the drain owns it.
+    let outbox_key = decisions::effect_outbox_claim_key(&answered.id, &answered.kind);
+    if let Some(key) = outbox_key.as_deref() {
+        match decisions::claim_effect_outbox(pool, key).await {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::info!(
+                    target: "permagentd::brain",
+                    goal_id = %card.id,
+                    decision_id = %decision_id,
+                    "headless Auto: the outbox drain already owns this approval's effect"
+                );
+                return;
+            }
+            Err(e) => tracing::warn!(
+                target: "permagentd::brain",
+                goal_id = %card.id,
+                "headless Auto: could not claim the approval's outbox row ({e}); applying inline"
+            ),
+        }
+    }
 
     let result = match native_binding {
         Some(binding) => {
@@ -23676,6 +23699,19 @@ async fn finish_headless_auto_land_with(
             .await
         }
     };
+    if let Some(key) = outbox_key.as_deref() {
+        let settled = match &result {
+            Ok(_) => decisions::mark_effect_outbox_applied(pool, key).await,
+            Err(e) => decisions::mark_effect_outbox_failed(pool, key, &e.to_string()).await,
+        };
+        if let Err(e) = settled {
+            tracing::warn!(
+                target: "permagentd::brain",
+                goal_id = %card.id,
+                "headless Auto: could not settle the approval's outbox row: {e}"
+            );
+        }
+    }
     match result {
         Ok((effect, warning)) => {
             tracing::info!(
@@ -93750,6 +93786,17 @@ src/admin/manualQuote.ts:5:  return quoteShipping(weightKg, zone);";
         let after = x4_meta(&pool, &card.id).await;
         assert_eq!(after["acceptance_landing"]["basis"], "filter_pass");
         assert!(after[crate::goal_candidates::OWNER_REVIEW_REQUIRED_METADATA_KEY].is_null());
+        // The inline landing settled its own outbox row: nothing for a drain
+        // to replay.
+        let pending: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM effect_outbox WHERE decision_id = ? \
+             AND status IN ('pending', 'running')",
+        )
+        .bind(&decision.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(pending, 0);
     }
 
     /// Unverified, the reviewer approves: lands on the reviewed basis.
