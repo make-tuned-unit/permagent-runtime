@@ -192,7 +192,9 @@ export function runPlaceConformance(placeId: WorldPlaceId, Place: ComponentType<
       mounted = await mount(<Place {...h.props} />);
       const moving = mounted.host.querySelector<HTMLElement>('[role="dialog"]')!;
       expect(moving.getAttribute('data-reduced-motion')).toBe('false');
-      expect(moving.style.transition).toMatch(/opacity 320ms .*transform 320ms/);
+      // R1-L7: the smooth spring at its own settle time (was 320ms, a clipped
+      // spring).
+      expect(moving.style.transition).toMatch(new RegExp(`opacity ${duration.smooth}ms .*transform ${duration.smooth}ms`));
     });
 
     it('lays out for 1280×800 (two columns) and 1024×640 (one column, secondary evidence collapsed)', async () => {

@@ -63,8 +63,8 @@ export function growField(colors: ThemeColors, opts?: { mono?: boolean }): CSSPr
     // Hover/focus colours live in the stylesheet; these are the transitions
     // they ride in on. Paired duration and curve — a spring sampled over the
     // wrong duration is a different spring.
-    transition: `background-color ${duration.fast}ms ${ease.smooth}, `
-      + `border-color ${duration.fast}ms ${ease.smooth}`,
+    transition: `background-color ${duration.fast}ms ${ease.out}, `
+      + `border-color ${duration.fast}ms ${ease.out}`,
   };
 }
 
@@ -142,7 +142,7 @@ export function GrowChrome() {
   border-radius: ${radius.sm}px;
   padding: ${space.xs}px ${space.sm}px;
   margin-left: -${space.sm}px;
-  transition: background-color ${duration.fast}ms ${ease.smooth}, color ${duration.fast}ms ${ease.smooth};
+  transition: background-color ${duration.fast}ms ${ease.out}, color ${duration.fast}ms ${ease.out};
 }
 [data-grow-chrome] .${SUMMARY_CLASS}:hover {
   background: var(--pa-grow-fill-hover);
@@ -151,7 +151,7 @@ export function GrowChrome() {
 [data-grow-chrome] .${LINK_CLASS} {
   text-decoration: none;
   border-bottom: 1px solid transparent;
-  transition: border-color ${duration.fast}ms ${ease.smooth}, color ${duration.fast}ms ${ease.smooth};
+  transition: border-color ${duration.fast}ms ${ease.out}, color ${duration.fast}ms ${ease.out};
 }
 [data-grow-chrome] .${LINK_CLASS}:hover {
   border-bottom-color: var(--pa-grow-accent);

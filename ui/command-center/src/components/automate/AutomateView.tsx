@@ -301,7 +301,7 @@ const PRIMARY_ACTION_VARS = {
 // spring transition) share one motion string per property list so the same
 // state change always settles at the same rate.
 const springTransition = (...props: string[]) =>
-  props.map(p => `${p} ${duration.fast}ms ${ease.smooth}`).join(', ');
+  props.map(p => `${p} ${duration.fast}ms ${ease.out}`).join(', ');
 
 /**
  * The mount guard `Btn` used to release through its `onDone` callback.

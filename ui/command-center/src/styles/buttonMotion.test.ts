@@ -237,3 +237,30 @@ describe('springs are paired with their own settle time, in every stylesheet', (
   });
 });
 
+/**
+ * R1-L7: the same rule for inline JS — a template string that pairs
+ * `${duration.X}ms` with `${ease.<spring>}` must use that spring's own
+ * duration (ChatDock and growChrome ran ease.smooth at 120ms).
+ */
+describe('springs are paired with their own settle time, in TS/TSX too', () => {
+  function tsFiles(dir: string, out: string[] = []): string[] {
+    for (const entry of readdirSync(dir)) {
+      if (entry === 'node_modules') continue;
+      const full = join(dir, entry);
+      if (statSync(full).isDirectory()) { tsFiles(full, out); continue; }
+      if (/\.tsx?$/.test(entry) && !/\.(test|spec)\./.test(entry)) out.push(full);
+    }
+    return out;
+  }
+  it('never writes ${duration.X}ms ${ease.<spring>} with X other than that spring', () => {
+    const offenders: string[] = [];
+    for (const file of tsFiles(SRC_DIR)) {
+      const text = readFileSync(file, 'utf8');
+      for (const m of text.matchAll(/\$\{duration\.(\w+)\}ms \$\{ease\.(smooth|snappy|bouncy)\}/g)) {
+        if (m[1] !== m[2]) offenders.push(`${file.slice(SRC_DIR.length)}: duration.${m[1]} with ease.${m[2]}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+});
+

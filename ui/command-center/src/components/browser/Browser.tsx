@@ -1402,7 +1402,7 @@ export const Browser = forwardRef<{ getActiveTab: () => BrowserTab }, BrowserPro
 
   const addressTransition = reduceMotion
     ? 'none'
-    : `border-color ${duration.fast}ms ${ease.smooth}`;
+    : `border-color ${duration.fast}ms ${ease.out}`;
 
   const popOutActive = useCallback(async () => {
     const tab = tabsRef.current.find(t => t.id === activeTabIdRef.current);

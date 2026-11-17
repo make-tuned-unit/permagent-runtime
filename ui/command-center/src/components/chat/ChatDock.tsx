@@ -489,7 +489,7 @@ function ResizeEdge({
           height: '100%',
           borderRadius: radius.pill,
           background: fill,
-          transition: reduceMotion ? 'none' : `background ${duration.fast}ms ${ease.smooth}`,
+          transition: reduceMotion ? 'none' : `background ${duration.fast}ms ${ease.out}`,
         }}
       />
       {/* The grip: always faintly present mid-edge so the handle can be found
@@ -506,7 +506,7 @@ function ResizeEdge({
           height: space.huge + space.md,
           borderRadius: radius.pill,
           background: lit ? colors.textMuted : colors.border,
-          transition: reduceMotion ? 'none' : `background ${duration.fast}ms ${ease.smooth}`,
+          transition: reduceMotion ? 'none' : `background ${duration.fast}ms ${ease.out}`,
         }}
       />
     </div>

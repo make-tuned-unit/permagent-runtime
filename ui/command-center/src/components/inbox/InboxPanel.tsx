@@ -215,7 +215,7 @@ export function InboxPanel({ embedded = false }: { embedded?: boolean } = {}) {
   }, []);
 
   const spring = reduceMotion ? 'none' : `background ${duration.snappy}ms ${ease.snappy}, border-color ${duration.snappy}ms ${ease.snappy}`;
-  const edgeTransition = reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.smooth}`;
+  const edgeTransition = reduceMotion ? 'none' : `border-color ${duration.fast}ms ${ease.out}`;
 
   // Toolbar inset (non-embedded): glass floats inside the shell with a pad that
   // also drives the Close button's concentric radius (D4).
