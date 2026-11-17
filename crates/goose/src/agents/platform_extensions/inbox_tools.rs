@@ -858,7 +858,7 @@ mod tests {
         .unwrap();
         for (authority, expected) in [
             ("legacy_unverified", "approve this goal in the Inbox"),
-            ("native", "needs an independent review"),
+            ("native", "runs an independent review first"),
         ] {
             let card = crate::cards::create_card(
                 &pool,
