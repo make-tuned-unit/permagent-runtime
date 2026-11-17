@@ -127,11 +127,22 @@ async fn list_sessions(
     // real load that the daemon path is ms-scale and the seconds are client-side.
     let fetch_start = std::time::Instant::now();
     let manager = state.session_manager();
-    let sessions = match types.as_deref() {
+    let mut sessions = match types.as_deref() {
         Some(types) => manager.list_session_summaries_of_types(types).await,
         None => manager.list_session_summaries().await,
     }
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // An owner hand-off's session is not a chat: it only carries its goal's
+    // contract, so list views leave it out.
+    match manager.owner_handoff_session_ids().await {
+        Ok(hidden) if !hidden.is_empty() => {
+            sessions.retain(|session| !hidden.contains(&session.id));
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(error = %error, "could not read owner hand-off sessions");
+        }
+    }
     let fetch_ms = fetch_start.elapsed().as_secs_f64() * 1000.0;
     let session_count = sessions.len();
 

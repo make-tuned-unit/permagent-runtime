@@ -70,6 +70,12 @@ fn request(fx: &Fixture, action: &str) -> HandoffRequest {
         repository_root: fx.repo.path().to_string_lossy().into_owned(),
         base_commit: fx.head.clone(),
         evidence_sha256: "e".repeat(64),
+        write_scope: vec!["page.txt".to_string()],
+        completion_checks: vec![serde_json::json!({
+            "type": "command_exit_zero",
+            "cmd": "grep -F -q -- 'Try it free' 'page.txt'",
+            "timeout_secs": 60,
+        })],
     }
 }
 
@@ -157,6 +163,39 @@ async fn send_mints_one_native_goal_pinned_to_the_verified_commit() {
         card.metadata_json[HANDOFF_METADATA_KEY]["action_id"],
         "action-1"
     );
+    // The single admitted file is the goal's write scope, and its checks are
+    // declared (so the build-only default is not seeded) with their source.
+    assert_eq!(
+        card.metadata_json["write_scope"],
+        serde_json::json!(["page.txt"])
+    );
+    let checks = card.metadata_json["completion_checks"]
+        .as_array()
+        .expect("declared checks");
+    assert_eq!(checks.len(), 1, "no build command is known for this fixture");
+    assert_eq!(checks[0]["type"], "command_exit_zero");
+    assert_eq!(
+        card.metadata_json["completion_checks_source"],
+        HANDOFF_CHECKS_SOURCE
+    );
+
+    // The session is marked: no user turn starts in it, lists leave it out,
+    // and the goal says what kind of credential sent it.
+    assert_eq!(
+        session_turn_refusal(&session.extension_data),
+        Some(HANDOFF_SESSION_TURN_REFUSAL)
+    );
+    let hidden = fx.manager.owner_handoff_session_ids().await.unwrap();
+    assert!(hidden.contains(&session_id));
+    assert_eq!(goal.sent_by, "master");
+    let audit: String = sqlx::query_scalar(
+        "SELECT outcome FROM decision_audit WHERE goal_id = ? AND acted_by = 'jesse'",
+    )
+    .bind(&goal.goal_id)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(audit, "owner_handoff:send:master");
 
     // A second Send returns the same goal and creates nothing.
     let again = mint_owner_handoff_goal(&fx.manager, &fx.pool, &request(&fx, "action-1"))
@@ -206,6 +245,61 @@ async fn a_repository_that_moved_is_refused_and_nothing_is_created() {
         count(&fx.pool, "SELECT COUNT(*) FROM goal_execution_bindings").await,
         0
     );
+    assert_eq!(count(&fx.pool, "SELECT COUNT(*) FROM sessions").await, 0);
+}
+
+/// A Send that fails after its session exists deletes that session.
+#[tokio::test]
+async fn a_send_that_creates_no_goal_leaves_no_session_behind() {
+    let fx = fixture().await;
+    let mut bad = request(&fx, "action-6");
+    bad.write_scope = vec!["../outside.txt".to_string()];
+    let error = mint_owner_handoff_goal(&fx.manager, &fx.pool, &bad)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, HandoffError::Internal(_)), "{error}");
+    assert_eq!(count(&fx.pool, "SELECT COUNT(*) FROM sessions").await, 0);
+    assert_eq!(
+        count(
+            &fx.pool,
+            "SELECT COUNT(*) FROM cards WHERE card_type = 'goal'"
+        )
+        .await,
+        0
+    );
+    // A good Send afterwards keeps exactly its own session.
+    let goal = mint_owner_handoff_goal(&fx.manager, &fx.pool, &request(&fx, "action-6"))
+        .await
+        .unwrap();
+    assert!(goal.created);
+    assert_eq!(count(&fx.pool, "SELECT COUNT(*) FROM sessions").await, 1);
+    // A second Send of it creates and keeps no further session.
+    mint_owner_handoff_goal(&fx.manager, &fx.pool, &request(&fx, "action-6"))
+        .await
+        .unwrap();
+    assert_eq!(count(&fx.pool, "SELECT COUNT(*) FROM sessions").await, 1);
+}
+
+/// A forked or imported copy is the owner's own chat, not a hand-off session.
+#[tokio::test]
+async fn a_copy_of_a_handoff_session_is_an_ordinary_chat() {
+    let fx = fixture().await;
+    let goal = mint_owner_handoff_goal(&fx.manager, &fx.pool, &request(&fx, "action-7"))
+        .await
+        .unwrap();
+    let copy = fx
+        .manager
+        .copy_session(&goal.session_id, "Copy".to_string())
+        .await
+        .unwrap();
+    let copy = fx.manager.get_session(&copy.id, false).await.unwrap();
+    assert!(session_turn_refusal(&copy.extension_data).is_none());
+    let original = fx
+        .manager
+        .get_session(&goal.session_id, false)
+        .await
+        .unwrap();
+    assert!(session_turn_refusal(&original.extension_data).is_some());
 }
 
 #[tokio::test]
@@ -259,6 +353,39 @@ async fn a_cancelled_goal_frees_the_action_to_be_sent_again() {
 }
 
 #[tokio::test]
+async fn a_failed_goal_frees_the_action_to_be_sent_again() {
+    let fx = fixture().await;
+    let first = mint_owner_handoff_goal(&fx.manager, &fx.pool, &request(&fx, "action-8"))
+        .await
+        .unwrap();
+    let failed = cards::get_goal_column(&fx.pool, &fx.project_id, "failed")
+        .await
+        .unwrap()
+        .expect("failed column");
+    sqlx::query("UPDATE cards SET column_id = ? WHERE id = ?")
+        .bind(&failed.id)
+        .bind(&first.goal_id)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    assert!(goal_for_action(&fx.pool, "action-8")
+        .await
+        .unwrap()
+        .is_none());
+    let reason: Option<String> =
+        sqlx::query_scalar("SELECT released_reason FROM owner_handoff_goals WHERE goal_id = ?")
+            .bind(&first.goal_id)
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+    assert_eq!(reason.as_deref(), Some("goal failed"));
+    let second = mint_owner_handoff_goal(&fx.manager, &fx.pool, &request(&fx, "action-8"))
+        .await
+        .unwrap();
+    assert!(second.created);
+}
+
+#[tokio::test]
 async fn the_landed_commit_is_recorded_once_and_only_for_a_handoff_goal() {
     let fx = fixture().await;
     let goal = mint_owner_handoff_goal(&fx.manager, &fx.pool, &request(&fx, "action-5"))
@@ -295,38 +422,84 @@ fn the_send_precheck_names_an_unverifiable_route_and_a_gate_that_is_too_small() 
     let small = send_precheck(None, 0.5).expect("a gate below the estimate is refused");
     assert!(small.contains("$0.50"), "{small}");
     assert!(small.contains("$0.75"), "{small}");
+    assert!(small.contains("estimates, not measured holds"), "{small}");
 
     assert!(send_precheck(None, 3.0).is_none());
 }
 
-/// Only the owner's Send route mints a hand-off goal, and only the native
-/// landing records a landed commit. Whole files are scanned (not just the
-/// part before a test module), so any new caller anywhere must be added here.
+#[test]
+fn a_send_is_refused_only_when_no_worker_route_could_be_reviewed() {
+    let known = Some(("openai".to_string(), "gpt-5.4-mini".to_string()));
+    let alias = Some((
+        "custom_alias_of_a_vendor".to_string(),
+        "claude-haiku-5-5".to_string(),
+    ));
+    assert_eq!(
+        check_worker_routes(std::slice::from_ref(&known)),
+        WorkerRouteCheck::Verified
+    );
+    assert_eq!(
+        check_worker_routes(std::slice::from_ref(&alias)),
+        WorkerRouteCheck::Unverifiable {
+            provider: "custom_alias_of_a_vendor".to_string(),
+            model: "claude-haiku-5-5".to_string(),
+        }
+    );
+    // One reviewable route among several, a route that cannot be known
+    // before dispatch, or no roster at all: sent, with a warning.
+    assert_eq!(
+        check_worker_routes(&[known.clone(), alias.clone()]),
+        WorkerRouteCheck::Unknown
+    );
+    assert_eq!(
+        check_worker_routes(&[alias, None]),
+        WorkerRouteCheck::Unknown
+    );
+    assert_eq!(check_worker_routes(&[known, None]), WorkerRouteCheck::Unknown);
+    assert_eq!(check_worker_routes(&[]), WorkerRouteCheck::Unknown);
+}
+
+#[test]
+fn production_source_ends_at_the_trailing_tests_module_only() {
+    let text = "#[cfg(test)]\nmod seam {}\nfn real() {}\n#[cfg(test)]\nmod tests {\n}\n";
+    let production = production_source(text);
+    assert!(production.contains("fn real()"));
+    assert!(!production.contains("mod tests"));
+    assert_eq!(production_source("fn only() {}"), "fn only() {}");
+}
+
+/// Only the owner's Send route mints a hand-off goal, only the native landing
+/// records a landed commit, and native status is bound in exactly two places.
+/// Every production occurrence (definition or call) is pinned per file, so a
+/// new caller anywhere, in an allowed file or not, fails here.
 #[test]
 fn only_the_send_route_mints_and_only_the_landing_records() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let server = src.join("../goose-server/src");
-    let pinned: [(&str, &[&str]); 3] = [
+    // (needle, [(file suffix, production occurrences)])
+    let pinned: [(&str, &[(&str, usize)]); 3] = [
         (
             "mint_owner_handoff_goal(",
-            &["routes/growth_actions.rs", "src/owner_handoff.rs"],
+            &[
+                ("goose/src/owner_handoff.rs", 1),
+                ("routes/growth_actions.rs", 1),
+            ],
         ),
         (
             "owner_handoff::record_landing(",
-            &["src/decisions_effects.rs"],
+            &[("goose/src/decisions_effects.rs", 1)],
         ),
         (
             "bind_new_goal_tx(",
             &[
-                "src/goal_attempts.rs",
-                "src/owner_handoff.rs",
-                "platform_extensions/orchestrator.rs",
-                "session/session_manager.rs",
+                ("goose/src/goal_attempts.rs", 1),
+                ("goose/src/owner_handoff.rs", 1),
+                ("platform_extensions/orchestrator.rs", 1),
             ],
         ),
     ];
+    let mut seen = vec![0usize; pinned.len()];
     let mut stack = vec![src.join("src"), server];
-    let mut route_calls = 0;
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
@@ -337,25 +510,26 @@ fn only_the_send_route_mints_and_only_the_landing_records() {
                 continue;
             }
             let shown = path.to_string_lossy().replace('\\', "/");
-            if shown.ends_with("_tests.rs") {
+            if shown.ends_with("_tests.rs") || !shown.ends_with(".rs") {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            for (needle, allowed) in &pinned {
-                if text.contains(needle) {
-                    assert!(
-                        allowed.iter().any(|ok| shown.ends_with(ok)),
-                        "{shown} calls {needle}"
-                    );
-                }
-            }
-            if shown.ends_with("routes/growth_actions.rs") {
-                let production = text.split("#[cfg(test)]\nmod").next().unwrap_or_default();
-                route_calls += production.matches("mint_owner_handoff_goal(").count();
+            let production = production_source(&text);
+            for (index, (needle, allowed)) in pinned.iter().enumerate() {
+                let found = production.matches(needle).count();
+                let expected = allowed
+                    .iter()
+                    .find(|(suffix, _)| shown.ends_with(suffix))
+                    .map_or(0, |(_, count)| *count);
+                assert_eq!(found, expected, "{shown}: occurrences of {needle}");
+                seen[index] += found;
             }
         }
     }
-    assert_eq!(route_calls, 1, "exactly one production call site mints");
+    for (index, (needle, allowed)) in pinned.iter().enumerate() {
+        let total: usize = allowed.iter().map(|(_, count)| count).sum();
+        assert_eq!(seen[index], total, "{needle}: files were not scanned");
+    }
 }

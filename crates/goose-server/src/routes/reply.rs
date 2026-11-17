@@ -284,6 +284,20 @@ pub async fn reply(
 
     let session_id = request.session_id.clone();
 
+    // An owner hand-off's session only carries its goal's contract. A
+    // session that cannot be read is left to the existing path below.
+    if let Ok(existing) = state
+        .session_manager()
+        .get_session(&session_id, false)
+        .await
+    {
+        if let Some(reason) =
+            permagent::owner_handoff::session_turn_refusal(&existing.extension_data)
+        {
+            return Err(ErrorResponse::conflict(reason));
+        }
+    }
+
     // Activity: chat turn started
     permagent::events::activity::emit_activity(permagent::events::activity::chat_turn_started(
         &session_id,

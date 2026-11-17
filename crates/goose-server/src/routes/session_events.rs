@@ -417,6 +417,13 @@ pub async fn session_reply(
         .await
         .map_err(|_| ErrorResponse::not_found(format!("Session {} not found", session_id)))?;
 
+    // An owner hand-off's session only carries its goal's contract.
+    if let Some(reason) =
+        permagent::owner_handoff::session_turn_refusal(&session_data.extension_data)
+    {
+        return Err(ErrorResponse::conflict(reason));
+    }
+
     let session_start = std::time::Instant::now();
 
     // Activity: chat turn started

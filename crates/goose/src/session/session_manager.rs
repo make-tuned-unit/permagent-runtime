@@ -66,6 +66,24 @@ pub fn is_start_agent_child(extension_data: &ExtensionData) -> bool {
         .is_some()
 }
 
+/// Extension-data key marking the owner session an owner hand-off created to
+/// carry a goal's contract (`owner_handoff`). Nobody chats in it: a user turn
+/// there is refused and the chat list leaves it out. The value names the
+/// action that was sent.
+pub const OWNER_HANDOFF_SESSION_EXTENSION_NAME: &str = "owner_handoff_session";
+pub const OWNER_HANDOFF_SESSION_EXTENSION_VERSION: &str = "v1";
+
+/// Whether an owner hand-off created this session
+/// ([`OWNER_HANDOFF_SESSION_EXTENSION_NAME`]).
+pub fn is_owner_handoff_session(extension_data: &ExtensionData) -> bool {
+    extension_data
+        .get_extension_state(
+            OWNER_HANDOFF_SESSION_EXTENSION_NAME,
+            OWNER_HANDOFF_SESSION_EXTENSION_VERSION,
+        )
+        .is_some()
+}
+
 /// Extension-data key for X-verify-1's reviewer-mutation receipts: durable,
 /// append-only evidence that a `worker_persona: "reviewer"` subagent mutated
 /// the working tree despite its READ-ONLY mandate (F2/H1). Kept on the
@@ -1616,6 +1634,33 @@ impl SessionManager {
             serde_json::json!({ "parent_session_id": parent }),
         );
         self.update(id).extension_data(extension_data).apply().await
+    }
+
+    /// Mark `id` as the session of an owner hand-off, durably
+    /// ([`OWNER_HANDOFF_SESSION_EXTENSION_NAME`]). Call it right after
+    /// creating the session, before its budget task is started.
+    pub async fn mark_owner_handoff_session(&self, id: &str, action_id: &str) -> Result<()> {
+        let session = self.get_session(id, false).await?;
+        let mut extension_data = session.extension_data;
+        extension_data.set_extension_state(
+            OWNER_HANDOFF_SESSION_EXTENSION_NAME,
+            OWNER_HANDOFF_SESSION_EXTENSION_VERSION,
+            serde_json::json!({ "action_id": action_id }),
+        );
+        self.update(id).extension_data(extension_data).apply().await
+    }
+
+    /// Ids of every owner hand-off session, so list views can leave them out.
+    pub async fn owner_handoff_session_ids(&self) -> Result<HashSet<String>> {
+        let pool = self.storage.pool().await?;
+        let ids: Vec<String> = sqlx::query_scalar(
+            r#"SELECT id FROM sessions
+               WHERE json_valid(extension_data)
+                 AND json_extract(extension_data, '$."owner_handoff_session.v1"') IS NOT NULL"#,
+        )
+        .fetch_all(pool)
+        .await?;
+        Ok(ids.into_iter().collect())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6247,6 +6292,10 @@ impl SessionStorage {
         extension_data.extension_states.remove(&format!(
             "{START_AGENT_CHILD_EXTENSION_NAME}.{START_AGENT_CHILD_EXTENSION_VERSION}"
         ));
+        // Nor is it the session of an owner hand-off.
+        extension_data.extension_states.remove(&format!(
+            "{OWNER_HANDOFF_SESSION_EXTENSION_NAME}.{OWNER_HANDOFF_SESSION_EXTENSION_VERSION}"
+        ));
         let mut builder = session_manager
             .update(&session.id)
             .extension_data(extension_data)
@@ -6305,6 +6354,10 @@ impl SessionStorage {
         // The copy is the user's own chat, not a start_agent child.
         extension_data.extension_states.remove(&format!(
             "{START_AGENT_CHILD_EXTENSION_NAME}.{START_AGENT_CHILD_EXTENSION_VERSION}"
+        ));
+        // Nor is it the session of an owner hand-off.
+        extension_data.extension_states.remove(&format!(
+            "{OWNER_HANDOFF_SESSION_EXTENSION_NAME}.{OWNER_HANDOFF_SESSION_EXTENSION_VERSION}"
         ));
         let mut builder = session_manager
             .update(&new_session.id)

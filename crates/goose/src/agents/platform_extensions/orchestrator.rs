@@ -630,6 +630,56 @@ pub(crate) fn owner_handoff_task_contract(
     Ok(contract)
 }
 
+/// Every route a goal worker dispatched now could run on, for the owner
+/// hand-off's Send-time check: one entry per dispatchable roster worker.
+/// An in-process worker runs on its role's route (configured, else derived,
+/// the same lookup a daemon dispatch makes), else on the daemon's default
+/// model; an external worker on the route its roster entry names. `None`
+/// marks a worker whose route cannot be known before it is dispatched. Which
+/// worker a dispatch picks is decided then, so this is the set, not the pick.
+pub async fn goal_worker_route_candidates() -> Vec<Option<(String, String)>> {
+    let derived = crate::cost_router::derived_role_map().await;
+    let config = agent_identity::load_agent_config();
+    let global = crate::config::Config::global();
+    let fallback = match (global.get_goose_provider(), global.get_goose_model()) {
+        (Ok(provider), Ok(model)) => Some((provider, model)),
+        _ => None,
+    };
+    let mut routes: Vec<Option<(String, String)>> = config
+        .workers
+        .values()
+        .filter(|persona| persona.engine.is_dispatchable())
+        .map(|persona| {
+            if matches!(
+                persona.engine,
+                agent_identity::WorkerEngineKind::InternalSubagent
+            ) {
+                persona
+                    .routing_role()
+                    .and_then(|role| crate::cost_router::role_model_or_derived(role, &derived))
+                    .map(|(route, _)| (route.provider, route.model))
+                    .or_else(|| fallback.clone())
+            } else {
+                persona.provider.clone().zip(persona.model.clone())
+            }
+        })
+        .collect();
+    routes.sort();
+    routes.dedup();
+    routes
+}
+
+/// The project's own build gate as completion checks (explicit
+/// `build_command`, else the detected stack's), for a caller that declares a
+/// goal's checks itself and must not lose the default the dispatcher would
+/// have seeded. `None` when no build command is known.
+pub fn project_build_completion_checks(
+    project_meta: &serde_json::Value,
+    working_dir: &std::path::Path,
+) -> Option<serde_json::Value> {
+    default_completion_checks(&serde_json::json!({}), project_meta, working_dir, true)
+}
+
 fn task_contract_block(metadata: &serde_json::Value) -> Option<String> {
     let contract = metadata.get(TASK_CONTRACT_METADATA_KEY)?;
     let text = contract.get("text")?.as_str()?;

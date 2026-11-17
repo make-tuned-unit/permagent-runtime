@@ -39,7 +39,9 @@ use permagent::growth::pooled;
 use permagent::growth::power::Confounder;
 use permagent::growth::store::{self as growth_store, ActionSeed};
 use permagent::growth::sweep::{self, Baseline};
-use permagent::owner_handoff::{self, HandoffError, HandoffGoal, HandoffRequest};
+use permagent::owner_handoff::{
+    self, HandoffError, HandoffGoal, HandoffRequest, WorkerRouteCheck,
+};
 use permagent::projects::{self, Project, UpdateProject};
 use serde::{Deserialize, Serialize};
 use sqlx::{Pool, Sqlite};
@@ -3187,12 +3189,13 @@ fn copy_goal_brief(payload: &growth_evidence::CopyTextChangeOwned) -> String {
             payload.journey, payload.stage, payload.source_kind
         ),
         format!(
-            "Verified repository root: {}; expected HEAD base: {}. Refuse to work in any \
-             other repository.",
-            payload.repository_root, payload.base_commit
+            "Your worktree is a checkout of this project's repository, started from base \
+             commit {}. Work only in it.",
+            payload.base_commit
         ),
         format!(
-            "Verify the owner event contract file {} has SHA256 exactly {} before editing.",
+            "Verify the owner event contract file {} has SHA256 exactly {} before editing. \
+             If it differs, stop and report stale evidence.",
             payload.expected_contract_path, payload.expected_contract_sha256
         ),
         format!(
@@ -3214,6 +3217,80 @@ fn copy_goal_brief(payload: &growth_evidence::CopyTextChangeOwned) -> String {
         data,
     ]
     .join("\n")
+}
+
+/// `text` as one single-quoted POSIX shell word.
+fn shell_single_quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// `text` as a regular expression that matches it literally.
+fn regex_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if r"\.+*?()|[]{}^$#&-~".contains(ch) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Whether `text` reads the same in markup, a string literal and a shell
+/// word: nothing an editor or linter would rewrite as an entity or escape.
+fn plain_copy_text(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text
+            .chars()
+            .all(|ch| !ch.is_control() && !r#"'"&\`<>{}"#.contains(ch))
+}
+
+/// Deterministic, harness-run checks that the admitted change was made, in
+/// the verifier's wire schema (`verification/checks.rs`). Built from the
+/// stored payload and the verified source file only. A check is left out
+/// whenever it could fail on correct work: a check that errors clamps the
+/// verdict to Fail.
+/// * the file contains the replacement text (`grep -F`, both operands
+///   single-quoted), when that text needs no escaping in markup;
+/// * the file no longer contains the original text, when the original
+///   occurred on exactly one line of the verified file and the replacement
+///   does not itself contain it.
+fn copy_goal_completion_checks(
+    payload: &growth_evidence::CopyTextChangeOwned,
+    verified_source: Option<&str>,
+) -> Vec<serde_json::Value> {
+    let mut checks = Vec::new();
+    let path = payload.source_path.as_str();
+    let plain_path = !path.is_empty()
+        && !path.starts_with('-')
+        && path.chars().all(|ch| !ch.is_control() && ch != '\'');
+    if !plain_path {
+        return checks;
+    }
+    let replacement = payload.replacement_text.as_str();
+    if plain_copy_text(replacement) {
+        checks.push(serde_json::json!({
+            "type": "command_exit_zero",
+            "cmd": format!(
+                "grep -F -q -- {} {}",
+                shell_single_quoted(replacement),
+                shell_single_quoted(path)
+            ),
+            "timeout_secs": 60,
+        }));
+    }
+    let original = payload.expected_text.as_str();
+    let once = verified_source.is_some_and(|source| {
+        source.lines().filter(|line| line.contains(original)).count() == 1
+    });
+    if once && plain_copy_text(original) && !replacement.contains(original) {
+        checks.push(serde_json::json!({
+            "type": "grep_absent",
+            "pattern": regex_literal(original),
+            "paths": [path],
+        }));
+    }
+    checks
 }
 
 /// What a correct change looks like, stated so a reviewer can check it.
@@ -3241,16 +3318,10 @@ struct SendActionResponse {
     goal: HandoffGoal,
     /// How many goals the dispatcher started because of this Send.
     started: u32,
-}
-
-/// The worker route a goal sent now would run on by default, for the
-/// Send-time pre-check. A roster pin to another route is not modelled.
-fn default_worker_route() -> Option<(String, String)> {
-    let config = permagent::config::Config::global();
-    match (config.get_goose_provider(), config.get_goose_model()) {
-        (Ok(provider), Ok(model)) => Some((provider, model)),
-        _ => None,
-    }
+    /// Set when the goal was created although something about it could not
+    /// be checked at Send time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
 }
 
 /// Send a verified action to the coding harness as ONE native goal.
@@ -3287,7 +3358,12 @@ async fn send_action(
         if known.map(|project| project.id) != Some(goal.project_id.clone()) {
             return Err((StatusCode::NOT_FOUND, "unknown action".to_string()).into());
         }
-        return Ok((StatusCode::OK, Json(SendActionResponse { goal, started: 0 })));
+        let sent = SendActionResponse {
+            goal,
+            started: 0,
+            warning: None,
+        };
+        return Ok((StatusCode::OK, Json(sent)));
     }
 
     let (project, row, payload) = verified_copy_handoff(&pool, &project_id, &action_id)
@@ -3309,13 +3385,29 @@ async fn send_action(
         .task
         .sanitized()
         .gate;
-    let route = default_worker_route();
-    let route_ref = route
-        .as_ref()
-        .map(|(provider, model)| (provider.as_str(), model.as_str()));
-    if let Some(reason) = owner_handoff::send_precheck(route_ref, gate) {
+    // The routes a dispatch could pick for this goal's worker, from the same
+    // roster and role lookup the dispatcher uses. Refuse only when none of
+    // them could ever be given an independent reviewer; when that cannot be
+    // known before dispatch, send it and say so.
+    let candidates =
+        permagent::agents::platform_extensions::orchestrator::goal_worker_route_candidates()
+            .await;
+    let route_check = owner_handoff::check_worker_routes(&candidates);
+    let unverifiable = match &route_check {
+        WorkerRouteCheck::Unverifiable { provider, model } => {
+            Some((provider.as_str(), model.as_str()))
+        }
+        WorkerRouteCheck::Verified | WorkerRouteCheck::Unknown => None,
+    };
+    if let Some(reason) = owner_handoff::send_precheck(unverifiable, gate) {
         return Err((StatusCode::UNPROCESSABLE_ENTITY, reason).into());
     }
+    let warning = (route_check == WorkerRouteCheck::Unknown)
+        .then(|| owner_handoff::SEND_ROUTE_UNCHECKED_WARNING.to_string());
+    let verified_source = std::fs::read_to_string(
+        std::path::Path::new(&payload.repository_root).join(&payload.source_path),
+    )
+    .ok();
 
     let evidence = serde_json::to_string(&payload)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -3329,6 +3421,8 @@ async fn send_action(
         repository_root: payload.repository_root.clone(),
         base_commit: payload.base_commit.clone(),
         evidence_sha256: owner_handoff::sha256_hex(&evidence),
+        write_scope: vec![payload.source_path.clone()],
+        completion_checks: copy_goal_completion_checks(&payload, verified_source.as_deref()),
     };
     let goal = owner_handoff::mint_owner_handoff_goal(manager, &pool, &request)
         .await
@@ -3337,7 +3431,12 @@ async fn send_action(
             HandoffError::Internal(reason) => (StatusCode::INTERNAL_SERVER_ERROR, reason),
         })?;
     if !goal.created {
-        return Ok((StatusCode::OK, Json(SendActionResponse { goal, started: 0 })));
+        let sent = SendActionResponse {
+            goal,
+            started: 0,
+            warning,
+        };
+        return Ok((StatusCode::OK, Json(sent)));
     }
 
     // Start it through the same arbiter a goal inserted from the board uses
@@ -3368,7 +3467,11 @@ async fn send_action(
         .unwrap_or(goal);
     Ok((
         StatusCode::CREATED,
-        Json(SendActionResponse { goal, started }),
+        Json(SendActionResponse {
+            goal,
+            started,
+            warning,
+        }),
     ))
 }
 
@@ -3536,6 +3639,12 @@ mod tests {
         assert!(brief.contains(&"c".repeat(40)));
         assert!(brief.contains(&"a".repeat(64)));
         assert!(brief.contains("Change no other file."));
+        // A goal worker runs in its own worktree: the brief pins the base
+        // commit and the file hashes, never the registered root's path.
+        assert!(brief.contains("Your worktree is a checkout"), "{brief}");
+        assert!(!brief.contains("Verified repository root"), "{brief}");
+        assert!(!brief.contains("any other repository"), "{brief}");
+        assert!(brief.contains("stop and report stale evidence"), "{brief}");
         // Completion is recorded by the landing, never asked of the worker.
         assert!(!brief.contains("GROW_ACTION_DONE"), "{brief}");
         assert!(!brief.to_lowercase().contains("last line"), "{brief}");
@@ -3544,6 +3653,50 @@ mod tests {
         assert_eq!(criteria.len(), 2);
         assert!(criteria[0].contains("app/page.tsx"));
         assert!(criteria[1].contains("download_click"));
+    }
+
+    #[test]
+    fn the_goal_checks_are_derived_from_the_stored_payload_and_never_guess() {
+        let source = "export default function Page() {\n  return <a>Download</a>;\n}\n";
+        let mut payload = copy_payload();
+        payload.replacement_text = "Get it free".into();
+        let checks = copy_goal_completion_checks(&payload, Some(source));
+        assert_eq!(checks.len(), 2, "{checks:?}");
+        assert_eq!(checks[0]["type"], "command_exit_zero");
+        assert_eq!(
+            checks[0]["cmd"],
+            "grep -F -q -- 'Get it free' 'app/page.tsx'"
+        );
+        assert_eq!(checks[1]["type"], "grep_absent");
+        assert_eq!(checks[1]["pattern"], "Download");
+        assert_eq!(checks[1]["paths"], serde_json::json!(["app/page.tsx"]));
+
+        // Copy an editor may write as an entity is not asserted byte for byte.
+        let quoted = copy_payload();
+        let checks = copy_goal_completion_checks(&quoted, Some(source));
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        assert_eq!(checks[0]["type"], "grep_absent");
+
+        // The original text elsewhere in the file, or inside the new text,
+        // would make "no longer present" fail on correct work.
+        let twice = "<a>Download</a>\n<p>Download the app</p>\n";
+        let checks = copy_goal_completion_checks(&payload, Some(twice));
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        assert_eq!(checks[0]["type"], "command_exit_zero");
+        payload.replacement_text = "Download free".into();
+        let checks = copy_goal_completion_checks(&payload, Some(source));
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        assert_eq!(checks[0]["type"], "command_exit_zero");
+        // Nothing is asserted about a file that could not be read.
+        assert_eq!(copy_goal_completion_checks(&payload, None).len(), 1);
+
+        // A path that could be read as an option or break the quoting gets
+        // no command at all.
+        payload.source_path = "-rf".into();
+        assert!(copy_goal_completion_checks(&payload, Some(source)).is_empty());
+
+        assert_eq!(regex_literal("a.b(c)"), r"a\.b\(c\)");
+        assert_eq!(shell_single_quoted("it's"), r"'it'\''s'");
     }
 
     /// The Send handler takes the authenticated principal, and it is the only

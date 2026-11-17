@@ -25,7 +25,7 @@ use crate::goal_transition::{self, TransitionEffects};
 use crate::session::{SessionManager, SessionType};
 use sha2::{Digest, Sha256};
 use sqlx::{Pool, Row, Sqlite};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The only kind of hand-off that exists today.
 pub const KIND_GROW_ACTION: &str = "grow_action";
@@ -45,6 +45,22 @@ pub const WORKER_ESTIMATE_USD: f64 = 0.25;
 /// What the first independent-review call is assumed to hold. The app's
 /// reviewer holds were computed at $0.10 to $0.47 for the first two rungs.
 pub const REVIEW_RESERVE_USD: f64 = 0.50;
+
+/// `completion_checks_source` stamp for the checks a hand-off declares. Not
+/// the `user` stamp: the verification command gate still applies to them.
+pub const HANDOFF_CHECKS_SOURCE: &str = "owner-handoff";
+
+/// Card metadata keys of the verifier's completion checks.
+const COMPLETION_CHECKS_KEY: &str = "completion_checks";
+const COMPLETION_CHECKS_SOURCE_KEY: &str = "completion_checks_source";
+
+/// Returned with a goal when no worker route could be checked at Send time.
+pub const SEND_ROUTE_UNCHECKED_WARNING: &str = "the worker route could not be checked; if it \
+     is a custom alias, Approve will be refused";
+
+/// Refusal for a user turn in a hand-off's own session.
+pub const HANDOFF_SESSION_TURN_REFUSAL: &str =
+    "this session belongs to a Grow hand-off; open the goal instead";
 
 /// Shown when the worker route cannot be given an independent reviewer.
 pub const SEND_WORKER_FAMILY_REMEDY: &str = "Work sent from here lands only after an \
@@ -104,6 +120,12 @@ pub struct HandoffRequest {
     pub base_commit: String,
     /// Digest of the evidence the hand-off check accepted.
     pub evidence_sha256: String,
+    /// Repository-relative paths the goal may write: the admitted change's
+    /// own file. Empty declares no scope.
+    pub write_scope: Vec<String>,
+    /// Completion checks the server derived from the stored action, in the
+    /// verifier's wire schema. The project's build gate is added to them.
+    pub completion_checks: Vec<serde_json::Value>,
 }
 
 /// A hand-off goal as the owner sees it.
@@ -121,6 +143,8 @@ pub struct HandoffGoal {
     /// Set only by the landing itself.
     pub landed_commit: Option<String>,
     pub created_at: String,
+    /// The kind of credential that sent it: `master` or `paired_device`.
+    pub sent_by: String,
     /// False when an earlier Send's goal was returned.
     pub created: bool,
 }
@@ -167,25 +191,85 @@ pub fn send_precheck(worker_route: Option<(&str, &str)>, task_gate_usd: f64) -> 
     let needed = WORKER_ESTIMATE_USD + REVIEW_RESERVE_USD;
     if task_gate_usd < needed {
         return Some(format!(
-            "the task budget gate is ${task_gate_usd:.2}, below the ${needed:.2} this needs \
-             (about ${WORKER_ESTIMATE_USD:.2} for the worker and ${REVIEW_RESERVE_USD:.2} held \
-             for the first independent-review call), so the work could be done and then not \
+            "the task budget gate is ${task_gate_usd:.2}, below the ${needed:.2} this is \
+             estimated to need (estimates, not measured holds: about \
+             ${WORKER_ESTIMATE_USD:.2} for the worker and ${REVIEW_RESERVE_USD:.2} for the \
+             first independent-review call), so the work could be done and then not \
              reviewed; raise the task budget gate before sending"
         ));
     }
     None
 }
 
-/// The current hand-off goal for an action, if any. A goal the owner
-/// abandoned (cancelled, archived or deleted) is released here, which frees
-/// the action to be sent again.
+/// What is known at Send time about the routes a worker could run on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerRouteCheck {
+    /// Every route a worker could run on has a model family the app can
+    /// verify.
+    Verified,
+    /// No route a worker could run on has one; the first is named.
+    Unverifiable { provider: String, model: String },
+    /// Mixed, or not knowable before dispatch: sent with a warning.
+    Unknown,
+}
+
+/// Pure: classify the routes a dispatch could pick
+/// (`orchestrator::goal_worker_route_candidates`). A Send is refused only
+/// when no candidate could ever be given an independent reviewer.
+pub fn check_worker_routes(candidates: &[Option<(String, String)>]) -> WorkerRouteCheck {
+    let mut verified = 0usize;
+    let mut unknown = candidates.is_empty();
+    let mut unverifiable: Option<(String, String)> = None;
+    for candidate in candidates {
+        match candidate {
+            None => unknown = true,
+            Some((provider, model)) => {
+                let family =
+                    crate::cost_router::reviewer_pick::known_physical_family_of(provider, model);
+                if family.is_some() {
+                    verified += 1;
+                } else if unverifiable.is_none() {
+                    unverifiable = Some((provider.clone(), model.clone()));
+                }
+            }
+        }
+    }
+    match unverifiable {
+        Some((provider, model)) if verified == 0 && !unknown => {
+            WorkerRouteCheck::Unverifiable { provider, model }
+        }
+        None if !unknown => WorkerRouteCheck::Verified,
+        _ => WorkerRouteCheck::Unknown,
+    }
+}
+
+/// Why a user turn must not start in this session, if it must not: the
+/// session exists only to carry an owner hand-off's contract.
+pub fn session_turn_refusal(
+    extension_data: &crate::session::ExtensionData,
+) -> Option<&'static str> {
+    crate::session::session_manager::is_owner_handoff_session(extension_data)
+        .then_some(HANDOFF_SESSION_TURN_REFUSAL)
+}
+
+fn principal_kind(principal: &str) -> &'static str {
+    if principal == "master" {
+        "master"
+    } else {
+        "paired_device"
+    }
+}
+
+/// The current hand-off goal for an action, if any. A goal that will not
+/// land (cancelled, archived, deleted or failed) is released here, which
+/// frees the action to be sent again.
 pub async fn goal_for_action(
     pool: &Pool<Sqlite>,
     action_id: &str,
 ) -> Result<Option<HandoffGoal>, String> {
     let row = sqlx::query(
         "SELECT h.goal_id, h.action_id, h.project_id, h.session_id, h.base_commit,
-                h.contract_sha256, h.landed_commit, h.created_at,
+                h.contract_sha256, h.landed_commit, h.created_at, h.requested_principal,
                 c.id AS card_id, c.archived_at AS archived_at,
                 bc.state_binding AS goal_state
          FROM owner_handoff_goals h
@@ -204,12 +288,17 @@ pub async fn goal_for_action(
     let card_id: Option<String> = row.try_get("card_id").map_err(|e| e.to_string())?;
     let archived_at: Option<String> = row.try_get("archived_at").map_err(|e| e.to_string())?;
     let goal_state: Option<String> = row.try_get("goal_state").map_err(|e| e.to_string())?;
+    let principal: String = row
+        .try_get("requested_principal")
+        .map_err(|e| e.to_string())?;
     let abandoned = if card_id.is_none() {
         Some("goal deleted")
     } else if archived_at.is_some() {
         Some("goal archived")
     } else if goal_state.as_deref() == Some("cancelled") {
         Some("goal cancelled")
+    } else if goal_state.as_deref() == Some("failed") {
+        Some("goal failed")
     } else {
         None
     };
@@ -236,6 +325,7 @@ pub async fn goal_for_action(
         goal_state,
         landed_commit: row.try_get("landed_commit").map_err(|e| e.to_string())?,
         created_at: row.try_get("created_at").map_err(|e| e.to_string())?,
+        sent_by: principal_kind(&principal).to_string(),
         created: false,
     }))
 }
@@ -351,13 +441,77 @@ pub async fn mint_owner_handoff_goal(
         )
         .await
         .map_err(internal)?;
+    let minted =
+        bind_goal_in_session(manager, pool, request, &project, &triage.id, &session.id).await;
+    // The session exists only to carry a minted goal's contract: a refusal,
+    // an error or a lost race leaves nothing that needs it.
+    if !matches!(&minted, Ok(goal) if goal.created) {
+        discard_unused_session(manager, pool, &session.id).await;
+    }
+    minted
+}
+
+/// Delete a hand-off session no committed hand-off goal refers to.
+async fn discard_unused_session(manager: &SessionManager, pool: &Pool<Sqlite>, session_id: &str) {
+    let used: Result<i64, sqlx::Error> =
+        sqlx::query_scalar("SELECT COUNT(*) FROM owner_handoff_goals WHERE session_id = ?")
+            .bind(session_id)
+            .fetch_one(pool)
+            .await;
+    if !matches!(used, Ok(0)) {
+        return;
+    }
+    if let Err(error) = manager.delete_session(session_id).await {
+        tracing::warn!(
+            target: "permagentd::brain",
+            session_id,
+            error = %error,
+            "could not delete the unused owner hand-off session",
+        );
+    }
+}
+
+/// The verifier's checks for a hand-off goal: the project's own build gate,
+/// then the ones the server derived from the stored action.
+fn handoff_completion_checks(
+    project: &crate::projects::Project,
+    request: &HandoffRequest,
+) -> Vec<serde_json::Value> {
+    use crate::agents::platform_extensions::orchestrator::project_build_completion_checks;
+    let mut checks = project_build_completion_checks(
+        &project.metadata_json,
+        Path::new(&request.repository_root),
+    )
+    .and_then(|build| build.as_array().cloned())
+    .unwrap_or_default();
+    checks.extend(request.completion_checks.iter().cloned());
+    checks
+}
+
+/// Everything a Send does once its session exists; the caller deletes the
+/// session when this creates no goal.
+async fn bind_goal_in_session(
+    manager: &SessionManager,
+    pool: &Pool<Sqlite>,
+    request: &HandoffRequest,
+    project: &crate::projects::Project,
+    triage_id: &str,
+    session_id: &str,
+) -> Result<HandoffGoal, HandoffError> {
+    use crate::agents::platform_extensions::write_scope;
+    let refused = |reason: &str| HandoffError::Refused(reason.to_string());
+    let brief = request.brief.trim();
+    manager
+        .mark_owner_handoff_session(session_id, &request.action_id)
+        .await
+        .map_err(internal)?;
     let message = Message::user().with_text(brief);
     manager
-        .begin_budget_task_with_contract(&session.id, &message)
+        .begin_budget_task_with_contract(session_id, &message)
         .await
         .map_err(internal)?;
     let session = manager
-        .get_session(&session.id, false)
+        .get_session(session_id, false)
         .await
         .map_err(internal)?;
     let task_id = crate::session::budget_task_id(&session.extension_data)
@@ -390,6 +544,23 @@ pub async fn mint_owner_handoff_goal(
         HANDOFF_METADATA_KEY.to_string(),
         serde_json::json!({ "kind": KIND_GROW_ACTION, "action_id": request.action_id }),
     );
+    if !request.write_scope.is_empty() {
+        let scope = serde_json::json!(request.write_scope);
+        let mut declared = serde_json::Map::new();
+        declared.insert(write_scope::WRITE_SCOPE_KEY.to_string(), scope.clone());
+        write_scope::declared_write_scope(&serde_json::Value::Object(declared))
+            .map_err(internal)?;
+        meta.insert(write_scope::WRITE_SCOPE_KEY.to_string(), scope);
+    }
+    // Declared here so the dispatcher does not seed its build-only default.
+    let checks = handoff_completion_checks(project, request);
+    if !checks.is_empty() {
+        meta.insert(COMPLETION_CHECKS_KEY.to_string(), serde_json::json!(checks));
+        meta.insert(
+            COMPLETION_CHECKS_SOURCE_KEY.to_string(),
+            serde_json::json!(HANDOFF_CHECKS_SOURCE),
+        );
+    }
 
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
@@ -416,7 +587,7 @@ pub async fn mint_owner_handoff_goal(
         &project.id,
         request.title.trim(),
         brief,
-        &triage.id,
+        triage_id,
         &serde_json::Value::Object(meta),
     )
     .await
@@ -481,7 +652,7 @@ pub async fn mint_owner_handoff_goal(
         Some(&goal_id),
         decisions::ACTOR_JESSE,
         0,
-        "owner_handoff:send",
+        &format!("owner_handoff:send:{}", principal_kind(&request.principal)),
         Some(&request.evidence_sha256),
     )
     .await
@@ -504,6 +675,17 @@ pub async fn mint_owner_handoff_goal(
         .ok_or_else(|| internal("hand-off goal missing after commit"))?;
     goal.created = true;
     Ok(goal)
+}
+
+/// Production code of a Rust source file, for source-guard tests: everything
+/// before its trailing `#[cfg(test)] mod tests` block, when it has one. Test
+/// items earlier in a file (a `#[cfg(test)]` seam near the top) do not end
+/// the production code.
+#[cfg(test)]
+pub(crate) fn production_source(text: &str) -> &str {
+    text.rfind("#[cfg(test)]\nmod tests")
+        .and_then(|at| text.get(..at))
+        .unwrap_or(text)
 }
 
 #[cfg(test)]

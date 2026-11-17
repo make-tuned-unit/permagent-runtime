@@ -59,7 +59,6 @@ fn only_the_route_and_the_runner_start_or_land_an_owner_review() {
     let allowed = [
         "routes/decisions.rs",
         "native_owner_review.rs",
-        "native_owner_review_tests.rs",
         "decisions_effects.rs",
     ];
     let mut stack = vec![src.join("src"), server];
@@ -76,8 +75,13 @@ fn only_the_route_and_the_runner_start_or_land_an_owner_review() {
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            // Test modules (everything after `#[cfg(test)]\nmod`) may call them.
-            let production = text.split("#[cfg(test)]\nmod").next().unwrap_or_default();
+            // Only a file's trailing tests module may call them. Splitting at
+            // the first `#[cfg(test)]` item instead once left almost all of
+            // the orchestrator unscanned (its first test seam is near the top).
+            if shown.ends_with("_tests.rs") {
+                continue;
+            }
+            let production = crate::owner_handoff::production_source(&text);
             if needles.iter().any(|needle| production.contains(needle)) {
                 assert!(
                     allowed.iter().any(|ok| shown.ends_with(ok)),
