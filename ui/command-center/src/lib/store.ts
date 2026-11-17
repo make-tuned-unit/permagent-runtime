@@ -858,12 +858,13 @@ function readToolImage(part: unknown): ToolResultImage | null {
     type?: unknown; data?: unknown; mimeType?: unknown;
     annotations?: { audience?: unknown } | null;
     _meta?: Record<string, unknown> | null;
+    meta?: Record<string, unknown> | null;
   } | null;
   if (!img || img.type !== 'image' || typeof img.mimeType !== 'string') return null;
   if (!IMAGE_MIME.test(img.mimeType)) return null;
   const audience = img.annotations?.audience;
   if (Array.isArray(audience) && audience.length > 0 && !audience.includes('user')) return null;
-  const ref = img._meta?.[TOOL_IMAGE_ATTACHMENT_META] as
+  const ref = (img._meta ?? img.meta)?.[TOOL_IMAGE_ATTACHMENT_META] as
     { session_id?: unknown; attachment_id?: unknown } | undefined;
   if (ref && typeof ref.session_id === 'string' && ref.session_id
     && typeof ref.attachment_id === 'string' && ref.attachment_id) {
@@ -901,9 +902,12 @@ function readToolResult(toolResult: unknown): ToolResultView {
       .map(x => x.text)
       .join('\n');
     const images = content.map(readToolImage).filter((x): x is ToolResultImage => x !== null);
+    // A tool that failed reports it with `isError: true` inside a success
+    // envelope (CallToolResult::error); the card must not show it as a pass.
+    const isError = (value as { isError?: unknown } | undefined)?.isError === true;
     return {
       result: text || stringifyWithoutBytes(value),
-      success: true,
+      success: !isError,
       ...(images.length > 0 ? { images } : {}),
     };
   }

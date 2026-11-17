@@ -117,6 +117,25 @@ describe('tool-result images in the store', () => {
     expect(card?.images).toEqual([{ mimeType: 'image/png', tooLarge: true }]);
   });
 
+  it('shows a tool that reported isError as failed, not as a pass', async () => {
+    getSession.mockResolvedValueOnce({
+      id: 'sess-1',
+      conversation: conversationWith([]).map(m => m.id !== 'u2' ? m : {
+        ...m,
+        content: [{
+          type: 'toolResponse', id: 'toolu_img',
+          toolResult: {
+            status: 'success',
+            value: { content: [{ type: 'text', text: 'NOT GENERATED — over the ceiling.' }], isError: true },
+          },
+        }],
+      }),
+    });
+    await useCommandCenter.getState().loadSessionMessages('sess-1');
+    const card = useCommandCenter.getState().chatMessages.find(m => m.id === 'a1')?.tool_calls?.[0];
+    expect(card).toMatchObject({ result: 'NOT GENERATED — over the ceiling.', success: false });
+  });
+
   it('lights the image up on the Finish rehydrate at the end of a live turn', async () => {
     getSession.mockResolvedValue({
       id: 'sess-1',
