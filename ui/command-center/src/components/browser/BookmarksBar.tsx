@@ -244,11 +244,16 @@ export function BookmarksBar({
                   gap: CHROME_GEOM.chipPadY * 2,
                 } as CSSProperties}
               >
-                <Button size="legacy" colors={colors} variant="bare" aria-label={`Open bookmark: ${b.title || b.url}`} onClick={() => onNavigate(b.url)} style={{ ...chromeBareVars(colors, { pad: '0', radiusPx: 0 }), minWidth: 0 }}>
+                {/* M6: no extended hit area inside this horizontal scroller —
+                    it would add scrollable overflow — and none on Remove, so a
+                    click in the gap between them can never remove. The chips
+                    are wide and alone in their row (WCAG 2.5.8 spacing). */}
+                <Button size="legacy" hitArea="none" colors={colors} variant="bare" aria-label={`Open bookmark: ${b.title || b.url}`} onClick={() => onNavigate(b.url)} style={{ ...chromeBareVars(colors, { pad: '0', radiusPx: 0 }), minWidth: 0 }}>
                 <span className="truncate max-w-[140px]">{b.title || b.url}</span>
                 </Button>
                 <Tooltip content="Remove bookmark">
                   <Button size="legacy"
+                    hitArea="none"
                     colors={colors}
                     variant="bare"
                     type="button"

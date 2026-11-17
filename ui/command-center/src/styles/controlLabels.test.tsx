@@ -128,6 +128,36 @@ describe('which legacy buttons get the extended hit area', () => {
   });
 });
 
+describe('hit areas that must not overlap or overflow (M6)', () => {
+  const css = readFileSync(join(SRC, 'index.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const colors = getThemedColors();
+
+  it('lets a control opt out of the extension (hitArea="none")', () => {
+    act(() => { root.render(<Button colors={colors} size="small" hitArea="none" aria-label="Remove">×</Button>); });
+    expect(container.querySelector('button')!.dataset.hit).toBe('none');
+    expect(css).toMatch(/\.pa-btn\[data-hit='none'\]::after\s*\{\s*content:\s*none/);
+  });
+
+  it('never extends the bookmark Remove control (a click in the gap must not remove) or anything in the chip scroller', () => {
+    const bar = readFileSync(join(SRC, 'components/browser/BookmarksBar.tsx'), 'utf8');
+    const remove = bar.slice(bar.lastIndexOf('<Button', bar.indexOf('aria-label={`Remove bookmark')), bar.indexOf('aria-label={`Remove bookmark'));
+    expect(remove).toMatch(/hitArea="none"/);
+    const open = bar.slice(bar.lastIndexOf('<Button', bar.indexOf('aria-label={`Open bookmark')), bar.indexOf('aria-label={`Open bookmark'));
+    expect(open).toMatch(/hitArea="none"/);
+  });
+
+  it('extends each segment to the strip edges (vertical only), so segments are 24px+ targets, small included', () => {
+    expect(css).toMatch(/\.pa-seg::after\s*\{[^}]*left:\s*0;\s*right:\s*0;\s*top:\s*-3px;\s*bottom:\s*-3px/);
+    for (const size of ['regular', 'small'] as const) {
+      act(() => { root.render(<Segmented size={size} label="View" value="a" onChange={() => {}} items={[{ key: 'a', label: 'A' }, { key: 'b', label: 'B' }]} />); });
+      const seg = container.querySelector('button.pa-seg') as HTMLButtonElement;
+      const h = parseFloat(seg.style.height);
+      expect(h, size).toBeGreaterThanOrEqual(20);
+      expect(h + 6, size).toBeGreaterThanOrEqual(MIN_TARGET);
+    }
+  });
+});
+
 describe('no labelled control under 11px, and no labelled mini (source)', () => {
   function files(dir: string, out: string[] = []): string[] {
     for (const entry of readdirSync(dir)) {

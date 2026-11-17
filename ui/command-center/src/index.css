@@ -500,6 +500,14 @@ select:focus-visible {
   inset: calc(-1 * var(--pa-hit-extend, 4px));
 }
 .pa-btn[data-size='small'] { --pa-hit-extend: 2px; }
+/* M6: opted out (Button hitArea="none") — a destructive control beside a
+   safe one, or a control inside a scroller. */
+.pa-btn[data-hit='none']::after { content: none; }
+/* M6: a segmented control's segments sit inside the strip's inset; their hit
+   area reaches the strip's edges (2px inset + 1px border each side), so a
+   regular segment (18px) is a 24px target. Vertical only: neighbours touch. */
+:where(.pa-seg) { position: relative; }
+.pa-seg::after { content: ''; position: absolute; left: 0; right: 0; top: -3px; bottom: -3px; }
 .pa-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;

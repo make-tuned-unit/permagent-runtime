@@ -65,7 +65,12 @@ export function Segmented<K extends string>({
   // inset and the 1px border, and their corner is concentric with both:
   // 8 − (2 + 1) = 5.
   const segR = concentric(c.radius, SEGMENT_INSET + 1);
-  const segH = c.height - 2 * SEGMENT_INSET - 2;
+  // M6: a segment is never under 20px (the small control's own height), so
+  // with its 3px hit extension to the strip's edges it is a 24px+ target. At
+  // regular that is the measured 18 + 6 = 24 (strip 24, unchanged); at small
+  // the strip grows to fit (20 + 6 = 26, was 20 with 14px segments).
+  const segH = Math.max(c.height - 2 * SEGMENT_INSET - 2, control.small.height);
+  const stripH = segH + 2 * SEGMENT_INSET + 2;
 
   const move = useCallback((from: number, step: number | 'home' | 'end') => {
     const enabled = items.map((it, i) => (it.disabled ? -1 : i)).filter(i => i >= 0);
@@ -99,7 +104,7 @@ export function Segmented<K extends string>({
         position: 'relative',
         display: 'grid',
         gridTemplateColumns: `repeat(${n}, 1fr)`,
-        height: c.height,
+        height: stripH,
         padding: SEGMENT_INSET,
         borderRadius: c.radius,
         background: colors.bgDeeper,
@@ -141,7 +146,7 @@ export function Segmented<K extends string>({
             tabIndex={on ? 0 : -1}
             disabled={it.disabled}
             data-testid={it.testId}
-            className="pa-btn"
+            className="pa-btn pa-seg"
             onClick={() => onChange(it.key)}
             onKeyDown={onKeyDown(i)}
             style={{

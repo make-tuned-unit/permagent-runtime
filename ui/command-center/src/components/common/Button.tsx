@@ -117,6 +117,13 @@ export interface ButtonProps
    * `--pa-btn-radius` when it moves to a real size.
    */
   size?: ButtonSize;
+  /**
+   * M6: `'none'` gives this control NO extended hit area even when its box is
+   * under 24px — for a destructive control beside a safe one (a click in the
+   * gap must never reach it) and for controls inside a scroller, where the
+   * invisible area would add scrollable overflow. Default `'auto'`.
+   */
+  hitArea?: 'auto' | 'none';
   style?: CSSProperties;
   children?: ReactNode;
 }
@@ -227,6 +234,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   onError,
   minPendingMs = MIN_PENDING_MS,
   size = DEFAULT_CONTROL_SIZE,
+  hitArea = 'auto',
   style,
   children,
   className,
@@ -346,7 +354,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       className={['pa-btn', `pa-btn--${variant}`, className].filter(Boolean).join(' ')}
       style={merged}
       data-size={size}
-      data-hit={needsHitArea(size, merged as Record<string, unknown>) ? 'extend' : undefined}
+      data-hit={hitArea === 'none' ? 'none' : needsHitArea(size, merged as Record<string, unknown>) ? 'extend' : undefined}
       disabled={disabled || isPending}
       aria-busy={isPending || undefined}
       data-pending={isPending ? 'true' : undefined}
