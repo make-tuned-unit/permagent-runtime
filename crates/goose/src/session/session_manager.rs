@@ -6243,6 +6243,10 @@ impl SessionStorage {
         extension_data.extension_states.remove(&format!(
             "{GOAL_ID_EXTENSION_NAME}.{GOAL_ID_EXTENSION_VERSION}"
         ));
+        // The copy is the user's own chat, not a start_agent child.
+        extension_data.extension_states.remove(&format!(
+            "{START_AGENT_CHILD_EXTENSION_NAME}.{START_AGENT_CHILD_EXTENSION_VERSION}"
+        ));
         let mut builder = session_manager
             .update(&session.id)
             .extension_data(extension_data)
@@ -6297,6 +6301,10 @@ impl SessionStorage {
         ));
         extension_data.extension_states.remove(&format!(
             "{GOAL_ID_EXTENSION_NAME}.{GOAL_ID_EXTENSION_VERSION}"
+        ));
+        // The copy is the user's own chat, not a start_agent child.
+        extension_data.extension_states.remove(&format!(
+            "{START_AGENT_CHILD_EXTENSION_NAME}.{START_AGENT_CHILD_EXTENSION_VERSION}"
         ));
         let mut builder = session_manager
             .update(&new_session.id)
