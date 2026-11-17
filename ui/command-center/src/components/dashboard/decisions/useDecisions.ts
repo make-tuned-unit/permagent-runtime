@@ -19,7 +19,8 @@ import { DecisionConflictError } from './types';
 
 export type AnswerResult =
   | { ok: true; decision: Decision; effect: string | null; effect_error: string | null }
-  | { ok: false; conflict: true };
+  /** `reason`: the daemon's own sentence for the 409, when it sent one. */
+  | { ok: false; conflict: true; reason?: string | null };
 
 export interface AnswerOptions {
   /** Send as a request that survives the page closing (the hold's exit flush). */
@@ -127,9 +128,9 @@ export function useDecisions() {
   }, [fetchDecisions]);
 
   /**
-   * Answer one decision. 409 (already resolved elsewhere) is reported as
-   * `{ ok: false, conflict: true }` so the item can show a refresh state;
-   * other errors propagate.
+   * Answer one decision. 409 (resolved elsewhere, or refused by a gate) is
+   * reported as `{ ok: false, conflict: true, reason }` so the item can show
+   * the daemon's reason in place; other errors propagate.
    */
   const answer = useCallback(
     async (id: string, body: AnswerBody, opts?: AnswerOptions): Promise<AnswerResult> => {
@@ -157,7 +158,7 @@ export function useDecisions() {
         };
       } catch (e) {
         if (e instanceof DecisionConflictError) {
-          return { ok: false, conflict: true };
+          return { ok: false, conflict: true, reason: e.reason };
         }
         throw e;
       }

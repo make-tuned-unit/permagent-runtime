@@ -82,6 +82,24 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
   /** Ids the user just resolved through ConfirmDialog (not held): they leave
    *  the queue by the user's own hand, not "elsewhere". */
   const resolvedHere = useRef(new Set<string>());
+  /** C8: the daemon refused an answer (409) and said why. The decision is
+   *  still open, so the reason is shown ON its card, where the next answer
+   *  is made, instead of in a toast that says it "may have been answered
+   *  elsewhere". Cleared by the next verdict on that decision. */
+  const [refusal, setRefusal] = useState<{ id: string; reason: string } | null>(null);
+  const refuse = (id: string, reason: string) => {
+    setRefusal({ id, reason });
+    setRefocus(id);
+    setAnnouncement(`That answer wasn't accepted. ${reason}`);
+  };
+  // If the refresh shows the decision really is gone (it WAS answered
+  // elsewhere), there is no card to carry the reason: say it in a toast.
+  useEffect(() => {
+    if (!refusal || inbox.loading || all.some(item => item.id === refusal.id)) return;
+    toast("That answer wasn't accepted", `${titleOf(refusal.id)}: ${refusal.reason}`, undefined, { force: true });
+    setRefusal(null);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [all, refusal, inbox.loading]);
 
   const held = useHeldAnswers({
     send: inbox.answer,
@@ -91,9 +109,10 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
         toast('Answer recorded — but the follow-through failed', result.effect_error, undefined, { tone: 'danger', force: true });
       }
     },
-    onConflict: id => {
+    onConflict: (id, _label, reason) => {
       held.release(id);
       void inbox.refresh();
+      if (reason) { refuse(id, reason); return; }
       toast("That answer wasn't accepted", `${titleOf(id)}: it may have been answered elsewhere, or verification isn't ready yet. The inbox has been refreshed.`, undefined, { force: true });
     },
     onFailed: (id, error) => {
@@ -166,6 +185,7 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
   }, [held]);
 
   const hold = (target: Decision, action: VerdictAction, body: AnswerBody) => {
+    if (refusal?.id === target.id) setRefusal(null);
     held.hold(target.id, body, action.doneLabel, decisionTitle(target));
     setField(null);
     setShortcutsOpen(false);
@@ -222,6 +242,7 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
     // Marked before the send: the answer's own refetch drops the decision
     // before the send resolves, and that is not an outside resolution.
     resolvedHere.current.add(target.id);
+    if (refusal?.id === target.id) setRefusal(null);
     try {
       if (action.id === 'cancel_goal') {
         await decisionsClient.cancelGoal(target.project_id!, target.goal_id!);
@@ -231,10 +252,12 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
       } else if (body) {
         const result = await inbox.answer(target.id, body);
         if (!result.ok) {
-          // Someone else did resolve it: the refresh may say so.
+          // Refused: the daemon's own reason goes on the card; without one,
+          // someone else did resolve it and the refresh may say so.
           resolvedHere.current.delete(target.id);
           await inbox.refresh();
-          toast("That answer wasn't accepted", 'It may have been answered elsewhere. The inbox has been refreshed.', undefined, { force: true });
+          if (result.reason) refuse(target.id, result.reason);
+          else toast("That answer wasn't accepted", 'It may have been answered elsewhere. The inbox has been refreshed.', undefined, { force: true });
         } else {
           setAnnouncement(`${action.doneLabel}: ${decisionTitle(target)}.`);
           if (result.effect_error) {
@@ -266,7 +289,7 @@ export function useDecisionReviewState(inbox: ReturnType<typeof useDecisions>, a
 
   const complete = (inbox.data?.total_pending ?? 0) <= all.length;
   return {
-    all, queue, d, plan, complete, announcement, held, undo,
+    all, queue, d, plan, complete, announcement, held, undo, refusal,
     field, setField, fieldAction, fieldRef, askRef,
     confirm, setConfirm, runConfirm,
     shortcutsOpen, setShortcutsOpen,
@@ -591,6 +614,24 @@ function DecisionBody({ d, agentName, state }: { d: Decision; agentName: string;
           {plainCause(d, agentName)}
         </p>
       </header>
+
+      {/* C8: the daemon refused the last answer (409) and said why. Plain
+          text from the response body (conflictReasonFrom), never markup; the
+          live region above announces it. */}
+      {state.refusal?.id === d.id && (
+        <div
+          data-testid={`refusal-${d.id}`}
+          style={{
+            display: 'flex', flexDirection: 'column', gap: space.xs,
+            padding: `${space.md}px ${space.xl}px`, borderRadius: radius.md,
+            background: colors.fillSubtle, border: `1px solid ${colors.border}`, ...type.small, color: colors.text,
+            maxWidth: '64ch', overflowWrap: 'anywhere',
+          }}
+        >
+          <strong style={{ fontWeight: 600 }}>That answer wasn&apos;t accepted</strong>
+          <span>{state.refusal.reason}</span>
+        </div>
+      )}
 
       {staged && commit && (
         <div data-testid={`staged-${d.id}`} style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap', ...type.small, color: colors.textMuted }}>

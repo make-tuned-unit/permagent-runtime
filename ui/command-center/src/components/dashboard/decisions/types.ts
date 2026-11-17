@@ -440,11 +440,51 @@ export function deadLetterText(item: HistoryItem): string | null {
     : 'Approved, but this never took effect after every retry.';
 }
 
-/** Thrown when the decision was already resolved elsewhere (HTTP 409). */
+/** The most of a 409 body the card will show: one or two sentences. */
+export const CONFLICT_REASON_MAX = 280;
+
+/**
+ * The server's own reason for a 409, as plain text the card can show — or
+ * null when there is nothing worth showing.
+ *
+ * The daemon answers a refused answer with `(StatusCode::CONFLICT, String)`
+ * (routes/decisions.rs `scheduler_answer_error`), which axum sends as a
+ * text/plain body: "Decision already resolved (status: answered)", or a gate's
+ * refusal such as "This goal needs an independent review before it can land."
+ * A JSON body with a `message`/`error`/`reason` string is read too, for any
+ * other route that answers 409. Control characters are dropped, whitespace is
+ * collapsed and the text is cut to `CONFLICT_REASON_MAX`. An HTML body (a
+ * proxy's error page) is not a reason and yields null. The caller renders the
+ * result as a React text node, never as markup.
+ */
+export function conflictReasonFrom(body: string | null | undefined): string | null {
+  let text = (body ?? '').trim();
+  if (!text) return null;
+  if (text.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      const field = [parsed.message, parsed.error, parsed.reason].find(v => typeof v === 'string');
+      text = typeof field === 'string' ? field.trim() : '';
+    } catch { /* not JSON: keep the text */ }
+  }
+  if (/^<(?:!doctype|html|head|body|[a-z][\w-]*[\s>/])/i.test(text)) return null;
+  // eslint-disable-next-line no-control-regex
+  text = text.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!text) return null;
+  return text.length > CONFLICT_REASON_MAX ? `${text.slice(0, CONFLICT_REASON_MAX - 1).trimEnd()}…` : text;
+}
+
+/**
+ * Thrown when the daemon refuses an answer with HTTP 409 — resolved
+ * elsewhere, or not answerable yet (a gate that has not cleared). `reason`
+ * is the server's own sentence (`conflictReasonFrom`), null when it sent none.
+ */
 export class DecisionConflictError extends Error {
-  constructor() {
-    super('decision already resolved');
+  readonly reason: string | null;
+  constructor(reason?: string | null) {
+    super(reason || 'decision already resolved');
     this.name = 'DecisionConflictError';
+    this.reason = reason || null;
   }
 }
 

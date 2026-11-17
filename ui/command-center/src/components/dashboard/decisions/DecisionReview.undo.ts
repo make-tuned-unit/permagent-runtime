@@ -45,8 +45,9 @@ export interface HeldAnswerCallbacks {
   onCommit?: (id: string, label: string) => void;
   /** Sent and accepted (effect_error may still be set). */
   onSent?: (id: string, result: Extract<AnswerResult, { ok: true }>, label: string) => void;
-  /** 409: someone else resolved it first. */
-  onConflict?: (id: string, label: string) => void;
+  /** 409: someone else resolved it first, or the daemon refused it for
+   *  `reason` (its own sentence; null when it sent none). */
+  onConflict?: (id: string, label: string, reason: string | null) => void;
   /** The send failed; the decision is back in the queue. */
   onFailed?: (id: string, error: unknown, label: string) => void;
 }
@@ -78,7 +79,7 @@ export function useHeldAnswers(callbacks: HeldAnswerCallbacks) {
       if (result.ok) {
         cb.current.onSent?.(id, result, entry.label);
       } else {
-        cb.current.onConflict?.(id, entry.label);
+        cb.current.onConflict?.(id, entry.label, result.reason ?? null);
       }
     } catch (error) {
       forgetHold(id);

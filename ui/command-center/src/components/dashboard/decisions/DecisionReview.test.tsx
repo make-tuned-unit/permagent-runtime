@@ -199,6 +199,39 @@ describe('verdicts: auto-advance with undo instead of a confirm (U12)', () => {
     expect(current()).toBe('decision-held');
   });
 
+  // C8: a 409 that says WHY (a gate that has not cleared) is shown on the
+  // card itself, as text, and the decision stays answerable.
+  it("a 409 with the daemon's reason shows that reason in place and keeps the decision", async () => {
+    const reason = 'This goal needs an independent review before it can land.';
+    mocks.answer.mockResolvedValueOnce({ ok: false, conflict: true, reason });
+    render([decision('held'), decision('next')]);
+    key('1');
+    await elapse(UNDO_MS);
+    expect(mocks.refresh).toHaveBeenCalled();
+    expect(current()).toBe('decision-held');
+    const note = document.body.querySelector('[data-testid="refusal-held"]');
+    expect(note?.textContent).toContain(reason);
+    // Text, never markup; and no "answered elsewhere" toast over it.
+    expect(note?.querySelector('b, script')).toBeNull();
+    expect(mocks.toast).not.toHaveBeenCalledWith("That answer wasn't accepted", expect.stringContaining('elsewhere'), undefined, expect.anything());
+    expect(live()).toContain(reason);
+    // Still answerable: the next verdict sends again and clears the note.
+    mocks.answer.mockResolvedValueOnce(ok(decision('held')));
+    key('1');
+    expect(document.body.querySelector('[data-testid="refusal-held"]')).toBeNull();
+    await elapse(UNDO_MS);
+    expect(mocks.answer).toHaveBeenCalledTimes(2);
+  });
+
+  it('a reasoned 409 on a decision that is then gone says the reason in a toast', async () => {
+    mocks.answer.mockResolvedValueOnce({ ok: false, conflict: true, reason: 'Decision already resolved (status: answered)' });
+    render([decision('held')]);
+    key('1');
+    await elapse(UNDO_MS);
+    render([]);
+    expect(mocks.toast).toHaveBeenLastCalledWith("That answer wasn't accepted", expect.stringContaining('Decision already resolved (status: answered)'), undefined, expect.anything());
+  });
+
   it('closing the inbox sends what is still held (a verdict is never lost)', async () => {
     render([decision('a'), decision('b')]);
     key('1');
@@ -620,6 +653,16 @@ describe('the user\'s own irreversible answers are not "resolved elsewhere"', ()
     render([]);
     expect(live()).not.toContain('no longer pending');
     expect(live()).toContain('Goal cancelled');
+  });
+
+  it("a reasoned 409 on a confirmed answer shows the daemon's reason on the card", async () => {
+    mocks.answer.mockResolvedValueOnce({ ok: false, conflict: true, reason: 'This goal needs an independent review before it can land.' });
+    render([fixture('dec-004d-delete')]);
+    await click('Delete goal…');
+    await click('Delete goal');
+    expect(document.body.querySelector('[data-testid="refusal-dec-004d-delete"]')?.textContent)
+      .toContain('This goal needs an independent review before it can land.');
+    expect(current()).toBe('decision-dec-004d-delete');
   });
 
   it('a 409 on a confirmed answer still says it was resolved elsewhere', async () => {

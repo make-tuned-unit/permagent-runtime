@@ -36,7 +36,7 @@ import type {
   HistoryItem,
   InboxSummary,
 } from './types';
-import { DecisionConflictError } from './types';
+import { DecisionConflictError, conflictReasonFrom } from './types';
 
 // ── Wire envelopes (daemon-side shapes before UI flattening) ────────────────
 
@@ -75,7 +75,12 @@ async function decisionsFetch<T>(endpoint: string, options?: RequestInit): Promi
   };
   if (token) headers['Authorization'] = `Bearer ${token}`;
   const response = await fetch(`${getApiBaseUrl()}${endpoint}`, { ...options, headers });
-  if (response.status === 409) throw new DecisionConflictError();
+  // The body is the daemon's reason (text/plain, routes/decisions.rs): carry
+  // it, bounded and as plain text, so the card can say why in place.
+  if (response.status === 409) {
+    const body = await response.text().catch(() => '');
+    throw new DecisionConflictError(conflictReasonFrom(body));
+  }
   if (!response.ok) {
     const error = await response.json().catch(() => ({ message: 'Unknown error' }));
     throw new Error(error.message || error.error || `HTTP ${response.status}`);

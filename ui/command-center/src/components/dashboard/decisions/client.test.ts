@@ -15,7 +15,7 @@ vi.mock('../../../lib/api', () => ({
 }));
 
 import { realDecisionsClient } from './client';
-import { DecisionConflictError, choiceOptions, deadLetterText, draftText, recommendedChoiceId, resolutionText } from './types';
+import { CONFLICT_REASON_MAX, DecisionConflictError, choiceOptions, conflictReasonFrom, deadLetterText, draftText, recommendedChoiceId, resolutionText } from './types';
 import type { Decision, HistoryItem } from './types';
 
 const wireDecision = {
@@ -165,6 +165,24 @@ describe('realDecisionsClient.answer', () => {
     fetchMock.mockResolvedValueOnce(jsonResponse('Decision already resolved (status: answered)', 409));
     await expect(realDecisionsClient.answer('d-1', { answer: 'approve' }))
       .rejects.toBeInstanceOf(DecisionConflictError);
+  });
+
+  // C8: the daemon's 409 body is its reason (text/plain from
+  // `(StatusCode::CONFLICT, String)`); the error carries it for the card.
+  it("carries a 409's plain-text reason on the error", async () => {
+    fetchMock.mockResolvedValueOnce(new Response('This goal needs an independent review before it can land.', {
+      status: 409, headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    }));
+    const error = await realDecisionsClient.answer('d-1', { answer: 'approve' }).catch(e => e);
+    expect(error).toBeInstanceOf(DecisionConflictError);
+    expect(error.reason).toBe('This goal needs an independent review before it can land.');
+  });
+
+  it('a 409 with an empty body carries no reason', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('', { status: 409 }));
+    const error = await realDecisionsClient.answer('d-1', { answer: 'approve' }).catch(e => e);
+    expect(error).toBeInstanceOf(DecisionConflictError);
+    expect(error.reason).toBeNull();
   });
 
   // A hold flushed on pagehide: the request must be `keepalive` (so it
@@ -371,5 +389,28 @@ describe('payload helpers', () => {
     expect(draftText({ ...wireDecision } as Decision)).toBeNull();
     expect(draftText({ ...withDraft, payload: { draft: '   ' } } as Decision)).toBeNull();
     expect(draftText({ ...withDraft, payload: { draft: 42 } } as Decision)).toBeNull();
+  });
+});
+
+describe('conflictReasonFrom (C8)', () => {
+  it('keeps plain text, collapsing whitespace and control characters', () => {
+    expect(conflictReasonFrom('  Needs review.\n\tThen land. \u0007')).toBe('Needs review. Then land.');
+  });
+  it('reads message/error/reason from a JSON body', () => {
+    expect(conflictReasonFrom(JSON.stringify({ message: 'Already answered.' }))).toBe('Already answered.');
+    expect(conflictReasonFrom(JSON.stringify({ error: 'Gate not cleared.' }))).toBe('Gate not cleared.');
+    expect(conflictReasonFrom(JSON.stringify({ code: 7 }))).toBeNull();
+  });
+  it('refuses markup and nothing', () => {
+    expect(conflictReasonFrom('<html><body>502 Bad Gateway</body></html>')).toBeNull();
+    expect(conflictReasonFrom('<b>bold</b> claim')).toBeNull();
+    expect(conflictReasonFrom('')).toBeNull();
+    expect(conflictReasonFrom('   ')).toBeNull();
+    expect(conflictReasonFrom(null)).toBeNull();
+  });
+  it('bounds the length', () => {
+    const out = conflictReasonFrom('x'.repeat(1000))!;
+    expect(out.length).toBe(CONFLICT_REASON_MAX);
+    expect(out.endsWith('…')).toBe(true);
   });
 });
