@@ -2228,14 +2228,72 @@ pub(crate) async fn apply_native_review_approval(
     auto_land_allowed: bool,
     calling_session_id: Option<&str>,
 ) -> Result<EffectResult, GuardError> {
+    land_native_review_binding(
+        pool,
+        NativeLandingAnswer::Answered { decision, proof },
+        binding,
+        auto_land_allowed,
+        calling_session_id,
+    )
+    .await
+}
+
+/// Option A: land the candidate an independent review APPROVED after the
+/// owner's Approve. The owner's approval is still open; the landing
+/// transaction claims the running review job and answers it as `jesse`
+/// (`native_owner_review::claim_landing_tx`), so a refused or failed landing
+/// leaves both the decision and the goal as they were. The binding is the
+/// review's in-memory one, re-validated exactly as headless auto-land's.
+pub(crate) async fn land_owner_reviewed_candidate(
+    pool: &Pool<Sqlite>,
+    claim: &crate::native_owner_review::LandingClaim,
+    binding: &crate::goal_candidates::NativeReviewBinding,
+) -> Result<EffectResult, GuardError> {
+    land_native_review_binding(
+        pool,
+        NativeLandingAnswer::OwnerReview(claim),
+        binding,
+        true,
+        None,
+    )
+    .await
+}
+
+/// Who answers the approval a native landing consumes.
+pub(crate) enum NativeLandingAnswer<'a> {
+    /// Already answered: headless auto-land (`ACTOR_AUTO_LAUNCH`).
+    Answered {
+        decision: &'a Decision,
+        proof: DecisionProof,
+    },
+    /// Option A: the owner's open approval, answered inside the landing.
+    OwnerReview(&'a crate::native_owner_review::LandingClaim),
+}
+
+async fn land_native_review_binding(
+    pool: &Pool<Sqlite>,
+    answer: NativeLandingAnswer<'_>,
+    binding: &crate::goal_candidates::NativeReviewBinding,
+    auto_land_allowed: bool,
+    calling_session_id: Option<&str>,
+) -> Result<EffectResult, GuardError> {
     use crate::{goal_candidates, goal_landing};
     let denied = |e: String| GuardError::Denied(e);
     let goal = &binding.lineage.candidate.goal_id;
-    if !auto_land_allowed
-        || decision.kind != "approve_review"
-        || decision.answer.as_deref() != Some("approve")
-        || decision.goal_id.as_deref() != Some(goal.as_str())
-    {
+    let consistent = match &answer {
+        NativeLandingAnswer::Answered { decision, proof } => {
+            decision.kind == "approve_review"
+                && decision.answer.as_deref() == Some("approve")
+                && decision.goal_id.as_deref() == Some(goal.as_str())
+                // `check_proof` accepts henry-policy at Tier 1; a verifier
+                // or chat-relay answer never lands a native candidate.
+                && proof.acted_by() != decisions::ACTOR_HENRY
+        }
+        NativeLandingAnswer::OwnerReview(claim) => {
+            claim.goal_id == *goal && claim.candidate_head == binding.lineage.candidate.head
+        }
+    };
+    if !auto_land_allowed || !consistent {
         return Err(denied(
             "native landing requires the actual approved goal decision".into(),
         ));
@@ -2288,6 +2346,17 @@ pub(crate) async fn apply_native_review_approval(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| GuardError::Db(e.to_string()))?;
+    let (answer_note, proof, owner_answered) = match answer {
+        NativeLandingAnswer::Answered { decision, proof } => {
+            (decision.answer_note.clone(), proof, None)
+        }
+        NativeLandingAnswer::OwnerReview(claim) => {
+            let (decision, proof) = crate::native_owner_review::claim_landing_tx(&mut tx, claim)
+                .await
+                .map_err(denied)?;
+            (decision.answer_note.clone(), proof, Some(decision))
+        }
+    };
     let actor = proof.acted_by().to_string();
     let record = goal_transition::advance_goal_checked_in_tx_with_auto_land(
         &mut tx,
@@ -2297,7 +2366,7 @@ pub(crate) async fn apply_native_review_approval(
         Some(proof),
         TransitionEffects {
             expected_attempt: Some(expected.clone()),
-            review_notes: decision.answer_note.clone(),
+            review_notes: answer_note,
             ..Default::default()
         },
         auto_land_allowed,
@@ -2337,6 +2406,15 @@ pub(crate) async fn apply_native_review_approval(
     }
     commit_native_landing_transaction(tx, &outcome).await?;
     drop(guard);
+    if let Some(decision) = &owner_answered {
+        crate::events::emit(crate::events::decision_resolved(
+            &decision.id,
+            &decision.kind,
+            "approve",
+            decisions::ACTOR_JESSE,
+            decision.tier,
+        ));
+    }
     // These display receipts never supply future automatic landing authority.
     if let Ok(Some(card)) = crate::cards::get_card(pool, goal).await {
         persist_landing_outcome(pool, goal, &card, &outcome, None, Some(&request.head_commit)).await;
@@ -2364,9 +2442,9 @@ pub(crate) async fn apply_native_review_approval(
 /// Shown when the owner approves a NATIVE goal: its landing needs an actual
 /// Approved independent native review, which the desktop app cannot run yet
 /// (P0 is undecided). Refused before answering, so the decision stays open.
-pub const NATIVE_APPROVAL_UNAVAILABLE: &str = "this goal needs an independent review before it \
-     can land, and that is not available in the desktop app yet. The approval is still open; \
-     you can send the goal back instead.";
+pub const NATIVE_APPROVAL_UNAVAILABLE: &str = "approve this goal in the Inbox: an owner's \
+     Approve there runs an independent review first, and the goal lands only if the reviewer \
+     approves. The approval is still open; you can send the goal back instead.";
 
 /// Shown when the chat relay is asked to approve a goal in the execution
 /// journal: nothing yet binds the relayed call to text the owner typed.
@@ -2843,6 +2921,19 @@ pub(crate) async fn apply_decision_effect_with_landing_authority(
             let Some(goal_id) = decision.goal_id.as_deref() else {
                 return Ok((None, None));
             };
+            // Option A: sending the work back stops a running owner review.
+            // Spend already made is not refunded; nothing it reviewed lands
+            // (its landing needs this decision still open).
+            if let Err(error) = crate::native_owner_review::cancel_active(
+                pool,
+                goal_id,
+                crate::native_owner_review::OUTCOME_OWNER_REJECTED,
+                "the owner sent the work back while it was being reviewed; nothing was landed",
+            )
+            .await
+            {
+                tracing::warn!(goal_id, %error, "could not cancel the owner review job");
+            }
             if goal_state(pool, goal_id).await?.as_deref() != Some("review") {
                 return already_applied("goal already advanced out of Review");
             }

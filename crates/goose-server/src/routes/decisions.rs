@@ -56,6 +56,10 @@ struct InboxResponse {
     /// Goals parked `needs_human_attention` — the bucket that makes the flag
     /// mean what it says (wave-1 item 1: previously it only hid the goal).
     attention_goals: Vec<decisions::AttentionGoal>,
+    /// Option A: the latest independent review job of each open native
+    /// `approve_review` that has one, so a reloaded client restores a
+    /// running or finished review on its card (keyed by `decisionId`).
+    owner_reviews: Vec<permagent::native_owner_review::OwnerReviewView>,
 }
 
 #[derive(Deserialize)]
@@ -78,6 +82,11 @@ pub(crate) struct AnswerResponse {
     /// (`effect` is then ALSO set). Either way the failure is recorded in the
     /// audit log.
     pub(crate) effect_error: Option<String>,
+    /// Option A: the independent review an owner's Approve of a native goal
+    /// started (or found already running). Present only then; the decision
+    /// in this response is still OPEN, and the status is 202.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) review: Option<permagent::native_owner_review::OwnerReviewView>,
 }
 
 #[derive(Deserialize)]
@@ -149,11 +158,107 @@ async fn list_decisions_handler(
     let attention_goals = decisions::list_attention_goals(&pool)
         .await
         .map_err(internal)?;
+    let mut owner_reviews = Vec::new();
+    for item in items
+        .iter()
+        .filter(|item| item.decision.kind == "approve_review")
+    {
+        if let Some(view) = owner_review_view(&pool, &item.decision.id).await? {
+            owner_reviews.push(view);
+        }
+    }
     Ok(Json(InboxResponse {
         items,
         summary,
         attention_goals,
+        owner_reviews,
     }))
+}
+
+/// The latest independent review job of a decision, as clients show it.
+async fn owner_review_view(
+    pool: &Pool<Sqlite>,
+    decision_id: &str,
+) -> Result<Option<permagent::native_owner_review::OwnerReviewView>, (StatusCode, String)> {
+    let Some(job) = permagent::native_owner_review::latest_job_for_decision(pool, decision_id)
+        .await
+        .map_err(internal)?
+    else {
+        return Ok(None);
+    };
+    permagent::native_owner_review::view(pool, &job)
+        .await
+        .map(Some)
+        .map_err(internal)
+}
+
+/// `GET /api/decisions/{id}/review`: the decision's latest owner review job
+/// (404 when it never had one). What a client polls or refetches on
+/// `decision_review_changed`.
+async fn owner_review_handler(
+    State(state): State<Arc<AppState>>,
+    Path(decision_id): Path<String>,
+) -> Result<Json<permagent::native_owner_review::OwnerReviewView>, (StatusCode, String)> {
+    let pool = pool_of(&state).await?;
+    owner_review_view(&pool, &decision_id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                "this decision has no independent review".to_string(),
+            )
+        })
+}
+
+/// Option A: the owner's Approve of a NATIVE goal's open `approve_review`.
+/// After the durable verifier pass, it starts the independent review of the
+/// protected candidate (or returns the one already running) and does NOT
+/// answer the decision: the goal lands, and the decision is answered, only if
+/// the reviewer approves. A refusal (legacy candidate, unknown worker family,
+/// review cap, no candidate) is a 409 and leaves the decision open.
+async fn start_owner_review(
+    pool: &Pool<Sqlite>,
+    pending: &decisions::Decision,
+    goal_id: &str,
+    answer: &DecisionAnswer,
+    audit_principal: &str,
+) -> Result<AnswerResponse, (StatusCode, String)> {
+    use permagent::native_owner_review::{self as owner_review, RequestOutcome};
+    let status = permagent::decisions_effects::approve_review_verification_status(pool, goal_id)
+        .await
+        .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
+    if status != "pass" {
+        return Err((
+            StatusCode::CONFLICT,
+            format!(
+                "verification is {status}; the goal remains in Review and the approval is still open"
+            ),
+        ));
+    }
+    let outcome = owner_review::request(pool, &pending.id, audit_principal, answer.note.as_deref())
+        .await
+        .map_err(internal)?;
+    let (job, effect) = match outcome {
+        RequestOutcome::Started(job) => {
+            owner_review::spawn(pool.clone(), job.job_id.clone());
+            (
+                job,
+                "independent review started; the goal lands only if the reviewer approves",
+            )
+        }
+        RequestOutcome::AlreadyRunning(job) => {
+            (job, "an independent review of this goal is already running")
+        }
+        RequestOutcome::Refused(reason) => return Err((StatusCode::CONFLICT, reason)),
+    };
+    let review = owner_review::view(pool, &job).await.map_err(internal)?;
+    Ok(AnswerResponse {
+        decision: pending.clone(),
+        effect: Some(effect.to_string()),
+        effect_error: None,
+        review: Some(review),
+    })
 }
 
 async fn answer_decision_handler(
@@ -161,7 +266,7 @@ async fn answer_decision_handler(
     Extension(principal): Extension<AuthPrincipal>,
     Path(decision_id): Path<String>,
     Json(req): Json<AnswerRequest>,
-) -> Result<Json<AnswerResponse>, (StatusCode, String)> {
+) -> Result<(StatusCode, Json<AnswerResponse>), (StatusCode, String)> {
     let answer = DecisionAnswer {
         answer: req.answer,
         note: req.note,
@@ -177,7 +282,14 @@ async fn answer_decision_handler(
         AuthPrincipal::Device(id) => id,
     };
     let outcome = apply_jesse_answer(&state, &decision_id, answer, audit_principal).await?;
-    Ok(Json(outcome))
+    // Option A: a started (or already running) independent review is
+    // accepted work, not an answer; the decision is still open.
+    let status = if outcome.review.is_some() {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(outcome)))
 }
 
 /// Throw away a staged (spoken, uncommitted) verdict — D29's discard.
@@ -261,6 +373,7 @@ pub(crate) async fn apply_jesse_answer(
                     .to_string(),
                 ),
                 effect_error: None,
+                review: None,
             });
         }
     }
@@ -273,8 +386,27 @@ pub(crate) async fn apply_jesse_answer(
             .await
             .map_err(internal)?
         {
-            // A native goal's approval would be refused at the effect after
-            // consuming the decision; refuse it here and leave it open.
+            // Option A: the owner's Approve of a NATIVE goal starts its
+            // independent review instead of answering (202 + the job).
+            if pending.kind == "approve_review" && pending.status == "open" {
+                if let Some(goal_id) = pending.goal_id.as_deref() {
+                    if permagent::native_owner_review::is_native_goal(&pool, goal_id)
+                        .await
+                        .map_err(internal)?
+                    {
+                        return start_owner_review(
+                            &pool,
+                            &pending,
+                            goal_id,
+                            &answer,
+                            audit_principal,
+                        )
+                        .await;
+                    }
+                }
+            }
+            // Backstop: an approval the effect would refuse after consuming
+            // the decision is refused here and left open.
             if let Some(why) = permagent::decisions_effects::approval_refused_before_answering(
                 &pool,
                 &pending.kind,
@@ -431,6 +563,7 @@ pub(crate) async fn apply_jesse_answer(
         decision,
         effect,
         effect_error,
+        review: None,
     })
 }
 
@@ -1144,6 +1277,7 @@ pub fn routes(state: Arc<AppState>) -> Router {
         .route("/api/decisions", get(list_decisions_handler))
         .route("/api/decisions/history", get(history_handler))
         .route("/api/decisions/{id}/answer", post(answer_decision_handler))
+        .route("/api/decisions/{id}/review", get(owner_review_handler))
         .route(
             "/api/decisions/{id}/staged",
             delete(discard_staged_answer_handler),

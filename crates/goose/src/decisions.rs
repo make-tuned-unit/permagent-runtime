@@ -4550,6 +4550,113 @@ async fn answer_decision_inner(
     Ok((updated, proof))
 }
 
+/// Option A: answer the owner's OPEN native `approve_review` as `jesse`,
+/// inside the transaction that lands the reviewed candidate
+/// (`decisions_effects::land_owner_reviewed_candidate`). The owner tapped
+/// Approve earlier (`principal` is that request's credential, kept on the
+/// review job); the decision stayed open while the independent review ran,
+/// and is consumed only if the landing commits. A rolled-back landing leaves
+/// it open.
+///
+/// The audit row is appended in the same transaction. The effect outbox row
+/// is inserted already `applied`: the landing in this transaction IS the
+/// effect, so the drain never replays it. Only the native owner review job
+/// calls this, after claiming its still-running job row.
+pub(crate) async fn answer_open_decision_for_owner_review_tx(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
+    decision_id: &str,
+    goal_id: &str,
+    note: Option<&str>,
+    principal: &str,
+) -> Result<(Decision, DecisionProof), String> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {} FROM decisions WHERE id = ?",
+        DECISION_COLUMNS
+    )))
+    .bind(decision_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| format!("decision '{decision_id}' no longer exists"))?;
+    let mut decision = row_to_decision(&row);
+    if decision.status != "open" {
+        return Err(format!(
+            "the approval is no longer open (it is {})",
+            decision.status
+        ));
+    }
+    if decision.kind != "approve_review" || decision.goal_id.as_deref() != Some(goal_id) {
+        return Err("the review job does not belong to this goal's approval".to_string());
+    }
+    let resolved_at = now_timestamp();
+    let answered = sqlx::query(
+        "UPDATE decisions SET status = 'answered', answer = 'approve', answer_note = ?, \
+         answer_choice_id = NULL, answer_input = NULL, acted_by = ?, resolved_at = ?, \
+         staged_answer_json = NULL \
+         WHERE id = ? AND status = 'open'",
+    )
+    .bind(note)
+    .bind(ACTOR_JESSE)
+    .bind(&resolved_at)
+    .bind(decision_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if answered.rows_affected() != 1 {
+        return Err("the approval was answered by someone else first".to_string());
+    }
+    append_audit_tx_with_principal(
+        tx,
+        decision_id,
+        decision.goal_id.as_deref(),
+        ACTOR_JESSE,
+        decision.tier,
+        "approve",
+        decision
+            .payload
+            .get("evidence_digest")
+            .and_then(|v| v.as_str()),
+        Some(principal),
+    )
+    .await?;
+    if let Some(claim_key) = effect_outbox_claim_key(decision_id, &decision.kind) {
+        sqlx::query(
+            "INSERT OR IGNORE INTO effect_outbox
+             (id, claim_key, kind, decision_id, payload_json, status, attempts)
+             VALUES (?, ?, ?, ?, '{}', 'applied', 1)",
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(claim_key)
+        .bind(&decision.kind)
+        .bind(decision_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    decision.status = "answered".to_string();
+    decision.answer = Some("approve".to_string());
+    decision.answer_note = note.map(str::to_string);
+    decision.answer_choice_id = None;
+    decision.answer_input = None;
+    decision.acted_by = Some(ACTOR_JESSE.to_string());
+    decision.resolved_at = Some(resolved_at);
+    decision.staged_answer = None;
+    let proof = DecisionProof {
+        decision_id: decision_id.to_string(),
+        kind: decision.kind.clone(),
+        goal_id: decision.goal_id.clone(),
+        tier: decision.tier,
+        answer: "approve".to_string(),
+        acted_by: ACTOR_JESSE.to_string(),
+        minting_session_id: decision
+            .payload
+            .get("minting_session_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+    };
+    Ok((decision, proof))
+}
+
 // ── Audit hash chain (S3) ───────────────────────────────────────────────────
 
 /// Compute the hash of one audit row. Pure, and the only public entry point to

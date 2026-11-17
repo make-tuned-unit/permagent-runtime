@@ -382,6 +382,11 @@ pub enum PermagentEventType {
     /// World voice, phone, watch). Payload: `{session_id, name, origin_client}`.
     CurrentChatSessionChanged,
     DecisionResolved,
+    /// Option A: the independent review an owner's Approve started changed
+    /// state. The decision is still open unless the state is `approved`.
+    /// Payload: `{decision_id, goal_id, job_id, state}`; clients refetch
+    /// `GET /api/decisions/{id}/review` for the full job view.
+    DecisionReviewChanged,
     // Agent runtime state
     AgentStateChanged,
     /// Distinguishes malformed model output from tool execution failure because
@@ -751,6 +756,26 @@ pub fn voice_confirm_resolved(session_id: &str, confirm_id: &str, outcome: &str)
             "session_id": session_id,
             "confirm_id": confirm_id,
             "outcome": outcome,
+        }),
+    )
+}
+
+/// Option A: an owner-started independent review changed state
+/// (`pending|running|approved|not_approved|uncertain|failed|cancelled|interrupted`).
+/// Payload: ids and the state only.
+pub fn decision_review_changed(
+    decision_id: &str,
+    goal_id: &str,
+    job_id: &str,
+    state: &str,
+) -> PermagentEvent {
+    PermagentEvent::new(
+        PermagentEventType::DecisionReviewChanged,
+        serde_json::json!({
+            "decision_id": decision_id,
+            "goal_id": goal_id,
+            "job_id": job_id,
+            "state": state,
         }),
     )
 }

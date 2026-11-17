@@ -21133,6 +21133,14 @@ fn review_in_flight_cancel_token(card_id: &str) -> CancellationToken {
         .unwrap_or_else(CancellationToken::new)
 }
 
+/// Option A: cancel the goal's running owner-started review (the owner sent
+/// the work back, or the goal left Review). The in-flight reviewer call is
+/// dropped; its paid hold is concluded by the accounting guard, and spend
+/// already made is not refunded. `false` when no review is registered.
+pub(crate) fn cancel_goal_review_in_flight(card_id: &str) -> bool {
+    cancel_review_in_flight(card_id).is_some()
+}
+
 /// Cancel the goal's running review, returning what it was doing.
 fn cancel_review_in_flight(card_id: &str) -> Option<ReviewInFlightStatus> {
     let reviews = GOAL_REVIEWS_IN_FLIGHT.lock().ok()?;
@@ -24310,6 +24318,7 @@ async fn independent_review_before_auto_land(
                             weak_evidence_note: weak_evidence_note.as_deref(),
                             ebc_second_opinion_note: ebc_second_opinion_note.as_deref(),
                             behavior_evidence_rule: false,
+                            owner_review: None,
                         },
                     )
                     .await;
@@ -42752,6 +42761,7 @@ async fn dispatch_cross_family_reviewer_for_salvage(
             weak_evidence_note: None,
             ebc_second_opinion_note: None,
             behavior_evidence_rule: false,
+            owner_review: None,
         },
     )
     .await
@@ -42808,6 +42818,165 @@ struct GoalReviewTarget<'a> {
     /// headless/benchmark review (all of today's callers) until measured; a
     /// desktop (owner-run) review turns it on.
     behavior_evidence_rule: bool,
+    /// Option A: the review the owner's Approve started
+    /// ([`review_native_candidate_for_owner`]). `None` on every headless,
+    /// salvage and filter review, which keep their behaviour unchanged.
+    owner_review: Option<&'a crate::native_owner_review::OwnerReviewControls>,
+}
+
+/// The owner-run desktop review carries [`BEHAVIOR_EVIDENCE_RULE`], as the
+/// desktop line intended (406b54101). Headless reviews never do
+/// (`headless_reviews_leave_the_behavior_evidence_rule_out`).
+const OWNER_REVIEW_BEHAVIOR_EVIDENCE_RULE: bool = true;
+
+/// What the independent review started by the owner's Approve decided
+/// (option A, [`crate::native_owner_review`]).
+#[derive(Debug)]
+pub(crate) struct OwnerReviewRun {
+    /// The in-memory landing authority, present ONLY when the review
+    /// approved the whole (never a partial) candidate diff. It is never
+    /// persisted or rebuilt from the record below.
+    pub(crate) approved: Option<crate::goal_candidates::NativeReviewBinding>,
+    /// `approved`, `request_changes`, `uncertain`, `unreachable`, `budget`,
+    /// `diff_too_large`, `refused` or `interrupted`.
+    pub(crate) outcome: &'static str,
+    /// Why, in words the card can show; empty only for `approved`.
+    pub(crate) reason: String,
+    /// The supported findings a send-back hands the worker.
+    pub(crate) findings: Vec<String>,
+    /// The review rounds and their facts, for the card and the job row.
+    pub(crate) record: serde_json::Value,
+}
+
+/// Pure: an `OwnerReviewRun` outcome key for a finished review.
+fn owner_review_outcome(run: &GoalReviewRun) -> &'static str {
+    if run.extras.contains_key(REVIEW_INTERRUPTED_KEY) {
+        return "interrupted";
+    }
+    match &run.outcome {
+        ReviewerGateOutcome::Approved { .. }
+            if run.native_binding.is_some() && !run.extras.contains_key(DIFF_OVER_WINDOW_KEY) =>
+        {
+            "approved"
+        }
+        // An approval without its binding, or over a partial diff, is not one.
+        ReviewerGateOutcome::Approved { .. } => "uncertain",
+        ReviewerGateOutcome::Refused { .. } if run.reviews.is_empty() => "refused",
+        ReviewerGateOutcome::Refused { .. } if !run.findings.is_empty() => "request_changes",
+        ReviewerGateOutcome::Refused { .. } => "uncertain",
+        ReviewerGateOutcome::Unreachable { reason }
+            if reason.contains("budget gate required before provider call")
+                || reason.contains("budget refused provider call") =>
+        {
+            "budget"
+        }
+        ReviewerGateOutcome::Unreachable { .. } => "unreachable",
+        ReviewerGateOutcome::DiffTooLarge { .. } => "diff_too_large",
+    }
+}
+
+/// Option A: review the protected native candidate of `goal_id` because the
+/// owner tapped Approve. The same native cross-family reviewer as headless
+/// auto-land ([`review_goal_diff_with_cross_family_reviewer`], `Verified`
+/// kind with the bound verify run), pinned to `lineage` (trunk head, candidate
+/// head, worktree, frozen contract), with three owner-path differences:
+/// - the time budget is `controls.total_budget`, not what is left of the
+///   worker's wall-clock cap (an Approve hours later would otherwise get 0 s);
+/// - a first reviewer that cannot be served (no credential, outage, a hold
+///   that does not fit the task's budget gate) counts as that rung failing,
+///   and the ladder moves on; the native route check refuses any rung that
+///   shares a contributor family;
+/// - the raised contract floor applies (`auto_lands_on_approval`), and the
+///   behavior evidence rule is on.
+///
+/// It never lands anything: landing is `decisions_effects`' job, and only on
+/// [`OwnerReviewRun::approved`].
+pub(crate) async fn review_native_candidate_for_owner(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    goal_id: &str,
+    lineage: &crate::goal_candidates::CandidateLineage,
+    controls: &crate::native_owner_review::OwnerReviewControls,
+) -> OwnerReviewRun {
+    let refused = |reason: String| OwnerReviewRun {
+        approved: None,
+        outcome: "refused",
+        record: serde_json::json!({ "outcome": "refused", "reason": reason }),
+        reason,
+        findings: Vec::new(),
+    };
+    let card = match cards::get_card(pool, goal_id).await {
+        Ok(Some(card)) => card,
+        Ok(None) => return refused(format!("goal '{goal_id}' no longer exists")),
+        Err(error) => return refused(format!("could not read goal '{goal_id}': {error}")),
+    };
+    let verification = goal_review_verification(pool, &card, &lineage.candidate.worktree).await;
+    let verification_shown = verification
+        .as_ref()
+        .map(|v| serde_json::json!({ "command": v.command, "head": v.head }));
+    let _review_guard = ReviewInFlight::begin(goal_id, controls.total_budget);
+    let kind = GoalReviewKind::Verified { verification };
+    let review_started = std::time::Instant::now();
+    let run = review_goal_diff_with_cross_family_reviewer(
+        pool,
+        &card,
+        &lineage.candidate.worktree,
+        String::new(),
+        &kind,
+        None,
+        GoalReviewTarget {
+            reviewed_head: Some(&lineage.candidate.head),
+            auto_lands_on_approval: true,
+            weak_evidence_note: None,
+            ebc_second_opinion_note: None,
+            behavior_evidence_rule: OWNER_REVIEW_BEHAVIOR_EVIDENCE_RULE,
+            owner_review: Some(controls),
+        },
+    )
+    .await;
+    let outcome = owner_review_outcome(&run);
+    let reason = match &run.outcome {
+        ReviewerGateOutcome::Approved { .. } if outcome == "approved" => String::new(),
+        ReviewerGateOutcome::Approved {
+            reviewer_provider,
+            reviewer_model,
+            ..
+        } => format!(
+            "{reviewer_provider}/{reviewer_model} approved only part of the change (the diff is \
+             over the review window); a partial review cannot land it"
+        ),
+        ReviewerGateOutcome::Refused { reason }
+        | ReviewerGateOutcome::Unreachable { reason }
+        | ReviewerGateOutcome::DiffTooLarge { reason } => reason.clone(),
+    };
+    let mut record = serde_json::json!({
+        "outcome": outcome,
+        "reason": reason,
+        "reviewed_head": lineage.candidate.head,
+        "trunk_head": lineage.candidate.trunk_head,
+        "reviews": run.reviews,
+        "findings": run.findings,
+        "verification_shown": verification_shown,
+        "review_seconds_consumed": review_started.elapsed().as_secs(),
+    });
+    if let Some(obj) = record.as_object_mut() {
+        if let Some(escalation) = &run.escalation {
+            obj.insert("escalation".to_string(), escalation.clone());
+        }
+        for (key, value) in &run.extras {
+            obj.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    OwnerReviewRun {
+        approved: if outcome == "approved" {
+            run.native_binding
+        } else {
+            None
+        },
+        outcome,
+        reason,
+        findings: run.findings,
+        record,
+    }
 }
 
 /// The cross-family reviewer gate on a goal's diff, shared by the salvage path
@@ -43013,6 +43182,10 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
                 })
             }
         };
+    // Option A: the owner's job reads its spend so far off this session.
+    if let Some(owner) = target.owner_review {
+        owner.note_reviewer_session(&session.id);
+    }
 
     // Ruling 2026-09-17 (reviewer selection): "it is fine to use it if it is
     // objectively true that its review will be magnitudes better than a cheaper
@@ -43292,7 +43465,13 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
     // first reviewer's attempts and, below, the escalated reviewer's) —
     // see `reviewer_gate_total_budget`'s doc comment for why and how it
     // combines with the goal's own remaining wall-clock budget.
-    let budget = ReviewTimeBudget::new(reviewer_gate_total_budget(kind, &card.metadata_json));
+    // Option A: the owner's review has its own explicit budget. The goal's
+    // wall-clock cap measures the worker's run and may be spent long before
+    // the owner taps Approve.
+    let budget = ReviewTimeBudget::new(match target.owner_review {
+        Some(owner) => owner.total_budget,
+        None => reviewer_gate_total_budget(kind, &card.metadata_json),
+    });
     // O2/O5: the commit the diff was measured to — the host checks findings
     // against it, and the review record stores it.
     let reviewed_head = match target.reviewed_head {
@@ -43381,6 +43560,7 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
             available_ref,
         )
     };
+    let owner_review = target.owner_review.is_some();
     let ladder = async {
         let first = match obtain_reviewer_round(
             call_ref,
@@ -43392,6 +43572,15 @@ async fn review_goal_diff_with_cross_family_reviewer_inner<'a>(
         .await
         {
             ReviewerCallResult::Round(attempt) => attempt,
+            // Option A: a first reviewer that cannot be served (no
+            // credential, an outage, a hold over the budget gate) is that
+            // rung failing. It spends no judgement (an errored round's free
+            // skip) and the ladder asks the next reviewer.
+            ReviewerCallResult::Other(reason) | ReviewerCallResult::Unavailable(reason)
+                if owner_review =>
+            {
+                unservable_first_rung(&pick.provider, &pick.model, &reason)
+            }
             ReviewerCallResult::Other(reason) => {
                 return GoalReviewRun::single(ReviewerGateOutcome::Unreachable { reason });
             }
@@ -43951,6 +44140,21 @@ enum ReviewerCallResult {
     Round(ReviewAttempt),
     Unavailable(String),
     Other(String),
+}
+
+/// Option A (pure): a first reviewer that could not be served, as an errored
+/// round, so [`finish_goal_review_ladder`] moves on to the next reviewer.
+fn unservable_first_rung(provider: &str, model: &str, reason: &str) -> ReviewAttempt {
+    ReviewAttempt {
+        round: ReviewRound::Errored {
+            reason: format!("the reviewer {provider}/{model} could not be served: {reason}"),
+            elapsed_secs: 0,
+        },
+        provider: provider.to_string(),
+        model: model.to_string(),
+        attempts: 1,
+        notes: Some(serde_json::json!({ "unservable": reason })),
+    }
 }
 
 /// One reviewer's round, the 2026-09-29 way:
@@ -59559,6 +59763,531 @@ mod tests {
     /// through: the working directory fast-forwards onto the goal branch's
     /// commit, the card reaches Complete, and the `approve_review` decision
     /// is resolved rather than left open for a nonexistent human.
+    // ── Option A: the owner's Approve runs the independent review ──────────
+
+    struct OwnerReviewFixture {
+        repo: tempfile::TempDir,
+        head: String,
+        base: String,
+        pool: sqlx::Pool<sqlx::Sqlite>,
+        goal: String,
+        decision: String,
+        _worktree: crate::goal_candidates::test_support::WorktreeGuard,
+    }
+
+    /// A native goal in Review with a durable verifier pass, its sealed
+    /// candidate (the goal branch head, worked on a known-family route) in
+    /// its own worktree, and the owner's open `approve_review`.
+    async fn owner_review_fixture(run_id: &str) -> OwnerReviewFixture {
+        let (repo, head) = v1_repo_with_finished_goal_branch(run_id);
+        let base = git_v1(repo.path(), &["rev-parse", "main"]);
+        let root = repo.path().to_string_lossy().into_owned();
+        let pool = test_pool().await;
+        let project = crate::projects::PERSONAL_PROJECT_ID;
+        sqlx::query("UPDATE projects SET root_path = ? WHERE id = ?")
+            .bind(&root)
+            .bind(project)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let card = setup_goal_in_state(&pool, "in_progress", 1).await;
+        v1_stamp_dispatch_evidence(&pool, &card.id, run_id, &head).await;
+        let session_id = format!("{run_id}-worker-{}", uuid::Uuid::new_v4());
+        sqlx::query("INSERT INTO sessions (id, working_dir) VALUES (?, ?)")
+            .bind(&session_id)
+            .bind(&root)
+            .execute(&pool)
+            .await
+            .unwrap();
+        persist_card_meta(&pool, &card.id, |m| {
+            m.insert("worker_session_id".to_string(), serde_json::json!(session_id));
+        })
+        .await
+        .unwrap();
+        let (_, worktree) = crate::goal_candidates::test_support::seed_native_review_binding(
+            &pool,
+            &card.id,
+            project,
+            repo.path(),
+            &head,
+            &session_id,
+        )
+        .await;
+        sqlx::query(
+            "UPDATE cards SET column_id = (SELECT id FROM board_columns
+                 WHERE project_id = ? AND state_binding = 'review'),
+             metadata_json = json_set(metadata_json, '$.dispatch_evidence.verdict',
+                 json_object('status', 'pass'))
+             WHERE id = ?",
+        )
+        .bind(project)
+        .bind(&card.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let decision = decisions::create_decision(
+            &pool,
+            decisions::NewDecision {
+                kind: "approve_review".into(),
+                goal_id: Some(card.id.clone()),
+                project_id: Some(project.into()),
+                headline: Some("Review".into()),
+                detail: Some("owner review".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        OwnerReviewFixture {
+            repo,
+            head,
+            base,
+            pool,
+            goal: card.id,
+            decision: decision.id,
+            _worktree: worktree,
+        }
+    }
+
+    impl OwnerReviewFixture {
+        fn trunk(&self) -> String {
+            git_v1(self.repo.path(), &["rev-parse", "main"])
+        }
+
+        async fn goal_state(&self) -> String {
+            let card = cards::get_card(&self.pool, &self.goal).await.unwrap().unwrap();
+            cards::get_column(&self.pool, &card.column_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .state_binding
+                .unwrap_or_default()
+        }
+
+        async fn decision_status(&self) -> String {
+            decisions::get_decision(&self.pool, &self.decision)
+                .await
+                .unwrap()
+                .unwrap()
+                .status
+        }
+
+        async fn start(&self) -> crate::native_owner_review::OwnerReviewJob {
+            match crate::native_owner_review::request(&self.pool, &self.decision, "master", None)
+                .await
+                .unwrap()
+            {
+                crate::native_owner_review::RequestOutcome::Started(job) => job,
+                other => panic!("the owner's Approve must start a review: {other:?}"),
+            }
+        }
+
+        async fn run(
+            &self,
+            job: &crate::native_owner_review::OwnerReviewJob,
+            stub: crate::native_owner_review::OwnerReviewStub,
+        ) -> crate::native_owner_review::OwnerReviewJob {
+            crate::native_owner_review::OWNER_REVIEW_STUB
+                .scope(stub, crate::native_owner_review::run_job(&self.pool, &job.job_id))
+                .await
+                .unwrap();
+            crate::native_owner_review::load_job(&self.pool, &job.job_id)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+
+        async fn job_count(&self) -> i64 {
+            sqlx::query_scalar("SELECT COUNT(*) FROM native_owner_review_jobs WHERE goal_id = ?")
+                .bind(&self.goal)
+                .fetch_one(&self.pool)
+                .await
+                .unwrap()
+        }
+    }
+
+    /// The in-memory binding a real Approved review mints for the goal now.
+    async fn owner_review_binding(
+        pool: &sqlx::Pool<sqlx::Sqlite>,
+        goal: &str,
+    ) -> crate::goal_candidates::NativeReviewBinding {
+        use crate::goal_candidates::{ContributorEvidence, LineageResolution};
+        let LineageResolution::Verified(lineage) =
+            crate::goal_candidates::resolve_candidate(pool, goal)
+                .await
+                .unwrap()
+        else {
+            panic!("the fixture candidate must resolve");
+        };
+        let ContributorEvidence::Known {
+            families,
+            invocation_ids,
+            ..
+        } = crate::goal_candidates::contributor_evidence(pool, &lineage)
+            .await
+            .unwrap()
+        else {
+            panic!("the fixture candidate must carry contributor evidence");
+        };
+        let expected = crate::goal_candidates::revalidate_candidate(pool, &lineage)
+            .await
+            .unwrap();
+        crate::goal_candidates::NativeReviewBinding {
+            lineage,
+            families,
+            invocation_ids,
+            expected,
+        }
+    }
+
+    /// A stub review that ends with `outcome`, approving (with a real
+    /// binding) only when `outcome` is `approved`.
+    fn owner_review_stub(
+        pool: &sqlx::Pool<sqlx::Sqlite>,
+        goal: &str,
+        outcome: &'static str,
+        reason: &'static str,
+    ) -> crate::native_owner_review::OwnerReviewStub {
+        let pool = pool.clone();
+        let goal = goal.to_string();
+        std::sync::Arc::new(move |_lineage: crate::goal_candidates::CandidateLineage| {
+            let pool = pool.clone();
+            let goal = goal.clone();
+            futures::FutureExt::boxed(async move {
+                let approved = if outcome == "approved" {
+                    Some(owner_review_binding(&pool, &goal).await)
+                } else {
+                    None
+                };
+                OwnerReviewRun {
+                    approved,
+                    outcome,
+                    reason: reason.to_string(),
+                    findings: Vec::new(),
+                    record: serde_json::json!({ "stub": outcome }),
+                }
+            })
+        })
+    }
+
+    #[tokio::test]
+    async fn owner_review_uncertain_never_lands() {
+        let f = owner_review_fixture("owner-uncertain").await;
+        let job = f.start().await;
+        let stub = owner_review_stub(&f.pool, &f.goal, "uncertain", "the reviewer was unsure");
+        let job = f.run(&job, stub).await;
+        assert_eq!(job.state, crate::native_owner_review::STATE_UNCERTAIN);
+        assert_eq!(f.trunk(), f.base, "an UNCERTAIN review must never move trunk");
+        assert_eq!(f.goal_state().await, "review");
+        assert_eq!(f.decision_status().await, "open");
+        let card = cards::get_card(&f.pool, &f.goal).await.unwrap().unwrap();
+        let note = card.metadata_json.to_string();
+        assert!(note.contains("the reviewer was unsure"), "{note}");
+    }
+
+    #[tokio::test]
+    async fn owner_review_lands_exactly_the_reviewed_head() {
+        let f = owner_review_fixture("owner-approved").await;
+        let job = f.start().await;
+        assert_eq!(job.candidate_head, f.head);
+        assert_eq!(job.trunk_head, f.base);
+        let stub = owner_review_stub(&f.pool, &f.goal, "approved", "");
+        let job = f.run(&job, stub).await;
+        assert_eq!(job.state, crate::native_owner_review::STATE_APPROVED);
+        assert_eq!(f.trunk(), job.candidate_head, "trunk must be the reviewed commit");
+        assert_eq!(f.goal_state().await, "complete");
+        let decision = decisions::get_decision(&f.pool, &f.decision)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(decision.status, "answered");
+        assert_eq!(decision.acted_by.as_deref(), Some(decisions::ACTOR_JESSE));
+        let outbox: String =
+            sqlx::query_scalar("SELECT status FROM effect_outbox WHERE decision_id = ?")
+                .bind(&f.decision)
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!(outbox, "applied", "the landing was the effect; nothing replays");
+    }
+
+    #[tokio::test]
+    async fn owner_review_does_not_land_a_candidate_that_changed_during_review() {
+        let f = owner_review_fixture("owner-moved").await;
+        let job = f.start().await;
+        let pool = f.pool.clone();
+        let goal = f.goal.clone();
+        let stub: crate::native_owner_review::OwnerReviewStub =
+            std::sync::Arc::new(move |lineage: crate::goal_candidates::CandidateLineage| {
+                let pool = pool.clone();
+                let goal = goal.clone();
+                futures::FutureExt::boxed(async move {
+                    let binding = owner_review_binding(&pool, &goal).await;
+                    // The worker's checkout moves while the reviewer reads.
+                    git_v1(
+                        &lineage.candidate.worktree,
+                        &["commit", "--allow-empty", "-q", "-m", "moved during review"],
+                    );
+                    OwnerReviewRun {
+                        approved: Some(binding),
+                        outcome: "approved",
+                        reason: String::new(),
+                        findings: Vec::new(),
+                        record: serde_json::json!({}),
+                    }
+                })
+            });
+        let job = f.run(&job, stub).await;
+        assert_eq!(job.state, crate::native_owner_review::STATE_FAILED);
+        assert_eq!(job.outcome.as_deref(), Some("landing_refused"));
+        assert_eq!(f.trunk(), f.base);
+        assert_eq!(f.goal_state().await, "review");
+        assert_eq!(f.decision_status().await, "open");
+    }
+
+    #[tokio::test]
+    async fn owner_review_second_approve_while_pending_starts_nothing() {
+        let f = owner_review_fixture("owner-twice").await;
+        let first = f.start().await;
+        let again = crate::native_owner_review::request(&f.pool, &f.decision, "master", None)
+            .await
+            .unwrap();
+        match again {
+            crate::native_owner_review::RequestOutcome::AlreadyRunning(job) => {
+                assert_eq!(job.job_id, first.job_id)
+            }
+            other => panic!("a second Approve must return the running review: {other:?}"),
+        }
+        assert_eq!(f.job_count().await, 1);
+        let holds: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cost_reservations")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(holds, 0, "no second review, so no second hold");
+    }
+
+    #[tokio::test]
+    async fn owner_review_restart_mid_review_neither_lands_nor_strands() {
+        let f = owner_review_fixture("owner-restart").await;
+        let job = f.start().await;
+        sqlx::query(
+            "UPDATE native_owner_review_jobs SET state = 'running', boot_id = 'previous-process',
+                 started_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                 heartbeat_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+             WHERE job_id = ?",
+        )
+        .bind(&job.job_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(crate::native_owner_review::recover(&f.pool).await.unwrap(), 1);
+        let job = crate::native_owner_review::load_job(&f.pool, &job.job_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(job.state, crate::native_owner_review::STATE_INTERRUPTED);
+        assert_eq!(f.trunk(), f.base);
+        assert_eq!(f.decision_status().await, "open");
+        let outbox: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM effect_outbox WHERE decision_id = ?")
+                .bind(&f.decision)
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!(outbox, 0, "nothing for the drain to replay");
+        // Not stranded: the owner may approve again.
+        let again = f.start().await;
+        assert_ne!(again.job_id, job.job_id);
+    }
+
+    #[tokio::test]
+    async fn owner_review_reject_while_pending_cancels_and_sends_back() {
+        let f = owner_review_fixture("owner-reject").await;
+        let job = f.start().await;
+        let pool = f.pool.clone();
+        let goal = f.goal.clone();
+        let decision_id = f.decision.clone();
+        let stub: crate::native_owner_review::OwnerReviewStub =
+            std::sync::Arc::new(move |_: crate::goal_candidates::CandidateLineage| {
+                let pool = pool.clone();
+                let goal = goal.clone();
+                let decision_id = decision_id.clone();
+                futures::FutureExt::boxed(async move {
+                    let binding = owner_review_binding(&pool, &goal).await;
+                    // The owner sends the work back while the reviewer reads.
+                    let (decision, proof) = decisions::answer_decision(
+                        &pool,
+                        &decision_id,
+                        &decisions::DecisionAnswer {
+                            answer: "reject".into(),
+                            note: Some("not like this".into()),
+                            ..Default::default()
+                        },
+                        decisions::ACTOR_JESSE,
+                    )
+                    .await
+                    .unwrap();
+                    crate::decisions_effects::apply_answered_effect_now(&pool, &decision, proof)
+                        .await
+                        .unwrap();
+                    OwnerReviewRun {
+                        approved: Some(binding),
+                        outcome: "approved",
+                        reason: String::new(),
+                        findings: Vec::new(),
+                        record: serde_json::json!({}),
+                    }
+                })
+            });
+        let job = f.run(&job, stub).await;
+        assert_eq!(job.state, crate::native_owner_review::STATE_CANCELLED);
+        assert_eq!(
+            job.outcome.as_deref(),
+            Some(crate::native_owner_review::OUTCOME_OWNER_REJECTED)
+        );
+        assert_eq!(f.trunk(), f.base, "a review the owner cancelled never lands");
+        assert_ne!(f.goal_state().await, "complete");
+        let decision = decisions::get_decision(&f.pool, &f.decision)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(decision.answer.as_deref(), Some("reject"));
+    }
+
+    #[tokio::test]
+    async fn owner_review_cannot_be_started_or_landed_by_unattended_actors() {
+        let f = owner_review_fixture("owner-only").await;
+        // The chat relay is refused before it answers.
+        let chat = crate::decisions_effects::approval_refused_before_answering(
+            &f.pool,
+            "approve_review",
+            Some(f.goal.as_str()),
+            "approve",
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(chat.is_some(), "chat must not approve a native goal");
+        // Henry (verifier auto-approve) is refused before it answers.
+        assert!(crate::decision_inbox::policy::henry_approve_on_verifier_pass(
+            &f.pool,
+            &f.decision,
+            "verifier pass"
+        )
+        .await
+        .is_err());
+        assert_eq!(f.decision_status().await, "open");
+        assert_eq!(f.job_count().await, 0, "no unattended path starts a review");
+        // A henry-answered approval (a replay) cannot land, even holding a
+        // real binding, and the effect arm refuses it too.
+        let (decision, proof) = decisions::answer_decision(
+            &f.pool,
+            &f.decision,
+            &decisions::DecisionAnswer {
+                answer: "approve".into(),
+                ..Default::default()
+            },
+            decisions::ACTOR_HENRY,
+        )
+        .await
+        .unwrap();
+        let binding = owner_review_binding(&f.pool, &f.goal).await;
+        let replayed = decisions::DecisionProof::from_answered_row(&decision).unwrap();
+        assert!(crate::decisions_effects::apply_native_review_approval(
+            &f.pool, &decision, replayed, &binding, true, None
+        )
+        .await
+        .is_err());
+        assert!(crate::decisions_effects::apply_decision_effect(
+            &f.pool,
+            &decision,
+            proof,
+            "approve_review"
+        )
+        .await
+        .is_err());
+        assert_eq!(f.trunk(), f.base);
+        assert_eq!(f.job_count().await, 0);
+        // The table itself admits only the owner.
+        assert!(sqlx::query(
+            "INSERT INTO native_owner_review_jobs (job_id, decision_id, goal_id, attempt_id,
+                 candidate_head, trunk_head, contract_sha256, worktree_path, requested_by,
+                 requested_principal, state, boot_id, time_limit_secs)
+             VALUES ('x', ?, ?, 'a', 'h', 't', 'c', 'w', 'henry-policy', 'p', 'pending', 'b', 1)",
+        )
+        .bind(&f.decision)
+        .bind(&f.goal)
+        .execute(&f.pool)
+        .await
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn owner_review_budget_refusal_leaves_the_decision_open() {
+        let f = owner_review_fixture("owner-budget").await;
+        let job = f.start().await;
+        let stub = owner_review_stub(
+            &f.pool,
+            &f.goal,
+            "budget",
+            "task budget gate required before provider call (spent $2.10, authorization holds \
+             $0.40, requested bound $1.97, ceiling $3.00)",
+        );
+        let job = f.run(&job, stub).await;
+        assert_eq!(job.state, crate::native_owner_review::STATE_FAILED);
+        assert_eq!(job.outcome.as_deref(), Some("budget"));
+        assert_eq!(f.trunk(), f.base);
+        assert_eq!(f.decision_status().await, "open");
+        let view = crate::native_owner_review::view(&f.pool, &job).await.unwrap();
+        assert!(view.can_review_again);
+    }
+
+    #[tokio::test]
+    async fn owner_review_allows_three_reviews_of_one_commit_then_says_send_back() {
+        let f = owner_review_fixture("owner-cap").await;
+        for _ in 0..crate::native_owner_review::MAX_REVIEWS_PER_CANDIDATE {
+            let job = f.start().await;
+            let stub = owner_review_stub(&f.pool, &f.goal, "uncertain", "unsure");
+            assert_eq!(f.run(&job, stub).await.state, "uncertain");
+        }
+        let refused = crate::native_owner_review::request(&f.pool, &f.decision, "master", None)
+            .await
+            .unwrap();
+        match refused {
+            crate::native_owner_review::RequestOutcome::Refused(reason) => {
+                assert_eq!(reason, crate::native_owner_review::REVIEW_CAP_REACHED)
+            }
+            other => panic!("a fourth review of one commit must be refused: {other:?}"),
+        }
+        assert_eq!(f.decision_status().await, "open");
+    }
+
+    #[tokio::test]
+    async fn owner_review_refuses_a_legacy_candidate_clearly() {
+        let f = owner_review_fixture("owner-legacy").await;
+        // A candidate sealed before worker calls were marked dispatched.
+        sqlx::query("UPDATE goal_attempt_provider_calls SET dispatch_state = 'not_started'")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        let refused = crate::native_owner_review::request(&f.pool, &f.decision, "master", None)
+            .await
+            .unwrap();
+        match refused {
+            crate::native_owner_review::RequestOutcome::Refused(reason) => {
+                assert_eq!(reason, crate::native_owner_review::LEGACY_CANDIDATE)
+            }
+            other => panic!("a legacy candidate must be refused: {other:?}"),
+        }
+        assert_eq!(f.job_count().await, 0);
+        assert_eq!(f.decision_status().await, "open");
+        let card = cards::get_card(&f.pool, &f.goal).await.unwrap().unwrap();
+        assert!(card
+            .metadata_json
+            .to_string()
+            .contains(crate::native_owner_review::LEGACY_CANDIDATE));
+    }
+
     #[tokio::test]
     async fn land_salvage_approved_by_reviewer_auto_lands_like_a_verified_goal() {
         let (repo, head) = v1_repo_with_finished_goal_branch("r22c-c-reviewer-land");

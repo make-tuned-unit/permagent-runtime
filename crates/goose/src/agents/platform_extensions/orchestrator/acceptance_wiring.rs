@@ -724,6 +724,7 @@ async fn score_candidate(
             ebc_second_opinion_note: None,
             // The score round's prompt stays as it was before 6a001b5ac.
             behavior_evidence_rule: false,
+            owner_review: None,
         },
     )
     .await;
@@ -2567,6 +2568,7 @@ async fn review_no_change_claim(
             weak_evidence_note: None,
             ebc_second_opinion_note: None,
             behavior_evidence_rule: false,
+            owner_review: None,
         },
     )
     .await;

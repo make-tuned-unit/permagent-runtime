@@ -79,6 +79,7 @@ pub mod meeting_writeup;
 pub mod mesh;
 pub mod model;
 pub mod model_review;
+pub mod native_owner_review;
 pub(crate) mod native_provider_calls;
 pub mod oauth;
 #[cfg(feature = "otel")]

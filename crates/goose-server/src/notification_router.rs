@@ -189,6 +189,14 @@ pub fn spawn(state: Arc<AppState>) {
                     if let Err(error) = permagent::decisions_effects::drain_effect_outbox(&pool).await {
                         tracing::warn!(target: "permagentd::notifications", %error, "decision effect outbox drain failed");
                     }
+                    // Option A: an owner review left by an earlier process (or
+                    // one that stopped reporting) is marked interrupted, never
+                    // re-run; its decision is still open.
+                    match permagent::native_owner_review::recover(&pool).await {
+                        Ok(0) => {}
+                        Ok(count) => tracing::warn!(target: "permagentd::notifications", count, "interrupted owner review jobs"),
+                        Err(error) => tracing::warn!(target: "permagentd::notifications", %error, "owner review recovery failed"),
+                    }
                     // Program-DAG continuation uses the same durable daemon
                     // maintenance cadence, but remains a separate exact
                     // handoff rail. It never turns a program transition into
