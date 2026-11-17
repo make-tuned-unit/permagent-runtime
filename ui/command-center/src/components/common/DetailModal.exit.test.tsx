@@ -1,0 +1,67 @@
+/**
+ * @vitest-environment jsdom
+ *
+ * DetailModal as a sheet (step B8): the sheet corner and elevation, and the
+ * exit animation played on a snapshot after the owner unmounts it.
+ */
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createRoot, type Root } from 'react-dom/client';
+import { act } from 'react-dom/test-utils';
+
+import { DetailModal } from './DetailModal';
+import { duration, getThemedColors, shape } from '../../styles/tokens';
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+let container: HTMLDivElement;
+let root: Root;
+const proto = HTMLElement.prototype as unknown as { animate?: unknown };
+const realAnimate = proto.animate;
+beforeEach(() => {
+  container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
+  localStorage.setItem('permagent-reduce-motion', 'false');
+});
+afterEach(() => {
+  act(() => root.unmount()); container.remove(); vi.useRealTimers();
+  proto.animate = realAnimate;
+  localStorage.removeItem('permagent-reduce-motion');
+  document.querySelectorAll('[inert]').forEach(n => n.remove());
+});
+
+it('is a sheet: the sheet corner and the floating elevation', () => {
+  act(() => { root.render(<DetailModal title="T" onClose={() => {}}>body</DetailModal>); });
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(dialog.style.borderRadius).toBe(`${shape.sheet}px`);
+  expect(dialog.style.boxShadow).toContain(getThemedColors().elevationFloating.split(', ')[0]);
+  // The close control is the shared IconButton: named, 28px.
+  const close = dialog.querySelector<HTMLButtonElement>('[aria-label="Close"]')!;
+  expect(close.dataset.iconSize).toBe('large');
+});
+
+it('plays its exit on an inert snapshot after the owner removes it, then cleans up', async () => {
+  vi.useFakeTimers();
+  const runs: { keyframes: unknown }[] = [];
+  proto.animate = function animate(keyframes: unknown) {
+    runs.push({ keyframes });
+    return { finished: new Promise(() => {}) };
+  };
+  const onClose = vi.fn();
+  act(() => { root.render(<DetailModal title="Ghost test" onClose={onClose}><input id="field" /></DetailModal>); });
+  act(() => { root.render(<></>); });
+  // The real dialog is gone at once — nothing a test or a screen reader can find.
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  const ghost = document.querySelector<HTMLElement>('[inert]')!;
+  expect(ghost).not.toBeNull();
+  expect(ghost.getAttribute('aria-hidden')).toBe('true');
+  expect(ghost.querySelector('[id], [role], [data-testid]')).toBeNull();
+  expect(runs.length).toBe(2); // scrim opacity + panel scale
+  act(() => { vi.advanceTimersByTime(duration.base + 100); });
+  expect(document.querySelector('[inert]')).toBeNull();
+});
+
+it('skips the snapshot under Reduce Motion', () => {
+  localStorage.setItem('permagent-reduce-motion', 'true');
+  proto.animate = () => ({ finished: Promise.resolve() });
+  act(() => { root.render(<DetailModal title="T" onClose={() => {}}>b</DetailModal>); });
+  act(() => { root.render(<></>); });
+  expect(document.querySelector('[inert]')).toBeNull();
+});
