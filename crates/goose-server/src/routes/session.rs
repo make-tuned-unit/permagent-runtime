@@ -406,18 +406,12 @@ async fn update_session_user_recipe_values(
 async fn delete_session(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<StatusCode, ErrorResponse> {
     state
         .session_manager()
         .delete_session(&session_id)
         .await
-        .map_err(|e| {
-            if e.to_string().contains("not found") {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
-        })?;
+        .map_err(|e| delete_session_error(&session_id, &e))?;
 
     // Cancel any in-flight replies before dropping the bus, so spawned
     // agent tasks stop consuming tokens for a deleted session.
@@ -854,6 +848,43 @@ async fn search_sessions(
         .collect();
 
     Ok(Json(matching_sessions))
+}
+
+/// The response for a failed session delete. It carries the cause, and
+/// `ErrorResponse` logs a 5xx at ERROR, so a failure is never a bare,
+/// unlogged 500.
+fn delete_session_error(session_id: &str, error: &anyhow::Error) -> ErrorResponse {
+    if error.to_string().contains("not found") {
+        ErrorResponse::not_found(format!("Session {session_id} not found"))
+    } else {
+        ErrorResponse::internal(format!("Session {session_id} delete failed: {error:#}"))
+    }
+}
+
+#[cfg(test)]
+mod delete_session_error_tests {
+    use super::delete_session_error;
+    use axum::http::StatusCode;
+
+    #[test]
+    fn a_missing_session_is_a_404_naming_it() {
+        let error = delete_session_error("s-1", &anyhow::anyhow!("Session not found"));
+        assert_eq!(error.status, StatusCode::NOT_FOUND);
+        assert!(error.message.contains("s-1"), "{}", error.message);
+    }
+
+    #[test]
+    fn any_other_failure_is_a_500_carrying_the_cause() {
+        let cause = anyhow::anyhow!("FOREIGN KEY constraint failed");
+        let error = delete_session_error("s-1", &cause);
+        assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(error.message.contains("s-1"), "{}", error.message);
+        assert!(
+            error.message.contains("FOREIGN KEY constraint failed"),
+            "{}",
+            error.message
+        );
+    }
 }
 
 #[cfg(test)]

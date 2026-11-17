@@ -1174,6 +1174,53 @@ pub struct SessionManager {
     storage: Arc<SessionStorage>,
 }
 
+/// Remove the upload files of a deleted session that no remaining attachment
+/// row names. The stored path is data, so a file is removed only when it
+/// resolves inside `<uploads_root>/<owning session id>/` and the id is a plain
+/// path component; anything else is left alone and logged. The rows are
+/// already gone, so a failure here is logged and does not fail the delete.
+async fn remove_session_upload_files(uploads_root: &Path, files: &[(String, String)]) {
+    for (session_id, path) in files {
+        let plain_component = !session_id.is_empty()
+            && session_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !plain_component {
+            continue;
+        }
+        let session_dir = uploads_root.join(session_id);
+        let Ok(session_dir) = tokio::fs::canonicalize(&session_dir).await else {
+            continue;
+        };
+        let Ok(file) = tokio::fs::canonicalize(path).await else {
+            continue;
+        };
+        if file == session_dir || !file.starts_with(&session_dir) {
+            tracing::warn!(
+                session_id = %session_id,
+                path = %path,
+                "deleted session's attachment is outside its upload directory; file left in place"
+            );
+            continue;
+        }
+        if let Err(error) = tokio::fs::remove_file(&file).await {
+            tracing::warn!(
+                session_id = %session_id,
+                path = %path,
+                %error,
+                "could not remove a deleted session's upload file"
+            );
+            continue;
+        }
+        // Each upload has its own directory; drop it, then the session's
+        // directory, once they are empty.
+        if let Some(parent) = file.parent().filter(|p| *p != session_dir.as_path()) {
+            let _ = tokio::fs::remove_dir(parent).await;
+        }
+        let _ = tokio::fs::remove_dir(&session_dir).await;
+    }
+}
+
 impl SessionManager {
     pub fn new(data_dir: PathBuf) -> Self {
         Self {
@@ -2267,8 +2314,25 @@ impl SessionManager {
             .await
     }
 
+    /// Delete a session and everything that exists only for it, in one
+    /// transaction (see `SessionStorage::delete_session` for what each table
+    /// that references a session gets). Upload files that no remaining
+    /// attachment row names are removed after the commit.
     pub async fn delete_session(&self, id: &str) -> Result<()> {
-        self.storage.delete_session(id).await
+        let root = Paths::in_data_dir("uploads");
+        self.delete_session_with_uploads_root(id, &root).await
+    }
+
+    /// [`Self::delete_session`] with the upload root explicit, so a test can
+    /// point it at a temporary directory.
+    pub(crate) async fn delete_session_with_uploads_root(
+        &self,
+        id: &str,
+        uploads_root: &Path,
+    ) -> Result<()> {
+        let unreferenced_uploads = self.storage.delete_session(id).await?;
+        remove_session_upload_files(uploads_root, &unreferenced_uploads).await;
+        Ok(())
     }
 
     pub async fn get_insights(&self) -> Result<SessionInsights> {
@@ -5523,7 +5587,34 @@ impl SessionStorage {
         q.fetch_all(pool).await.map_err(Into::into)
     }
 
-    async fn delete_session(&self, session_id: &str) -> Result<()> {
+    /// Delete a session and what exists only for it, in one transaction.
+    /// Returns `(owning session id, path)` for every upload file that no
+    /// remaining attachment row names; the caller removes those after commit.
+    ///
+    /// What each table that references a session gets:
+    /// - Deleted with it: `messages`, `attachments` and `nested_tool_events`
+    ///   (FK cascades), `tasks` (one row per tool call, with its input and
+    ///   output), the digest notifications about those tasks (their payload
+    ///   carries the tool output), and `chat_memory_outbox` turns not yet
+    ///   ingested, which must not reach the Brain once the chat is gone.
+    /// - Kept with the reference cleared: `skill_executions.session_id` and
+    ///   `incidents.session_id` (FKs; the receipt and the incident outlive the
+    ///   chat), and `skills.source_task_id` for a deleted task.
+    /// - Kept as they are: accounting and audit rows (`cost_ledger`,
+    ///   `cost_reservations`, reservation batches, `egress_audit`,
+    ///   `goal_attempt_provider_calls`), Brain provenance and recall
+    ///   instrumentation (`chat_turn_wing_provenance`, `recognition_events`,
+    ///   `recognition_tool_events`), harness run records, goal and council
+    ///   journals, `meeting_triage` and `thread_messages` (the thread owns
+    ///   them). Their session id is an opaque key with no FK. Global, daily
+    ///   and task spend sums never join `sessions`, so they are unchanged.
+    ///
+    /// Child sessions: a delegation child (a `sub_agent` that is not a goal
+    /// worker) exists only for its parent and goes with it, at any depth. A
+    /// goal worker is evidence for its goal card and attempt, so it is kept
+    /// and detached: a parent link to a missing row would leave its session
+    /// budget tree empty, so it would read as having spent nothing.
+    async fn delete_session(&self, session_id: &str) -> Result<Vec<(String, String)>> {
         let pool = self.pool().await?;
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
@@ -5537,18 +5628,113 @@ impl SessionStorage {
             return Err(anyhow::anyhow!("Session not found"));
         }
 
-        sqlx::query("DELETE FROM messages WHERE session_id = ?")
-            .bind(session_id)
-            .execute(&mut *tx)
-            .await?;
+        let doomed: Vec<String> = sqlx::query_scalar(
+            r#"WITH RECURSIVE doomed(id) AS (
+                 SELECT ?
+                 UNION
+                 SELECT s.id FROM sessions s JOIN doomed d ON s.parent_session_id = d.id
+                 WHERE s.session_type = 'sub_agent'
+                   AND (CASE WHEN json_valid(s.extension_data)
+                             THEN json_extract(s.extension_data, '$."goal_worker.v1"')
+                        END) IS NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM goal_attempts a WHERE a.worker_session_id = s.id)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM cards c
+                       WHERE (CASE WHEN json_valid(c.metadata_json)
+                                   THEN json_extract(c.metadata_json, '$.worker_session_id')
+                              END) = s.id)
+             )
+             SELECT id FROM doomed"#,
+        )
+        .bind(session_id)
+        .fetch_all(&mut *tx)
+        .await?;
 
-        sqlx::query("DELETE FROM sessions WHERE id = ?")
-            .bind(session_id)
+        let mut uploads: Vec<(String, String)> = Vec::new();
+        for id in &doomed {
+            let rows: Vec<(String, String)> =
+                sqlx::query_as("SELECT session_id, path FROM attachments WHERE session_id = ?")
+                    .bind(id)
+                    .fetch_all(&mut *tx)
+                    .await?;
+            uploads.extend(rows);
+
+            // Before the tasks they name.
+            sqlx::query(
+                "DELETE FROM notification_digest_entries
+                 WHERE source_type IN
+                       ('task_created', 'task_started', 'task_completed', 'task_failed')
+                   AND (CASE WHEN json_valid(payload_json)
+                             THEN json_extract(payload_json, '$.task_id')
+                        END) IN (SELECT id FROM tasks WHERE session_id = ?)",
+            )
+            .bind(id)
             .execute(&mut *tx)
             .await?;
+            sqlx::query(
+                "UPDATE skills SET source_task_id = NULL
+                 WHERE source_task_id IN (SELECT id FROM tasks WHERE session_id = ?)",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query("DELETE FROM tasks WHERE session_id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE skill_executions SET session_id = NULL WHERE session_id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE incidents SET session_id = NULL WHERE session_id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM chat_memory_outbox WHERE session_id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM attachments WHERE session_id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM messages WHERE session_id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM sessions WHERE id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+
+        // Children kept above (goal workers) become top-level sessions.
+        for id in &doomed {
+            sqlx::query(
+                "UPDATE sessions SET parent_session_id = NULL
+                 WHERE parent_session_id = ?",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        // A file another session's attachment row still names stays.
+        let mut unreferenced = Vec::new();
+        for (owner, path) in uploads {
+            let still_named: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM attachments WHERE path = ?)")
+                    .bind(&path)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if !still_named {
+                unreferenced.push((owner, path));
+            }
+        }
 
         tx.commit().await?;
-        Ok(())
+        Ok(unreferenced)
     }
 
     async fn get_insights(&self, types: &[SessionType]) -> Result<SessionInsights> {
@@ -6119,6 +6305,308 @@ mod tests {
             .to_string()
             .contains("another session"));
         run_registry::remove_harness_run("restart-run");
+    }
+
+    /// Run one fixture statement with text binds.
+    async fn exec_fixture(pool: &Pool<Sqlite>, sql: &'static str, binds: &[&str]) {
+        let mut query = sqlx::query(sql);
+        for value in binds {
+            query = query.bind(*value);
+        }
+        query.execute(pool).await.unwrap();
+    }
+
+    async fn count_rows(pool: &Pool<Sqlite>, sql: &'static str, bind: &str) -> i64 {
+        sqlx::query_scalar(sql)
+            .bind(bind)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn fixture_session(
+        sm: &SessionManager,
+        dir: &Path,
+        parent: Option<&str>,
+        session_type: SessionType,
+    ) -> String {
+        sm.create_session_with_parent(
+            parent,
+            dir.to_path_buf(),
+            "fixture".to_string(),
+            session_type,
+            GooseMode::Auto,
+        )
+        .await
+        .unwrap()
+        .id
+    }
+
+    const DIGEST_ROWS: &str =
+        "SELECT COUNT(*) FROM notification_digest_entries WHERE source_event_id = ?";
+
+    /// Live E2E 2026-11-17: `DELETE /api/sessions/{id}` returned 500 for
+    /// every chat that had run a tool. `tasks.session_id` is an FK with no
+    /// ON DELETE (so are `skill_executions.session_id` and
+    /// `incidents.session_id`), and the delete removed only `messages`. A
+    /// chat with tool calls, attachments, a delegation child, a goal-worker
+    /// child and ledger rows must delete, leaving only what is kept on
+    /// purpose.
+    #[tokio::test]
+    async fn delete_session_removes_what_it_owns_and_keeps_accounting() {
+        let temp_dir = TempDir::new().unwrap();
+        let dir = temp_dir.path();
+        let uploads = dir.join("uploads");
+        let sm = SessionManager::new(dir.to_path_buf());
+        let chat = fixture_session(&sm, dir, None, SessionType::User).await;
+        let delegate = fixture_session(&sm, dir, Some(chat.as_str()), SessionType::SubAgent).await;
+        let worker = fixture_session(&sm, dir, Some(chat.as_str()), SessionType::SubAgent).await;
+        let other = fixture_session(&sm, dir, None, SessionType::User).await;
+        let pool = sm.pool_clone().await.unwrap();
+        exec_fixture(
+            &pool,
+            r#"UPDATE sessions SET extension_data = '{"goal_worker.v1":"goal-1"}'
+               WHERE id = ?"#,
+            &[worker.as_str()],
+        )
+        .await;
+
+        let own_dir = uploads.join(&chat).join("att-own");
+        let shared_dir = uploads.join(&chat).join("att-shared");
+        fs::create_dir_all(&own_dir).unwrap();
+        fs::create_dir_all(&shared_dir).unwrap();
+        let own_file = own_dir.join("att-own");
+        let shared_file = shared_dir.join("att-shared");
+        let outside = dir.join("outside.txt");
+        fs::write(&own_file, "own").unwrap();
+        fs::write(&shared_file, "shared").unwrap();
+        fs::write(&outside, "not an upload").unwrap();
+        let own_path = own_file.to_string_lossy().to_string();
+        let shared_path = shared_file.to_string_lossy().to_string();
+        let outside_path = outside.to_string_lossy().to_string();
+        for (id, session, path) in [
+            ("att-own", chat.as_str(), own_path.as_str()),
+            ("att-shared", chat.as_str(), shared_path.as_str()),
+            ("att-outside", chat.as_str(), outside_path.as_str()),
+            ("att-other", other.as_str(), shared_path.as_str()),
+        ] {
+            exec_fixture(
+                &pool,
+                "INSERT INTO attachments (id, session_id, filename, mime_type, size_bytes, path)
+                 VALUES (?, ?, 'f', 'text/plain', 1, ?)",
+                &[id, session, path],
+            )
+            .await;
+        }
+
+        for (task, session) in [
+            ("task-chat", chat.as_str()),
+            ("task-delegate", delegate.as_str()),
+            ("task-other", other.as_str()),
+        ] {
+            exec_fixture(
+                &pool,
+                "INSERT INTO tasks (id, user_id, session_id, description, status)
+                 VALUES (?, 'default', ?, 'tool call', 'completed')",
+                &[task, session],
+            )
+            .await;
+            exec_fixture(
+                &pool,
+                "INSERT INTO notification_digest_entries
+                     (user_id, source_event_id, severity, source_type, payload_json)
+                 VALUES ('default', ?, 1, 'task_completed', json_object('task_id', ?))",
+                &[task, task],
+            )
+            .await;
+        }
+        for session in [chat.as_str(), delegate.as_str()] {
+            exec_fixture(
+                &pool,
+                "INSERT INTO messages (session_id, role, content_json, created_timestamp)
+                 VALUES (?, 'user', '[]', 0)",
+                &[session],
+            )
+            .await;
+        }
+        for (call, session) in [
+            ("call-chat", chat.as_str()),
+            ("call-delegate", delegate.as_str()),
+        ] {
+            exec_fixture(
+                &pool,
+                "INSERT INTO cost_ledger (call_id, ts, session_id, cost_usd)
+                 VALUES (?, '2026-11-17T00:00:00Z', ?, 0.01)",
+                &[call, session],
+            )
+            .await;
+        }
+        exec_fixture(
+            &pool,
+            "INSERT INTO notification_digest_entries
+                 (user_id, source_event_id, severity, source_type, payload_json)
+             VALUES ('default', 'budget-1', 1, 'budget_alert', json_object('session_id', ?))",
+            &[chat.as_str()],
+        )
+        .await;
+        exec_fixture(
+            &pool,
+            "INSERT INTO skills (id, user_id, name, definition_json, source_task_id)
+             VALUES ('skill-1', 'default', 'from-chat', '{}', 'task-chat')",
+            &[],
+        )
+        .await;
+        exec_fixture(
+            &pool,
+            "INSERT INTO skill_executions (id, skill_id, user_id, session_id)
+             VALUES ('exec-1', 'skill-1', 'default', ?)",
+            &[chat.as_str()],
+        )
+        .await;
+        exec_fixture(
+            &pool,
+            "INSERT INTO incidents (id, created_at, session_id, surface, user_goal,
+                                    observation, mechanism, artifact_kind, artifact_ref)
+             VALUES ('incident-1', '2026-11-17T00:00:00Z', ?, 'chat', 'goal', 'seen',
+                     'unclassified', 'tool_error', 'ref')",
+            &[chat.as_str()],
+        )
+        .await;
+        exec_fixture(
+            &pool,
+            "INSERT INTO chat_memory_outbox
+                 (dedupe_key, session_id, turn_ordinal, event_at, user_text, assistant_text)
+             VALUES ('chat-turn-1', ?, 1, 0, 'user words', 'assistant words')",
+            &[chat.as_str()],
+        )
+        .await;
+        exec_fixture(
+            &pool,
+            "INSERT INTO cost_reservations (reservation_id, invocation_id, session_id,
+                 amount_usd, state, lease_until, created_at, updated_at)
+             VALUES ('res-chat', 'call-chat', ?, 0.05, 'settled', '2026-11-17T00:00:00Z',
+                     '2026-11-17T00:00:00Z', '2026-11-17T00:00:00Z')",
+            &[chat.as_str()],
+        )
+        .await;
+        exec_fixture(
+            &pool,
+            "INSERT INTO chat_turn_wing_provenance (memory_key, session_id, verdict)
+             VALUES ('chat-memory-1', ?, 'unverifiable')",
+            &[chat.as_str()],
+        )
+        .await;
+
+        let deleted = sm.delete_session_with_uploads_root(&chat, &uploads).await;
+        deleted.unwrap();
+
+        let gone = [
+            ("SELECT COUNT(*) FROM sessions WHERE id = ?", chat.as_str()),
+            ("SELECT COUNT(*) FROM sessions WHERE id = ?", delegate.as_str()),
+            ("SELECT COUNT(*) FROM messages WHERE session_id = ?", chat.as_str()),
+            ("SELECT COUNT(*) FROM messages WHERE session_id = ?", delegate.as_str()),
+            ("SELECT COUNT(*) FROM tasks WHERE session_id = ?", chat.as_str()),
+            ("SELECT COUNT(*) FROM tasks WHERE session_id = ?", delegate.as_str()),
+            ("SELECT COUNT(*) FROM attachments WHERE session_id = ?", chat.as_str()),
+            ("SELECT COUNT(*) FROM chat_memory_outbox WHERE session_id = ?", chat.as_str()),
+            (DIGEST_ROWS, "task-chat"),
+            (DIGEST_ROWS, "task-delegate"),
+        ];
+        for (sql, bind) in gone {
+            assert_eq!(count_rows(&pool, sql, bind).await, 0, "{sql} [{bind}]");
+        }
+
+        let kept = [
+            ("SELECT COUNT(*) FROM sessions WHERE id = ?", other.as_str()),
+            ("SELECT COUNT(*) FROM sessions WHERE id = ?", worker.as_str()),
+            ("SELECT COUNT(*) FROM tasks WHERE session_id = ?", other.as_str()),
+            ("SELECT COUNT(*) FROM attachments WHERE session_id = ?", other.as_str()),
+            (DIGEST_ROWS, "task-other"),
+            (DIGEST_ROWS, "budget-1"),
+            ("SELECT COUNT(*) FROM cost_ledger WHERE session_id = ?", chat.as_str()),
+            ("SELECT COUNT(*) FROM cost_ledger WHERE session_id = ?", delegate.as_str()),
+            ("SELECT COUNT(*) FROM cost_reservations WHERE session_id = ?", chat.as_str()),
+            (
+                "SELECT COUNT(*) FROM chat_turn_wing_provenance WHERE session_id = ?",
+                chat.as_str(),
+            ),
+            (
+                "SELECT COUNT(*) FROM sessions WHERE id = ? AND parent_session_id IS NULL",
+                worker.as_str(),
+            ),
+            (
+                "SELECT COUNT(*) FROM skills WHERE id = ? AND source_task_id IS NULL",
+                "skill-1",
+            ),
+            (
+                "SELECT COUNT(*) FROM skill_executions WHERE id = ? AND session_id IS NULL",
+                "exec-1",
+            ),
+            (
+                "SELECT COUNT(*) FROM incidents WHERE id = ? AND session_id IS NULL",
+                "incident-1",
+            ),
+        ];
+        for (sql, bind) in kept {
+            assert_eq!(count_rows(&pool, sql, bind).await, 1, "{sql} [{bind}]");
+        }
+
+        assert!(!own_file.exists(), "an upload only this chat named is removed");
+        assert!(!own_dir.exists(), "and so is its emptied directory");
+        assert!(shared_file.exists(), "an upload another session names stays");
+        assert!(outside.exists(), "a path outside the upload root is never removed");
+
+        for check in [
+            "PRAGMA foreign_key_check(tasks)",
+            "PRAGMA foreign_key_check(skills)",
+            "PRAGMA foreign_key_check(skill_executions)",
+            "PRAGMA foreign_key_check(incidents)",
+            "PRAGMA foreign_key_check(attachments)",
+            "PRAGMA foreign_key_check(messages)",
+        ] {
+            let violations = sqlx::query(check).fetch_all(&pool).await.unwrap();
+            assert!(violations.is_empty(), "{check} found orphans");
+        }
+
+        let again = sm.delete_session_with_uploads_root(&chat, &uploads).await;
+        assert!(again.unwrap_err().to_string().contains("not found"));
+    }
+
+    /// The delete is one transaction: if any step fails, nothing of the
+    /// session is gone.
+    #[tokio::test]
+    async fn delete_session_failure_leaves_the_session_whole() {
+        let temp_dir = TempDir::new().unwrap();
+        let dir = temp_dir.path();
+        let uploads = dir.join("uploads");
+        let sm = SessionManager::new(dir.to_path_buf());
+        let chat = fixture_session(&sm, dir, None, SessionType::User).await;
+        let pool = sm.pool_clone().await.unwrap();
+        exec_fixture(
+            &pool,
+            "INSERT INTO tasks (id, user_id, session_id, description)
+             VALUES ('task-1', 'default', ?, 'tool call')",
+            &[chat.as_str()],
+        )
+        .await;
+        exec_fixture(
+            &pool,
+            "CREATE TRIGGER refuse_session_delete BEFORE DELETE ON sessions
+             BEGIN SELECT RAISE(ABORT, 'refused by test'); END",
+            &[],
+        )
+        .await;
+
+        let result = sm.delete_session_with_uploads_root(&chat, &uploads).await;
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("refused by test"), "{error:#}");
+        let tasks = count_rows(
+            &pool,
+            "SELECT COUNT(*) FROM tasks WHERE session_id = ?",
+            &chat,
+        )
+        .await;
+        assert_eq!(tasks, 1, "the task delete rolls back with the failed delete");
     }
 
     async fn cost_ledger_has_column(pool: &Pool<Sqlite>, col: &str) -> bool {
