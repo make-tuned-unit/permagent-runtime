@@ -94,7 +94,8 @@ pub const RECOVERY_REQUIRED_REASON: &str = "the reviewed commit is already on tr
 
 /// Appended to a non-approving review of a commit already on trunk.
 pub const ON_TRUNK_UNREVIEWED: &str = "this commit is already on trunk from an interrupted \
-     landing, but it is not recorded as reviewed";
+     landing, but it is not recorded as reviewed; sending the work back does not remove it \
+     from trunk (revert it there if it should not stay)";
 
 /// Refusal when the last answered review of this commit asked for changes.
 pub const CHANGES_REQUESTED: &str = "the reviewer asked for changes; send the work back";
@@ -750,7 +751,13 @@ pub async fn request(
     // candidate must still fast-forward trunk.
     let on_trunk = root_relation(&root, &lineage.candidate.head, false).await;
     let allowed = if on_trunk {
-        recovery_pending(pool, &goal_id, &lineage.candidate.head).await?
+        // Landing would refuse a head that trunk has moved past, so do not
+        // pay for a review of one: trunk must still be exactly this head.
+        let at_head = matches!(
+            crate::goal_landing::git(&root, &["rev-parse", "HEAD"]).await,
+            Some((true, ref root_head)) if root_head.trim() == lineage.candidate.head
+        );
+        at_head && recovery_pending(pool, &goal_id, &lineage.candidate.head).await?
     } else {
         root_relation(&root, &lineage.candidate.head, true).await
     };
