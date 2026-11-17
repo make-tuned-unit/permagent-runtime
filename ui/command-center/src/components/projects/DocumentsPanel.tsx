@@ -19,6 +19,7 @@ import { projectMemoryPreview } from '../brain/brainMemoryFocus';
 import { font, radius, space, textSize, transition } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { IconButton } from '../common/IconButton';
 import { Panel } from './Panel';
 import { DocumentViewer, formatSize } from './DocumentViewer';
 import type { Project, ProjectDocument } from './types';
@@ -207,15 +208,17 @@ export function DocumentsPanel({ project }: { project: Project }) {
         {status === 'ready' && docs.length > 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
             {docs.map(doc => (
+              // C4: a hover group — fillSubtle -> fillHover on hover and while
+              // focus is in the row, instantly (was a JS border-colour swap).
               <div
                 key={doc.id}
+                className="pa-hover-group"
                 style={{
+                  '--pa-hover-bg': rowVeil,
+                  '--pa-hover-fill': colors.fillHover,
                   display: 'flex', alignItems: 'center', gap: space.md, padding: `${space.sm}px ${space.md}px`,
-                  borderRadius: radius.md, background: rowVeil, border: `1px solid ${colors.border}`,
-                  transition: transition('hover', 'border-color'),
-                }}
-                onMouseEnter={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.borderHi; }}
-                onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.border; }}
+                  borderRadius: radius.md, border: `1px solid ${colors.border}`,
+                } as CSSProperties}
               >
                 <Tooltip content="Open">
                   <Button
@@ -246,21 +249,15 @@ export function DocumentsPanel({ project }: { project: Project }) {
                   </Button>
                 </Tooltip>
                 <Tooltip content="Delete">
-                  <Button
+                  <IconButton
                     colors={colors}
-                    variant="bare"
+                    size="small"
                     onClick={() => remove(doc)}
-                    aria-label="Delete"
-                    style={{
-                      '--pa-btn-fg': colors.textDim,
-                      '--pa-btn-fg-hover': colors.danger,
-                      '--pa-btn-bg-hover': 'transparent',
-                      '--pa-btn-pad': '2px',
-                      flexShrink: 0,
-                    } as CSSProperties}
+                    label="Delete"
+                    style={{ '--pa-btn-fg-hover': colors.danger } as CSSProperties}
                   >
                     <FiTrash2 size={13} />
-                  </Button>
+                  </IconButton>
                 </Tooltip>
               </div>
             ))}

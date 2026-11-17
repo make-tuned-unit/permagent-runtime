@@ -20,9 +20,10 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { FiEdit2, FiExternalLink, FiPlus, FiTrash2, FiX } from 'react-icons/fi';
 import { useBrowserNavigate } from '../../hooks/useBrowserNavigate';
-import { font, radius, space, textSize, transition } from '../../styles/tokens';
+import { font, radius, space, textSize } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { IconButton } from '../common/IconButton';
 import { Panel } from './Panel';
 import { DetectedStack } from './DetectedStack';
 import { normalizeUrl } from './workspaceMeta';
@@ -333,15 +334,17 @@ export function StackPanel({ project }: { project: Project }) {
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
                 {group.entries.map(entry => (
+                  // C4: a hover group (fillSubtle -> fillHover, instant, keyboard
+                  // focus included) — was a JS border-colour swap.
                   <div
                     key={entry.id}
+                    className="pa-hover-group"
                     style={{
+                      '--pa-hover-bg': rowVeil,
+                      '--pa-hover-fill': colors.fillHover,
                       display: 'flex', alignItems: 'flex-start', gap: space.md, padding: `${space.md}px ${space.lg}px`,
-                      borderRadius: radius.md, background: rowVeil, border: `1px solid ${colors.border}`,
-                      transition: transition('hover', 'border-color'),
-                    }}
-                    onMouseEnter={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.borderHi; }}
-                    onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = colors.border; }}
+                      borderRadius: radius.md, border: `1px solid ${colors.border}`,
+                    } as CSSProperties}
                   >
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ display: 'flex', alignItems: 'baseline', gap: space.md, flexWrap: 'wrap' }}>
@@ -350,7 +353,7 @@ export function StackPanel({ project }: { project: Project }) {
                         </span>
                         {entry.identity ? (
                           <Tooltip content="The login identity used for this service on this project">
-                            <span tabIndex={0} style={{ outline: 'none' }}>
+                            <span tabIndex={0}>
                               <span
                                 style={{
                                   fontSize: textSize.micro, color: colors.accentText, fontFamily: font.mono,
@@ -399,38 +402,26 @@ export function StackPanel({ project }: { project: Project }) {
                       )}
                     </div>
                     <Tooltip content="Edit entry">
-                      <Button
+                      <IconButton
                         colors={colors}
-                        variant="bare"
+                        size="small"
                         onClick={() => startEdit(entry)}
-                        aria-label="Edit entry"
-                        style={{
-                          '--pa-btn-fg': colors.textDim,
-                          '--pa-btn-fg-hover': colors.accentText,
-                          '--pa-btn-bg-hover': 'transparent',
-                          '--pa-btn-pad': '2px',
-                          flexShrink: 0,
-                        } as CSSProperties}
+                        label="Edit entry"
+                        style={{ '--pa-btn-fg-hover': colors.accentText } as CSSProperties}
                       >
                         <FiEdit2 size={13} />
-                      </Button>
+                      </IconButton>
                     </Tooltip>
                     <Tooltip content="Remove entry">
-                      <Button
+                      <IconButton
                         colors={colors}
-                        variant="bare"
+                        size="small"
                         onClick={() => remove(entry)}
-                        aria-label="Remove entry"
-                        style={{
-                          '--pa-btn-fg': colors.textDim,
-                          '--pa-btn-fg-hover': colors.danger,
-                          '--pa-btn-bg-hover': 'transparent',
-                          '--pa-btn-pad': '2px',
-                          flexShrink: 0,
-                        } as CSSProperties}
+                        label="Remove entry"
+                        style={{ '--pa-btn-fg-hover': colors.danger } as CSSProperties}
                       >
                         <FiTrash2 size={13} />
-                      </Button>
+                      </IconButton>
                     </Tooltip>
                   </div>
                 ))}

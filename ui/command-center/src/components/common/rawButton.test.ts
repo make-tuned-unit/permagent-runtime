@@ -147,11 +147,6 @@ const STANDING_EXCEPTIONS: Record<string, { count: number; why: string }> = {
       + 'transform inline, so an inline transform would beat the press give — and '
       + 'the same style object is reused by its non-interactive twin',
   },
-  'components/projects/MemoriesPanel.tsx': {
-    count: 1,
-    why: 'the whole memory row is the control: a clamped two-line description above '
-      + 'a meta row, top-aligned',
-  },
   'components/settings/SettingsView.tsx': {
     count: 1,
     why: 'the trust-level options are two-line cards: a title row with a badge '

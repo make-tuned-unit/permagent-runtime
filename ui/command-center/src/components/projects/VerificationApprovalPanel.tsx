@@ -256,7 +256,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
           {level === 'full' ? 'Full' : level === 'read_only' ? 'Read-only' : 'None'}
         </span>
         <Tooltip content={GLOSSARY.cleanRuns}>
-          <span tabIndex={0} style={{ outline: 'none' }}>
+          <span tabIndex={0}>
             <span
               data-testid="clean-runs"
               style={{ fontSize: textSize.micro, color: colors.textDim, fontFamily: font.mono, cursor: 'help' }}
@@ -361,7 +361,7 @@ export function VerificationApprovalPanel({ project }: { project: Project }) {
             >
               {token}
               <Tooltip content={`Remove ${token}`}>
-                <span tabIndex={0} style={{ display: 'inline-flex', outline: 'none' }}>
+                <span tabIndex={0} style={{ display: 'inline-flex' }}>
                   <Button
                     colors={colors}
                     variant="bare"
