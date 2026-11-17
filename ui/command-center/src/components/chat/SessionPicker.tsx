@@ -171,11 +171,11 @@ export function SessionPicker() {
                 style={{ padding: `${space.sm}px ${space.xl}px` }}
               >
                 <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: space.xxs, lineHeight: 1.5 }}>
-                  <span style={{ fontSize: textSize.caption, color: isCurrent ? colors.onAccentFill : colors.text, fontFamily: font.body }}>
+                  <span style={{ fontSize: textSize.caption, color: isCurrent ? `var(--pa-row-selected-fg, ${colors.onAccentFill})` : colors.text, fontFamily: font.body }}>
                     {sessionDisplayLabel(labelSource(session))}
                   </span>
                   {session.updated_at && (
-                    <span style={{ fontSize: 10, color: isCurrent ? colors.onAccentFill : colors.textMutedOnGlass, fontFamily: font.mono }}>
+                    <span style={{ fontSize: 10, color: isCurrent ? `var(--pa-row-selected-fg, ${colors.onAccentFill})` : colors.textMutedOnGlass, fontFamily: font.mono }}>
                       {session.message_count} msgs · {timeAgo(session.updated_at)}
                     </span>
                   )}

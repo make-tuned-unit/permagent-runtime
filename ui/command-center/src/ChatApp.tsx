@@ -8,6 +8,7 @@ import { FiArrowLeft, FiEye } from 'react-icons/fi';
 import { font, radius, space } from './styles/tokens';
 import { useTheme } from './styles/useTheme';
 import { initReduceTransparencyBridge } from './styles/reduceTransparency';
+import { initWindowFocusBridge } from './styles/windowFocus';
 import { Button } from './components/common/Button';
 import { Tooltip } from './components/common/Tooltip';
 import { Mobius } from './components/mobius/Mobius';
@@ -80,6 +81,8 @@ export default function ChatApp() {
 
   // Reduce Transparency bridge — started with the window, as in App.tsx.
   useEffect(() => { initReduceTransparencyBridge(); }, []);
+  // Window focus -> <html data-inactive> (X3): inactive-window styling.
+  useEffect(() => initWindowFocusBridge(), []);
 
   // Sync native window titlebar appearance with theme. `null` under the
   // System preference hands the decision back to macOS, exactly as App.tsx

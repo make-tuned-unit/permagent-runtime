@@ -694,6 +694,11 @@ export interface ThemeColors {
    *  dark themes, near-black on silver), so on every worst-case backdrop at
    *  least one of the two tones clears 3:1 (semanticContrast gates it). */
   focusHalo: string;
+  /** X3: the selection fill while the window is NOT key (spec §1.1, §6.8
+   *  `--selection-inactive`): a neutral grey that `text` sits on at AA. The
+   *  accent selection, prominent buttons and the rail's selection fall back
+   *  to it under `<html data-inactive="true">` (styles/windowFocus.ts). */
+  selectionInactive: string;
   /** Text/iconography sitting on a FLAT cyan accent fill (solid `colors.cyan`
    *  buttons, active pills). Cyan is bright in every theme, so on-cyan text must
    *  be a fixed dark ink — white/`colors.bg` fails WCAG contrast (and inverts to
@@ -842,6 +847,7 @@ const DARK_COLORS: ThemeColors = {
   selectionThumb: '#2A3245',
   focusRing: 'rgba(0,213,255,0.5)',
   focusHalo: '#FFFFFF',
+  selectionInactive: '#3A4150',
   success: '#34D399',
   warning: '#FBBF24',
   // 8.6:1 on the dark ground, and a hue nobody mistakes for the amber alarm.
@@ -917,6 +923,7 @@ const SILVER_COLORS: ThemeColors = {
   selectionThumb: '#FFFFFF',
   focusRing: 'rgba(0,120,151,0.8)', // accentText at 80%: 3.4:1 on bg (50% is 2.1)
   focusHalo: '#111827',
+  selectionInactive: '#D9DDE3',
   success: '#059669',
   warning: '#D97706',
   // Amber-700 — 4.9:1 on white (AA), a step deeper than the warning amber so
@@ -1223,6 +1230,7 @@ function _increaseContrast(c: ThemeColors, light: boolean): ThemeColors {
     accentFill: '#006480',
     focusRing: light ? '#006480' : c.cyan,
     focusHalo: light ? '#000000' : '#FFFFFF',
+    selectionInactive: light ? '#C3C8D0' : '#4A5263',
   };
 }
 const THEME_COLORS_IC: Record<ThemeId, ThemeColors> = {
@@ -1392,6 +1400,8 @@ function _syncCssVars() {
   // Full colours (not triplets), for stylesheets (A8).
   root.setProperty('--pa-focus-ring', c.focusRing);
   root.setProperty('--pa-focus-halo', c.focusHalo);
+  root.setProperty('--pa-selection-inactive', c.selectionInactive);
+  root.setProperty('--pa-selection-inactive-fg', c.text);
   root.setProperty('--pa-accent-text', c.accentText);
   // Scrollbar colors per theme (aligned with tokens.ts dark bg/surface)
   const scrollThumb = _activeTheme === 'silver' ? '#C8CDD5' : '#1E2433';

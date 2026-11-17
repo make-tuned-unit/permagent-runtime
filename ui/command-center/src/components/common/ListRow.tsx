@@ -102,14 +102,14 @@ export const ListRow = forwardRef<HTMLElement, ListRowProps>(function ListRow({
           <span style={{ display: 'flex', alignItems: 'center', gap: space.md, minWidth: 0 }}>
             <span style={{
               fontSize: textSize.small, fontWeight: inset || selected ? 600 : 400,
-              color: selected ? colors.onAccentFill : colors.text,
+              color: selected ? `var(--pa-row-selected-fg, ${colors.onAccentFill})` : colors.text,
               overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
             }}>{title}</span>
             {chip}
           </span>
           {status}
         </div>
-        {detail && <div style={{ fontSize: textSize.caption, color: selected ? colors.onAccentFill : colors.textMuted, lineHeight: 1.45 }}>{detail}</div>}
+        {detail && <div style={{ fontSize: textSize.caption, color: selected ? `var(--pa-row-selected-fg, ${colors.onAccentFill})` : colors.textMuted, lineHeight: 1.45 }}>{detail}</div>}
         {trailing && !splitTrailing && <div style={{ marginTop: space.md }}>{trailing}</div>}
       </div>
     </div>

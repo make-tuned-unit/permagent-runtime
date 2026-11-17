@@ -33,6 +33,7 @@ import { Button } from './components/common/Button';
 import { onRepaintRegain, forceCompositorRepaint } from './lib/repaintOnRegain';
 import { clearPageBackgroundForVibrancy, NATIVE_WINDOW_IS_OPAQUE, TITLEBAR_HEIGHT } from './lib/windowChrome';
 import { initReduceTransparencyBridge } from './styles/reduceTransparency';
+import { initWindowFocusBridge } from './styles/windowFocus';
 
 // Re-exported: the startup classifier lives with the connect loop's helpers.
 export { classifyStartupConfig } from './lib/startupConfig';
@@ -178,6 +179,8 @@ function App() {
   // has to honour it, so the bridge starts with the app rather than with the
   // first glass surface. Idempotent; `useGlass` still calls it too.
   useEffect(() => { initReduceTransparencyBridge(); }, []);
+  // Window focus -> <html data-inactive> (X3): inactive-window styling.
+  useEffect(() => initWindowFocusBridge(), []);
 
   // Colour only — the part that genuinely tracks the theme.
   useEffect(() => {

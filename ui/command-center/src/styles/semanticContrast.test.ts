@@ -264,3 +264,19 @@ describe('the two-tone focus ring (L8)', () => {
     });
   }
 });
+
+/** X3: the inactive-window selection — `text` on `selectionInactive` at AA,
+ *  in every theme and under Increase Contrast (the fill a selected row and a
+ *  prominent button take while the window is not key). */
+describe('the inactive-window selection (X3)', () => {
+  for (const ic of [false, true]) {
+    it.each(THEMES)(`keeps text at AA on selectionInactive in %s${ic ? ' (Increase Contrast)' : ''}`, theme => {
+      setNativeIncreaseContrast(ic);
+      setTheme(theme);
+      const c = getThemedColors();
+      expect(c.selectionInactive).toMatch(/^#[0-9A-F]{6}$/i);
+      expect(contrastRatio(c.text, c.selectionInactive), `${theme}${ic ? ' IC' : ''}`).toBeGreaterThanOrEqual(4.5);
+      setNativeIncreaseContrast(false);
+    });
+  }
+});

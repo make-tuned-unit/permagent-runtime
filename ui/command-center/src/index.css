@@ -856,3 +856,23 @@ a[href]:active,
 .pty-terminal .xterm * {
   box-sizing: content-box;
 }
+
+/* ── Inactive window (X3) ──────────────────────────────────────────────────
+   When the window is not key (`<html data-inactive="true">`, from
+   styles/windowFocus.ts), Mac selection turns grey and prominent controls
+   go neutral (spec §1.1 "Window focus", §6.8, §7): the accent is a signal
+   for the window you are working in. Text stays on its AA pair (`text` on
+   `selectionInactive`, gated in semanticContrast). Placed last so it wins
+   over the hover rules of the same weight. */
+:root[data-inactive='true'] .pa-row[data-selected='true'] {
+  background-color: var(--pa-selection-inactive, transparent);
+  --pa-row-selected-fg: var(--pa-selection-inactive-fg, inherit);
+}
+:root[data-inactive='true'] .pa-btn--primary:not(:disabled) {
+  background: var(--pa-selection-inactive, transparent);
+  color: var(--pa-selection-inactive-fg, inherit);
+  filter: none;
+}
+/* The rail's selection (cyanSoft wash, accent label, cyan marker) greys as
+   one: a luminance-preserving desaturation, so its contrast is unchanged. */
+:root[data-inactive='true'] .pa-rail-row[aria-current='page'] { filter: grayscale(1); }
