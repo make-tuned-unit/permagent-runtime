@@ -44,7 +44,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { textSize, type } from './tokens';
+import { textSize, textStyle, type } from './tokens';
 
 const SRC = fileURLToPath(new URL('..', import.meta.url));
 
@@ -149,19 +149,40 @@ function offRampByDir(): Map<string, string[]> {
 
 describe('type ramp', () => {
   it('exposes the size of every role and invents none', () => {
-    // A3 (Liquid Glass spec §3.2): display/title/heading re-seated on the
-    // macOS Large Title 26, Title 1 22 and Title 3 15 (were 32/20/16). The
-    // sizes the HIG table shares with the old ramp (14 kept, 13, 12, 11) stay.
+    // C2 (2026-11-17): every role is a row of Apple's macOS text-style table
+    // (tokens.ts `textStyle`; validation report T1). body is Apple's Body, 13
+    // (was 14); title2 (17) and headline (13 bold) complete the table.
     expect(textSize).toEqual({
-      display: 26, title: 22, heading: 15, body: 14, small: 13, caption: 12, micro: 11,
+      display: 26, title: 22, title2: 17, heading: 15, headline: 13, body: 13, small: 13, caption: 12, micro: 11,
     });
     // Derived, so it cannot drift: change `type` and this moves with it.
     for (const [role, px] of Object.entries(textSize)) {
       expect(type[role as keyof typeof textSize].fontSize).toBe(px);
     }
-    // `label` is a role you spread whole, for its tracking and its uppercase.
-    // Its size is `micro`, so it deliberately has no `textSize` entry of its own.
+    // `label` is a role you spread whole. Its size is `micro`, so it
+    // deliberately has no `textSize` entry of its own.
     expect(type.label.fontSize).toBe(textSize.micro);
+  });
+
+  it('builds every role from one Apple text style at its own or its emphasized weight', () => {
+    // The one deliberate deviation, recorded in tokens.ts: micro keeps 500,
+    // the research's house rule (T3, (D)) for control labels under 13px.
+    const HOUSE_WEIGHT: Partial<Record<keyof typeof type, number>> = { micro: 500 };
+    for (const [role, t] of Object.entries(type) as [keyof typeof type, (typeof type)[keyof typeof type]][]) {
+      const rows = Object.entries(textStyle).filter(([, a]) => a.fontSize === t.fontSize && `${a.lineHeight}px` === t.lineHeight);
+      expect(rows.length, `${role}: ${t.fontSize}/${t.lineHeight} is not a row of the macOS table`).toBeGreaterThan(0);
+      const weights = rows.flatMap(([, a]) => [a.weight, a.emphasized]);
+      if (HOUSE_WEIGHT[role] !== undefined) expect(t.fontWeight, role).toBe(HOUSE_WEIGHT[role]);
+      else expect(weights, `${role}: weight ${t.fontWeight} is neither the style's weight nor its emphasized weight`).toContain(t.fontWeight);
+    }
+  });
+
+  it('matches the HIG macOS table exactly (T1)', () => {
+    expect(Object.fromEntries(Object.entries(textStyle).map(([k, a]) => [k, [a.fontSize, a.lineHeight, a.weight, a.emphasized]]))).toEqual({
+      largeTitle: [26, 32, 400, 700], title1: [22, 26, 400, 700], title2: [17, 22, 400, 700], title3: [15, 20, 400, 600],
+      headline: [13, 16, 700, 800], body: [13, 16, 400, 600], callout: [12, 15, 400, 600], subheadline: [11, 14, 400, 600],
+      footnote: [10, 13, 400, 600], caption1: [10, 13, 400, 500], caption2: [10, 13, 500, 600],
+    });
   });
 
   it('is never re-typed as the number it already is', () => {

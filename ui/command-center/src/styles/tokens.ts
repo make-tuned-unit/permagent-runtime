@@ -68,71 +68,108 @@ export const font = {
 } as const;
 
 /**
+ * Apple's macOS built-in text styles — the HIG Typography table, verbatim
+ * (validation report T1, CONFIRMED; the same sizes, line heights and weights
+ * come back from `NSFont.preferredFont(forTextStyle:)` on 26.2, and from
+ * WebKit's `-apple-system-*` font keywords inside our WKWebView). Sizes and
+ * line heights in px, which ARE points here (T5: 1 CSS px = 1 AppKit pt at
+ * 100% zoom; CSS `pt` is not). `weight` is the style's own weight;
+ * `emphasized` is the HIG's "emphasized weight" column (Heavy = 800).
+ *
+ * This is the source the roles below are built from, so a role can only be a
+ * row of this table at one of its two weights (textScale.test.ts holds that).
+ */
+export const textStyle = {
+  largeTitle:  { fontSize: 26, lineHeight: 32, weight: 400, emphasized: 700 },
+  title1:      { fontSize: 22, lineHeight: 26, weight: 400, emphasized: 700 },
+  title2:      { fontSize: 17, lineHeight: 22, weight: 400, emphasized: 700 },
+  title3:      { fontSize: 15, lineHeight: 20, weight: 400, emphasized: 600 },
+  headline:    { fontSize: 13, lineHeight: 16, weight: 700, emphasized: 800 },
+  body:        { fontSize: 13, lineHeight: 16, weight: 400, emphasized: 600 },
+  callout:     { fontSize: 12, lineHeight: 15, weight: 400, emphasized: 600 },
+  subheadline: { fontSize: 11, lineHeight: 14, weight: 400, emphasized: 600 },
+  footnote:    { fontSize: 10, lineHeight: 13, weight: 400, emphasized: 600 },
+  caption1:    { fontSize: 10, lineHeight: 13, weight: 400, emphasized: 500 },
+  caption2:    { fontSize: 10, lineHeight: 13, weight: 500, emphasized: 600 },
+} as const;
+export type TextStyleName = keyof typeof textStyle;
+
+/** A role: one Apple style at one weight, as the CSS properties it sets. */
+function role<S extends TextStyleName, W extends number>(style: S, weight: W) {
+  const t = textStyle[style];
+  return { fontSize: t.fontSize as (typeof textStyle)[S]['fontSize'], lineHeight: `${t.lineHeight}px`, fontWeight: weight } as const;
+}
+
+/**
  * Fixed type ramp (design audit: "no arbitrary sizes"). Role-based — each style
- * bundles size + line-height + weight (+ tracking where it is a role's voice),
- * so callers spread one token (`style={{ ...type.body }}`) instead of setting
- * them ad hoc. Sizes in px, which equal pt at 100% zoom (macOS has no Dynamic
- * Type, so px is the native unit).
+ * bundles size + line-height + weight, so callers spread one token
+ * (`style={{ ...type.body }}`) instead of setting them ad hoc.
  *
- * Liquid Glass phase 2 (step A3) re-seated each role on the macOS text style
- * of the same size, from the HIG macOS table (spec §3.2; identical on 26.2 via
- * `NSFont.preferredFont(forTextStyle:)`):
+ * Every role is a row of `textStyle` (Apple's macOS table) at its own or its
+ * emphasized weight (C2, 2026-11-17):
  *
- *   display  Large Title 26/32  (was 32/38)   heading  Title 3  15/20 (was 16/22)
- *   title    Title 1     22/26  (was 20/26)   small    Body     13/16 (was 13/19)
- *   caption  Callout     12/15  (was 12/16)   micro    Subheadline 11/14 (unchanged)
+ *   display  Large Title 26/32 emphasized 700   heading  Title 3   15/20 emphasized 600
+ *   title    Title 1     22/26 emphasized 700   headline Headline  13/16 700
+ *   title2   Title 2     17/22 regular    400   body     Body      13/16 400
+ *   small    Body        13/16 400 (= body)     caption  Callout   12/15 400
+ *   micro    Subheadline 11/14 500 (*)          label    Subheadline 11/14 emphasized 600
  *
- * `body` stays 14/21: macOS has no 14pt style (Body is 13, which is `small`),
- * and 14 is this app's prose-reading size — chat, notes, documents. Folding it
- * into 13 would make two roles one; that is a product call, not a token one.
- * `label` keeps its size and weight; its uppercase and 0.08em tracking are
- * gone (review R1-D1, HIG: section headers in title case, no tracking). The
- * strings are already written in sentence/title case, so they render as
- * written — no CSS capitalisation, which would mangle "Send to" into "Send To".
- * 10px Footnote/Caption are not adopted: below the spec's own on-glass minimum
- * and blocked by the 10px ruling in textScale.test.ts.
+ * What changed, and why:
+ * - `body` is Apple's Body, 13/16 (was 14/21). macOS has no 14pt style; the
+ *   default and body size is 13 (HIG "macOS | 13 pt | 10 pt"). The earlier
+ *   note here kept 14 as "a product call"; the owner's C2 brief makes it:
+ *   body 13. `small` was already Body and is now the same role — kept as a
+ *   name so its 167 call sites need no churn.
+ * - `display` and `title` take Apple's EMPHASIZED weight, Bold 700 (were 600,
+ *   which is not in either column for those two styles). Headings are
+ *   emphasized text; the regular 400 would read as body copy at 22px.
+ * - (*) `micro` stays 500, the one deliberate deviation: Subheadline is
+ *   Regular 400 / emphasized 600. The validation report (T3) records the
+ *   "weight >= 500 below 13px for control labels" rule as a house rule (D)
+ *   with no Apple source and says to keep it; micro is the control-label
+ *   voice (`.pa-btn`'s 11px label), so it keeps it.
+ * - `label` (section headers) is Subheadline emphasized, 11/14 Semibold; no
+ *   uppercase and no tracking (T6, C4).
  *
- * Headings keep weight 600 (Title 3's emphasized weight; Apple's 700 for the
- * two largest was not adopted — heavier headings are a visible shift with no
- * legibility gain). The old negative tracking (-0.02/-0.01/-0.005em) is gone:
- * it was tuned for Manrope, and SF tracks itself per size in `system-ui`
- * (spec §3.2 ships manual tracking opt-in only).
+ * SF tracks itself per size in `system-ui` (HIG: "the system font dynamically
+ * adjusts tracking at every point size"), so no role carries letter-spacing.
  */
 export const type = {
-  display: { fontSize: 26, lineHeight: '32px', fontWeight: 600 },
-  title:   { fontSize: 22, lineHeight: '26px', fontWeight: 600 },
-  heading: { fontSize: 15, lineHeight: '20px', fontWeight: 600 },
-  body:    { fontSize: 14, lineHeight: '21px', fontWeight: 400 },
-  small:   { fontSize: 13, lineHeight: '16px', fontWeight: 400 },
-  caption: { fontSize: 12, lineHeight: '15px', fontWeight: 400 },
-  micro:   { fontSize: 11, lineHeight: '14px', fontWeight: 500 },
-  label:   { fontSize: 11, lineHeight: '14px', fontWeight: 600 },
+  display:  role('largeTitle', textStyle.largeTitle.emphasized),
+  title:    role('title1', textStyle.title1.emphasized),
+  title2:   role('title2', textStyle.title2.weight),
+  heading:  role('title3', textStyle.title3.emphasized),
+  headline: role('headline', textStyle.headline.weight),
+  body:     role('body', textStyle.body.weight),
+  small:    role('body', textStyle.body.weight),
+  caption:  role('callout', textStyle.callout.weight),
+  micro:    role('subheadline', 500),
+  label:    role('subheadline', textStyle.subheadline.emphasized),
 } as const;
 
 /**
- * The ramp's sizes on their own — the same eight roles, nothing added.
+ * The ramp's sizes on their own — the same roles, nothing added.
  *
- * `type` bundles size with line-height, weight and tracking, and spreading it
- * is the right call when the element is that whole role. But the app also
- * writes a thousand-odd sizes into style objects that already own their weight
- * and their leading (`{ fontSize: 11, color: …, lineHeight: 1.5 }`), and for
+ * `type` bundles size with line-height and weight, and spreading it is the
+ * right call when the element is that whole role. But the app also writes a
+ * thousand-odd sizes into style objects that already own their weight and
+ * their leading (`{ fontSize: 11, color: …, lineHeight: 1.5 }`), and for
  * those, spreading `...type.micro` would change the rendering — it carries
- * `fontWeight: 500` and a 14px leading with it. So they used to re-type the
- * number instead, and the ramp had 1,372 hand-written competitors.
+ * `fontWeight: 500` and a 14px leading with it.
  *
  * `textSize` is the size half, so a caller who needs only the size can still
  * name the role. It is derived from `type` and cannot drift from it. There is
- * no `label` entry: `label` is a role you spread whole, for its tracking and
- * its uppercase; its size is `micro`.
+ * no `label` entry: `label` is a role you spread whole; its size is `micro`.
  *
- * Off-ramp sizes (9, 10, 18, 22, 26, 28, 36, and the half-pixels) are NOT here
- * and are not getting an entry. Eight roles is the number; see
+ * Off-ramp sizes (10, 18, 28, 36, and the half-pixels) are NOT here; see
  * `textScale.test.ts`, which freezes the ones already written.
  */
 export const textSize = {
   display: type.display.fontSize,
   title: type.title.fontSize,
+  title2: type.title2.fontSize,
   heading: type.heading.fontSize,
+  headline: type.headline.fontSize,
   body: type.body.fontSize,
   small: type.small.fontSize,
   caption: type.caption.fontSize,

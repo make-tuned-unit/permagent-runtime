@@ -19,7 +19,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
       >
         <div
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
         </div>
@@ -381,7 +381,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-closed 1`] = 
               </span>
             </div>
             <div
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; color: rgb(255, 255, 255); line-height: 1.4;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255); line-height: 1.4;"
             >
               You haven't tried
                
@@ -455,7 +455,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
       >
         <div
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
         </div>
@@ -817,7 +817,7 @@ exports[`Home first action > DOM Home returning 1024x640 dark dock-open 1`] = `
               </span>
             </div>
             <div
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; color: rgb(255, 255, 255); line-height: 1.4;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255); line-height: 1.4;"
             >
               You haven't tried
                
@@ -891,7 +891,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
       >
         <div
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
         </div>
@@ -1253,7 +1253,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-closed 1`] 
               </span>
             </div>
             <div
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; color: rgb(30, 37, 48); line-height: 1.4;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48); line-height: 1.4;"
             >
               You haven't tried
                
@@ -1327,7 +1327,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
       >
         <div
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
         </div>
@@ -1689,7 +1689,7 @@ exports[`Home first action > DOM Home returning 1024x640 silver dock-open 1`] = 
               </span>
             </div>
             <div
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; color: rgb(30, 37, 48); line-height: 1.4;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48); line-height: 1.4;"
             >
               You haven't tried
                
@@ -1763,7 +1763,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
       >
         <div
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
         </div>
@@ -2125,7 +2125,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-closed 1`] = 
               </span>
             </div>
             <div
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; color: rgb(255, 255, 255); line-height: 1.4;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255); line-height: 1.4;"
             >
               You haven't tried
                
@@ -2199,7 +2199,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
       >
         <div
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
         </div>
@@ -2561,7 +2561,7 @@ exports[`Home first action > DOM Home returning 1280x800 dark dock-open 1`] = `
               </span>
             </div>
             <div
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; color: rgb(255, 255, 255); line-height: 1.4;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255); line-height: 1.4;"
             >
               You haven't tried
                
@@ -2635,7 +2635,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
       >
         <div
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
         </div>
@@ -2997,7 +2997,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-closed 1`] 
               </span>
             </div>
             <div
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; color: rgb(30, 37, 48); line-height: 1.4;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48); line-height: 1.4;"
             >
               You haven't tried
                
@@ -3071,7 +3071,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
       >
         <div
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
         </div>
@@ -3433,7 +3433,7 @@ exports[`Home first action > DOM Home returning 1280x800 silver dock-open 1`] = 
               </span>
             </div>
             <div
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; color: rgb(30, 37, 48); line-height: 1.4;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48); line-height: 1.4;"
             >
               You haven't tried
                
@@ -3507,7 +3507,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
       >
         <div
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
         </div>
@@ -3660,7 +3660,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
           Start with a model
         </h2>
         <p
-          style="margin: 12px 0px; font-size: 14px; line-height: 1.5; color: rgb(150, 160, 177);"
+          style="margin: 12px 0px; font-size: 13px; line-height: 1.5; color: rgb(150, 160, 177);"
         >
           Choose a hosted model or one on this Mac to start working with your agent.
         </p>
@@ -3722,7 +3722,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-closed 1`] = 
               </span>
             </div>
             <div
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; color: rgb(255, 255, 255); line-height: 1.4;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255); line-height: 1.4;"
             >
               World is ready to explore. Once you choose a model, your agent can guide you through the app.
             </div>
@@ -3770,7 +3770,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
       >
         <div
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
         </div>
@@ -3923,7 +3923,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
           Start with a model
         </h2>
         <p
-          style="margin: 12px 0px; font-size: 14px; line-height: 1.5; color: rgb(150, 160, 177);"
+          style="margin: 12px 0px; font-size: 13px; line-height: 1.5; color: rgb(150, 160, 177);"
         >
           Choose a hosted model or one on this Mac to start working with your agent.
         </p>
@@ -3985,7 +3985,7 @@ exports[`Home first action > DOM Home untouched 1024x640 dark dock-open 1`] = `
               </span>
             </div>
             <div
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; color: rgb(255, 255, 255); line-height: 1.4;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255); line-height: 1.4;"
             >
               World is ready to explore. Once you choose a model, your agent can guide you through the app.
             </div>
@@ -4033,7 +4033,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-closed 1`] 
       >
         <div
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
         </div>
@@ -4186,7 +4186,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-closed 1`] 
           Start with a model
         </h2>
         <p
-          style="margin: 12px 0px; font-size: 14px; line-height: 1.5; color: rgb(75, 85, 99);"
+          style="margin: 12px 0px; font-size: 13px; line-height: 1.5; color: rgb(75, 85, 99);"
         >
           Choose a hosted model or one on this Mac to start working with your agent.
         </p>
@@ -4248,7 +4248,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-closed 1`] 
               </span>
             </div>
             <div
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; color: rgb(30, 37, 48); line-height: 1.4;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48); line-height: 1.4;"
             >
               World is ready to explore. Once you choose a model, your agent can guide you through the app.
             </div>
@@ -4296,7 +4296,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-open 1`] = 
       >
         <div
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
         </div>
@@ -4449,7 +4449,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-open 1`] = 
           Start with a model
         </h2>
         <p
-          style="margin: 12px 0px; font-size: 14px; line-height: 1.5; color: rgb(75, 85, 99);"
+          style="margin: 12px 0px; font-size: 13px; line-height: 1.5; color: rgb(75, 85, 99);"
         >
           Choose a hosted model or one on this Mac to start working with your agent.
         </p>
@@ -4511,7 +4511,7 @@ exports[`Home first action > DOM Home untouched 1024x640 silver dock-open 1`] = 
               </span>
             </div>
             <div
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; color: rgb(30, 37, 48); line-height: 1.4;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48); line-height: 1.4;"
             >
               World is ready to explore. Once you choose a model, your agent can guide you through the app.
             </div>
@@ -4559,7 +4559,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
       >
         <div
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
         </div>
@@ -4712,7 +4712,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
           Start with a model
         </h2>
         <p
-          style="margin: 12px 0px; font-size: 14px; line-height: 1.5; color: rgb(150, 160, 177);"
+          style="margin: 12px 0px; font-size: 13px; line-height: 1.5; color: rgb(150, 160, 177);"
         >
           Choose a hosted model or one on this Mac to start working with your agent.
         </p>
@@ -4774,7 +4774,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-closed 1`] = 
               </span>
             </div>
             <div
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; color: rgb(255, 255, 255); line-height: 1.4;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255); line-height: 1.4;"
             >
               World is ready to explore. Once you choose a model, your agent can guide you through the app.
             </div>
@@ -4822,7 +4822,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
       >
         <div
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
         </div>
@@ -4975,7 +4975,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
           Start with a model
         </h2>
         <p
-          style="margin: 12px 0px; font-size: 14px; line-height: 1.5; color: rgb(150, 160, 177);"
+          style="margin: 12px 0px; font-size: 13px; line-height: 1.5; color: rgb(150, 160, 177);"
         >
           Choose a hosted model or one on this Mac to start working with your agent.
         </p>
@@ -5037,7 +5037,7 @@ exports[`Home first action > DOM Home untouched 1280x800 dark dock-open 1`] = `
               </span>
             </div>
             <div
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; color: rgb(255, 255, 255); line-height: 1.4;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(255, 255, 255); line-height: 1.4;"
             >
               World is ready to explore. Once you choose a model, your agent can guide you through the app.
             </div>
@@ -5085,7 +5085,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-closed 1`] 
       >
         <div
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
         </div>
@@ -5238,7 +5238,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-closed 1`] 
           Start with a model
         </h2>
         <p
-          style="margin: 12px 0px; font-size: 14px; line-height: 1.5; color: rgb(75, 85, 99);"
+          style="margin: 12px 0px; font-size: 13px; line-height: 1.5; color: rgb(75, 85, 99);"
         >
           Choose a hosted model or one on this Mac to start working with your agent.
         </p>
@@ -5300,7 +5300,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-closed 1`] 
               </span>
             </div>
             <div
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; color: rgb(30, 37, 48); line-height: 1.4;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48); line-height: 1.4;"
             >
               World is ready to explore. Once you choose a model, your agent can guide you through the app.
             </div>
@@ -5348,7 +5348,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-open 1`] = 
       >
         <div
           data-testid="view-title"
-          style="font-size: 22px; line-height: 26px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+          style="font-size: 22px; line-height: 26px; font-weight: 700; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
         >
           Home
         </div>
@@ -5501,7 +5501,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-open 1`] = 
           Start with a model
         </h2>
         <p
-          style="margin: 12px 0px; font-size: 14px; line-height: 1.5; color: rgb(75, 85, 99);"
+          style="margin: 12px 0px; font-size: 13px; line-height: 1.5; color: rgb(75, 85, 99);"
         >
           Choose a hosted model or one on this Mac to start working with your agent.
         </p>
@@ -5563,7 +5563,7 @@ exports[`Home first action > DOM Home untouched 1280x800 silver dock-open 1`] = 
               </span>
             </div>
             <div
-              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 14px; color: rgb(30, 37, 48); line-height: 1.4;"
+              style="font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; font-size: 13px; color: rgb(30, 37, 48); line-height: 1.4;"
             >
               World is ready to explore. Once you choose a model, your agent can guide you through the app.
             </div>

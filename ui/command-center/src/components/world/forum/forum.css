@@ -665,7 +665,7 @@
   --pa-btn-fg: var(--forum-muted);
   --pa-btn-pad: 2px 6px;
   --pa-btn-radius: 8px;
-  font-size: var(--pa-text-body, 14px);
+  font-size: var(--pa-text-body, 13px);
   line-height: 1;
   opacity: 0;
   transition: opacity 180ms ease;
@@ -783,7 +783,7 @@
 .habitat-agent-emblem .hero-agent-portrait { width:28px; height:28px; }
 .habitat-agent-heading > div { flex:1; min-width:0; }
 .habitat-agent-heading label { font:600 10px/12px var(--forum-body); color:var(--forum-muted); display:block; margin-bottom:2px; }
-.forum-shell .habitat-agent-heading select { padding:0; border:0; color:var(--forum-text); font:600 var(--pa-text-body, 14px)/18px var(--forum-display); background:transparent; height:20px; cursor:pointer; color-scheme:var(--forum-color-scheme); }
+.forum-shell .habitat-agent-heading select { padding:0; border:0; color:var(--forum-text); font:600 var(--pa-text-body, 13px)/18px var(--forum-display); background:transparent; height:20px; cursor:pointer; color-scheme:var(--forum-color-scheme); }
 .habitat-agent-dock .pa-btn { font:500 var(--pa-text-micro, 11px)/14px var(--forum-body); min-height:28px; }
 .habitat-agent-dock .habitat-subtle { font-size:10px; }
 .habitat-agent-status { display:flex; align-items:center; gap:6px; margin:6px 0 8px; color:var(--forum-muted); font-size:10px; line-height:13px; }

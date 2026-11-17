@@ -46,7 +46,7 @@ exports[`DOM World appearance 1024x640 dark dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -1020,7 +1020,7 @@ exports[`DOM World appearance 1024x640 dark dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -1994,7 +1994,7 @@ exports[`DOM World appearance 1024x640 silver dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -2968,7 +2968,7 @@ exports[`DOM World appearance 1024x640 silver dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -3942,7 +3942,7 @@ exports[`DOM World appearance 1280x800 dark dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -4916,7 +4916,7 @@ exports[`DOM World appearance 1280x800 dark dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -5890,7 +5890,7 @@ exports[`DOM World appearance 1280x800 silver dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -6864,7 +6864,7 @@ exports[`DOM World appearance 1280x800 silver dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -7838,7 +7838,7 @@ exports[`DOM World arrival 1024x640 dark dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -8813,7 +8813,7 @@ exports[`DOM World arrival 1024x640 dark dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -9788,7 +9788,7 @@ exports[`DOM World arrival 1024x640 silver dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -10763,7 +10763,7 @@ exports[`DOM World arrival 1024x640 silver dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -11738,7 +11738,7 @@ exports[`DOM World arrival 1280x800 dark dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -12713,7 +12713,7 @@ exports[`DOM World arrival 1280x800 dark dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -13688,7 +13688,7 @@ exports[`DOM World arrival 1280x800 silver dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -14663,7 +14663,7 @@ exports[`DOM World arrival 1280x800 silver dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -15638,7 +15638,7 @@ exports[`DOM World desk 1024x640 dark dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -16429,7 +16429,7 @@ exports[`DOM World desk 1024x640 dark dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -17220,7 +17220,7 @@ exports[`DOM World desk 1024x640 silver dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -18011,7 +18011,7 @@ exports[`DOM World desk 1024x640 silver dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -18802,7 +18802,7 @@ exports[`DOM World desk 1280x800 dark dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -19593,7 +19593,7 @@ exports[`DOM World desk 1280x800 dark dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -20384,7 +20384,7 @@ exports[`DOM World desk 1280x800 silver dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -21175,7 +21175,7 @@ exports[`DOM World desk 1280x800 silver dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -21966,7 +21966,7 @@ exports[`DOM World overview 1024x640 dark dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -22941,7 +22941,7 @@ exports[`DOM World overview 1024x640 dark dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -23916,7 +23916,7 @@ exports[`DOM World overview 1024x640 silver dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -24891,7 +24891,7 @@ exports[`DOM World overview 1024x640 silver dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -25866,7 +25866,7 @@ exports[`DOM World overview 1280x800 dark dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -26841,7 +26841,7 @@ exports[`DOM World overview 1280x800 dark dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -27816,7 +27816,7 @@ exports[`DOM World overview 1280x800 silver dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -28791,7 +28791,7 @@ exports[`DOM World overview 1280x800 silver dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -29766,7 +29766,7 @@ exports[`DOM World overview-desk 1024x640 dark dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -30557,7 +30557,7 @@ exports[`DOM World overview-desk 1024x640 dark dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -31348,7 +31348,7 @@ exports[`DOM World overview-desk 1024x640 silver dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -32139,7 +32139,7 @@ exports[`DOM World overview-desk 1024x640 silver dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -32930,7 +32930,7 @@ exports[`DOM World overview-desk 1280x800 dark dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -33721,7 +33721,7 @@ exports[`DOM World overview-desk 1280x800 dark dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -34512,7 +34512,7 @@ exports[`DOM World overview-desk 1280x800 silver dock-closed 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
@@ -35303,7 +35303,7 @@ exports[`DOM World overview-desk 1280x800 silver dock-open 1`] = `
               PERMAGENT / WORLD
             </div>
             <h1
-              style="font-size: 26px; line-height: 32px; font-weight: 600;"
+              style="font-size: 26px; line-height: 32px; font-weight: 700;"
             >
               The Solar Forum
             </h1>
