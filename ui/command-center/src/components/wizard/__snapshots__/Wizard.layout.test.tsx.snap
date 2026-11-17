@@ -2294,14 +2294,14 @@ exports[`DOM Wizard review failed 1024x640 dark 1`] = `
           </dl>
           <div>
             <label
-              for=":rk:"
+              for=":id1:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
               class="pa-field"
-              id=":rk:"
+              id=":id1:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
@@ -2517,14 +2517,14 @@ exports[`DOM Wizard review failed 1024x640 silver 1`] = `
           </dl>
           <div>
             <label
-              for=":rq:"
+              for=":id1:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
               class="pa-field"
-              id=":rq:"
+              id=":id1:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
@@ -2740,14 +2740,14 @@ exports[`DOM Wizard review failed 1280x800 dark 1`] = `
           </dl>
           <div>
             <label
-              for=":r8:"
+              for=":id1:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
               class="pa-field"
-              id=":r8:"
+              id=":id1:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
@@ -2963,14 +2963,14 @@ exports[`DOM Wizard review failed 1280x800 silver 1`] = `
           </dl>
           <div>
             <label
-              for=":re:"
+              for=":id1:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
               class="pa-field"
-              id=":re:"
+              id=":id1:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
@@ -3186,14 +3186,14 @@ exports[`DOM Wizard review loading 1024x640 dark 1`] = `
           </dl>
           <div>
             <label
-              for=":rg:"
+              for=":id1:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
               class="pa-field"
-              id=":rg:"
+              id=":id1:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
@@ -3409,14 +3409,14 @@ exports[`DOM Wizard review loading 1024x640 silver 1`] = `
           </dl>
           <div>
             <label
-              for=":rm:"
+              for=":id1:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
               class="pa-field"
-              id=":rm:"
+              id=":id1:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
@@ -3632,14 +3632,14 @@ exports[`DOM Wizard review loading 1280x800 dark 1`] = `
           </dl>
           <div>
             <label
-              for=":r4:"
+              for=":id1:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
               class="pa-field"
-              id=":r4:"
+              id=":id1:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
@@ -3855,14 +3855,14 @@ exports[`DOM Wizard review loading 1280x800 silver 1`] = `
           </dl>
           <div>
             <label
-              for=":ra:"
+              for=":id1:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
               class="pa-field"
-              id=":ra:"
+              id=":id1:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
@@ -4078,14 +4078,14 @@ exports[`DOM Wizard review ready 1024x640 dark 1`] = `
           </dl>
           <div>
             <label
-              for=":ri:"
+              for=":id1:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
               class="pa-field"
-              id=":ri:"
+              id=":id1:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
@@ -4301,14 +4301,14 @@ exports[`DOM Wizard review ready 1024x640 silver 1`] = `
           </dl>
           <div>
             <label
-              for=":ro:"
+              for=":id1:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
               class="pa-field"
-              id=":ro:"
+              id=":id1:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
@@ -4524,14 +4524,14 @@ exports[`DOM Wizard review ready 1280x800 dark 1`] = `
           </dl>
           <div>
             <label
-              for=":r6:"
+              for=":id1:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(150, 160, 177); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
               class="pa-field"
-              id=":r6:"
+              id=":id1:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"
@@ -4747,14 +4747,14 @@ exports[`DOM Wizard review ready 1280x800 silver 1`] = `
           </dl>
           <div>
             <label
-              for=":rc:"
+              for=":id1:"
               style="font-size: 11px; line-height: 14px; font-weight: 600; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: rgb(75, 85, 99); display: block; margin-bottom: 6px;"
             >
               First message (optional)
             </label>
             <textarea
               class="pa-field"
-              id=":rc:"
+              id=":id1:"
               placeholder="Anything you want to start with? It will be waiting in the chat for you to send."
               rows="2"
               spellcheck="true"

@@ -481,7 +481,7 @@ exports[`DOM World appearance 1024x640 dark dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r13:"
+            aria-controls=":id1:"
             aria-expanded="true"
             class="pa-btn pa-btn--ghostOn"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #00D5FF; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 6px 10px;"
@@ -504,7 +504,7 @@ exports[`DOM World appearance 1024x640 dark dock-closed 1`] = `
           <div
             aria-label="World appearance"
             class="forum-appearance-panel"
-            id=":r13:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -1455,7 +1455,7 @@ exports[`DOM World appearance 1024x640 dark dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r18:"
+            aria-controls=":id1:"
             aria-expanded="true"
             class="pa-btn pa-btn--ghostOn"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #00D5FF; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 6px 10px;"
@@ -1478,7 +1478,7 @@ exports[`DOM World appearance 1024x640 dark dock-open 1`] = `
           <div
             aria-label="World appearance"
             class="forum-appearance-panel"
-            id=":r18:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -2429,7 +2429,7 @@ exports[`DOM World appearance 1024x640 silver dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r1d:"
+            aria-controls=":id1:"
             aria-expanded="true"
             class="pa-btn pa-btn--ghostOn"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
@@ -2452,7 +2452,7 @@ exports[`DOM World appearance 1024x640 silver dock-closed 1`] = `
           <div
             aria-label="World appearance"
             class="forum-appearance-panel"
-            id=":r1d:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -3403,7 +3403,7 @@ exports[`DOM World appearance 1024x640 silver dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r1i:"
+            aria-controls=":id1:"
             aria-expanded="true"
             class="pa-btn pa-btn--ghostOn"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
@@ -3426,7 +3426,7 @@ exports[`DOM World appearance 1024x640 silver dock-open 1`] = `
           <div
             aria-label="World appearance"
             class="forum-appearance-panel"
-            id=":r1i:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -4377,7 +4377,7 @@ exports[`DOM World appearance 1280x800 dark dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":rf:"
+            aria-controls=":id1:"
             aria-expanded="true"
             class="pa-btn pa-btn--ghostOn"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #00D5FF; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 6px 10px;"
@@ -4400,7 +4400,7 @@ exports[`DOM World appearance 1280x800 dark dock-closed 1`] = `
           <div
             aria-label="World appearance"
             class="forum-appearance-panel"
-            id=":rf:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -5351,7 +5351,7 @@ exports[`DOM World appearance 1280x800 dark dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":rk:"
+            aria-controls=":id1:"
             aria-expanded="true"
             class="pa-btn pa-btn--ghostOn"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #00D5FF; --pa-btn-border: #00D5FF; --pa-btn-bg-hover: rgba(0,213,255,0.14); --pa-btn-border-hover: #00D5FF; --pa-btn-bg-active: rgba(0,213,255,0.45); --pa-btn-pad: 6px 10px;"
@@ -5374,7 +5374,7 @@ exports[`DOM World appearance 1280x800 dark dock-open 1`] = `
           <div
             aria-label="World appearance"
             class="forum-appearance-panel"
-            id=":rk:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -6325,7 +6325,7 @@ exports[`DOM World appearance 1280x800 silver dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":rp:"
+            aria-controls=":id1:"
             aria-expanded="true"
             class="pa-btn pa-btn--ghostOn"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
@@ -6348,7 +6348,7 @@ exports[`DOM World appearance 1280x800 silver dock-closed 1`] = `
           <div
             aria-label="World appearance"
             class="forum-appearance-panel"
-            id=":rp:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -7299,7 +7299,7 @@ exports[`DOM World appearance 1280x800 silver dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":ru:"
+            aria-controls=":id1:"
             aria-expanded="true"
             class="pa-btn pa-btn--ghostOn"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #007897; --pa-btn-border: #00BFEF; --pa-btn-bg-hover: rgba(0,191,239,0.10); --pa-btn-border-hover: #00BFEF; --pa-btn-bg-active: rgba(0,191,239,0.25); --pa-btn-pad: 6px 10px;"
@@ -7322,7 +7322,7 @@ exports[`DOM World appearance 1280x800 silver dock-open 1`] = `
           <div
             aria-label="World appearance"
             class="forum-appearance-panel"
-            id=":ru:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -8273,7 +8273,7 @@ exports[`DOM World arrival 1024x640 dark dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r11:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px 5px;"
@@ -8297,7 +8297,7 @@ exports[`DOM World arrival 1024x640 dark dock-closed 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":r11:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -9248,7 +9248,7 @@ exports[`DOM World arrival 1024x640 dark dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r16:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px 5px;"
@@ -9272,7 +9272,7 @@ exports[`DOM World arrival 1024x640 dark dock-open 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":r16:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -10223,7 +10223,7 @@ exports[`DOM World arrival 1024x640 silver dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r1b:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 2px 5px;"
@@ -10247,7 +10247,7 @@ exports[`DOM World arrival 1024x640 silver dock-closed 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":r1b:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -11198,7 +11198,7 @@ exports[`DOM World arrival 1024x640 silver dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r1g:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 2px 5px;"
@@ -11222,7 +11222,7 @@ exports[`DOM World arrival 1024x640 silver dock-open 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":r1g:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -12173,7 +12173,7 @@ exports[`DOM World arrival 1280x800 dark dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":rd:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px 5px;"
@@ -12197,7 +12197,7 @@ exports[`DOM World arrival 1280x800 dark dock-closed 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":rd:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -13148,7 +13148,7 @@ exports[`DOM World arrival 1280x800 dark dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":ri:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px 5px;"
@@ -13172,7 +13172,7 @@ exports[`DOM World arrival 1280x800 dark dock-open 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":ri:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -14123,7 +14123,7 @@ exports[`DOM World arrival 1280x800 silver dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":rn:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 2px 5px;"
@@ -14147,7 +14147,7 @@ exports[`DOM World arrival 1280x800 silver dock-closed 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":rn:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -15098,7 +15098,7 @@ exports[`DOM World arrival 1280x800 silver dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":rs:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 2px 5px;"
@@ -15122,7 +15122,7 @@ exports[`DOM World arrival 1280x800 silver dock-open 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":rs:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -15889,7 +15889,7 @@ exports[`DOM World desk 1024x640 dark dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r14:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px 5px;"
@@ -15913,7 +15913,7 @@ exports[`DOM World desk 1024x640 dark dock-closed 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":r14:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -16680,7 +16680,7 @@ exports[`DOM World desk 1024x640 dark dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r19:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px 5px;"
@@ -16704,7 +16704,7 @@ exports[`DOM World desk 1024x640 dark dock-open 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":r19:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -17471,7 +17471,7 @@ exports[`DOM World desk 1024x640 silver dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r1e:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 2px 5px;"
@@ -17495,7 +17495,7 @@ exports[`DOM World desk 1024x640 silver dock-closed 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":r1e:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -18262,7 +18262,7 @@ exports[`DOM World desk 1024x640 silver dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r1j:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 2px 5px;"
@@ -18286,7 +18286,7 @@ exports[`DOM World desk 1024x640 silver dock-open 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":r1j:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -19053,7 +19053,7 @@ exports[`DOM World desk 1280x800 dark dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":rg:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px 5px;"
@@ -19077,7 +19077,7 @@ exports[`DOM World desk 1280x800 dark dock-closed 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":rg:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -19844,7 +19844,7 @@ exports[`DOM World desk 1280x800 dark dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":rl:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px 5px;"
@@ -19868,7 +19868,7 @@ exports[`DOM World desk 1280x800 dark dock-open 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":rl:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -20635,7 +20635,7 @@ exports[`DOM World desk 1280x800 silver dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":rq:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 2px 5px;"
@@ -20659,7 +20659,7 @@ exports[`DOM World desk 1280x800 silver dock-closed 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":rq:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -21426,7 +21426,7 @@ exports[`DOM World desk 1280x800 silver dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":rv:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 2px 5px;"
@@ -21450,7 +21450,7 @@ exports[`DOM World desk 1280x800 silver dock-open 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":rv:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -22401,7 +22401,7 @@ exports[`DOM World overview 1024x640 dark dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r12:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px 5px;"
@@ -22425,7 +22425,7 @@ exports[`DOM World overview 1024x640 dark dock-closed 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":r12:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -23376,7 +23376,7 @@ exports[`DOM World overview 1024x640 dark dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r17:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px 5px;"
@@ -23400,7 +23400,7 @@ exports[`DOM World overview 1024x640 dark dock-open 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":r17:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -24351,7 +24351,7 @@ exports[`DOM World overview 1024x640 silver dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r1c:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 2px 5px;"
@@ -24375,7 +24375,7 @@ exports[`DOM World overview 1024x640 silver dock-closed 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":r1c:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -25326,7 +25326,7 @@ exports[`DOM World overview 1024x640 silver dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r1h:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 2px 5px;"
@@ -25350,7 +25350,7 @@ exports[`DOM World overview 1024x640 silver dock-open 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":r1h:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -26301,7 +26301,7 @@ exports[`DOM World overview 1280x800 dark dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":re:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px 5px;"
@@ -26325,7 +26325,7 @@ exports[`DOM World overview 1280x800 dark dock-closed 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":re:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -27276,7 +27276,7 @@ exports[`DOM World overview 1280x800 dark dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":rj:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px 5px;"
@@ -27300,7 +27300,7 @@ exports[`DOM World overview 1280x800 dark dock-open 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":rj:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -28251,7 +28251,7 @@ exports[`DOM World overview 1280x800 silver dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":ro:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 2px 5px;"
@@ -28275,7 +28275,7 @@ exports[`DOM World overview 1280x800 silver dock-closed 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":ro:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -29226,7 +29226,7 @@ exports[`DOM World overview 1280x800 silver dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":rt:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 2px 5px;"
@@ -29250,7 +29250,7 @@ exports[`DOM World overview 1280x800 silver dock-open 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":rt:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -30017,7 +30017,7 @@ exports[`DOM World overview-desk 1024x640 dark dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r15:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px 5px;"
@@ -30041,7 +30041,7 @@ exports[`DOM World overview-desk 1024x640 dark dock-closed 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":r15:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -30808,7 +30808,7 @@ exports[`DOM World overview-desk 1024x640 dark dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r1a:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px 5px;"
@@ -30832,7 +30832,7 @@ exports[`DOM World overview-desk 1024x640 dark dock-open 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":r1a:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -31599,7 +31599,7 @@ exports[`DOM World overview-desk 1024x640 silver dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r1f:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 2px 5px;"
@@ -31623,7 +31623,7 @@ exports[`DOM World overview-desk 1024x640 silver dock-closed 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":r1f:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -32390,7 +32390,7 @@ exports[`DOM World overview-desk 1024x640 silver dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r1k:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 2px 5px;"
@@ -32414,7 +32414,7 @@ exports[`DOM World overview-desk 1024x640 silver dock-open 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":r1k:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -33181,7 +33181,7 @@ exports[`DOM World overview-desk 1280x800 dark dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":rh:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px 5px;"
@@ -33205,7 +33205,7 @@ exports[`DOM World overview-desk 1280x800 dark dock-closed 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":rh:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -33972,7 +33972,7 @@ exports[`DOM World overview-desk 1280x800 dark dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":rm:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #34D399; --pa-btn-bg: transparent; --pa-btn-fg: #FFFFFF; --pa-btn-border: transparent; --pa-btn-bg-hover: #262D3F; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #1E2433; --pa-btn-pad: 2px 5px;"
@@ -33996,7 +33996,7 @@ exports[`DOM World overview-desk 1280x800 dark dock-open 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":rm:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(30, 36, 51); border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55);"
           >
@@ -34763,7 +34763,7 @@ exports[`DOM World overview-desk 1280x800 silver dock-closed 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":rr:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 2px 5px;"
@@ -34787,7 +34787,7 @@ exports[`DOM World overview-desk 1280x800 silver dock-closed 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":rr:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >
@@ -35554,7 +35554,7 @@ exports[`DOM World overview-desk 1280x800 silver dock-open 1`] = `
           class="forum-appearance-control"
         >
           <button
-            aria-controls=":r10:"
+            aria-controls=":id1:"
             aria-expanded="false"
             class="pa-btn pa-btn--bare"
             style="--pa-btn-radius: 6px; --pa-btn-success: #059669; --pa-btn-bg: transparent; --pa-btn-fg: #1E2530; --pa-btn-border: transparent; --pa-btn-bg-hover: #F8FAFC; --pa-btn-border-hover: transparent; --pa-btn-bg-active: #FFFFFF; --pa-btn-pad: 2px 5px;"
@@ -35578,7 +35578,7 @@ exports[`DOM World overview-desk 1280x800 silver dock-open 1`] = `
             aria-label="World appearance"
             class="forum-appearance-panel"
             hidden=""
-            id=":r10:"
+            id=":id1:"
             role="dialog"
             style="padding: 12px; border-radius: 8px; background: rgb(255, 255, 255); border: 1px solid rgba(167, 176, 190, 0.35); box-shadow: 0 0 0 0.5px rgba(30,37,48,0.14), 0 24px 64px rgba(30,37,48,0.28);"
           >

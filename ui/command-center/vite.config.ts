@@ -119,6 +119,10 @@ export default defineConfig({
       'src/**/*.{test,spec}.{ts,tsx}',
       '../analytics-client/src/**/*.{test,spec}.ts',
     ],
+    // R3-N3: every DOM snapshot records React's useId values renumbered per
+    // snapshot (:id1:, :id2:, …), so a case run alone with -t matches the one
+    // recorded in a full run. See the file.
+    snapshotSerializers: ['./src/test/stableIdSerializer.ts'],
     coverage: {
       provider: 'v8',
       reporter: ['text-summary', 'json-summary', 'lcov'],
