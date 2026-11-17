@@ -619,8 +619,12 @@ export function LinksPanel({ project, onProjectUpdated, title = 'Links' }: {
             <Button size="large"
               key={`${link.label}-${li}`}
               colors={colors}
+              className="pa-btn--row"
               onClick={() => navigate(link.url)}
               style={{
+                // A full-width link row: the row corner it had, not the large
+                // size's capsule (R2-L).
+                '--pa-btn-radius': `${radius.sm}px`,
                 '--pa-btn-bg': colors.fillSubtle,
                 '--pa-btn-bg-hover': colors.fillSubtle,
                 '--pa-btn-border': colors.border,
@@ -829,8 +833,8 @@ function panelActionVars(colors: ThemeColors): CSSProperties {
 function fieldLabel(colors: ThemeColors): React.CSSProperties {
   return {
     display: 'flex', flexDirection: 'column', gap: space.xs,
+    // Written case, no tracking (R1-D1; R2-L): "Description", "Website".
     fontSize: 10, fontWeight: 600, color: colors.textDim,
-    textTransform: 'uppercase', letterSpacing: '0.05em',
   };
 }
 

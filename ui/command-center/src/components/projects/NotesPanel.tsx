@@ -226,7 +226,8 @@ export function NotesPanel({ project }: { project: Project }) {
           <Tooltip content={dictation === 'recording' ? 'Stop and transcribe'
                 : dictation === 'transcribing' ? 'Transcribing…'
                 : 'Dictate a note'}>
-            <span tabIndex={0} style={{ display: 'inline-flex' }}>
+            {/* A tab stop only while the button is disabled (R2-L). */}
+            <span tabIndex={dictation === 'transcribing' ? 0 : -1} style={{ display: 'inline-flex' }}>
               <IconButton
                 colors={colors}
                 size="large"
@@ -318,7 +319,7 @@ export function NotesPanel({ project }: { project: Project }) {
                 <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, padding: `${space.md}px ${space.lg}px` }}>
                   <button
                     type="button"
-                    className="pa-btn"
+                    className="pa-btn pa-btn--row"
                     aria-expanded={isOpen}
                     aria-label={`${isOpen ? 'Collapse' : 'Expand'} note: ${note.title || firstLine(note.body)}`}
                     aria-controls={isOpen ? `note-body-${note.id}` : undefined}

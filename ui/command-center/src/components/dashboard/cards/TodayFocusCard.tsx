@@ -63,8 +63,7 @@ export function TodayFocusCard() {
           {focus!.runnersUp.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
               <div style={{
-                fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, letterSpacing: '0.06em',
-                textTransform: 'uppercase', color: colors.textDim,
+                fontFamily: font.body, fontSize: textSize.micro, fontWeight: 600, color: colors.textDim,
               }}>
                 Next up
               </div>

@@ -983,13 +983,16 @@ export function AutomateView() {
                     <button
                       key={run.id}
                       type="button"
-                      className="pa-btn pa-btn--composite"
+                      className="pa-btn pa-btn--composite pa-btn--row"
                       onClick={() => setDetail({ kind: 'run', run, displayName })}
                       style={{
                         '--pa-btn-fg': colors.text,
                         '--pa-btn-bg-hover': colors.border,
-                        // The large control box (C2 mapping for an 8px pad).
+                        // The large control box (C2 mapping for an 8px pad),
+                        // with the row corner it had — a full-width row, not
+                        // a capsule (R2-L).
                         ...sizeVars('large'),
+                        '--pa-btn-radius': `${radius.sm}px`,
                         fontFamily: font.body,
                         gap: space.lg,
                         width: '100%',

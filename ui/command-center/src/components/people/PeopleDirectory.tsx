@@ -386,7 +386,11 @@ export function PeopleDirectory() {
                 data-testid={isOrganisation(p) ? 'people-row-organisation' : 'people-row-person'}
                 onClick={() => openPersonDetail(null, p)}
                 size="large"
+                className="pa-btn--row"
                 style={{
+                  // A full-width row: the row corner it had, not the large
+                  // size's capsule; no press scale (.pa-btn--row).
+                  '--pa-btn-radius': `${radius.sm}px`,
                   '--pa-btn-bg': rowVeil,
                   '--pa-btn-fg': colors.text,
                   '--pa-btn-border': colors.border,

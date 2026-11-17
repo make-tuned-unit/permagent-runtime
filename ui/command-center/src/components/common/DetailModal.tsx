@@ -302,6 +302,14 @@ export function DetailModal({
             || attr.name.startsWith('aria-') || attr.name.startsWith('data-')) el.removeAttribute(attr.name);
         }
       }
+      // R2-L: a clone copies every field's CURRENT value (cloning steps
+      // propagate it), so a provider's API key would sit in the fading ghost
+      // and its DOM. Blank them all — value property and attribute.
+      for (const field of Array.from(ghost.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea'))) {
+        field.removeAttribute('value');
+        field.value = '';
+        if (field instanceof HTMLTextAreaElement) field.textContent = '';
+      }
       for (const media of Array.from(ghost.querySelectorAll<HTMLElement>('iframe, video, audio, canvas, object, embed'))) {
         const box = document.createElement('div');
         box.style.cssText = media.style.cssText;

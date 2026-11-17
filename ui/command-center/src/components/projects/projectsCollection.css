@@ -241,6 +241,10 @@
   .project-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* R2-L: the search field's flex lives here, not inline, so the narrow rule's
+   flex-basis: 100% below can win (an inline `flex: 1` beat it). */
+.project-collection-controls > .pa-field--group { flex: 1; min-width: 0; }
+
 @container (max-width: 640px) {
   .project-card-grid { grid-template-columns: minmax(0, 1fr); }
   .project-collection-controls { min-width: 0; width: 100%; flex-wrap: wrap; }

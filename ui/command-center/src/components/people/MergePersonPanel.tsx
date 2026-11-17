@@ -242,6 +242,7 @@ function PickStep({
           colors={colors}
           onClick={() => onPick(other)}
           size="medium"
+          className="pa-btn--row"
           style={rowBtn(colors)}
         >
           <span style={{ fontSize: textSize.caption, color: colors.text, fontWeight: 600 }}>{other.display_name}</span>
@@ -276,6 +277,7 @@ function PickStep({
               colors={colors}
               onClick={() => onPick({ entity_uuid: p.entity_uuid, display_name: p.display_name })}
               size="medium"
+              className="pa-btn--row"
               style={rowBtn(colors)}
             >
               <span style={{ fontSize: textSize.caption, color: colors.text }}>{p.display_name}</span>

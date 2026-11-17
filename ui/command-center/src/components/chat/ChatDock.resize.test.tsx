@@ -217,6 +217,23 @@ describe('chat dock width', () => {
     expect(seam.style.background).not.toBe('transparent');
   });
 
+  it('gives keyboard focus its own look, distinct from hover (R2)', () => {
+    render();
+    const edge = container.querySelector('[role="separator"]') as HTMLElement;
+    const seam = edge.querySelector('[data-dock-seam]') as HTMLElement;
+    act(() => { edge.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
+    const hoverLook = seam.style.background;
+    expect(seam.dataset.focusVisible).toBeUndefined();
+    act(() => { edge.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })); });
+    act(() => { edge.focus(); });
+    expect(seam.dataset.focusVisible).toBe('true');
+    expect(seam.style.background).not.toBe(hoverLook);
+    expect(seam.style.width).toBe('3px');
+    act(() => { edge.blur(); });
+    expect(seam.dataset.focusVisible).toBeUndefined();
+    expect(seam.style.width).toBe('2px');
+  });
+
   it('resizes from the keyboard too — a mouse-only resize is not a resize', () => {
     render();
     const edge = container.querySelector('[role="separator"]') as HTMLElement;

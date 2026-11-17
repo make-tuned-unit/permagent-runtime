@@ -683,6 +683,7 @@ export function Dashboard() {
           colors={colors}
           type="button"
           size="large"
+          className="pa-btn--row"
           onClick={() => setShowPicker(true)}
           style={{
             '--pa-btn-bg': colors.cyanSoft,

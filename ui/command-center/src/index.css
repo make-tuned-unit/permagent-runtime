@@ -195,7 +195,7 @@ select:focus-visible {
 .pa-btn--primary:focus-visible,
 [data-segmented] [role='tab']:focus-visible,
 [data-segmented] [role='radio']:focus-visible,
-[data-popover] :focus-visible:not([role='menuitem']):not(.pa-field):not(.pa-field__input):not(.pa-row[data-selected='true']) {
+[data-popover] :focus-visible:not([role='menuitem']):not(.pa-menuitem):not(.pa-field):not(.pa-field__input):not(.pa-row[data-selected='true']) {
   box-shadow: 0 0 0 var(--pa-focus-offset, 1px) var(--pa-focus-halo, transparent);
 }
 /* R2-M3: a popover's panel is a tabIndex −1 focus SINK — it holds focus only
@@ -516,6 +516,11 @@ textarea.pa-field { height: auto; min-height: var(--pa-field-h, 24px); padding: 
   outline: var(--pa-focus-width, 3px) solid var(--pa-focus-ring, rgb(0 213 255 / 0.5));
   outline-offset: 0;
 }
+/* R2-L: the group rings only while its TEXT has focus. When focus is on a
+   control inside it (a composer's Send / Cancel), that control draws its own
+   ring, so the two never draw at once. Where :has() is unknown (WebKit
+   before 15.4) this whole rule drops and the group keeps the ring above. */
+.pa-field--group:focus-within:not(:has(.pa-field__input:focus-visible)) { outline-color: transparent; }
 .pa-field--group > .pa-field__input {
   flex: 1;
   min-width: 0;
@@ -621,6 +626,11 @@ a[href]:active,
 .pa-row__hit:active { transform: none; }
 .pa-row:disabled,
 .pa-row[aria-disabled='true'] { opacity: 0.45; cursor: not-allowed; }
+
+/* R2-L: a full-width row that is a Button takes the row's feedback (its
+   fill), never the 3% press scale — a scaled row shifts against its
+   neighbours (spec §4.2: no press scale on a full-width row). */
+.pa-btn.pa-btn--row:active:not(:disabled) { transform: none; }
 
 /* ── Hover groups (C2) ─────────────────────────────────────────────────────
    An element that is NOT itself one control — a row whose title is a button

@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, type CSSProperties } from 'react';
 import { FiX, FiChevronLeft, FiChevronRight } from 'react-icons/fi';
-import { alpha, color, icon, z } from '../../styles/tokens';
+import { alpha, color, control, icon, z } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { IconButton } from '../common/IconButton';
 
@@ -20,6 +20,14 @@ const overlayBtn: CSSProperties = {
   zIndex: z.raised,
 } as CSSProperties;
 
+/** R2-L: previous / next are the viewer's main targets — the xl control box
+ *  (36px round), not the 28px large one. */
+const navBtn: CSSProperties = {
+  ...overlayBtn,
+  width: control.xl.height,
+  height: control.xl.height,
+} as CSSProperties;
+
 /** C3: the media scrim from tokens — the dark palette's deepest ground at
  *  80%, the same in every theme because the controls on it are white (see
  *  above). Was a Tailwind black/80 scrim with the small (4px) backdrop blur
@@ -27,7 +35,13 @@ const overlayBtn: CSSProperties = {
  *  it would blur, and a
  *  window-sized backdrop-filter is the most expensive kind — spec §5.5);
  *  the layer is the modal one. */
-const scrim: CSSProperties = { zIndex: z.modal, background: alpha(color.bgDeeper, 0.8) };
+const scrim: CSSProperties = {
+  zIndex: z.modal,
+  background: alpha(color.bgDeeper, 0.8),
+  // R2-L: the scrim is dark in every theme, so the focus ring on its white
+  // controls is white too (the theme ring on silver is a dark teal at 80%).
+  '--pa-focus-ring': '#FFFFFF',
+} as CSSProperties;
 
 export function Lightbox({ images, startIndex, onClose }: LightboxProps) {
   const { colors } = useTheme();
@@ -70,7 +84,7 @@ export function Lightbox({ images, startIndex, onClose }: LightboxProps) {
             onClick={(e) => { e.stopPropagation(); prev(); }}
             label="Previous image"
             className="absolute left-4"
-            style={overlayBtn}
+            style={navBtn}
           >
             <FiChevronLeft size={icon.lg} />
           </IconButton>
@@ -79,7 +93,7 @@ export function Lightbox({ images, startIndex, onClose }: LightboxProps) {
             onClick={(e) => { e.stopPropagation(); next(); }}
             label="Next image"
             className="absolute right-4"
-            style={overlayBtn}
+            style={navBtn}
           >
             <FiChevronRight size={icon.lg} />
           </IconButton>

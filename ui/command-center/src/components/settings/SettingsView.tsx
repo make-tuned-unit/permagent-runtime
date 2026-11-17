@@ -2125,7 +2125,6 @@ export function DevicesPanel() {
           <span style={{
             width: 8, height: 8, borderRadius: '50%',
             background: hubUp === false ? colors.danger : colors.cyan,
-            boxShadow: hubUp === false ? 'none' : `0 0 8px ${colors.cyan}`,
           }} />
           <span style={{ fontSize: textSize.small, color: colors.text }}>
             {isHub

@@ -16,7 +16,7 @@
  * S2: every string from the daemon renders as a React text node.
  */
 import type { CSSProperties, ReactNode, RefObject } from 'react';
-import { font, radius, space, type } from '../../../styles/tokens';
+import { CONCENTRIC_MIN, concentric, font, radius, shape, space, type } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { Button } from '../../common/Button';
 import { FieldGroup } from '../../common/Field';
@@ -172,7 +172,8 @@ export function DecisionActionBar({
               variant="bare"
               type="button"
               onClick={onCloseField}
-              style={{ '--pa-btn-pad': BAR_PAD, '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.text, '--pa-btn-bg-hover': colors.fillHover, fontFamily: font.body } as CSSProperties}
+              // R2-L: concentric with the group's field corner it sits inset in.
+              style={{ '--pa-btn-pad': BAR_PAD, '--pa-btn-radius': `${concentric(shape.field, space.sm, CONCENTRIC_MIN)}px`, '--pa-btn-fg': colors.textMuted, '--pa-btn-fg-hover': colors.text, '--pa-btn-bg-hover': colors.fillHover, fontFamily: font.body } as CSSProperties}
             >
               Cancel <Kbd>esc</Kbd>
             </Button>

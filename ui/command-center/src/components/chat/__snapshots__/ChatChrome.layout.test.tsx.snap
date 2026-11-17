@@ -1324,7 +1324,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                 >
                   <span
                     style="display: inline-flex;"
-                    tabindex="0"
+                    tabindex="-1"
                   >
                     <button
                       aria-label="Attach files"
@@ -1373,7 +1373,7 @@ exports[`DOM Browser and Chat 1024x640 dark dock-open 1`] = `
                   </div>
                   <span
                     style="display: inline-flex;"
-                    tabindex="0"
+                    tabindex="-1"
                   >
                     <button
                       aria-label="Send message"
@@ -2744,7 +2744,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
                 >
                   <span
                     style="display: inline-flex;"
-                    tabindex="0"
+                    tabindex="-1"
                   >
                     <button
                       aria-label="Attach files"
@@ -2793,7 +2793,7 @@ exports[`DOM Browser and Chat 1024x640 silver dock-open 1`] = `
                   </div>
                   <span
                     style="display: inline-flex;"
-                    tabindex="0"
+                    tabindex="-1"
                   >
                     <button
                       aria-label="Send message"
@@ -4185,7 +4185,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                 >
                   <span
                     style="display: inline-flex;"
-                    tabindex="0"
+                    tabindex="-1"
                   >
                     <button
                       aria-label="Attach files"
@@ -4234,7 +4234,7 @@ exports[`DOM Browser and Chat 1280x800 dark dock-open 1`] = `
                   </div>
                   <span
                     style="display: inline-flex;"
-                    tabindex="0"
+                    tabindex="-1"
                   >
                     <button
                       aria-label="Send message"
@@ -5626,7 +5626,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
                 >
                   <span
                     style="display: inline-flex;"
-                    tabindex="0"
+                    tabindex="-1"
                   >
                     <button
                       aria-label="Attach files"
@@ -5675,7 +5675,7 @@ exports[`DOM Browser and Chat 1280x800 silver dock-open 1`] = `
                   </div>
                   <span
                     style="display: inline-flex;"
-                    tabindex="0"
+                    tabindex="-1"
                   >
                     <button
                       aria-label="Send message"

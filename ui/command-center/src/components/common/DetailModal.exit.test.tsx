@@ -65,6 +65,32 @@ it('plays its exit on an inert snapshot after the owner removes it, then cleans 
   expect(document.querySelector('[inert]')).toBeNull();
 });
 
+it('copies no field value into the ghost — an API key must not ride the fade (R2-L)', async () => {
+  vi.useFakeTimers();
+  proto.animate = () => ({ finished: new Promise(() => {}) });
+  act(() => {
+    root.render(
+      <DetailModal title="Key" onClose={() => {}}>
+        <input id="key" defaultValue="sk-attr" />
+        <textarea id="note" defaultValue="secret note" />
+      </DetailModal>,
+    );
+  });
+  act(() => {
+    (document.getElementById('key') as HTMLInputElement).value = 'sk-live-typed';
+    (document.getElementById('note') as HTMLTextAreaElement).value = 'typed note';
+  });
+  await act(async () => { root.render(<></>); await Promise.resolve(); });
+  const ghost = document.querySelector<HTMLElement>('[inert]')!;
+  const input = ghost.querySelector('input')!;
+  const area = ghost.querySelector('textarea')!;
+  expect(input.value).toBe('');
+  expect(input.hasAttribute('value')).toBe(false);
+  expect(area.value).toBe('');
+  expect(ghost.outerHTML).not.toMatch(/sk-|secret|typed/);
+  act(() => { vi.advanceTimersByTime(duration.base + 100); });
+});
+
 it('does not ghost a modal StrictMode merely re-mounts', async () => {
   proto.animate = () => ({ finished: Promise.resolve() });
   const { StrictMode } = await import('react');

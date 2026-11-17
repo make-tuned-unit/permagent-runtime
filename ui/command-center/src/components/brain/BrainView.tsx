@@ -587,7 +587,9 @@ export function BrainView() {
             style={{
               width: '100%', fontFamily: font.body, fontSize: textSize.small, color: colors.text,
               ...glassMat,
-              border: `1px solid ${colors.borderHi}`, borderRadius: radius.pill,
+              // The control glass's own rim is the edge: no cyan border over
+              // it (same box — the 1px stays, transparent; R2-L).
+              border: '1px solid transparent', borderRadius: radius.pill,
               // The search pill floats on the scene (control glass); its ring is
               // the global text-entry ring, hard on its edge (C6).
               padding: `${space.md}px ${space.xxl}px`,
@@ -992,7 +994,8 @@ export function BrainView() {
                     const interactive = !!stat.onClick;
                     return (
                       <Tooltip key={stat.label} content={interactive ? `Show memories that mention ${selected.label}` : undefined}>
-                        <span tabIndex={0} style={{ display: 'inline-flex' }}>
+                        {/* A tab stop only while the button is disabled (R2-L). */}
+                        <span tabIndex={interactive ? -1 : 0} style={{ display: 'inline-flex' }}>
                           <button
                             type="button"
                             onClick={stat.onClick}
@@ -1222,7 +1225,10 @@ function Stat({ label, value, tone, title }: {
     <Tooltip content={title}>
       <span tabIndex={0}>
         <div style={{ textAlign: 'center' }}>
-          <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, marginBottom: space.xxs, textTransform: 'uppercase' }}>{label}</div>
+          {/* The labels are single lowercase words ("recency", "strength"):
+              capitalised, not shouted (R1-D1, R2-L) — the DOM text is
+              unchanged. */}
+          <div style={{ fontFamily: font.mono, fontSize: 10, color: colors.textDim, marginBottom: space.xxs, textTransform: 'capitalize' }}>{label}</div>
           <div style={{
             fontFamily: font.body, fontSize: textSize.small, fontWeight: 600,
             color: tone === 'stale' ? colors.stale : colors.text,

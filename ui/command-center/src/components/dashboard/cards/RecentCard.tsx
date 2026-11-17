@@ -34,6 +34,12 @@ interface Props {
   items: RecentSession[];
 }
 
+/** A status word in sentence case ("awaiting input" -> "Awaiting input") —
+ *  it was shouted in caps by CSS; labels read in their written case (R1-D1). */
+function sentenceCase(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
 export function RecentCard({ items: all }: Props) {
   const { colors } = useTheme();
   const items = all.filter(item => classifySession(recentSource(item)) === 'conversation').slice(0, RECENT_LIMIT);
@@ -123,11 +129,10 @@ function ActivityItem({ item, isLast, onOpen }: { item: RecentSession; isLast: b
         </div>
         <span data-testid="recent-status" style={{
           fontFamily: font.body, fontSize: 9.5, fontWeight: 600,
-          letterSpacing: '0.06em', textTransform: 'uppercase',
           flex: '0 1 auto', minWidth: 0, maxWidth: '40%',
           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           color: statusColor[item.state] || colors.textMuted,
-        }}>{item.state === 'completed' ? 'Saved' : item.state.replace('_', ' ')}</span>
+        }}>{item.state === 'completed' ? 'Saved' : sentenceCase(item.state.replace('_', ' '))}</span>
       </span>
     </ListRow>
   );

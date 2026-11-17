@@ -158,7 +158,7 @@ const BUDGET = {
     'components/terminal': 1,
     'components/tool-results': 1,
     'components/trace': 1,
-    'components/voice': 3,
+    'components/voice': 2,
     'components/world': 7,
   } as Record<string, number>,
   jsHover: {
@@ -223,7 +223,7 @@ const BUDGET = {
     'components/tool-results': 2,
     'components/trace': 1,
     'components/version': 1,
-    'components/voice': 39,
+    'components/voice': 37,
     'components/wizard': 6,
     'components/workspaces': 2,
     'components/world': 101,

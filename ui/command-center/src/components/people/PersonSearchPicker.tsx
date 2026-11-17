@@ -71,6 +71,7 @@ export function PersonSearchPicker({ excludeIds, onPick, placeholder = 'Search p
               colors={colors}
               variant="bare"
               size="medium"
+              className="pa-btn--row"
               onClick={() => onPick(p)}
               // `contents` dissolves Button's `.pa-btn__label` wrapper so the
               // name and the truncating subtitle stay the row's flex children.

@@ -324,7 +324,7 @@ projects, onOpenProject, onStatusChange }: {
         subtitle={`${filteredCount} of ${projects.length} projects`}
         actions={<div className="project-collection-controls">
           <SearchField aria-label="Search projects" placeholder="Search name, description, or tags" value={query}
-            onChange={e => setQuery(e.target.value)} style={{ flex: 1, minWidth: 0 }} />
+            onChange={e => setQuery(e.target.value)} />
           <label className="project-collection-filter">
             <span>Status</span>
             <Select aria-label="Filter projects by status" value={statusFilter}
@@ -420,7 +420,7 @@ projects, onOpenProject, onStatusChange }: {
                   fontSize: 10, transform: isOpen ? 'rotate(90deg)' : 'none',
                   transition: transition('hover', 'transform'), display: 'inline-block',
                 }}>▶</span>
-                <span style={{ fontSize: textSize.micro, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                <span style={{ fontSize: textSize.micro, fontWeight: 600 }}>
                   {col.label}
                 </span>
                 <span style={{ fontSize: 10, color: colors.textDim, background: chipVeil, padding: `${space.xxs}px ${space.sm}px`, borderRadius: radius.md }}>
@@ -1027,6 +1027,9 @@ export function ProjectKanban({ project }: { project: Project }) {
                     value={newCardTitle}
                     onChange={e => setNewCardTitle(e.target.value)}
                     onKeyDown={e => {
+                      // An Enter (or Escape) that belongs to an IME
+                      // composition is the input method's (R2).
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === 'Enter') handleAddCard(col.id);
                       if (e.key === 'Escape') { setAddingCardCol(null); setNewCardTitle(''); }
                     }}

@@ -238,6 +238,9 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    // R2 (pre-existing): Enter that commits an IME composition (Japanese,
+    // Chinese, Korean input) is the input method's, not a send.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSend();
@@ -293,8 +296,11 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
         </div>
       )}
       <div className="flex items-end" style={{ gap: space.md }}>
+        {/* R2-L: each tooltip span is a tab stop ONLY while its button is
+            disabled (to keep the tip reachable); otherwise the button is the
+            stop and the span would be a second one in front of it. */}
         <Tooltip content="Attach files">
-          <span tabIndex={0} style={{ display: 'inline-flex' }}>
+          <span tabIndex={disabled ? 0 : -1} style={{ display: 'inline-flex' }}>
             <IconButton
               colors={colors}
               onClick={() => fileInputRef.current?.click()}
@@ -387,7 +393,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
           // outlined so it reads as an interrupt and stays legible on every
           // theme (dark's coral + silver's red both contrast on the inset).
           <Tooltip content={stopFailed ? "Couldn't stop the reply — try again" : 'Stop generating'}>
-            <span tabIndex={0} style={{ display: 'inline-flex' }}>
+            <span tabIndex={stopping ? 0 : -1} style={{ display: 'inline-flex' }}>
               <IconButton
                 key="stop"
                 colors={colors}
@@ -425,7 +431,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(function Ch
           </Tooltip>
         ) : (
           <Tooltip content="Send message">
-            <span tabIndex={0} style={{ display: 'inline-flex' }}>
+            <span tabIndex={canSend ? -1 : 0} style={{ display: 'inline-flex' }}>
               <Button
                 // Distinct key from Stop: same component type in the same slot, so
                 // without one React would carry the Send button's in-flight state

@@ -115,3 +115,30 @@ describe('send button', () => {
     expect(send().style.getPropertyValue('--pa-btn-bg')).toBe(colors.cyan);
   });
 });
+
+describe('Enter in the composer (R2, pre-existing IME bug)', () => {
+  function enter(init: KeyboardEventInit & { keyCode?: number }, composing = false) {
+    const e = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init });
+    if (init.keyCode !== undefined) Object.defineProperty(e, 'keyCode', { value: init.keyCode });
+    Object.defineProperty(e, 'isComposing', { value: composing });
+    act(() => { field().dispatchEvent(e); });
+    return e;
+  }
+
+  it('does not send while an IME composition is being committed', () => {
+    const sendMessage = vi.fn().mockResolvedValue(undefined);
+    act(() => { useCommandCenter.setState({ sendMessage }); });
+    type('こんにちは');
+    expect(enter({}, true).defaultPrevented).toBe(false);
+    expect(enter({ keyCode: 229 }).defaultPrevented).toBe(false);
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('still sends on a plain Enter', () => {
+    const sendMessage = vi.fn().mockResolvedValue(undefined);
+    act(() => { useCommandCenter.setState({ sendMessage }); });
+    type('hello');
+    expect(enter({}).defaultPrevented).toBe(true);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+});

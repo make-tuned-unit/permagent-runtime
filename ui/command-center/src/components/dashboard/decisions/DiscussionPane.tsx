@@ -14,7 +14,7 @@
 import { useEffect, useId, useLayoutEffect, useRef } from 'react';
 import type { CSSProperties, KeyboardEvent, RefObject } from 'react';
 import { useDecisionDiscussion } from '../../../lib/decisionDiscussion';
-import { font, radius, space, type } from '../../../styles/tokens';
+import { CONCENTRIC_MIN, concentric, font, radius, shape, space, type } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { Button } from '../../common/Button';
 import { FieldGroup } from '../../common/Field';
@@ -135,6 +135,8 @@ export function DiscussionPane({ decisionId, headline, agentName, inputRef }: {
             '--pa-btn-fg-hover': colors.text,
             '--pa-btn-bg-hover': colors.fillHover,
             '--pa-btn-bg-active': colors.fillActive,
+            // R2-L: concentric with the group's field corner it sits inset in.
+            '--pa-btn-radius': `${concentric(shape.field, space.sm, CONCENTRIC_MIN)}px`,
             fontFamily: font.mono, } as CSSProperties}
         >
           {discussion.status === 'creating' ? 'Connecting…' : '↩'}

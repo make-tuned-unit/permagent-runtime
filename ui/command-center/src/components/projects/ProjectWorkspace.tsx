@@ -163,6 +163,10 @@ function ProjectSwitcher({ project, projects, onSwitch }: {
             return (
               <MenuItem
                 key={p.id}
+                // One choice among several: a radio item, the current project
+                // checked (R2-L) — the check glyph is its visible form.
+                role="menuitemradio"
+                checked={isCurrent}
                 icon={isCurrent ? <FiCheck size={12} /> : <span style={{ display: 'inline-block', width: 12 }} />}
                 onSelect={() => { if (!isCurrent) onSwitch(p.id); }}
               >

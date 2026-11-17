@@ -88,7 +88,9 @@ function initialFocus(panel: HTMLElement, role: string): HTMLElement | null {
   const marked = panel.querySelector<HTMLElement>('[data-autofocus]');
   if (marked) return marked;
   if (role === 'menu') {
-    return panel.querySelector<HTMLElement>(`[role="menuitem"]:not([aria-disabled="true"])${NOT_INITIAL}`);
+    // A radio menu opens on its checked item (the current choice).
+    return panel.querySelector<HTMLElement>('.pa-menuitem[aria-checked="true"]:not([aria-disabled="true"])')
+      ?? panel.querySelector<HTMLElement>(`.pa-menuitem:not([aria-disabled="true"])${NOT_INITIAL}`);
   }
   for (const el of Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE))) {
     if (el.matches(`*${NOT_INITIAL}`)) return el;
@@ -270,7 +272,7 @@ export function Menu({ onClose, children, ...rest }: MenuProps) {
   const chosen = useRef(false);
   useEffect(() => { if (rest.open) chosen.current = false; }, [rest.open]);
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    const items = Array.from(panelRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])') ?? []);
+    const items = Array.from(panelRef.current?.querySelectorAll<HTMLElement>('.pa-menuitem:not([aria-disabled="true"])') ?? []);
     if (items.length === 0) return;
     const i = items.indexOf(document.activeElement as HTMLElement);
     let next: number | null = null;
@@ -301,12 +303,16 @@ export interface MenuItemProps {
   shortcut?: string;
   destructive?: boolean;
   disabled?: boolean;
+  /** `menuitemradio` for one choice among several (a project switcher):
+   *  `checked` is reported as aria-checked (R2-L). */
+  role?: 'menuitem' | 'menuitemradio';
+  checked?: boolean;
   'data-testid'?: string;
 }
 
 /** One menu row: 24px (spec §6.10), concentric with the menu, the instant
  *  accent highlight on hover and on keyboard focus alike. Selecting closes. */
-export function MenuItem({ children, onSelect, icon, shortcut, destructive, disabled, ...rest }: MenuItemProps) {
+export function MenuItem({ children, onSelect, icon, shortcut, destructive, disabled, role = 'menuitem', checked, ...rest }: MenuItemProps) {
   const { colors } = useTheme();
   const { close, anchorRef, chosen } = useContext(MenuContext);
   const id = useId();
@@ -324,7 +330,8 @@ export function MenuItem({ children, onSelect, icon, shortcut, destructive, disa
   return (
     <div
       id={id}
-      role="menuitem"
+      role={role}
+      aria-checked={role === 'menuitemradio' ? Boolean(checked) : undefined}
       tabIndex={-1}
       aria-disabled={disabled || undefined}
       data-destructive={destructive ? 'true' : undefined}
