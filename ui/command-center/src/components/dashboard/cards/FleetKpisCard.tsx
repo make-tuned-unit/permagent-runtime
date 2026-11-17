@@ -3,11 +3,12 @@
  * `fleet_kpis`). Plain cross-project counts; a metric with zero underlying
  * projects reads "—", never a fabricated "0%" (P12).
  */
-import { radius, space, font, textSize, tabularNums } from '../../../styles/tokens';
+import { space, font, textSize, tabularNums } from '../../../styles/tokens';
 import { useTheme } from '../../../styles/useTheme';
 import { EmptyNote } from '../atoms';
 import { useDashboardInsights } from './useDashboardInsights';
 
+import { cardSurface } from '../../common/Card';
 export function FleetKpisCard() {
   const { colors } = useTheme();
   const { data, loading, error } = useDashboardInsights();
@@ -16,10 +17,7 @@ export function FleetKpisCard() {
   return (
     <div style={{
       height: '100%', boxSizing: 'border-box',
-      borderRadius: radius.lg,
-      background: colors.surface,
-      border: `1px solid ${colors.border}`,
-      boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
+      ...cardSurface(colors),
       padding: `${space.lg}px ${space.xxl}px`,
       display: 'flex', alignItems: 'center',
       overflow: 'hidden',

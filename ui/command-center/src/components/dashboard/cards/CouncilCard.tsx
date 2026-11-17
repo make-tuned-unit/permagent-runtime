@@ -12,6 +12,7 @@ import { DecisionInbox } from '../decisions/DecisionInbox';
 import { MarkdownContent } from '../../chat/MarkdownContent';
 import { CardScrollBody } from '../atoms';
 
+import { cardSurface } from '../../common/Card';
 /**
  * The report body is markdown (the Council writes `**Verdict:**`, `####`
  * project headings, lists). It was dropped into a `pre-wrap` div as a string,
@@ -112,10 +113,7 @@ export function CouncilCard() {
         data-testid="council-card"
         style={{
           height: '100%', boxSizing: 'border-box',
-          borderRadius: radius.lg,
-          background: colors.surface,
-          border: `1px solid ${colors.border}`,
-          boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
+          ...cardSurface(colors),
           padding: `${space.xxxl}px`,
           display: 'flex', flexDirection: 'column',
           overflow: 'hidden',

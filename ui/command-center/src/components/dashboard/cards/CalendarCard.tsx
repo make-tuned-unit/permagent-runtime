@@ -44,6 +44,7 @@ import {
 import { EventPopover } from './calendar/EventPopover';
 import { useCardPresentation } from '../homeFocus';
 
+import { cardSurface } from '../../common/Card';
 /** Below this card width the calendar is "Next up" + today's list. */
 export const COMPACT_BELOW_PX = 420;
 /** Day view puts its list beside the timeline from this width up. */
@@ -233,9 +234,8 @@ export function CalendarCard({ nowMs: pinnedNow, sizeMode = 'auto', initialView 
       onKeyDown={onKeyDown}
       style={{
         height: '100%', boxSizing: 'border-box', outline: 'none',
-        padding: compact ? space.xxl : space.xxxl, borderRadius: radius.lg,
-        background: colors.surface, border: `1px solid ${colors.border}`,
-        boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
+        padding: compact ? space.xxl : space.xxxl,
+        ...cardSurface(colors),
         display: 'flex', flexDirection: 'column', gap: space.lg, overflow: 'hidden', minWidth: 0,
       }}
     >

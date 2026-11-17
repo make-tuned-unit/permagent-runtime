@@ -13,6 +13,7 @@ import { AsOf } from '../../common/AsOf';
 import { Button } from '../../common/Button';
 
 import { Tooltip } from '../../common/Tooltip';
+import { cardSurface } from '../../common/Card';
 /**
  * How long a fetch-once card's reading stays plain before its age becomes part
  * of what it says. Five minutes: long enough that opening the dashboard and
@@ -168,10 +169,8 @@ export function ManifestCard({ manifest }: Props) {
 
   const shell = (children: React.ReactNode) => (
     <div style={{
-      padding: isCompact ? space.xxl : space.huge, borderRadius: radius.lg,
-      background: colors.surface,
-      border: `1px solid ${colors.border}`,
-      boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
+      padding: isCompact ? space.xxl : space.huge,
+      ...cardSurface(colors),
       // auto_height cards (a one-line status strip) size to their content
       // instead of stretching to fill the grid row the packer reserved —
       // Dashboard.tsx pairs this with `alignSelf: 'start'` on the grid cell

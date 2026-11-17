@@ -18,6 +18,7 @@ import { DecisionInbox } from '../decisions/DecisionInbox';
 import { useDashboardInsights, type TodayFocusItem } from './useDashboardInsights';
 import { useState } from 'react';
 
+import { cardSurface } from '../../common/Card';
 export function TodayFocusCard() {
   const { colors } = useTheme();
   const { data, loading, error, refresh } = useDashboardInsights();
@@ -36,10 +37,7 @@ export function TodayFocusCard() {
   return (
     <div style={{
       height: '100%', boxSizing: 'border-box',
-      borderRadius: radius.lg,
-      background: colors.surface,
-      border: `1px solid ${colors.border}`,
-      boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
+      ...cardSurface(colors),
       padding: space.xxl,
       display: 'flex', flexDirection: 'column',
       overflow: 'hidden',

@@ -11,6 +11,7 @@ import { lastCumulativeNet } from '../../grow/growthTrend';
 
 import { Tooltip } from '../../common/Tooltip';
 import { pressable } from '../../common/pressable';
+import { cardSurface } from '../../common/Card';
 /**
  * Home-dashboard view of growth actions taken — fleet trend, then each project.
  *
@@ -64,10 +65,7 @@ export const GrowthResultsCard = memo(function GrowthResultsCard() {
     <div
       style={{
         height: '100%', boxSizing: 'border-box',
-        borderRadius: radius.lg,
-        background: colors.surface,
-        border: `1px solid ${colors.border}`,
-        boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
+        ...cardSurface(colors),
         padding: space.xxl,
         display: 'flex', flexDirection: 'column',
         overflow: 'hidden',

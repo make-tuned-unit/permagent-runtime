@@ -10,6 +10,7 @@ import { Chip } from '../../common/Chip';
 import { Tooltip } from '../../common/Tooltip';
 import { pressable } from '../../common/pressable';
 
+import { cardSurface } from '../../common/Card';
 /** A text line that truncates with an ellipsis instead of wrapping or being
  *  sliced by the tile edge. Every line of a row uses it: the title had an
  *  ellipsis before, but the "Ready · permag…" subtitle and the routing note
@@ -91,10 +92,7 @@ export const InFlightCard = memo(function InFlightCard({ goals }: Props) {
   return (
     <div data-testid="inflight-card" style={{
       height: '100%', boxSizing: 'border-box',
-      borderRadius: radius.lg,
-      background: colors.surface,
-      border: `1px solid ${colors.border}`,
-      boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
+      ...cardSurface(colors),
       padding: space.xxl,
       display: 'flex', flexDirection: 'column',
       overflow: 'hidden',

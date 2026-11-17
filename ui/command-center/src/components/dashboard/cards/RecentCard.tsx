@@ -8,6 +8,7 @@ import type { RecentSession } from '../useDashboard';
 import { Tooltip } from '../../common/Tooltip';
 import { classifySession, labelSource, sessionDisplayLabel } from '../../../lib/sessionLabel';
 
+import { cardSurface } from '../../common/Card';
 /** Home shows conversations — the same default History opens on. Probes,
  *  scheduled jobs and coding workers live under History's other filters. */
 const RECENT_LIMIT = 4;
@@ -47,10 +48,7 @@ export function RecentCard({ items: all }: Props) {
   return (
     <div style={{
       height: '100%', boxSizing: 'border-box',
-      borderRadius: radius.lg,
-      background: colors.surface,
-      border: `1px solid ${colors.border}`,
-      boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
+      ...cardSurface(colors),
       padding: space.xxl,
       display: 'flex', flexDirection: 'column',
       overflow: 'hidden',

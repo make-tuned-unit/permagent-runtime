@@ -13,6 +13,7 @@ import {
 } from '../../../lib/useDueTodos';
 
 import { Tooltip } from '../../common/Tooltip';
+import { cardSurface } from '../../common/Card';
 /**
  * Every dated to-do from every kanban board, soonest first (#todo-dashboard).
  *
@@ -41,10 +42,7 @@ export const TodosCard = memo(function TodosCard({ todos }: Props) {
   return (
     <div style={{
       height: '100%', boxSizing: 'border-box',
-      borderRadius: radius.lg,
-      background: colors.surface,
-      border: `1px solid ${colors.border}`,
-      boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
+      ...cardSurface(colors),
       padding: space.xxl,
       display: 'flex', flexDirection: 'column',
       overflow: 'hidden',

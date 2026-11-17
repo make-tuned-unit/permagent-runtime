@@ -28,6 +28,7 @@ import { useBrowserNavigate } from '../../../hooks/useBrowserNavigate';
 
 import { Tooltip } from '../../common/Tooltip';
 import { pressable } from '../../common/pressable';
+import { cardSurface } from '../../common/Card';
 interface JournalItem {
   id: string;
   ts: string;
@@ -190,10 +191,7 @@ export function TimelineCard() {
     <>
       <div style={{
         height: '100%', boxSizing: 'border-box',
-        borderRadius: radius.lg,
-        background: colors.surface,
-        border: `1px solid ${colors.border}`,
-        boxShadow: [colors.elevationRaised, colors.cardHighlight].filter(Boolean).join(', '),
+        ...cardSurface(colors),
         padding: `${space.xxxl}px`,
         display: 'flex', flexDirection: 'column',
         overflow: 'hidden',
