@@ -113,7 +113,8 @@ export function HenryIdentityTab() {
             </span>
             {connectivity !== 'ok' && (
               <Tooltip content={`Chain: ${connectivity}`}>
-                <span tabIndex={0} style={{ outline: 'none' }}>
+                {/* A tooltip tab stop: it shows the global ring (C9). */}
+                <span tabIndex={0}>
                   <span style={{
                     width: 6,
                     height: 6,

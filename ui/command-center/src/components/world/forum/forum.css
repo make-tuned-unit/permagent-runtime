@@ -15,6 +15,22 @@
   font-synthesis:none}
 .forum-shell * {
   box-sizing:border-box}
+/* C9: the forum's own stacking order, in one place and by name. These are
+   forum-LOCAL layers — over the canvas floor, inside the forum's own
+   stacking contexts — not the app's z scale (tokens.ts `z`). The canvas host
+   keeps its literal `z-index:0` (worldLabelStacking.test reads it), and
+   every value below is the one each rule wrote by hand before. Each use
+   also carries its value as the var() fallback, so a forum element rendered
+   outside .forum-shell keeps the same order. */
+.forum-shell {
+  --forum-z-card-control:2;  /* a card's dismiss, over the card's own text */
+  --forum-z-desk:2;          /* the desk aside, over the world column's edge */
+  --forum-z-lane-right:3;    /* the right HUD lane (Walk, Fly, appearance) */
+  --forum-z-desk-toggle:3;   /* the desk toggle, top right */
+  --forum-z-lane-left:4;     /* the left HUD lane (title, rail, cards) */
+  --forum-z-appearance:5;    /* the appearance dropdown, over its lane */
+  --forum-z-conversation:35; /* the one-on-one card, over every lane */
+}
 .forum-world {
   position:relative;
   min-width:0;
@@ -57,11 +73,13 @@
 .forum-shell h2 {
   font-family:var(--forum-display);
   margin:14px 0}
+/* 20/26 600 was the title role before A3 re-seated the ramp (title 22/26):
+   these forum headings were literal copies of it, so they take the role. */
 .forum-shell h3 {
   font-family:var(--forum-display);
-  font-size:20px;
+  font-size:var(--pa-text-title, 22px);
   font-weight:600;
-  line-height:26px;
+  line-height:var(--pa-leading-title, 26px);
   margin:14px 0}
 .forum-brand p {
   font-size:var(--pa-text-caption, 12px);
@@ -73,7 +91,7 @@
   padding:28px;
   min-height:0;
   overflow-y:auto;
-  z-index:2}
+  z-index:var(--forum-z-desk, 2)}
 .forum-panel p {
   font-size:var(--pa-text-small, 13px);
   line-height:1.6;
@@ -99,9 +117,12 @@
   min-height:110px}
 .forum-shell textarea.short {
   min-height:75px}
-.forum-shell :focus-visible {
-  outline:2px solid var(--forum-accent);
-  outline-offset:3px}
+/* C9: no forum-local focus ring. It was 2px of the raw accent at a 3px
+   offset — on silver #00BFEF, 2.1:1 against the page — and at (0,2,0) it
+   beat the app's own ring everywhere in the forum, text entry included.
+   The global :focus-visible rules (index.css: --pa-focus-width / -ring /
+   -offset, solid under Increase Contrast, hard on the edge for fields) now
+   reach the forum like every other surface. */
 .forum-tabs {
   display:flex;
   border-bottom:1px solid var(--forum-border);
@@ -124,7 +145,7 @@
   width:54px;
   height:54px;
   border:2px solid;
-  border-radius:50%;
+  border-radius:var(--pa-radius-pill, 999px);
   background:var(--forum-bg);
   font-size:var(--pa-text-display, 26px);
   color:var(--forum-bronze)}
@@ -139,12 +160,12 @@
   font-weight:500}
 .forum-shell .note p {
   margin:8px 0 0;
-  font-size:12px}
+  font-size:var(--pa-text-caption, 12px)}
 .forum-shell .forum-primary {
   width:100%;
   padding:12px;
   text-align:left;
-  font-size:12px}
+  font-size:var(--pa-text-caption, 12px)}
 .forum-shell .lesson-count {
   font:10px var(--forum-mono);
   letter-spacing:.1em;
@@ -158,7 +179,7 @@
   height:34px;
   padding:0;
   border:1px solid var(--forum-border);
-  border-radius:50%}
+  border-radius:var(--pa-radius-pill, 999px)}
 /* The demonstrations nav holds three LABELLED buttons (Arrival table, Garden
    archive, Water workshop); 34px circles clipped the words. */
 .forum-shell .garden-lesson .lesson-steps {
@@ -168,7 +189,7 @@
   height:auto;
   min-height:34px;
   padding:6px 14px;
-  border-radius:999px}
+  border-radius:var(--pa-shape-capsule, 999px)}
 .forum-shell .lesson-steps .pa-btn[aria-pressed=true] {
   border-color:var(--forum-accent);
   color:var(--forum-accent);
@@ -193,7 +214,7 @@
   color:var(--forum-muted)}
 .forum-location p {
   font-family:var(--forum-display);
-  font-size:20px;
+  font-size:var(--pa-text-title, 22px);
   margin:4px 0}
 .forum-controls {
   pointer-events:auto;
@@ -215,7 +236,7 @@
   color:var(--forum-muted);
   margin-top:6px}
 .forum-shell .save-state {
-  font-size:11px}
+  font-size:var(--pa-text-micro, 11px)}
 .forum-districts {
   position:absolute;
   left:28px;
@@ -249,7 +270,7 @@
   --pa-btn-fg-hover:var(--forum-text);
   --pa-btn-weight:400;
   --pa-btn-pad:6px 10px;
-  font:11px var(--forum-mono)}
+  font:var(--pa-text-micro, 11px) var(--forum-mono)}
 .forum-work {
   margin-top:26px;
   border-top:1px solid var(--forum-border);
@@ -257,7 +278,7 @@
 .forum-job {
   padding:10px 0;
   border-bottom:1px solid var(--forum-border);
-  font-size:12px}
+  font-size:var(--pa-text-caption, 12px)}
 .forum-job b {
   display:block;
   font-weight:500}
@@ -282,7 +303,7 @@
   padding:12px;
   gap:8px}
 .forum-brand h1 {
-  font-size:25px!important}
+  font-size:var(--pa-text-display, 26px)!important}
 .forum-brand p {
   font-size:var(--pa-text-micro, 11px);
   max-width:230px}
@@ -306,7 +327,7 @@
   gap:10px;
   flex-wrap:wrap}
 .forum-tabs .pa-btn {
-  font-size:11px}
+  font-size:var(--pa-text-micro, 11px)}
 .forum-transcript {
   max-height:420px;
   overflow-y:auto;
@@ -515,7 +536,7 @@
   position: absolute;
   top: 28px;
   right: 28px;
-  z-index: 3;
+  z-index: var(--forum-z-desk-toggle, 3);
 }
 .forum-world[data-hud='resting'] .forum-desk-toggle { opacity: 0.5; }
 .forum-desk-toggle { transition: opacity 620ms ease; }
@@ -560,7 +581,9 @@
   -webkit-backdrop-filter: var(--forum-blur);
   border: 1px solid var(--forum-border);
   border-left: 0;
-  border-radius: 0 14px 14px 0;
+  /* The handle's corner (12) and the habitat rail's: one radius for the rail
+     and the handle it opens from (was an off-scale 14). */
+  border-radius: 0 var(--pa-radius-lg, 12px) var(--pa-radius-lg, 12px) 0;
   box-shadow: var(--forum-shadow);
   transform: translateX(0);
   transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1), opacity 320ms ease;
@@ -629,8 +652,7 @@
 .forum-rail-handle-label {
   writing-mode: vertical-rl;
   font-size: 10px;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
+  /* Written case, no tracking (R1-D1): "Places". */
   color: var(--forum-muted);
 }
 
@@ -651,7 +673,7 @@
   line-height: 1;
   opacity: 0;
   transition: opacity 180ms ease;
-  z-index: 2;
+  z-index: var(--forum-z-card-control, 2);
 }
 .forum-brand:hover .forum-card-dismiss,
 .forum-location:hover .forum-card-dismiss,
@@ -688,7 +710,7 @@
   align-items: flex-start;
   /* Keep clear of the right lane's buttons on a narrow world. */
   max-width: calc(100% - 200px);
-  z-index: 4;
+  z-index: var(--forum-z-lane-left, 4);
 }
 /* The rail is flush with the window edge; the cards keep their gutter. */
 .forum-lane-left > :not(.forum-rail) {
@@ -703,7 +725,7 @@
   bottom: 72px;
   align-items: flex-end;
   justify-content: flex-end;
-  z-index: 3;
+  z-index: var(--forum-z-lane-right, 3);
 }
 .forum-lane-right > * { pointer-events: auto; flex: 0 0 auto; }
 @media (max-width: 800px) {
@@ -739,14 +761,17 @@
 .forum-shell[data-habitat=true] .forum-brand { padding:12px 16px; }
 .forum-shell[data-habitat=true] .forum-brand::before { content:""; width:3px; align-self:stretch; border-radius:var(--pa-radius-xs, 4px); background:var(--forum-ribbon); }
 .forum-shell[data-habitat=true] .forum-brand .eyebrow { font:600 var(--pa-text-micro, 11px)/14px var(--forum-body); letter-spacing:.08em; }
-.forum-shell[data-habitat=true] .forum-brand h1 { font-size:20px!important; line-height:26px!important; letter-spacing:-.01em; margin:4px 0 0; }
+.forum-shell[data-habitat=true] .forum-brand h1 { font-size:var(--pa-text-title, 22px)!important; line-height:var(--pa-leading-title, 26px)!important; letter-spacing:-.01em; margin:4px 0 0; }
 .forum-shell[data-habitat=true] .forum-brand p { display:none; }
 .forum-shell[data-habitat=true] .forum-location,.forum-shell[data-habitat=true] .forum-live,.forum-shell[data-habitat=true] .forum-controls { display:none; }
 .forum-shell[data-habitat=true] .forum-lane-left { max-width:338px; bottom:22px; gap:12px; --forum-gutter:22px; }
 .forum-shell[data-habitat=true] .forum-auth-notice.habitat-auth { padding:12px!important; font-size:var(--pa-text-caption, 12px); background:var(--forum-panel)!important; }
 .habitat-auth-toggle { margin-left:12px; background:none; border:0; color:var(--forum-accent); cursor:pointer; text-decoration:underline; }
-.forum-shell[data-habitat=true] .forum-rail-list { background:var(--forum-glass); backdrop-filter:var(--forum-blur); -webkit-backdrop-filter:var(--forum-blur); box-shadow:var(--forum-shadow); border-radius:0 var(--pa-radius-lg, 12px) var(--pa-radius-lg, 12px) 0; }
-.forum-shell[data-habitat=true] .forum-rail-handle { --pa-btn-bg:var(--forum-glass); backdrop-filter:var(--forum-blur); -webkit-backdrop-filter:var(--forum-blur); }
+/* The rail list and handle take their glass (and its Reduce Transparency
+   collapse) from their base rules; these habitat rules only re-declared the
+   same blur, so the duplicates are gone. */
+.forum-shell[data-habitat=true] .forum-rail-list { background:var(--forum-glass); box-shadow:var(--forum-shadow); border-radius:0 var(--pa-radius-lg, 12px) var(--pa-radius-lg, 12px) 0; }
+.forum-shell[data-habitat=true] .forum-rail-handle { --pa-btn-bg:var(--forum-glass); }
 .forum-shell[data-habitat=true] .forum-rail-place { --pa-btn-radius:6px; }
 .forum-shell .habitat-view-tools { top:24px; right:24px; bottom:auto; flex-direction:row; align-items:center; justify-content:flex-start; gap:4px; padding:6px; pointer-events:auto; }
 .habitat-view-tools .pa-btn { font-size:var(--pa-text-caption, 12px); line-height:16px; min-height:32px; --pa-btn-pad:8px 12px; }
@@ -758,15 +783,15 @@
 .forum-lane-left > .habitat-agent-dock { flex:0 1 auto; min-height:0; max-height:50%; }
 .habitat-agent-dock { width:310px; overflow-y:auto; box-sizing:border-box; padding:10px 12px 8px; font-size:var(--pa-text-micro, 11px); pointer-events:auto; }
 .habitat-agent-heading { display:flex; align-items:center; gap:8px; }
-.habitat-agent-emblem { width:28px; height:28px; flex-shrink:0; display:grid; place-items:center; overflow:hidden; border-radius:50%; border:1px solid var(--identity, var(--forum-border-hi)); color:var(--identity, var(--forum-accent)); background:var(--forum-accent-soft); }
+.habitat-agent-emblem { width:28px; height:28px; flex-shrink:0; display:grid; place-items:center; overflow:hidden; border-radius:var(--pa-radius-pill, 999px); border:1px solid var(--identity, var(--forum-border-hi)); color:var(--identity, var(--forum-accent)); background:var(--forum-accent-soft); }
 .habitat-agent-emblem .hero-agent-portrait { width:28px; height:28px; }
 .habitat-agent-heading > div { flex:1; min-width:0; }
-.habitat-agent-heading label { font:600 10px/12px var(--forum-body); letter-spacing:.08em; text-transform:uppercase; color:var(--forum-muted); display:block; margin-bottom:2px; }
+.habitat-agent-heading label { font:600 10px/12px var(--forum-body); color:var(--forum-muted); display:block; margin-bottom:2px; }
 .forum-shell .habitat-agent-heading select { padding:0; border:0; color:var(--forum-text); font:600 var(--pa-text-body, 14px)/18px var(--forum-display); background:transparent; height:20px; cursor:pointer; color-scheme:var(--forum-color-scheme); }
 .habitat-agent-dock .pa-btn { font:500 var(--pa-text-micro, 11px)/14px var(--forum-body); min-height:28px; }
 .habitat-agent-dock .habitat-subtle { font-size:10px; }
 .habitat-agent-status { display:flex; align-items:center; gap:6px; margin:6px 0 8px; color:var(--forum-muted); font-size:10px; line-height:13px; }
-.habitat-agent-status > span:first-child { width:5px; height:5px; border-radius:50%; background:var(--forum-muted); }
+.habitat-agent-status > span:first-child { width:5px; height:5px; border-radius:var(--pa-radius-pill, 999px); background:var(--forum-muted); }
 .habitat-agent-status .is-working { background:var(--forum-success)!important; }
 .habitat-agent-status b { font-weight:400; text-transform:capitalize; }
 .habitat-station { margin-left:auto; color:var(--identity, var(--forum-accent)); }
@@ -790,17 +815,17 @@
 .forum-shell[data-habitat=true] .lesson-count { color:var(--forum-accent); }
 .forum-shell select { color-scheme:var(--forum-color-scheme); }
 .forum-shell[data-conversation="true"] .forum-brand,.forum-shell[data-conversation="true"] .forum-rail,.forum-shell[data-conversation="true"] .forum-desk-toggle,.forum-shell[data-conversation="true"] .forum-lane-right { display:none; }
-.orchestrator-conversation { position:absolute; z-index:35; bottom:24px; left:50%; transform:translateX(-50%); width:min(460px,calc(100% - 36px)); padding:20px 24px; border-radius:var(--pa-radius-xl, 16px); }
+.orchestrator-conversation { position:absolute; z-index:var(--forum-z-conversation, 35); bottom:24px; left:50%; transform:translateX(-50%); width:min(460px,calc(100% - 36px)); padding:20px 24px; border-radius:var(--pa-radius-xl, 16px); }
 .orchestrator-conversation-heading { display:flex; justify-content:space-between; align-items:center; gap:16px; }
 .orchestrator-conversation-heading > span { font:600 var(--pa-text-micro, 11px)/14px var(--forum-body); letter-spacing:.08em; color:var(--forum-muted); }
 .orchestrator-conversation button { cursor:pointer; color:var(--forum-text); font:500 var(--pa-text-caption, 12px)/16px var(--forum-body); border:1px solid var(--forum-border); border-radius:var(--pa-radius-sm, 6px); background:var(--forum-elevated); padding:8px 12px; }
 .orchestrator-conversation button:disabled { opacity:.45; cursor:default; }
 .orchestrator-conversation button:hover:not(:disabled) { background:var(--forum-accent-soft); border-color:var(--forum-border-hi); }
 .orchestrator-conversation-heading button { border:0; padding:0; background:none; color:var(--forum-muted); }
-.orchestrator-conversation h2 { margin:12px 0 8px; font:600 20px/26px var(--forum-display); }
+.orchestrator-conversation h2 { margin:12px 0 8px; font:600 var(--pa-text-title, 22px)/var(--pa-leading-title, 26px) var(--forum-display); }
 .orchestrator-conversation h2 span { display:inline-block; padding-left:12px; font:var(--pa-text-micro, 11px)/14px var(--forum-body); color:var(--forum-muted); }
 .orchestrator-voice-state { display:flex; align-items:center; gap:8px; font-size:var(--pa-text-small, 13px); color:var(--forum-muted); }
-.orchestrator-voice-state i { height:6px; width:6px; border-radius:50%; background:var(--forum-muted); }
+.orchestrator-voice-state i { height:6px; width:6px; border-radius:var(--pa-radius-pill, 999px); background:var(--forum-muted); }
 .orchestrator-voice-state i[data-speaking="true"] { background:var(--forum-success); }
 .orchestrator-conversation-actions { display:flex; gap:8px; margin-top:16px; }
 .orchestrator-conversation .habitat-primary { background:var(--forum-accent); color:var(--forum-ink); border-color:transparent; }
@@ -831,24 +856,28 @@
 /* Agent desk: a compact profile, with records and settings on demand. */
 .forum-shell[data-habitat=true] .forum-panel { padding:20px; }
 .agent-desk-header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:20px; }
-.forum-shell[data-habitat=true] .agent-desk-header h2 { margin:0; font-size:20px; line-height:26px; letter-spacing:-.02em; }
+.forum-shell[data-habitat=true] .agent-desk-header h2 { margin:0; font-size:var(--pa-text-title, 22px); line-height:var(--pa-leading-title, 26px); letter-spacing:-.02em; }
 .agent-desk-header .pa-btn { min-width:30px; min-height:30px; font-size:var(--pa-text-title, 22px); color:var(--forum-muted); }
 .agent-desk-chooser-label { display:block; margin:0 0 6px; font-size:var(--pa-text-micro, 11px); color:var(--forum-muted); }
 .forum-shell[data-habitat=true] #forum-agent { padding:9px 10px; font-size:var(--pa-text-caption, 12px); }
 .forum-shell[data-habitat=true] .forum-tabs { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:3px; margin:18px 0; padding:3px; border:1px solid var(--forum-border); border-radius:var(--pa-radius-md, 8px); background:var(--forum-inset); }
-.forum-shell[data-habitat=true] .forum-tabs .pa-btn { min-width:0; padding:8px 3px; border:0; border-radius:5px; font-size:var(--pa-text-micro, 11px); line-height:16px; }
+/* The tab sits 3px inside an 8px strip: concentric, 8 − 3 = 5 (was the
+   literal 5). */
+.forum-shell[data-habitat=true] .forum-tabs .pa-btn { min-width:0; padding:8px 3px; border:0; border-radius:calc(var(--pa-radius-md, 8px) - 3px); font-size:var(--pa-text-micro, 11px); line-height:16px; }
 .forum-shell[data-habitat=true] .forum-tabs .pa-btn[aria-pressed=true] { color:var(--forum-text); background:var(--forum-panel); box-shadow:0 1px 3px #0002; }
 .agent-desk-profile-heading { display:grid; grid-template-columns:112px minmax(0,1fr); align-items:center; gap:16px; margin-bottom:16px; }
 .agent-desk-portrait-frame { width:112px; height:136px; overflow:hidden; border:1px solid color-mix(in srgb,var(--agent-trim) 32%,var(--forum-border)); border-radius:var(--pa-radius-xl, 16px); background:radial-gradient(ellipse at 50% 30%,color-mix(in srgb,var(--agent-trim) 18%,transparent),var(--forum-inset)); }
 .agent-desk-profile-identity { min-width:0; }
 .agent-desk-role { display:block; color:var(--forum-muted); font-size:var(--pa-text-micro, 11px); line-height:1.5; }
-.forum-shell .agent-desk-profile h3 { margin:5px 0 10px; font-size:25px; line-height:1.15; letter-spacing:-.03em; overflow-wrap:anywhere; }
+.forum-shell .agent-desk-profile h3 { margin:5px 0 10px; font-size:var(--pa-text-display, 26px); line-height:1.15; letter-spacing:-.03em; overflow-wrap:anywhere; }
 .forum-panel .agent-desk-reported { display:flex; align-items:baseline; gap:6px; margin:0; font-size:var(--pa-text-micro, 11px); line-height:1.5; }
-.agent-desk-reported > span { width:5px; height:5px; flex-shrink:0; border-radius:50%; background:var(--forum-muted); }
+.agent-desk-reported > span { width:5px; height:5px; flex-shrink:0; border-radius:var(--pa-radius-pill, 999px); background:var(--forum-muted); }
 .agent-desk-primary-actions { display:flex; flex-wrap:wrap; gap:6px; }
 .agent-desk-primary-actions .pa-btn { flex:1 1 auto; min-height:34px; font-size:var(--pa-text-micro, 11px); white-space:nowrap; --pa-btn-pad:7px 10px; }
 .forum-panel .agent-desk-chat-context { margin:8px 0 18px; font-size:var(--pa-text-micro, 11px); line-height:1.5; }
-.agent-desk-question { border:1px solid var(--forum-border); border-radius:10px; background:var(--forum-inset); padding:13px 14px; margin-bottom:16px; }
+/* The same inset recipe as the tab strip above it (inset fill + hairline),
+   on the same corner (was an off-scale 10). */
+.agent-desk-question { border:1px solid var(--forum-border); border-radius:var(--pa-radius-md, 8px); background:var(--forum-inset); padding:13px 14px; margin-bottom:16px; }
 .agent-desk-question .eyebrow { font-size:9px; letter-spacing:.09em; }
 .forum-panel .agent-desk-question p { margin:8px 0 10px; font-size:var(--pa-text-caption, 12px); line-height:1.6; }
 .forum-panel .agent-desk-question .agent-desk-suggested-question { color:var(--forum-text); }
@@ -884,7 +913,7 @@
 @container forum-stage (max-width:520px) {
   .forum-shell[data-habitat=true] .forum-brand { padding:8px 12px; gap:8px; }
   .forum-shell[data-habitat=true] .forum-brand .eyebrow { display:none; }
-  .forum-shell[data-habitat=true] .forum-brand h1 { font-size:16px!important; line-height:20px!important; margin:0; }
+  .forum-shell[data-habitat=true] .forum-brand h1 { font-size:var(--pa-text-heading, 15px)!important; line-height:var(--pa-leading-heading, 20px)!important; margin:0; }
   .forum-shell[data-habitat=true] .forum-lane-left { --forum-gutter:12px; top:12px; max-width:calc(100% - 156px); }
   .forum-shell .habitat-view-tools { top:12px; right:12px; flex-direction:column; align-items:stretch; gap:2px; padding:4px; }
   .habitat-view-tools > .pa-btn:last-child { margin-left:0; }
@@ -898,7 +927,7 @@
 }
 .forum-shell[data-habitat=true] .forum-lane-left { top:calc(var(--forum-space-huge) * 3); }
 .forum-appearance-control { position:relative; pointer-events:auto; }
-.forum-appearance-panel { position:absolute; right:0; top:100%; width:280px; max-width:100%; min-width:220px; max-height:45vh; overflow-y:auto; z-index:5; }
+.forum-appearance-panel { position:absolute; right:0; top:100%; width:280px; max-width:100%; min-width:220px; max-height:45vh; overflow-y:auto; z-index:var(--forum-z-appearance, 5); }
 .forum-appearance-panel[hidden] { display:none; }
 .forum-shell[data-habitat=false] .forum-appearance-panel { top:auto; bottom:100%; }
 .forum-shell .agent-desk-header .pa-btn { font-size:inherit; }

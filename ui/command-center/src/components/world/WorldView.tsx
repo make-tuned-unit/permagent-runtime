@@ -572,7 +572,9 @@ export function WorldView({ visible = true }: { visible?: boolean }) {
           transform: 'translateX(-50%)',
           ...agoraGlass,
           borderRadius: HUD_PANEL_RADIUS,
-          border: `1px solid ${themeColors.borderHi}`,
+          // The glass tier's own rim is the edge: no cyan border over it
+          // (C0/C9 — same box, the 1px stays, transparent).
+          border: '1px solid transparent',
           overflow: 'hidden',
           transition: hudTransition(reduceMotion),
         }}>
@@ -582,6 +584,10 @@ export function WorldView({ visible = true }: { visible?: boolean }) {
             type="button"
             onClick={handleExitAgora}
             flashSuccess={false}
+            // C9: the large control box (C2 mapping for its 9px pad); the
+            // pill's own corner clips it, and its tracked 11px mono label is
+            // the HUD's voice, so those two stay pinned.
+            size="large"
             style={{
               '--pa-btn-bg': 'transparent',
               '--pa-btn-fg': themeColors.cyan,
@@ -589,7 +595,6 @@ export function WorldView({ visible = true }: { visible?: boolean }) {
               '--pa-btn-bg-hover': themeColors.fillHover,
               '--pa-btn-fg-hover': themeColors.cyan,
               '--pa-btn-bg-active': themeColors.fillActive,
-              '--pa-btn-pad': '9px 20px',
               '--pa-btn-radius': '0',
               fontFamily: font.mono,
               fontSize: textSize.micro,

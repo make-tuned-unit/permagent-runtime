@@ -130,7 +130,6 @@ const BUDGET = {
     'components/voice': 2,
     'components/wizard': 5,
     'components/workspaces': 1,
-    'components/world': 1,
   } as Record<string, number>,
   twFocusOutlineNone: {
     'components/skills': 3,
@@ -157,7 +156,7 @@ const BUDGET = {
     'components/tool-results': 1,
     'components/trace': 1,
     'components/voice': 2,
-    'components/world': 7,
+    'components/world': 5,
   } as Record<string, number>,
   jsHover: {
     'components/awareness': 2,
@@ -220,7 +219,7 @@ const BUDGET = {
     'components/voice': 37,
     'components/wizard': 6,
     'components/workspaces': 2,
-    'components/world': 101,
+    'components/world': 99,
   } as Record<string, number>,
   inlineZ: {
     'ChatApp.tsx': 1,
@@ -239,19 +238,18 @@ const BUDGET = {
     'components/world': 5,
   } as Record<string, number>,
   cssRadiusPx: {
-    'components/world/forum/forum.css': 9,
     'index.css': 1,
   } as Record<string, number>,
   cssFontPx: {
-    'components/world/forum/forum.css': 37,
+    'components/world/forum/forum.css': 24,
     'index.css': 3,
   } as Record<string, number>,
   cssBackdrop: {
-    'components/world/forum/forum.css': 10,
+    'components/world/forum/forum.css': 6,
   } as Record<string, number>,
   cssZ: {
     'components/people/peopleLayout.css': 1,
-    'components/world/forum/forum.css': 8,
+    'components/world/forum/forum.css': 1,
   } as Record<string, number>,
 };
 
