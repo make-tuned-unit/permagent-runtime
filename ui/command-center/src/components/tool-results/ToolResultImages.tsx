@@ -17,11 +17,10 @@
  */
 
 import { useEffect, useState } from 'react';
-import { FiImage } from 'react-icons/fi';
 import { isDisplayableImageMime, type ToolResultImage } from '../../lib/store';
 import { api } from '../../lib/api';
-import { font, radius, space, textSize } from '../../styles/tokens';
-import { useTheme } from '../../styles/useTheme';
+import { space } from '../../styles/tokens';
+import { StateBlock } from '../common/StateBlock';
 import { ImageMessage } from '../chat/ImageMessage';
 
 type Source = { kind: 'ready'; src: string } | { kind: 'loading' } | { kind: 'unavailable'; why: string };
@@ -84,36 +83,32 @@ export function sourceFor(img: ToolResultImage, urls: Record<string, string | 'f
 }
 
 export function ToolResultImages({ images, alt }: { images: ToolResultImage[]; alt: string }) {
-  const { colors } = useTheme();
   const urls = useAttachmentUrls(images);
   if (images.length === 0) return null;
   const sources = images.map(img => sourceFor(img, urls));
   const gallery = sources.flatMap(s => (s.kind === 'ready' ? [s.src] : []));
-  const note = {
-    display: 'flex', alignItems: 'center', gap: space.sm,
-    padding: `${space.sm}px ${space.md}px`, borderRadius: radius.md,
-    background: colors.surfaceHi, border: `1px solid ${colors.border}`,
-    color: colors.textMuted, fontFamily: font.body, fontSize: textSize.caption,
-  } as const;
+  // C9: the images that are not ready are said once, through the shared
+  // StateBlock, inside ONE polite live region — not a hand-built note per
+  // image, each its own role="status" with an aria-label repeating its text.
+  const pending = sources.flatMap((s, i) => (s.kind === 'ready' ? [] : [{ i, s }]));
   return (
     <div className="flex flex-wrap" style={{ gap: space.sm, padding: `0 ${space.lg}px ${space.md}px` }}>
-      {sources.map((s, i) => {
-        if (s.kind === 'ready') {
-          return <ImageMessage key={`img-${i}`} src={s.src} alt={alt} allImages={gallery} />;
-        }
-        if (s.kind === 'loading') {
-          return (
-            <div key={`img-${i}`} role="status" aria-label="Loading image" style={note}>
-              <FiImage size={14} style={{ flexShrink: 0 }} /> Loading image…
+      {sources.map((s, i) => (s.kind === 'ready'
+        ? <ImageMessage key={`img-${i}`} src={s.src} alt={alt} allImages={gallery} />
+        : null))}
+      {pending.length > 0 && (
+        <div role="status" data-testid="tool-image-notes" className="flex flex-wrap" style={{ gap: space.sm }}>
+          {pending.map(({ i, s }) => (
+            <div key={`img-${i}`} style={{ minWidth: 0 }}>
+              <StateBlock
+                compact
+                tone={s.kind === 'loading' ? 'loading' : 'empty'}
+                title={s.kind === 'loading' ? 'Loading image…' : s.why}
+              />
             </div>
-          );
-        }
-        return (
-          <div key={`img-${i}`} role="status" style={note}>
-            <FiImage size={14} style={{ flexShrink: 0 }} /> {s.why}
-          </div>
-        );
-      })}
+          ))}
+        </div>
+      )}
     </div>
   );
 }

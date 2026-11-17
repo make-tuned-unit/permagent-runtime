@@ -60,26 +60,42 @@ export function initWindowFocusBridge(): () => void {
   const stopFrameRecheck = () => {
     if (frameRecheck !== null) { clearInterval(frameRecheck); frameRecheck = null; }
   };
+  const focusInFrame = () => document.activeElement instanceof HTMLIFrameElement;
   /** Focus is in a frame: the next blur this window sees is not coming. */
   const recheckFrameFocus = () => {
-    if (hasFocus()) { frameSeenFocused = true; return; }
+    if (hasFocus()) {
+      frameSeenFocused = true;
+      // C9: back in the frame after being inactive. The user returned to
+      // the app INTO the frame, and that fires no focus event on this
+      // window — without this the window stayed greyed out.
+      if (!domFocused) { domFocused = true; apply(); }
+      return;
+    }
     if (!frameSeenFocused) return;
-    domFocused = false;
-    stopFrameRecheck();
-    apply();
+    if (domFocused) { domFocused = false; apply(); }
+    // C9: keep polling while focus is still in a frame — the way back in is
+    // only visible here. Otherwise the window's own focus event will come.
+    if (!focusInFrame()) stopFrameRecheck();
+  };
+  const startFrameRecheck = () => {
+    if (frameRecheck === null) frameRecheck = setInterval(recheckFrameFocus, FRAME_FOCUS_RECHECK_MS);
   };
   const onFocus = () => { domFocused = true; stopFrameRecheck(); apply(); };
   const onBlur = () => {
     if (inTauri) return;
-    domFocused = document.activeElement instanceof HTMLIFrameElement || hasFocus();
+    domFocused = focusInFrame() || hasFocus();
     if (!domFocused) stopFrameRecheck();
     else if (frameRecheck === null) {
       frameSeenFocused = hasFocus();
-      frameRecheck = setInterval(recheckFrameFocus, FRAME_FOCUS_RECHECK_MS);
+      startFrameRecheck();
     }
     apply();
   };
+  // C9: coming back to a visible window with focus in a frame, recheck now
+  // and make sure the frame poll is running — it may have stopped while the
+  // window was away, and no focus event will restart it.
   const onVisibility = () => {
+    if (focusInFrame() && document.visibilityState !== 'hidden') startFrameRecheck();
     if (frameRecheck !== null) recheckFrameFocus();
     apply();
   };

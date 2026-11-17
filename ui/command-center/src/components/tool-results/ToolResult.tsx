@@ -1,9 +1,10 @@
 import { useState, useCallback, useId, type CSSProperties } from 'react';
 import { FiChevronRight, FiChevronDown, FiCheck, FiX, FiCopy } from 'react-icons/fi';
 import type { ToolCall } from '../../lib/store';
-import { font, radius, space, textSize, alpha } from '../../styles/tokens';
+import { control, font, radius, space, textSize, alpha } from '../../styles/tokens';
 import { useTheme } from '../../styles/useTheme';
 import { Button } from '../common/Button';
+import { SectionLabel } from '../common/Card';
 import { Tooltip } from '../common/Tooltip';
 import { toolLabel } from '../../lib/toolLabel';
 import { GmailSearchResult } from './GmailSearchResult';
@@ -103,7 +104,9 @@ export function ToolResult({ call }: { call: ToolCall }) {
         style={{
           '--pa-btn-bg': 'transparent',
           '--pa-btn-bg-hover': colors.surfaceHi,
-          '--pa-btn-pad': '6px 12px',
+          // C9: the header row's padding from the space scale (was '6px 12px'
+          // by hand), its label size from the micro role.
+          '--pa-btn-pad': `${space.sm}px ${space.xl}px`,
           '--pa-btn-radius': expanded
             ? `${radius.md}px ${radius.md}px 0 0`
             : `${radius.md}px`,
@@ -147,22 +150,27 @@ export function ToolResult({ call }: { call: ToolCall }) {
               rather than the headline the badge above already renamed. */}
           <div className="text-pa-micro" style={{ fontFamily: font.mono, color: colors.textDim }}>{call.name}</div>
           <div className="flex items-center justify-between">
-            <div className="text-pa-micro" style={{ fontFamily: font.mono, color: colors.textMuted }}>Result</div>
-            <Button size="legacy"
+            {/* C9: a section label (title case, the label role), not a 9px
+                uppercase mono run. */}
+            <SectionLabel>Result</SectionLabel>
+            {/* C9: a sized control — small, 20px with an 11px label and a
+                24px hit area — instead of an unsized 9px-label button with
+                no padding (about 13px tall). */}
+            <Button
               colors={colors}
               variant="bare"
+              size="small"
+              flashSuccess={false}
               onClick={handleCopyRaw}
               style={{
                 '--pa-btn-fg': colors.textMuted,
                 '--pa-btn-fg-hover': colors.text,
-                '--pa-btn-bg-hover': 'transparent',
-                '--pa-btn-pad': '0',
+                '--pa-btn-bg-hover': colors.fillHover,
                 fontFamily: font.mono,
-                fontSize: textSize.micro,
                 gap: space.xs,
               } as CSSProperties}
             >
-              {copied ? <><FiCheck size={9} style={{ color: colors.success }} /> Copied</> : <><FiCopy size={9} /> Raw JSON</>}
+              {copied ? <><FiCheck size={control.small.fontSize} style={{ color: colors.successText }} /> Copied</> : <><FiCopy size={control.small.fontSize} /> Raw JSON</>}
             </Button>
           </div>
 

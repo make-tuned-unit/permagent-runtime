@@ -48,11 +48,18 @@ export function SessionPicker() {
   // longer holds it, or holds it only as the bare panel: to the current row,
   // else the panel itself. Focus on another control inside it is the user's
   // and is left alone.
+  //
+  // C9: hand it back ONLY when focus is nowhere — no active element, <body>
+  // (or <html>) — or on the bare panel itself. Focus anywhere else outside
+  // the panel is the user's: an iframe they clicked into (the browser pane,
+  // a preview) does not fire a blur the panel could react to, and pulling
+  // focus out of it on every refresh stole their typing.
   useEffect(() => {
     const panel = panelRef.current;
     if (!open || loading || !panel) return;
     const active = document.activeElement;
-    if (panel.contains(active) && active !== panel) return;
+    const lost = active === null || active === document.body || active === document.documentElement;
+    if (!lost && active !== panel) return;
     (panel.querySelector<HTMLElement>('[data-autofocus]') ?? panel).focus();
   }, [open, loading, sessions, chatSessionId, sessionsError]);
 

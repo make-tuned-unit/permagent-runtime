@@ -398,11 +398,22 @@ describe('the selection thumb against its own strip (R3-N2)', () => {
     expect(strips().size).toBeGreaterThanOrEqual(9);
   });
 
+  /** Pressed-tab rules with NO strip behind them, each with why that is not
+   *  a segmented control. C9: any other unpaired rule FAILS — it used to be
+   *  skipped silently, so a new segmented strip the pairing could not read
+   *  was simply never checked. */
+  const FORUM_UNSTRIPPED: Record<string, string> = {
+    '.forum-shell .lesson-steps .pa-btn[aria-pressed=true]':
+      'the lesson steps are separate circles on the panel, not tabs in a filled strip',
+  };
+
   /** The World forum's strips live in forum.css on --forum-* variables, which
    *  ForumView maps from theme tokens: every `… .pa-btn[aria-pressed=true]`
    *  rule with a background, paired with the rule for its strip (the same
-   *  selector without the tab) and its background, both as token names. */
-  function forumStrips(): [site: string, thumb: string, strip: string][] {
+   *  selector without the tab) and its background, both as token names.
+   *  `unpaired` collects every such rule the pairing could not find a strip
+   *  for. */
+  function forumStrips(unpaired: string[] = []): [site: string, thumb: string, strip: string][] {
     const css = readFileSync(join(SRC, 'components/world/forum/forum.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
     const view = readFileSync(join(SRC, 'components/world/forum/ForumView.tsx'), 'utf8');
     const token = new Map(Array.from(view.matchAll(/'(--forum-[\w-]+)':\s*colors\.(\w+)/g), m => [m[1], m[2]] as const));
@@ -413,10 +424,10 @@ describe('the selection thumb against its own strip (R3-N2)', () => {
       const tab = ' .pa-btn[aria-pressed=true]';
       if (!selector.endsWith(tab) || !bg(body)) continue;
       const stripSel = selector.slice(0, -tab.length);
-      // A pressed button with no filled strip behind it (the lesson steps'
-      // separate circles) is not a segmented control.
+      // A pressed button with no filled strip behind it is not a segmented
+      // control — but only the ones FORUM_UNSTRIPPED names, with a reason.
       const stripBody = rules.find(([s, b]) => s === stripSel && bg(b))?.[1];
-      if (!stripBody) continue;
+      if (!stripBody) { unpaired.push(selector); continue; }
       out.push([selector, token.get(bg(body)!) ?? bg(body)!, token.get(bg(stripBody)!) ?? bg(stripBody)!]);
     }
     return out;
@@ -424,6 +435,12 @@ describe('the selection thumb against its own strip (R3-N2)', () => {
 
   it('finds the forum\'s segmented strip', () => {
     expect(forumStrips().length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('cannot pair no pressed-tab rule except the named, non-segmented ones (C9)', () => {
+    const unpaired: string[] = [];
+    forumStrips(unpaired);
+    expect(unpaired.sort(), 'a pressed-tab rule with no strip the check can read: give its strip a token background, or name it in FORUM_UNSTRIPPED with why it is not a segmented control').toEqual(Object.keys(FORUM_UNSTRIPPED).sort());
   });
 
   for (const ic of [false, true]) {
