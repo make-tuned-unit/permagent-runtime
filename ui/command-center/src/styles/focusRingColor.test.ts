@@ -118,3 +118,22 @@ describe('focus ring: one token-driven ring', () => {
   });
 });
 
+
+describe('the two-tone ring (L8)', () => {
+  const css = readFileSync(join(SRC_DIR, 'index.css'), 'utf8');
+  it('adds the halo only where the ring alone can vanish, never animated', () => {
+    const at = css.indexOf('L8 (review R1)');
+    expect(at).toBeGreaterThan(-1);
+    const block = css.slice(at, css.indexOf('/* ── ', at) > 0 ? css.indexOf('/* ── ', at) : at + 3000);
+    for (const sel of ['.pa-btn--primary:focus-visible', "[data-segmented] [role='tab']:focus-visible",
+      '[data-popover] :focus-visible', ".pa-row[data-selected='true']:focus-visible"]) {
+      expect(block).toContain(sel);
+    }
+    expect(block).toMatch(/box-shadow:[^;]*var\(--pa-focus-halo/);
+    // The controls that transition box-shadow take 0s for it: the halo comes
+    // and goes with the ring (4th entry of .pa-btn's list).
+    expect(block).toMatch(/transition-duration:[^;]*,[^;]*,[^;]*,\s*0s,/);
+    // Menu rows keep their highlight as the indicator; fields keep one ring.
+    expect(block).toContain(":not([role='menuitem'])");
+  });
+});

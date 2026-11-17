@@ -688,6 +688,12 @@ export interface ThemeColors {
   /** Keyboard focus ring colour (A8; spec §2.6 keyboardFocusIndicator is the
    *  accent at 50%). Composited over bg/surface it clears 3:1 (WCAG 1.4.11). */
   focusRing: string;
+  /** L8 (review R1): the second tone of the ring, a 1px hairline between the
+   *  ring and the surface where the ring alone can vanish — on/next to the
+   *  accent fills and on glass. The theme's opposite extreme (white on the
+   *  dark themes, near-black on silver), so on every worst-case backdrop at
+   *  least one of the two tones clears 3:1 (semanticContrast gates it). */
+  focusHalo: string;
   /** Text/iconography sitting on a FLAT cyan accent fill (solid `colors.cyan`
    *  buttons, active pills). Cyan is bright in every theme, so on-cyan text must
    *  be a fixed dark ink — white/`colors.bg` fails WCAG contrast (and inverts to
@@ -835,6 +841,7 @@ const DARK_COLORS: ThemeColors = {
   dangerOnGlass: color.danger,
   selectionThumb: '#2A3245',
   focusRing: 'rgba(0,213,255,0.5)',
+  focusHalo: '#FFFFFF',
   success: '#34D399',
   warning: '#FBBF24',
   // 8.6:1 on the dark ground, and a hue nobody mistakes for the amber alarm.
@@ -909,6 +916,7 @@ const SILVER_COLORS: ThemeColors = {
   dangerOnGlass: '#991B1B',    // 5.17:1 on the bar tier over black
   selectionThumb: '#FFFFFF',
   focusRing: 'rgba(0,120,151,0.8)', // accentText at 80%: 3.4:1 on bg (50% is 2.1)
+  focusHalo: '#111827',
   success: '#059669',
   warning: '#D97706',
   // Amber-700 — 4.9:1 on white (AA), a step deeper than the warning amber so
@@ -1214,6 +1222,7 @@ function _increaseContrast(c: ThemeColors, light: boolean): ThemeColors {
     accentText: light ? '#006480' : c.accentText,
     accentFill: '#006480',
     focusRing: light ? '#006480' : c.cyan,
+    focusHalo: light ? '#000000' : '#FFFFFF',
   };
 }
 const THEME_COLORS_IC: Record<ThemeId, ThemeColors> = {
@@ -1382,6 +1391,7 @@ function _syncCssVars() {
   root.setProperty('--tw-accent-glow', c.cyanSoft);
   // Full colours (not triplets), for stylesheets (A8).
   root.setProperty('--pa-focus-ring', c.focusRing);
+  root.setProperty('--pa-focus-halo', c.focusHalo);
   root.setProperty('--pa-accent-text', c.accentText);
   // Scrollbar colors per theme (aligned with tokens.ts dark bg/surface)
   const scrollThumb = _activeTheme === 'silver' ? '#C8CDD5' : '#1E2433';

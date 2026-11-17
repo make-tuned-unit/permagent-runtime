@@ -182,6 +182,34 @@ textarea:focus-visible,
 select:focus-visible {
   outline-offset: 0;
 }
+/* L8 (review R1): the two-tone ring, ONLY where the ring alone can vanish —
+   a primary (accent-filled) button, a selected row on the accent fill, the
+   segments beside the raised thumb, and anything focused on a popover's
+   glass. The ring is unchanged; a 1px hairline in --pa-focus-halo (the
+   theme's opposite extreme, tokens.ts `focusHalo`) fills the 1px gap between
+   it and the control, so one of the two tones always clears 3:1
+   (semanticContrast.test.ts). Applied, never animated: the controls that
+   transition box-shadow take a 0s box-shadow duration just below. Menu rows
+   are excluded — their highlight IS the focus indicator — and so are fields,
+   whose ring sits hard on their edge. Everywhere else the ring stays single. */
+.pa-btn--primary:focus-visible,
+[data-segmented] [role='tab']:focus-visible,
+[data-segmented] [role='radio']:focus-visible,
+[data-popover] :focus-visible:not([role='menuitem']):not(.pa-field):not(.pa-field__input) {
+  box-shadow: 0 0 0 var(--pa-focus-offset, 1px) var(--pa-focus-halo, transparent);
+}
+/* A selected row draws its ring inside (offset −2px), over the accent fill:
+   the hairline goes just inside the ring. */
+.pa-row[data-selected='true']:focus-visible {
+  box-shadow: inset 0 0 0 calc(2px + var(--pa-focus-offset, 1px)) var(--pa-focus-halo, transparent);
+}
+[data-segmented] .pa-btn,
+[data-popover] .pa-btn,
+.pa-btn.pa-btn--primary {
+  /* Same list as .pa-btn (background, border, colour, box-shadow, opacity,
+     transform), box-shadow at 0s: the halo appears and goes with the ring. */
+  transition-duration: var(--pa-dur-fast, 120ms), var(--pa-dur-fast, 120ms), var(--pa-dur-fast, 120ms), 0s, var(--pa-dur-fast, 120ms), var(--pa-dur-snappy, 462ms);
+}
 /* A8 (Liquid Glass spec §6.2, §2.6): one ring for everything — 3px, offset
    1px, in `colors.focusRing` (the accent at 50% on the dark themes, the
    accent-text colour at 80% on silver; both clear 3:1 against the page,

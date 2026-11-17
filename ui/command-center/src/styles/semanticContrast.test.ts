@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { getThemedColors, getThemePref, setTheme, THEME_GLASS, type ThemeId } from './tokens';
+import { getThemedColors, getThemePref, setNativeIncreaseContrast, setTheme, THEME_GLASS, THEME_GLASS_IC, type ThemeId } from './tokens';
 
 const THEMES: ThemeId[] = ['dark', 'aurora', 'silver'];
 const READABLE_SURFACES = ['bg', 'surface'] as const;
@@ -229,4 +229,38 @@ describe('selection, status text and secondary text where they really sit', () =
       }
     }
   });
+});
+
+/**
+ * L8 (review R1): where the ring alone can vanish — drawn on the accent fill
+ * (a selected row's inset ring), beside the raised segment thumb, or over a
+ * popover's glass — the ring has a second tone, `focusHalo`, in the 1px gap.
+ * On every such backdrop at least one of the two tones clears 3:1 (WCAG
+ * 1.4.11 / 2.4.13), in every theme and under Increase Contrast.
+ */
+describe('the two-tone focus ring (L8)', () => {
+  function worstBackdrops(theme: ThemeId, c: ReturnType<typeof getThemedColors>, ic: boolean) {
+    const glass = ic ? THEME_GLASS_IC[theme] : THEME_GLASS[theme];
+    const out: [string, string][] = [['accentFill', c.accentFill], ['selectionThumb', c.selectionThumb]];
+    for (const tier of ['control', 'bar', 'panel', 'glass', 'glassHi'] as const) {
+      for (const backdrop of ['#000000', '#FFFFFF']) out.push([`${tier} over ${backdrop}`, over(glass[tier].background, backdrop)]);
+    }
+    return out;
+  }
+  for (const ic of [false, true]) {
+    it.each(THEMES)(`keeps one tone at 3:1 on every worst-case backdrop in %s${ic ? ' (Increase Contrast)' : ''}`, theme => {
+      setNativeIncreaseContrast(ic);
+      setTheme(theme);
+      const c = getThemedColors();
+      expect(c.focusHalo).toMatch(/^#[0-9A-F]{6}$/i);
+      for (const [name, b] of worstBackdrops(theme, c, ic)) {
+        // Under Increase Contrast the ring is solid.
+        const ring = contrastRatio(c.focusRing.startsWith('#') ? c.focusRing : over(c.focusRing, b), b);
+        const halo = contrastRatio(c.focusHalo, b);
+        expect(Math.max(ring, halo), `${theme}${ic ? ' IC' : ''}: ring ${ring.toFixed(2)} / halo ${halo.toFixed(2)} on ${name}`)
+          .toBeGreaterThanOrEqual(3);
+      }
+      setNativeIncreaseContrast(false);
+    });
+  }
 });
