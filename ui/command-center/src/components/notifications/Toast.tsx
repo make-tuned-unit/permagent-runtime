@@ -13,8 +13,8 @@
  * additionally owns a dismiss timer, because unlike a tooltip it disappears on
  * its own.
  *
- * D9: spring, under 500ms (`duration.snappy` in, `duration.snappy` — or
- * `duration.fast` under Reduce Motion — out). D4: concentric radius, the
+ * D9 / spec §4.2: the snappy spring in (`duration.snappy`, its settle time),
+ * `duration.exit` on ease-in out — or `duration.fast` under Reduce Motion. D4: concentric radius, the
  * outer glass step and nothing invented. Reduce Motion collapses the
  * transform to nothing and animates opacity alone — a fade, not a slide.
  */
@@ -75,7 +75,8 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
     notification.onDismiss?.();
     // Reduce Motion still gets an exit — just the fast, fade-only one — so
     // the toast is never yanked off screen with no transition at all.
-    const exitMs = reduceMotion ? duration.fast : duration.snappy;
+    // B9 (spec §4.2): toasts leave faster than they arrive, on an ease-in.
+    const exitMs = reduceMotion ? duration.fast : duration.exit;
     setTimeout(() => onDismiss(notification.id), exitMs);
   }, [notification.id, notification.onDismiss, onDismiss, reduceMotion]);
 
@@ -169,8 +170,11 @@ export function ToastCard({ notification, ttlMs, onDismiss, onActivate }: ToastC
     ? Math.max(0.15, 1 - dragX / 240)
     : entered && !leaving ? 1 : 0;
 
-  const exitDuration = reduceMotion ? duration.fast : duration.snappy;
-  const exitEase = reduceMotion ? ease.smooth : ease.snappy;
+  // B9: the exit is `exit` (150ms) on ease-in, not the entrance spring; under
+  // Reduce Motion a plain 120ms fade. (Was snappy/snappy, and smooth at 120ms
+  // under Reduce Motion — a spring run far short of its settle time.)
+  const exitDuration = reduceMotion ? duration.fast : duration.exit;
+  const exitEase = reduceMotion ? ease.out : ease.in;
   const activeDuration = leaving ? exitDuration : duration.snappy;
   const activeEase = leaving ? exitEase : ease.snappy;
 
