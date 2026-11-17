@@ -423,6 +423,71 @@ select:focus-visible {
   font-weight: 700;
 }
 
+/* ── Field primitive (components/common/Field.tsx, step B4) ────────────────
+   Text, search, multi-line and select fields share one recipe (Liquid Glass
+   spec §6.7): field height from the control metrics, the field corner
+   (--pa-shape-field, 6), a 0.5px rim instead of a 1px border, and every
+   state in CSS — hover, focus, invalid, disabled — where the nine hand-
+   rolled recipes it replaces used JS focus handlers and inline
+   `outline: 'none'`. Colours arrive per instance as custom properties
+   (like .pa-btn) so the theme and Increase Contrast reach them. Focus is
+   the global ring (input:focus-visible, offset 0); a field with a prefix or
+   suffix draws it on the group via :focus-within. */
+.pa-field,
+.pa-field--group {
+  box-sizing: border-box;
+  height: var(--pa-field-h, 24px);
+  border: 0;
+  border-radius: var(--pa-shape-field, 6px);
+  background: var(--pa-field-bg, transparent);
+  color: var(--pa-field-fg, inherit);
+  font-family: inherit;
+  font-size: var(--pa-field-font, var(--pa-text-small, 13px));
+  line-height: var(--pa-leading-small, 16px);
+  box-shadow: inset 0 0 0 0.5px var(--pa-field-rim, currentColor), inset 0 0.5px 1px rgba(0, 0, 0, 0.05);
+  transition: box-shadow var(--pa-dur-fast, 120ms) var(--pa-ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.pa-field { padding: 0 var(--pa-space-md, 8px); min-width: 0; }
+textarea.pa-field { height: auto; min-height: var(--pa-field-h, 24px); padding: var(--pa-space-sm, 6px) var(--pa-space-md, 8px); resize: vertical; }
+.pa-field::placeholder { color: var(--pa-field-placeholder, inherit); opacity: 1; }
+.pa-field:hover:not(:disabled):not(:focus),
+.pa-field--group:hover:not([data-disabled='true']):not(:focus-within) {
+  box-shadow: inset 0 0 0 1px var(--pa-field-rim-hover, currentColor), inset 0 0.5px 1px rgba(0, 0, 0, 0.05);
+}
+.pa-field[aria-invalid='true'],
+.pa-field--group[data-invalid='true'] {
+  box-shadow: inset 0 0 0 1px var(--pa-field-invalid, currentColor);
+}
+.pa-field:disabled,
+.pa-field--group[data-disabled='true'] { opacity: 0.45; cursor: not-allowed; }
+.pa-field--group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pa-space-sm, 6px);
+  padding: 0 var(--pa-space-md, 8px);
+  min-width: 0;
+}
+.pa-field--group:focus-within {
+  outline: var(--pa-focus-width, 3px) solid var(--pa-focus-ring, rgb(0 213 255 / 0.5));
+  outline-offset: 0;
+}
+.pa-field--group > .pa-field__input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+/* The group draws the ring; the bare input inside it must not draw a second. */
+.pa-field--group > .pa-field__input:focus-visible { outline-color: transparent; }
+.pa-field--group > .pa-field__input::placeholder { color: var(--pa-field-placeholder, inherit); opacity: 1; }
+.pa-field__affix { display: inline-flex; align-items: center; flex: none; color: var(--pa-field-placeholder, inherit); }
+.pa-field--select { appearance: none; -webkit-appearance: none; padding-right: calc(var(--pa-space-md, 8px) + 16px); cursor: pointer; }
+.pa-field__chevron { position: absolute; right: var(--pa-space-sm, 6px); top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--pa-field-placeholder, inherit); display: inline-flex; }
+
 /* ── Global press feedback (R8) ───────────────────────────────────────────
    Every native interactive role gets the same felt press as `.pa-btn`, even
    when it never runs through the `Button` component — a native `<a href>` or

@@ -1,0 +1,79 @@
+/**
+ * @vitest-environment jsdom
+ *
+ * Field primitives (step B4). Hover/focus/invalid/disabled are CSS
+ * (`.pa-field` in index.css); what is asserted here is the contract the CSS
+ * keys on, and that nothing writes the inline outline that kills the ring.
+ */
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { createRoot, type Root } from 'react-dom/client';
+import { act } from 'react-dom/test-utils';
+
+import { SearchField, Select, TextArea, TextField } from './Field';
+import { getThemedColors, metrics } from '../../styles/tokens';
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+let container: HTMLDivElement;
+let root: Root;
+beforeEach(() => { container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container); });
+afterEach(() => { act(() => root.unmount()); container.remove(); });
+const q = <T extends HTMLElement>(sel: string) => container.querySelector<T>(sel)!;
+const colors = getThemedColors();
+
+it('is a .pa-field with its height and colours from tokens', () => {
+  act(() => { root.render(<TextField aria-label="Name" />); });
+  const input = q<HTMLInputElement>('input');
+  expect(input.className).toBe('pa-field');
+  expect(input.style.getPropertyValue('--pa-field-h')).toBe(`${metrics.field.medium}px`);
+  expect(input.style.getPropertyValue('--pa-field-bg')).toBe(colors.inputBg);
+  expect(input.style.getPropertyValue('--pa-field-placeholder')).toBe(colors.textMuted);
+  expect(input.style.outline).toBe('');
+});
+
+it('has a small size', () => {
+  act(() => { root.render(<TextField aria-label="n" size="small" />); });
+  expect(q('input').style.getPropertyValue('--pa-field-h')).toBe(`${metrics.field.small}px`);
+});
+
+it('reports invalid and disabled to CSS and assistive tech', () => {
+  act(() => { root.render(<TextField aria-label="n" invalid disabled />); });
+  const input = q<HTMLInputElement>('input');
+  expect(input.getAttribute('aria-invalid')).toBe('true');
+  expect(input.disabled).toBe(true);
+});
+
+it('draws a prefix/suffix group that carries the ring on :focus-within', () => {
+  act(() => { root.render(<TextField aria-label="Amount" prefix="$" suffix="USD" invalid />); });
+  const group = q('.pa-field--group');
+  expect(group.dataset.invalid).toBe('true');
+  expect(q('input').className).toBe('pa-field__input');
+  expect(group.textContent).toContain('USD');
+});
+
+it('makes a search field a searchbox with a glyph', () => {
+  act(() => { root.render(<SearchField aria-label="Search" />); });
+  expect(q<HTMLInputElement>('input').type).toBe('search');
+  expect(q('.pa-field__affix svg')).not.toBeNull();
+});
+
+it('styles textarea and select with the same recipe', () => {
+  act(() => {
+    root.render(<>
+      <TextArea aria-label="Notes" />
+      <Select aria-label="Pick"><option>a</option></Select>
+    </>);
+  });
+  expect(q('textarea').className).toBe('pa-field');
+  expect(q('select').className).toContain('pa-field--select');
+  expect(q('.pa-field__chevron svg')).not.toBeNull();
+});
+
+it('keeps every state in the stylesheet, on tokens', () => {
+  const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+  for (const sel of ['.pa-field:hover', ".pa-field[aria-invalid='true']", '.pa-field:disabled', '.pa-field--group:focus-within']) {
+    expect(css).toContain(sel);
+  }
+  expect(css).toMatch(/\.pa-field,\s*\.pa-field--group\s*{[^}]*border-radius:\s*var\(--pa-shape-field/);
+});
